@@ -112,12 +112,15 @@ describe("rendering", () => {
     expect(containerAt).toBeLessThan(childAt);
   });
 
-  it("leaves containers transparent so the view never paints its own canvas", () => {
+  it("leaves cards a wash while containers carry the grouping", () => {
     createDiagram(host, structuredClone(dump.views.jump as DumpView), { viewport: VIEWPORT });
-    // The root container spans the whole view; an opaque fill here is what
-    // turned the panel white and made every label on it unreadable.
+    // `dshPlugins.jump` stops short of the view bounds (its siblings sit below
+    // it), so it is an inner container and gets the faint grouping wash. Only
+    // a container that covers the whole bounds stays transparent, which the
+    // dedicated wash tests pin.
     const containerBody = nodeG("dshPlugins.jump").querySelectorAll("rect")[1];
-    expect(containerBody?.getAttribute("fill")).toBe("none");
+    const containerFill = containerBody?.getAttribute("fill") ?? "";
+    expect(containerFill).toContain("color-mix");
     // Cards are a wash mixed from the host's own tokens: a literal fill is a
     // scheme assumption, and the old saturated block buried its captions on a
     // light host.
@@ -762,7 +765,7 @@ describe("element shapes", () => {
    * A one-node view, so a shape assertion cannot be satisfied by a neighbour.
    * jsdom has no layout layer, so every check reads attributes.
    */
-  function viewWithShape(shape: string | undefined, children: string[] = []): DiagramView {
+  function viewWithShape(shape: string | undefined, children: string[] = [], size = { width: 320, height: 180 }): DiagramView {
     return {
       id: "shapes",
       nodes: [
@@ -770,8 +773,8 @@ describe("element shapes", () => {
           id: "subject",
           x: 0,
           y: 0,
-          width: 320,
-          height: 180,
+          width: size.width,
+          height: size.height,
           title: "Subject",
           children,
           ...(shape === undefined ? {} : { shape }),
@@ -848,11 +851,165 @@ describe("element shapes", () => {
   });
 
   it("draws no glyph on a container, which is a frame rather than a card", () => {
-    // A container paints no fill at all; a person glyph inside one would be a
-    // card's affordance on a grouping boundary.
-    const g = render("person", ["subject.child"]);
+    // A container paints its grouping wash, but no card glyph: the silhouette
+    // is the boundary, so a card's mark there would read as a child of itself.
+    // The node is smaller than the view bounds so it is an inner container; a
+    // node covering them exactly would stay transparent.
+    createDiagram(host, viewWithShape("person", ["subject.child"], { width: 200, height: 120 }), {
+      viewport: VIEWPORT,
+    });
+    const g = nodeG("subject");
     expect(g.querySelector("circle")).toBeNull();
-    expect(g.querySelectorAll("rect")[1]?.getAttribute("fill")).toBe("none");
+    expect(g.querySelectorAll("rect")[1]?.getAttribute("fill")).not.toBe("none");
+  });
+});
+
+describe("description wrapping", () => {
+  /** A one-node view with an explicit description and card width. */
+  function viewWithDescription(description: string, width = 320, shape?: string): DiagramView {
+    return {
+      id: "wrap",
+      nodes: [
+        {
+          id: "subject",
+          x: 0,
+          y: 0,
+          width,
+          height: 180,
+          title: "Subject",
+          description,
+          ...(shape === undefined ? {} : { shape }),
+        },
+      ],
+      edges: [],
+      bounds: { x: 0, y: 0, width, height: 180 },
+    };
+  }
+
+  /** The description lines, in document order. */
+  const descLines = (): string[] =>
+    [...nodeG("subject").querySelectorAll("text")]
+      .slice(1)
+      .map(text => text.textContent ?? "");
+
+  const render = (description: string, width = 320, shape?: string): void => {
+    createDiagram(host, viewWithDescription(description, width, shape), { viewport: VIEWPORT });
+  };
+
+  it("wraps a description wider than the card onto several lines", () => {
+    // 60 CJK chars is 60em: far past the ~30em a 320px card holds at 13px.
+    render("这是一段很长的说明文字用来验证折行是否按照卡片宽度进行而不是被裁成一行加省略号然后丢掉后面所有内容".repeat(2));
+    const lines = descLines();
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.length).toBeLessThanOrEqual(4);
+  });
+
+  it("keeps a short description on one line", () => {
+    render("设置持久化");
+    expect(descLines()).toEqual(["设置持久化"]);
+  });
+
+  it("marks the cut with an ellipsis on the last line only", () => {
+    render("这是一段很长的说明文字用来验证折行是否按照卡片宽度进行而不是被裁成一行加省略号然后丢掉后面所有内容".repeat(3));
+    const lines = descLines();
+    expect(lines).toHaveLength(4);
+    expect(lines[3]?.endsWith("…")).toBe(true);
+    for (const line of lines.slice(0, 3)) expect(line.endsWith("…")).toBe(false);
+  });
+
+  it("never lets a line run past the card's inner width", () => {
+    // measureEm counts CJK as one em, so a line's em count times the 13px type
+    // size is its width. The card keeps a 10px gutter on each side.
+    render("这是一段很长的说明文字用来验证折行是否按照卡片宽度进行而不是被裁成一行加省略号然后丢掉后面所有内容".repeat(2));
+    for (const line of descLines()) {
+      const ems = [...line].reduce(
+        (sum, char) => sum + (/[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/u.test(char) ? 1 : 0.62),
+        0,
+      );
+      expect(ems * 13).toBeLessThanOrEqual(320 - 20);
+    }
+  });
+
+  it("starts the wrapped block below the shape's marks and above the card's bottom edge", () => {
+    // A person's head and shoulders occupy the top of the card, so the first
+    // line has to clear them; the last line still has to sit inside the card.
+    render("这是一段很长的说明文字用来验证折行是否按照卡片宽度进行而不是被裁成一行加省略号然后丢掉后面所有内容".repeat(2), 320, "person");
+    const texts = [...nodeG("subject").querySelectorAll("text")];
+    const first = Number(texts[1]?.getAttribute("y"));
+    const last = Number(texts[texts.length - 1]?.getAttribute("y"));
+    const head = nodeG("subject").querySelector("circle");
+    const headBottom = Number(head?.getAttribute("cy")) + Number(head?.getAttribute("r"));
+    expect(first).toBeGreaterThan(headBottom);
+    expect(last).toBeLessThan(180);
+  });
+
+  it("breaks a latin description on word boundaries", () => {
+    render("the quick brown fox jumps over the lazy dog and keeps running past the card edge");
+    for (const line of descLines()) expect(line).not.toMatch(/\s$/u);
+    expect(descLines().length).toBeGreaterThan(1);
+  });
+});
+
+describe("container wash", () => {
+  /** A view whose bounds and single container are given explicitly. */
+  function viewWithContainer(
+    container: { x: number; y: number; width: number; height: number },
+    bounds: { x: number; y: number; width: number; height: number },
+  ): DiagramView {
+    return {
+      id: "wash",
+      nodes: [
+        { id: "frame", x: container.x, y: container.y, width: container.width, height: container.height, title: "Frame", children: ["frame.child"] },
+      ],
+      edges: [],
+      bounds,
+    };
+  }
+
+  const fillOf = (): string => nodeG("frame").querySelectorAll("rect")[1]?.getAttribute("fill") ?? "";
+
+  it("tints an inner container with a faint surface wash", () => {
+    createDiagram(host, viewWithContainer({ x: 100, y: 100, width: 400, height: 300 }, { x: 0, y: 0, width: 1200, height: 900 }), {
+      viewport: VIEWPORT,
+    });
+    const fill = fillOf();
+    expect(fill).not.toBe("none");
+    expect(fill).toContain("color-mix");
+    expect(fill).toContain("var(--dsw-alias-bg-layer-1");
+  });
+
+  it("leaves a container that covers the whole view transparent", () => {
+    // Filling this one is filling the canvas: every label on it would sit on a
+    // slab the user cannot see past.
+    createDiagram(host, viewWithContainer({ x: 0, y: 0, width: 1200, height: 900 }, { x: 0, y: 0, width: 1200, height: 900 }), {
+      viewport: VIEWPORT,
+    });
+    expect(fillOf()).toBe("none");
+  });
+
+  it("treats a few pixels of slack as still covering the view", () => {
+    createDiagram(host, viewWithContainer({ x: 4, y: 4, width: 1194, height: 894 }, { x: 0, y: 0, width: 1200, height: 900 }), {
+      viewport: VIEWPORT,
+    });
+    expect(fillOf()).toBe("none");
+  });
+
+  it("tints a container that stops short of the view even when it starts at the origin", () => {
+    // Level is not the test: a top-level container beside its peers must not be
+    // mistaken for the canvas.
+    createDiagram(host, viewWithContainer({ x: 0, y: 0, width: 1200, height: 400 }, { x: 0, y: 0, width: 1200, height: 900 }), {
+      viewport: VIEWPORT,
+    });
+    expect(fillOf()).not.toBe("none");
+  });
+
+  it("keeps the container border logic untouched", () => {
+    createDiagram(host, viewWithContainer({ x: 100, y: 100, width: 400, height: 300 }, { x: 0, y: 0, width: 1200, height: 900 }), {
+      viewport: VIEWPORT,
+    });
+    const body = nodeG("frame").querySelectorAll("rect")[1];
+    expect(body?.getAttribute("stroke") ?? "").toContain("var(--dsw-alias-label-primary");
+    expect(body?.getAttribute("stroke-width")).toBe("1");
   });
 });
 
