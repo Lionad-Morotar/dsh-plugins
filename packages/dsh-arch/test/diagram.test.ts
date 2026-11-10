@@ -943,6 +943,23 @@ describe("description wrapping", () => {
     expect(last).toBeLessThan(180);
   });
 
+  it("keeps the ellipsis on the last line a short card can still show", () => {
+    // A 70px card fits the title and one description line. The four-line cut's
+    // ellipsis sits on a line this card drops, so the line that survives has to
+    // carry it instead, or the cut becomes invisible.
+    const base = viewWithDescription("这是一段很长的说明文字用来验证折行是否按照卡片宽度进行而不是被裁成一行加省略号然后丢掉后面所有内容".repeat(3));
+    const node = base.nodes[0]!;
+    createDiagram(
+      host,
+      { ...base, nodes: [{ ...node, height: 70 }] },
+      { viewport: VIEWPORT },
+    );
+    const lines = descLines();
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.length).toBeLessThan(4);
+    expect(lines[lines.length - 1]?.endsWith("…")).toBe(true);
+  });
+
   it("breaks a latin description on word boundaries", () => {
     render("the quick brown fox jumps over the lazy dog and keeps running past the card edge");
     for (const line of descLines()) expect(line).not.toMatch(/\s$/u);

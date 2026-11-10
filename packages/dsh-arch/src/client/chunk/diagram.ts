@@ -988,16 +988,17 @@ export function createDiagram(host: HTMLElement, view: DiagramView, opts: Diagra
       // one), then wraps to the card's inner width. A shape's marks already
       // pushed `textTop` down, so the first line clears them by construction.
       const descTop = node.technology ? textTop + 40 : textTop + 20;
-      const lines = wrapDescription(description, node.width - DESCRIPTION_GUTTER * 2);
-      for (const [index, line] of lines.entries()) {
-        const y = descTop + index * DESCRIPTION_LINE_HEIGHT;
-        // A card too short for four lines still has to keep its text inside:
-        // anything that would land on or past the bottom edge is dropped, and
-        // the last surviving line takes the ellipsis so the cut is still told.
-        if (y > node.height - DESCRIPTION_GUTTER) break;
+      const innerWidth = node.width - DESCRIPTION_GUTTER * 2;
+      const lines = wrapDescription(description, innerWidth);
+      // The four-line cut puts its ellipsis on the fourth line. A card that
+      // only fits fewer lines drops that line, so the ellipsis has to move to
+      // whichever line is actually the last one painted.
+      const room = lines.filter((_, index) => descTop + index * DESCRIPTION_LINE_HEIGHT <= node.height - DESCRIPTION_GUTTER).length;
+      const visible = room < lines.length ? ellipsizeLast(lines.slice(0, room), innerWidth) : lines;
+      for (const [index, line] of visible.entries()) {
         const desc = el("text", {
           x: DESCRIPTION_GUTTER,
-          y,
+          y: descTop + index * DESCRIPTION_LINE_HEIGHT,
           fill: isContainer ? INK.tertiary : INK.secondary,
           "font-size": DESCRIPTION_FONT_SIZE,
           "font-family": "system-ui,sans-serif",
@@ -1511,10 +1512,20 @@ function wrapDescription(text: string, maxWidth: number): string[] {
   }
 
   if (lines.length <= DESCRIPTION_MAX_LINES) return lines;
-  const kept = lines.slice(0, DESCRIPTION_MAX_LINES);
-  // The ellipsis has to fit inside the last line, so trim until it does.
-  let last = kept[DESCRIPTION_MAX_LINES - 1] ?? "";
+  return ellipsizeLast(lines.slice(0, DESCRIPTION_MAX_LINES), maxWidth);
+}
+
+/**
+ * Mark a truncated block: the last kept line gains an ellipsis, trimmed until
+ * the mark still fits the card. Shared by the four-line cap and by a card too
+ * short to paint every wrapped line, so both cuts read the same way.
+ */
+function ellipsizeLast(lines: readonly string[], maxWidth: number): string[] {
+  if (lines.length === 0) return [];
+  const limit = Math.max(maxWidth / DESCRIPTION_FONT_SIZE, 1);
+  const kept = [...lines];
+  let last = kept[kept.length - 1] ?? "";
   while (last !== "" && measureEm(`${last}…`) > limit) last = last.slice(0, -1);
-  kept[DESCRIPTION_MAX_LINES - 1] = `${last.trimEnd()}…`;
+  kept[kept.length - 1] = `${last.trimEnd()}…`;
   return kept;
 }
