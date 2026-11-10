@@ -756,3 +756,103 @@ describe("node action bar", () => {
     expect((onNodeAction.mock.calls[0] as [string])[0]).toBe("navigate");
   });
 });
+
+describe("element shapes", () => {
+  /**
+   * A one-node view, so a shape assertion cannot be satisfied by a neighbour.
+   * jsdom has no layout layer, so every check reads attributes.
+   */
+  function viewWithShape(shape: string | undefined, children: string[] = []): DiagramView {
+    return {
+      id: "shapes",
+      nodes: [
+        {
+          id: "subject",
+          x: 0,
+          y: 0,
+          width: 320,
+          height: 180,
+          title: "Subject",
+          children,
+          ...(shape === undefined ? {} : { shape }),
+        },
+      ],
+      edges: [],
+      bounds: { x: 0, y: 0, width: 320, height: 180 },
+    };
+  }
+
+  const render = (shape: string | undefined, children: string[] = []): SVGGElement => {
+    createDiagram(host, viewWithShape(shape, children), { viewport: VIEWPORT });
+    return nodeG("subject");
+  };
+
+  it("draws a head for a person", () => {
+    const head = render("person").querySelector("circle");
+    expect(head, "a person needs a head").not.toBeNull();
+    // Centred over the card: a head off to one side reads as a bullet.
+    expect(Number(head?.getAttribute("cx"))).toBeCloseTo(160, 6);
+    expect(Number(head?.getAttribute("r"))).toBeGreaterThan(0);
+  });
+
+  it("draws a title bar divider for a browser", () => {
+    const divider = render("browser").querySelector("line");
+    expect(divider, "a browser needs a window chrome divider").not.toBeNull();
+    // Horizontal and spanning the card: a vertical or inset line reads as a
+    // column rule instead of window chrome.
+    expect(Number(divider?.getAttribute("y1"))).toBe(Number(divider?.getAttribute("y2")));
+    expect(Number(divider?.getAttribute("x1"))).toBe(0);
+    expect(Number(divider?.getAttribute("x2"))).toBe(320);
+  });
+
+  it("draws a rim for storage", () => {
+    const rim = render("storage").querySelector("ellipse");
+    expect(rim, "storage needs a cylinder rim").not.toBeNull();
+    expect(Number(rim?.getAttribute("cx"))).toBeCloseTo(160, 6);
+    expect(Number(rim?.getAttribute("rx"))).toBeCloseTo(160, 6);
+    expect(Number(rim?.getAttribute("ry"))).toBeGreaterThan(0);
+  });
+
+  it("keeps the cylinder body a card wash rather than a literal fill", () => {
+    const body = render("storage").querySelector("path");
+    expect(body).not.toBeNull();
+    // The body is a path, so it has to carry the wash the rect used to: a
+    // literal fill is a scheme assumption the light host proved wrong.
+    const fill = body?.getAttribute("fill") ?? "";
+    expect(fill).toContain("color-mix");
+    expect(fill).toContain("var(--dsw-alias-bg-layer-1");
+  });
+
+  it("inks the person glyph with the card's own stroke", () => {
+    const g = render("person");
+    const head = g.querySelector("circle");
+    // Mark and outline share one ink: a glyph in a second colour reads as a
+    // badge stuck onto the card instead of part of its silhouette.
+    const body = g.querySelectorAll("rect")[1];
+    expect(head?.getAttribute("stroke")).toBe(body?.getAttribute("stroke"));
+    expect(head?.getAttribute("stroke") ?? "").toContain("color-mix");
+  });
+
+  it("leaves rectangle, component and unshaped nodes as plain cards", () => {
+    for (const shape of ["rectangle", "component", undefined]) {
+      document.body.replaceChildren();
+      mount();
+      const g = render(shape);
+      expect(g.querySelector("circle"), `circle on ${String(shape)}`).toBeNull();
+      expect(g.querySelector("ellipse"), `ellipse on ${String(shape)}`).toBeNull();
+      expect(g.querySelector("line"), `line on ${String(shape)}`).toBeNull();
+      // Still a card: the plain body keeps its rounded rect. Index 0 is the
+      // selection ring, which is always present and always hidden.
+      expect(g.querySelectorAll("rect")[1]?.getAttribute("rx")).toBe("8");
+    }
+  });
+
+  it("draws no glyph on a container, which is a frame rather than a card", () => {
+    // A container paints no fill at all; a person glyph inside one would be a
+    // card's affordance on a grouping boundary.
+    const g = render("person", ["subject.child"]);
+    expect(g.querySelector("circle")).toBeNull();
+    expect(g.querySelectorAll("rect")[1]?.getAttribute("fill")).toBe("none");
+  });
+});
+

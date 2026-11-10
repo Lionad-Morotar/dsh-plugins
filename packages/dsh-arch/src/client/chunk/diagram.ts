@@ -511,6 +511,160 @@ const descriptionText = (node: DiagramNode): string | null => {
 };
 
 /**
+ * Card corner radius; the plain body and the browser window share it.
+ *
+ * LikeC4's shape vocabulary is wider (`mobile`, `queue`, `bucket`, …), but only
+ * person, browser and storage occur in this repo's model, and a shape guessed
+ * wrong reads worse than a shape left as a card: everything else keeps this
+ * plain rounded rect.
+ */
+const NODE_RADIUS = 8;
+
+/** Person glyph: head radius and its centre, measured from the card's top. */
+const PERSON_HEAD_RADIUS = 10;
+const PERSON_HEAD_CY = 22;
+
+/** Browser chrome: the divider sits on this line, the window dots inside it. */
+const BROWSER_CHROME_HEIGHT = 30;
+
+/** Cylinder rim: half-height of the top ellipse. */
+const STORAGE_RIM_HEIGHT = 16;
+
+/**
+ * One node's silhouette: the element carrying the card wash, the marks that
+ * name the shape, and where the label block has to start.
+ *
+ * `textTop` exists because a mark and a label compete for the same corner: a
+ * head or a chrome bar painted over the title is unreadable, and a title
+ * pushed down by hand per shape would drift the moment a shape is added.
+ */
+interface NodeBody {
+  readonly body: SVGElement;
+  readonly marks: readonly SVGElement[];
+  readonly textTop: number;
+}
+
+/**
+ * Build the body and marks for one node.
+ *
+ * A cylinder replaces the rect outright, because the rim is the whole point of
+ * the shape; a person and a browser keep the card, since the real object is
+ * boxy, and add the mark that identifies them.
+ */
+function paintNodeBody(node: DiagramNode, isContainer: boolean): NodeBody {
+  const { width, height } = node;
+  const fill = isContainer ? "none" : cardFill(node.color);
+  // The frame is ink, not accent: a grouping that competes with its own
+  // children reads as one more card instead of a boundary.
+  const stroke = isContainer
+    ? `color-mix(in srgb, ${INK.primary} 18%, transparent)`
+    : cardStroke(node.color);
+  // A transparent container still has to be clickable across its whole
+  // frame-less interior, or selecting the grouping becomes a pixel hunt along
+  // a 1.5px border.
+  const pointerEvents = isContainer ? "all" : "visiblePainted";
+  const strokeWidth = isContainer ? 1 : 1.25;
+  const card = (): SVGElement =>
+    el("rect", {
+      width,
+      height,
+      rx: NODE_RADIUS,
+      fill,
+      stroke,
+      "stroke-width": strokeWidth,
+      "pointer-events": pointerEvents,
+    });
+
+  // A container is a grouping frame, not a card: its silhouette is the
+  // boundary, so a card's glyph there would read as a child of itself.
+  const shape = isContainer ? undefined : node.shape;
+
+  if (shape === "storage") {
+    const rim = Math.min(STORAGE_RIM_HEIGHT, height / 4);
+    // A half-ellipse as one cubic: the control offset that matches it is 4/3
+    // of the radius, the same approximation every SVG cylinder uses.
+    const bow = rim * (4 / 3);
+    const body = el("path", {
+      d:
+        `M 0 ${rim} L 0 ${height - rim} ` +
+        `C 0 ${height - rim + bow} ${width} ${height - rim + bow} ${width} ${height - rim} ` +
+        `L ${width} ${rim} ` +
+        `C ${width} ${rim + bow} 0 ${rim + bow} 0 ${rim} Z`,
+      fill,
+      stroke,
+      "stroke-width": strokeWidth,
+      "pointer-events": pointerEvents,
+    });
+    // The lid's lower half is the body's top edge, so the two share one
+    // silhouette and the stroke reads as the front rim rather than a seam.
+    const lid = el("ellipse", {
+      cx: width / 2,
+      cy: rim,
+      rx: width / 2,
+      ry: rim,
+      fill: "none",
+      stroke,
+      "stroke-width": strokeWidth,
+      "pointer-events": "none",
+    });
+    return { body, marks: [lid], textTop: rim * 2 + 12 };
+  }
+
+  if (shape === "browser") {
+    const chrome = Math.min(BROWSER_CHROME_HEIGHT, height / 3);
+    const divider = el("line", {
+      x1: 0,
+      y1: chrome,
+      x2: width,
+      y2: chrome,
+      stroke,
+      "stroke-width": strokeWidth,
+      "pointer-events": "none",
+    });
+    const dots = [0, 1, 2].map(index =>
+      el("circle", {
+        cx: 14 + index * 12,
+        cy: chrome / 2,
+        r: 3,
+        fill: "none",
+        stroke,
+        "stroke-width": strokeWidth,
+        "pointer-events": "none",
+      }),
+    );
+    return { body: card(), marks: [divider, ...dots], textTop: chrome + 14 };
+  }
+
+  if (shape === "person") {
+    const cx = width / 2;
+    const head = el("circle", {
+      cx,
+      cy: PERSON_HEAD_CY,
+      r: PERSON_HEAD_RADIUS,
+      fill: "none",
+      stroke,
+      "stroke-width": strokeWidth,
+      "pointer-events": "none",
+    });
+    // The shoulders complete the actor notation; without them a lone circle
+    // reads as a bullet or a status dot.
+    const shoulders = el("path", {
+      d:
+        `M ${cx - 18} ${PERSON_HEAD_CY + 28} ` +
+        `C ${cx - 18} ${PERSON_HEAD_CY + 12} ${cx + 18} ${PERSON_HEAD_CY + 12} ${cx + 18} ${PERSON_HEAD_CY + 28}`,
+      fill: "none",
+      stroke,
+      "stroke-width": strokeWidth,
+      "stroke-linecap": "round",
+      "pointer-events": "none",
+    });
+    return { body: card(), marks: [head, shoulders], textTop: PERSON_HEAD_CY + 40 };
+  }
+
+  return { body: card(), marks: [], textTop: 24 };
+}
+
+/**
  * Anchor rectangle for one edge, in host-client pixels.
  *
  * The label plate is the natural anchor (it is what the user aimed at), with
@@ -751,7 +905,6 @@ export function createDiagram(host: HTMLElement, view: DiagramView, opts: Diagra
     // there turned the canvas itself into a white slab that swallowed every
     // label inside it. The border and caption carry the grouping instead, in
     // the panel's own ink so the same drawing reads on light and dark hosts.
-    const fill = isContainer ? "none" : cardFill(node.color);
     const ring = el("rect", {
       x: -4,
       y: -4,
@@ -768,24 +921,14 @@ export function createDiagram(host: HTMLElement, view: DiagramView, opts: Diagra
       "pointer-events": "none",
       display: "none",
     });
-    const rect = el("rect", {
-      width: node.width,
-      height: node.height,
-      rx: 8,
-      fill,
-      // A transparent container still has to be clickable across its whole
-      // frame-less interior, or selecting the grouping becomes a pixel hunt
-      // along a 1.5px border.
-      "pointer-events": isContainer ? "all" : "visiblePainted",
-      // The frame is ink, not accent: a grouping that competes with its own
-      // children reads as one more card instead of a boundary.
-      stroke: isContainer ? `color-mix(in srgb, ${INK.primary} 18%, transparent)` : cardStroke(node.color),
-      "stroke-width": isContainer ? 1 : 1.25,
-    });
-    g.append(ring, rect);
+    const silhouette = paintNodeBody(node, isContainer);
+    g.append(ring, silhouette.body, ...silhouette.marks);
+    // The label block starts below whatever the shape drew there, so a head or
+    // a chrome bar never lands on the title.
+    const textTop = silhouette.textTop;
     const title = el("text", {
       x: 10,
-      y: 24,
+      y: textTop,
       fill: isContainer ? INK.secondary : INK.primary,
       "font-size": 16,
       "font-weight": 600,
@@ -796,7 +939,7 @@ export function createDiagram(host: HTMLElement, view: DiagramView, opts: Diagra
     if (node.technology) {
       const tech = el("text", {
         x: 10,
-        y: 44,
+        y: textTop + 20,
         fill: isContainer ? INK.tertiary : INK.secondary,
         "font-size": 13,
         "font-family": "system-ui,sans-serif",
@@ -808,7 +951,7 @@ export function createDiagram(host: HTMLElement, view: DiagramView, opts: Diagra
     if (description) {
       const desc = el("text", {
         x: 10,
-        y: node.technology ? 64 : 44,
+        y: node.technology ? textTop + 40 : textTop + 20,
         fill: isContainer ? INK.tertiary : INK.secondary,
         "font-size": 13,
         "font-family": "system-ui,sans-serif",
