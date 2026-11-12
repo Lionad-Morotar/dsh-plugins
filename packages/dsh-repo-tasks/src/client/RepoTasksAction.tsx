@@ -1,0 +1,486 @@
+/**
+ * Session-header repo-tasks action.
+ *
+ * Icon choice: `IconPlayOutlineRegular` from the primitives kit. The jobs
+ * list uses the layers glyph because it lists background tasks; this control
+ * starts runnable workspace scripts, so the play glyph separates the two
+ * semantics (run vs. monitor). The recommended circle/rocket variants do not
+ * exist in the installed primitives, and play is the closest exported match.
+ *
+ * Interaction contract mirrors the jobs header list: non-touch hover opens
+ * after 150ms and closes 120ms after leaving both trigger and portal, click
+ * pins, ArrowDown opens and focuses the first control, Escape and outside
+ * pointer dismiss, Tab bridges the portaled list back to the trigger, the
+ * 460px container breakpoint hides the count, and a running row's stop is a
+ * two-press affordance with a 3-second confirm window.
+ */
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactElement } from "react";
+import { createPortal } from "react-dom";
+import {
+  IconChevronDownOutlineRegular,
+  IconPlayOutlineRegular,
+  MenuSurface,
+  StateDot,
+  Tooltip,
+  useDismissOnOutsidePointer,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
+import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
+
+import type { OutputResponse, RepoTask, RosterResponse, ScriptsResponse } from "../shared.ts";
+import type { RepoTasksApi } from "./api.ts";
+import { NS } from "./locales.ts";
+import { classes as css, ensureActionStyles } from "./styles.ts";
+import {
+  FOCUSABLE,
+  KILL_ARM_MS,
+  KILL_FAILED_MS,
+  ScriptItem,
+  TaskItem,
+  isLive,
+  orderedTasks,
+  type KillState,
+} from "./task-row.tsx";
+
+/** Registration-side business face for the repo-tasks action. */
+export interface RepoTasksInjected {
+  /** The five host routes as one fetch face. */
+  api: RepoTasksApi;
+}
+
+/** Full props for the session-header repo-tasks action. */
+export type RepoTasksActionProps =
+  PropsRuntime<"conversation.session.header.actions">
+  & PropsLocale<typeof NS>
+  & InjectFace<RepoTasksInjected>;
+
+/** Roster poll cadence while the popover is open and the page visible. */
+const ROSTER_POLL_MS = 2_000;
+
+/** Output poll cadence while a row's panel is expanded. */
+const OUTPUT_POLL_MS = 2_000;
+
+/** Stable empty list so a workspace without tasks keeps one array identity. */
+const NO_TASKS: readonly RepoTask[] = [];
+
+/** One expanded task's accumulated output and its byte cursor. */
+interface OutputBuffer {
+  text: string;
+  cursor: number;
+}
+
+/** Read one task's poll cursor without forcing the poll effect to re-arm. */
+function cursorOf(outputs: ReadonlyMap<string, OutputBuffer>, taskId: string): number {
+  return outputs.get(taskId)?.cursor ?? 0;
+}
+
+type MenuMode = "closed" | "hover" | "pinned";
+
+/**
+ * Session-header entry point for this session's repo tasks. The trigger's
+ * count reads the live roster (falling back to the visible total, zero
+ * included, like the jobs control); opening the popover fetches the runnable
+ * script snapshot and starts the roster poll, both released on close. Live
+ * tasks lead the list, settled tasks fold under their count with a
+ * client-side clear, and each workspace package group lists its scripts with
+ * a command preview and a start button that a running task replaces.
+ * @param props - runtime slot currency, the namespace translator, the api face.
+ * @returns the trigger and its portaled popover list.
+ */
+export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): ReactElement {
+  const activityId = useId();
+  const [scripts, setScripts] = useState<ScriptsResponse | undefined>(undefined);
+  const [tasks, setTasks] = useState<readonly RepoTask[]>(NO_TASKS);
+  const [workspace, setWorkspace] = useState<string | undefined>(undefined);
+  const [outputs, setOutputs] = useState<ReadonlyMap<string, OutputBuffer>>(() => new Map());
+  // The poll closure reads the cursor through this mirror so the effect does
+  // not re-arm on every appended chunk; assignment is idempotent per render.
+  const outputsRef = useRef(outputs);
+  outputsRef.current = outputs;
+  const [menuState, setMenuState] = useState<{ sessionId: string; mode: MenuMode }>({ sessionId, mode: "closed" });
+  const hoverOpenTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const hoverCloseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  if (menuState.sessionId !== sessionId) setMenuState({ sessionId, mode: "closed" });
+  const [expandedKey, setExpandedKey] = useState<string | undefined>(undefined);
+  const [now, setNow] = useState(() => Date.now());
+  // Settled-section fold: an explicit user toggle wins; before one, the tail
+  // folds only while live work exists (a settled-only list opens expanded).
+  const [settledOpen, setSettledOpen] = useState<boolean | undefined>(undefined);
+  // Rows the user cleared from the settled tail (client-side hide only; the
+  // registry keeps its records and a later settlement reappears normally).
+  const [clearedKeys, setClearedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  // One stop affordance advances at a time: arming a row disarms any other.
+  const [killPhase, setKillPhase] = useState<{ key: string; state: Exclude<KillState, "idle"> } | undefined>(undefined);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const countRef = useRef<HTMLSpanElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const open = menuState.mode !== "closed";
+  const liveRows = useMemo(() => orderedTasks(tasks).filter(isLive), [tasks]);
+  const settledRows = useMemo(
+    () => orderedTasks(tasks).filter((task) => !isLive(task) && !clearedKeys.has(task.id)),
+    [tasks, clearedKeys],
+  );
+  const settledExpanded = settledOpen ?? liveRows.length === 0;
+  const visibleCount = liveRows.length + settledRows.length;
+  const count = liveRows.length > 0 ? liveRows.length : visibleCount;
+  const countLabel = t(count === 1 ? "count.running.one" : "count.running.other", { count });
+
+  // The stylesheet is owned by this plugin and installed at apply time; the
+  // call here only guards stories that mount the component without apply.
+  useEffect(() => { ensureActionStyles(); }, []);
+
+  const cancelHover = useCallback((): void => {
+    clearTimeout(hoverOpenTimer.current);
+    clearTimeout(hoverCloseTimer.current);
+    hoverOpenTimer.current = undefined;
+    hoverCloseTimer.current = undefined;
+  }, []);
+
+  const changeOpen = useCallback((next: boolean): void => {
+    cancelHover();
+    if (next) setNow(Date.now());
+    setMenuState({ sessionId, mode: next ? "pinned" : "closed" });
+  }, [cancelHover, sessionId]);
+
+  // CSS owns the compact breakpoint; read its result only for pointer gestures.
+  const allowsHoverOpen = (): boolean =>
+    countRef.current !== null && getComputedStyle(countRef.current).display !== "none";
+
+  const hoverEnter = (event: PointerEvent<HTMLElement>): void => {
+    if (event.pointerType === "touch") return;
+    cancelHover();
+    if (open || !allowsHoverOpen()) return;
+    hoverOpenTimer.current = setTimeout(() => {
+      hoverOpenTimer.current = undefined;
+      if (!allowsHoverOpen()) return;
+      setNow(Date.now());
+      setMenuState({ sessionId, mode: "hover" });
+    }, 150);
+  };
+
+  const hoverLeave = (event: PointerEvent<HTMLElement>): void => {
+    if (event.pointerType === "touch") return;
+    cancelHover();
+    if (!open || menuState.mode === "pinned") return;
+    hoverCloseTimer.current = setTimeout(() => {
+      hoverCloseTimer.current = undefined;
+      setMenuState({ sessionId, mode: "closed" });
+    }, 120);
+  };
+
+  // Timers belong to this mounted session and cannot survive a disappearing trigger.
+  useEffect(() => cancelHover, [cancelHover, sessionId]);
+
+  // Every data slot is scoped to one session: switching conversations must not
+  // flash the previous session's roster or workspaces while the first answers
+  // land. The popover itself closes through the render-phase menuState reset.
+  useEffect(() => {
+    setScripts(undefined);
+    setTasks(NO_TASKS);
+    setWorkspace(undefined);
+    setOutputs(new Map());
+    setExpandedKey(undefined);
+    setClearedKeys(new Set());
+    setKillPhase(undefined);
+  }, [sessionId]);
+
+  const anchorName = `--dsh-repo-tasks-${useId().replaceAll(":", "")}`;
+  useDismissOnOutsidePointer(rootRef, open, changeOpen, menuRef);
+  // Hover does not move focus; Escape must also work from the rest of the page.
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      changeOpen(false);
+    };
+    document.addEventListener("keydown", dismiss);
+    return () => { document.removeEventListener("keydown", dismiss); };
+  }, [open, changeOpen]);
+
+  // Runnable scripts: fetched on mount and again on every open, so a popover
+  // opened long after mount does not list stale package scripts. The effect
+  // runs on mount (open closed) and re-runs on each open transition.
+  useEffect(() => {
+    let cancelled = false;
+    void api.scripts(sessionId).then((answer) => {
+      if (cancelled || answer === undefined) return;
+      setScripts(answer);
+      if (answer.ok) setWorkspace(answer.workspace);
+    });
+    return () => { cancelled = true; };
+  }, [open, sessionId, api]);
+
+  // Roster poll follows the open popover: one immediate read, then every 2s
+  // while the page is visible; close or unmount releases the interval.
+  useEffect(() => {
+    if (!open || workspace === undefined) return;
+    let cancelled = false;
+    const poll = async (): Promise<void> => {
+      if (document.visibilityState !== "visible") return;
+      const answer: RosterResponse | undefined = await api.roster(workspace);
+      if (cancelled || answer === undefined || !answer.ok) return;
+      setTasks(answer.tasks);
+      setWorkspace(answer.workspace);
+    };
+    void poll();
+    const timer = setInterval(() => { void poll(); }, ROSTER_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [open, workspace, api]);
+
+  // The clock only runs while an open list is showing something that moves.
+  useEffect(() => {
+    if (!open || liveRows.length === 0) return;
+    setNow(Date.now());
+    const timer = setInterval(() => { setNow(Date.now()) }, 1_000);
+    return () => { clearInterval(timer) };
+  }, [open, liveRows.length]);
+
+  // Output follows visibility: the expanded row's panel polls its log slice
+  // and stops on collapse, unmount, or popover close.
+  const expandedTask =
+    expandedKey !== undefined ? tasks.find((task) => task.id === expandedKey) : undefined;
+  useEffect(() => {
+    if (!open || expandedTask === undefined || workspace === undefined) return;
+    const taskId = expandedTask.id;
+    let cancelled = false;
+    const poll = async (): Promise<void> => {
+      const answer: OutputResponse | undefined = await api.output(workspace, taskId, cursorOf(outputsRef.current, taskId));
+      if (cancelled || answer === undefined || !answer.ok) return;
+      // The cursor never reads the response's `after` echo back: logBytes is
+      // the host's authoritative total, so an empty slice still advances it
+      // and a chunk appends once.
+      setOutputs((current) => {
+        const previous = current.get(taskId);
+        const next = new Map(current);
+        next.set(taskId, { text: (previous?.text ?? "") + answer.chunk, cursor: answer.logBytes });
+        return next;
+      });
+    };
+    void poll();
+    const timer = setInterval(() => { void poll(); }, OUTPUT_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [open, expandedTask, workspace, api]);
+
+  // An expanded row that left the list (cleared or reaped) folds its panel.
+  useEffect(() => {
+    if (expandedKey !== undefined && !tasks.some((task) => task.id === expandedKey)) {
+      setExpandedKey(undefined);
+    }
+  }, [tasks, expandedKey]);
+
+  // An armed stop disarms on a timer, and a failed one clears its hint; the
+  // pending phase instead waits for the roster to flip the row's status.
+  useEffect(() => {
+    if (killPhase === undefined || killPhase.state === "pending") return;
+    const timer = setTimeout(
+      () => { setKillPhase(undefined); },
+      killPhase.state === "armed" ? KILL_ARM_MS : KILL_FAILED_MS,
+    );
+    return () => { clearTimeout(timer) };
+  }, [killPhase]);
+
+  // A phase whose row stopped being killable has no button to describe any more.
+  useEffect(() => {
+    if (killPhase !== undefined
+      && !tasks.some((task) => task.id === killPhase.key && task.status === "running")) {
+      setKillPhase(undefined);
+    }
+  }, [tasks, killPhase]);
+
+  const pressStart = (pkgPath: string, script: string): void => {
+    if (workspace === undefined) return;
+    void api.start({ workspace, pkgPath, script }).then(async (answer) => {
+      if (answer?.ok !== true) return;
+      const roster = await api.roster(workspace);
+      if (roster?.ok === true) setTasks(roster.tasks);
+    });
+  };
+
+  const pressKill = (task: RepoTask): void => {
+    const key = task.id;
+    if (killPhase?.key !== key || killPhase.state !== "armed") {
+      setKillPhase({ key, state: "armed" });
+      return;
+    }
+    if (workspace === undefined) return;
+    setKillPhase({ key, state: "pending" });
+    void api.stop({ workspace, taskId: key }).then((answer) => {
+      // An admitted stop stays pending: the roster poll flips the row to
+      // `stopping`, which removes the button and clears the phase through
+      // the killable-set effect above.
+      setKillPhase((current) =>
+        current?.key === key && answer?.ok !== true ? { key, state: "failed" } : current);
+    });
+  };
+
+  const clearSettled = (): void => {
+    setClearedKeys((current) => {
+      const next = new Set(current);
+      for (const task of settledRows) next.add(task.id);
+      return next;
+    });
+    if (expandedKey !== undefined && settledRows.some((task) => task.id === expandedKey)) {
+      setExpandedKey(undefined);
+    }
+  };
+
+  // The portaled list sits at the end of the document, so Tab is bridged to
+  // keep the in-place order: the trigger leads into the list, and leaving
+  // either end of the list returns to the trigger's position in the page.
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const trigger = triggerRef.current;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      changeOpen(false);
+      trigger?.focus();
+      return;
+    }
+    if (!open) return;
+    const menu = menuRef.current;
+    if (event.key !== "Tab" || trigger === null || menu === null) return;
+    const focusable = [...menu.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    if (event.target === trigger) {
+      if (event.shiftKey) return;
+      event.preventDefault();
+      focusable[0]?.focus();
+    } else if (event.shiftKey ? event.target === focusable[0] : event.target === focusable.at(-1)) {
+      if (event.shiftKey) event.preventDefault();
+      trigger.focus();
+    }
+  };
+
+  const workspaceKnown = workspace !== undefined;
+  const scriptPackages = scripts !== undefined && scripts.ok ? scripts.packages : [];
+  const liveByScript = useMemo(() => {
+    const map = new Map<string, RepoTask>();
+    for (const task of liveRows) map.set(`${task.pkgPath}\n${task.script}`, task);
+    return map;
+  }, [liveRows]);
+
+  const scriptKey = (pkgPath: string, script: string): string => `${pkgPath}\n${script}`;
+
+  const taskItem = (task: RepoTask) => (
+    <TaskItem
+      key={task.id}
+      task={task}
+      expanded={expandedKey === task.id}
+      now={now}
+      output={outputs.get(task.id)?.text}
+      onToggle={() => {
+        setExpandedKey((current) => (current === task.id ? undefined : task.id));
+      }}
+      {...task.status === "running"
+        ? { kill: { state: killPhase?.key === task.id ? killPhase.state : "idle" as const, onPress: () => { pressKill(task) } } }
+        : {}}
+      t={t}
+    />
+  );
+
+  const scriptGroups = scriptPackages.map((pkg) => [
+    <li key={`group:${pkg.pkgPath}`} className={css.group} title={pkg.pkgPath}>{pkg.pkgPath}</li>,
+    ...pkg.scripts.map((entry) => (
+      <ScriptItem
+        key={scriptKey(pkg.pkgPath, entry.script)}
+        pkgPath={pkg.pkgPath}
+        script={entry.script}
+        command={entry.command}
+        running={liveByScript.get(scriptKey(pkg.pkgPath, entry.script))}
+        now={now}
+        onStart={() => { pressStart(pkg.pkgPath, entry.script); }}
+        t={t}
+      />
+    )),
+  ]);
+
+  return (
+    <div ref={rootRef} data-repo-tasks style={{ anchorName }} onKeyDown={onKeyDown}>
+      <Tooltip label={countLabel} disabled={open} delayMs={500} portal side="bottom">
+        <button
+          ref={triggerRef}
+          type="button"
+          className={css.trigger}
+          aria-expanded={open}
+          aria-label={countLabel}
+          aria-describedby={liveRows.length > 0 ? activityId : undefined}
+          onPointerEnter={hoverEnter}
+          onPointerLeave={hoverLeave}
+          onClick={() => { changeOpen(!open || (allowsHoverOpen() && menuState.mode !== "pinned")) }}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowDown") return;
+            event.preventDefault();
+            changeOpen(true);
+            queueMicrotask(() => { menuRef.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus() });
+          }}
+        >
+          <span className={css.activitySlot} aria-hidden>
+            <IconPlayOutlineRegular size={14} className={liveRows.length > 0 ? css.compactIcon : undefined} />
+            {liveRows.length > 0 && <StateDot state="ongoing" className={css.textModeActivity} />}
+          </span>
+          <span ref={countRef} className={css.count}>{countLabel}</span>
+        </button>
+      </Tooltip>
+      {liveRows.length > 0 && <span id={activityId} hidden>{t("section.live")}</span>}
+      {open
+        ? createPortal(
+          <MenuSurface
+            ref={menuRef}
+            className={css.menu}
+            style={{ positionAnchor: anchorName }}
+            onPointerEnter={hoverEnter}
+            onPointerLeave={hoverLeave}
+            onPointerDownCapture={() => { changeOpen(true) }}
+            onFocusCapture={() => { changeOpen(true) }}
+          >
+            {!workspaceKnown ? (
+              <div className={css.empty}>{t("empty.noWorkspace")}</div>
+            ) : (
+              <ul className={css.menuBody} aria-label={t("list.aria")}>
+                {liveRows.length > 0 ? (
+                  <li className={css.sectionHeader} aria-hidden="true">{t("section.live")}</li>
+                ) : null}
+                {liveRows.map(taskItem)}
+                {settledRows.length > 0 ? (
+                  <li className={css.sectionHeader}>
+                    <button
+                      type="button"
+                      className={css.sectionToggle}
+                      aria-expanded={settledExpanded}
+                      onClick={() => { setSettledOpen(!settledExpanded) }}
+                    >
+                      <IconChevronDownOutlineRegular
+                        size={12}
+                        className={settledExpanded ? `${css.sectionChevron} ${css.sectionChevronOpen}` : css.sectionChevron}
+                      />
+                      {t("section.settledCount", { count: settledRows.length })}
+                    </button>
+                    <button type="button" className={css.sectionClear} onClick={clearSettled}>
+                      {t("section.clear")}
+                    </button>
+                  </li>
+                ) : null}
+                {settledExpanded ? settledRows.map(taskItem) : null}
+                {scriptPackages.length > 0 ? (
+                  <li className={css.sectionHeader} aria-hidden="true">{t("section.available")}</li>
+                ) : null}
+                {scriptGroups}
+                {scriptPackages.length === 0 && liveRows.length === 0 && settledRows.length === 0 ? (
+                  <li className={css.empty}>{t("empty.noScripts")}</li>
+                ) : null}
+              </ul>
+            )}
+          </MenuSurface>,
+          document.body,
+        )
+        : null}
+    </div>
+  );
+}

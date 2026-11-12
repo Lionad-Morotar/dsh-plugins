@@ -18,6 +18,7 @@ import { gzipSync } from "node:zlib";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cssTextPlugin } from "./css-plugin.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const packageRoot = join(here, "..");
@@ -92,6 +93,7 @@ async function bundle(entry, format, { external = [], minify = false } = {}) {
     legalComments: "none",
     external,
     logLevel: "silent",
+    plugins: [cssTextPlugin()],
   });
   const output = result.outputFiles?.[0];
   if (output === undefined) throw new Error(`esbuild produced nothing for ${entry}`);
