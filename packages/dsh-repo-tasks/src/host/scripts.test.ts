@@ -1,0 +1,148 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { detectPm, enumerateScripts } from "./scripts.ts";
+
+let root: string;
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), "repo-tasks-scripts-"));
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+async function writeJson(rel: string, value: unknown): Promise<void> {
+  const abs = path.join(root, rel);
+  await mkdir(path.dirname(abs), { recursive: true });
+  await writeFile(abs, JSON.stringify(value, null, 2), "utf8");
+}
+
+async function writeText(rel: string, text: string): Promise<void> {
+  const abs = path.join(root, rel);
+  await mkdir(path.dirname(abs), { recursive: true });
+  await writeFile(abs, text, "utf8");
+}
+
+describe("enumerateScripts", () => {
+  it("lists the root package only, keeping package.json key order and probing pm from the lockfile", async () => {
+    await writeJson("package.json", {
+      scripts: { build: "tsc", test: "vitest run", dev: "vite" },
+    });
+    await writeText("pnpm-lock.yaml", "");
+
+    const result = await enumerateScripts(root);
+
+    expect(result).toEqual([
+      {
+        pkgPath: ".",
+        pm: "pnpm",
+        scripts: [
+          { script: "build", command: "tsc" },
+          { script: "test", command: "vitest run" },
+          { script: "dev", command: "vite" },
+        ],
+      },
+    ]);
+  });
+
+  it("expands workspace members, omits members without scripts and keeps root first", async () => {
+    await writeJson("package.json", { scripts: { dev: "pnpm -r dev" } });
+    await writeText("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
+    await writeJson("packages/a/package.json", { scripts: { build: "tsc" } });
+    await writeJson("packages/b/package.json", { scripts: { test: "vitest" } });
+    await writeJson("packages/c/package.json", { name: "c" });
+
+    const result = await enumerateScripts(root);
+
+    expect(result.map((p) => p.pkgPath)).toEqual([".", "packages/a", "packages/b"]);
+    expect(result[1]?.scripts).toEqual([{ script: "build", command: "tsc" }]);
+    expect(result[2]?.scripts).toEqual([{ script: "test", command: "vitest" }]);
+  });
+
+  it("drops members matched by a `!` exclusion pattern", async () => {
+    await writeJson("package.json", { scripts: { dev: "vite" } });
+    await writeText("pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n  - '!packages/skip'\n");
+    await writeJson("packages/keep/package.json", { scripts: { build: "tsc" } });
+    await writeJson("packages/skip/package.json", { scripts: { build: "tsc" } });
+
+    const result = await enumerateScripts(root);
+
+    expect(result.map((p) => p.pkgPath)).toEqual([".", "packages/keep"]);
+  });
+
+  it("lets a trailing `**` match the base directory itself and every nested package", async () => {
+    await writeJson("package.json", { scripts: { dev: "vite" } });
+    await writeText("pnpm-workspace.yaml", "packages:\n  - packages/app/**\n");
+    await writeJson("packages/app/package.json", { scripts: { build: "tsc" } });
+    await writeJson("packages/app/packages/sub/package.json", { scripts: { test: "vitest" } });
+
+    const result = await enumerateScripts(root);
+
+    expect(result.map((p) => p.pkgPath)).toEqual([".", "packages/app", "packages/app/packages/sub"]);
+  });
+
+  it("returns only the root package when pnpm-workspace.yaml is absent", async () => {
+    await writeJson("package.json", { scripts: { dev: "vite" } });
+    await writeJson("packages/a/package.json", { scripts: { build: "tsc" } });
+
+    const result = await enumerateScripts(root);
+
+    expect(result.map((p) => p.pkgPath)).toEqual(["."]);
+  });
+
+  it("returns an empty array when the root package.json is missing", async () => {
+    await writeText("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
+    await writeJson("packages/a/package.json", { scripts: { build: "tsc" } });
+
+    await expect(enumerateScripts(root)).resolves.toEqual([]);
+  });
+
+  it("silently skips member directories that have no package.json", async () => {
+    await writeJson("package.json", { scripts: { dev: "vite" } });
+    await writeText("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
+    await mkdir(path.join(root, "packages/empty"), { recursive: true });
+    await writeJson("packages/real/package.json", { scripts: { build: "tsc" } });
+
+    const result = await enumerateScripts(root);
+
+    expect(result.map((p) => p.pkgPath)).toEqual([".", "packages/real"]);
+  });
+
+  it("skips script entries whose value is not a string", async () => {
+    await writeJson("package.json", {
+      scripts: { build: "tsc", bogus: { nested: true }, dev: "vite" },
+    });
+
+    const result = await enumerateScripts(root);
+
+    expect(result[0]?.scripts).toEqual([
+      { script: "build", command: "tsc" },
+      { script: "dev", command: "vite" },
+    ]);
+  });
+});
+
+describe("detectPm", () => {
+  it("prefers pnpm when every lockfile is present", async () => {
+    await writeText("pnpm-lock.yaml", "");
+    await writeText("package-lock.json", "");
+    await writeText("yarn.lock", "");
+
+    await expect(detectPm(root)).resolves.toBe("pnpm");
+  });
+
+  it("falls back to pnpm when no lockfile exists", async () => {
+    await expect(detectPm(root)).resolves.toBe("pnpm");
+  });
+
+  it("reads npm and yarn from their lockfiles", async () => {
+    await writeText("package-lock.json", "");
+    await expect(detectPm(root)).resolves.toBe("npm");
+    await rm(path.join(root, "package-lock.json"));
+    await writeText("yarn.lock", "");
+    await expect(detectPm(root)).resolves.toBe("yarn");
+  });
+});
