@@ -94,6 +94,26 @@ function slugify(segment: string): string {
 }
 
 /**
+ * First 16 hex chars of the resolved workspace path's sha256, the same
+ * algorithm that names the per-workspace state directory, so one resolved
+ * directory always lands in one bucket no matter how it is spelled.
+ */
+function workspaceHashOf(workspace: string): string {
+  return createHash("sha256").update(path.resolve(workspace)).digest("hex").slice(0, 16);
+}
+
+/**
+ * Ledger key for the fd and grace-timer maps. Task ids are generated from
+ * workspace-local slugs plus a per-workspace sequence, so two workspaces
+ * starting the same package script collide on the bare id; prefixing the
+ * workspace hash keeps each workspace's fd and timers addressable on its
+ * own, so reaping or stopping one never closes or clears the other's.
+ */
+function ledgerKey(workspace: string, taskId: string): string {
+  return `${workspaceHashOf(workspace)}:${taskId}`;
+}
+
+/**
  * Create the per-workspace task registry rooted at `deps.dataDir`.
  *
  * Persistence model: `<dataDir>/<sha256(workspace)[0:16]>/state.json` is the
@@ -128,10 +148,6 @@ export async function createRegistry(deps: RegistryDeps): Promise<Registry> {
   const fds = new Map<string, number>();
   const graceTimers = new Map<string, NodeJS.Timeout>();
 
-  function workspaceHash(workspace: string): string {
-    return createHash("sha256").update(path.resolve(workspace)).digest("hex").slice(0, 16);
-  }
-
   async function loadState(hash: string): Promise<WorkspaceState> {
     // Fresh array per call: this object is pushed into and cached, so sharing
     // a module-level empty state would leak every task across workspaces.
@@ -148,7 +164,7 @@ export async function createRegistry(deps: RegistryDeps): Promise<Registry> {
   }
 
   async function getState(workspace: string): Promise<{ hash: string; state: WorkspaceState }> {
-    const hash = workspaceHash(workspace);
+    const hash = workspaceHashOf(workspace);
     let state = states.get(hash);
     if (state === undefined) {
       state = await loadState(hash);
@@ -165,17 +181,17 @@ export async function createRegistry(deps: RegistryDeps): Promise<Registry> {
     await rename(tmp, path.join(dir, "state.json"));
   }
 
-  async function closeLogFd(taskId: string): Promise<void> {
-    const fd = fds.get(taskId);
+  async function closeLogFd(key: string): Promise<void> {
+    const fd = fds.get(key);
     if (fd === undefined) return;
-    fds.delete(taskId);
+    fds.delete(key);
     await closeFd(fd).catch(() => undefined);
   }
 
-  function clearGraceTimer(taskId: string): void {
-    const timer = graceTimers.get(taskId);
+  function clearGraceTimer(key: string): void {
+    const timer = graceTimers.get(key);
     if (timer === undefined) return;
-    graceTimers.delete(taskId);
+    graceTimers.delete(key);
     clearTimeout(timer);
   }
 
@@ -236,7 +252,7 @@ export async function createRegistry(deps: RegistryDeps): Promise<Registry> {
       throw err;
     }
 
-    fds.set(id, spawned.logFd);
+    fds.set(ledgerKey(args.workspace, id), spawned.logFd);
     const task: RepoTask = {
       id,
       workspace: args.workspace,
@@ -280,8 +296,9 @@ export async function createRegistry(deps: RegistryDeps): Promise<Registry> {
     await persist(hash, state);
     if (task.pid !== null) kill(task.pid, "SIGTERM");
 
+    const key = ledgerKey(args.workspace, args.taskId);
     const timer = setTimeout(() => {
-      graceTimers.delete(args.taskId);
+      graceTimers.delete(key);
       const current = states.get(hash)?.tasks.find((candidate) => candidate.id === args.taskId);
       if (current === undefined || current.status !== "stopping" || current.pid === null) return;
       // Still stopping after the grace window: the polite signal failed, so
@@ -290,7 +307,7 @@ export async function createRegistry(deps: RegistryDeps): Promise<Registry> {
       kill(current.pid, "SIGKILL");
     }, stopGraceMs);
     timer.unref();
-    graceTimers.set(args.taskId, timer);
+    graceTimers.set(key, timer);
 
     return { ok: true, task };
   }
@@ -320,8 +337,8 @@ export async function createRegistry(deps: RegistryDeps): Promise<Registry> {
         if ((task.status !== "running" && task.status !== "stopping") || task.pid === null) continue;
         if (isAlive(task.pid)) continue;
         finalizeDeadTask(task);
-        clearGraceTimer(task.id);
-        await closeLogFd(task.id);
+        clearGraceTimer(ledgerKey(task.workspace, task.id));
+        await closeLogFd(ledgerKey(task.workspace, task.id));
         changed = true;
       }
       if (changed) await persist(hash, state);
@@ -337,7 +354,7 @@ export async function createRegistry(deps: RegistryDeps): Promise<Registry> {
     clearInterval(reapTimer);
     for (const timer of graceTimers.values()) clearTimeout(timer);
     graceTimers.clear();
-    await Promise.all([...fds.keys()].map((taskId) => closeLogFd(taskId)));
+    await Promise.all([...fds.keys()].map((key) => closeLogFd(key)));
   }
 
   return { start, stop, list, get, dispose };

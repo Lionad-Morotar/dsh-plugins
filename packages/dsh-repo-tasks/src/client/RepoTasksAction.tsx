@@ -105,6 +105,13 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
   // not re-arm on every appended chunk; assignment is idempotent per render.
   const outputsRef = useRef(outputs);
   outputsRef.current = outputs;
+  // Output polls for the expanded row must stay strictly serial: a slow
+  // answer (longer than the 2s interval) would otherwise be re-issued with
+  // the same cursor and appended twice. The flag lives at component level
+  // so the interval and the immediate call share one guard, and each effect
+  // re-arm resets it: the previous arm's in-flight answer is cancelled by
+  // the cleanup and can never land, so it must not keep future arms waiting.
+  const outputInflightRef = useRef(false);
   const [menuState, setMenuState] = useState<{ sessionId: string | undefined; mode: MenuMode }>({ sessionId, mode: "closed" });
   const hoverOpenTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const hoverCloseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -259,18 +266,25 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
     if (!open || expandedTask === undefined || workspace === undefined) return;
     const taskId = expandedTask.id;
     let cancelled = false;
+    outputInflightRef.current = false;
     const poll = async (): Promise<void> => {
-      const answer: OutputResponse | undefined = await api.output(workspace, taskId, cursorOf(outputsRef.current, taskId));
-      if (cancelled || answer === undefined || !answer.ok) return;
-      // The cursor never reads the response's `after` echo back: logBytes is
-      // the host's authoritative total, so an empty slice still advances it
-      // and a chunk appends once.
-      setOutputs((current) => {
-        const previous = current.get(taskId);
-        const next = new Map(current);
-        next.set(taskId, { text: (previous?.text ?? "") + answer.chunk, cursor: answer.logBytes });
-        return next;
-      });
+      if (outputInflightRef.current) return;
+      outputInflightRef.current = true;
+      try {
+        const answer: OutputResponse | undefined = await api.output(workspace, taskId, cursorOf(outputsRef.current, taskId));
+        if (cancelled || answer === undefined || !answer.ok) return;
+        // logBytes 是「已读到位置」：截断时停在 chunk 尾，读完时是文件
+        // 总大小。cursor 只认它，所以空 slice 加不变读数即「无新增」，
+        // 有 chunk 时也只追加一次。
+        setOutputs((current) => {
+          const previous = current.get(taskId);
+          const next = new Map(current);
+          next.set(taskId, { text: (previous?.text ?? "") + answer.chunk, cursor: answer.logBytes });
+          return next;
+        });
+      } finally {
+        outputInflightRef.current = false;
+      }
     };
     void poll();
     const timer = setInterval(() => { void poll(); }, OUTPUT_POLL_MS);

@@ -48,10 +48,13 @@ export function defaultIsAlive(pid: number): boolean {
  * Pure half of re-adoption: fold a workspace snapshot forward without
  * touching the input. A task still `running` or `stopping` with a pid is
  * probed once; alive means keep (a detached dev server that survived the
- * host stays the registry's business), dead means land on the honest
- * terminal status, `failed` for a death nobody asked for, `finished` for a
- * stop request that outlived its host. `pid` is always nulled on finalize:
- * the recycle-safety contract from shared.ts forbids holding a dead pid.
+ * host stays the registry's business), dead means land on `finished` and
+ * never pretend it is still alive. Both branches take the same terminal
+ * status on purpose: the signal-0 probe cannot tell a natural exit from a
+ * crash (exitCode stays null either way), and the acceptance contract
+ * prefers the truthful `finished` over a guessed `failed`. `pid` is always
+ * nulled on finalize: the recycle-safety contract from shared.ts forbids
+ * holding a dead pid.
  */
 export function reconcileState(
   state: WorkspaceState,
@@ -74,7 +77,7 @@ export function reconcileState(
     finalized += 1;
     return {
       ...task,
-      status: task.status === "stopping" ? "finished" : "failed",
+      status: "finished",
       finishedAt: deps.now(),
       exitCode: null,
       pid: null,
@@ -93,8 +96,8 @@ export function reconcileState(
  * Disk truth after a crash: a task still marked `running` splits into two
  * camps. Its detached process survived the host (the dev server started
  * before the crash): keep it `running`, pid and all, and let the registry's
- * reap poll keep managing it. Or the process is gone: land it on the honest
- * terminal status and never pretend it is still alive. A live `stopping`
+ * reap poll keep managing it. Or the process is gone: land it on `finished`
+ * and never pretend it is still alive. A live `stopping`
  * task also stays as-is, its SIGKILL grace timer died with the old host and
  * the reap poll covers the fallback.
  *

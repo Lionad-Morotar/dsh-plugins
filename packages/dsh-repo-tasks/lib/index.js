@@ -50,14 +50,16 @@ async function readLogTail(dataDir, workspaceHash, taskId, after) {
     throw new Error(`taskId must match ${TASK_ID_PATTERN.source}`);
   }
   const file = path.join(dataDir, workspaceHash, `${taskId}.log`);
-  const logBytes = await fileSize(file);
-  if (logBytes === void 0) return void 0;
-  if (after >= logBytes) return { chunk: "", logBytes };
+  const size = await fileSize(file);
+  if (size === void 0) return void 0;
+  if (after >= size) return { chunk: "", logBytes: size };
   const fd = await openFile(file);
   try {
-    const buffer = Buffer.alloc(Math.min(logBytes - after, MAX_CHUNK_BYTES));
+    const buffer = Buffer.alloc(Math.min(size - after, MAX_CHUNK_BYTES));
     const bytesRead = await readAt(fd, buffer, after);
-    return { chunk: decodeCapped(buffer.subarray(0, bytesRead)), logBytes };
+    const chunk = decodeCapped(buffer.subarray(0, bytesRead));
+    const logBytes = after + bytesRead >= size ? size : after + Buffer.byteLength(chunk);
+    return { chunk, logBytes };
   } finally {
     await closeFd(fd);
   }
@@ -94,6 +96,12 @@ function slugify(segment) {
   const slug = segment.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   return slug === "" ? "root" : slug;
 }
+function workspaceHashOf(workspace) {
+  return createHash("sha256").update(path2.resolve(workspace)).digest("hex").slice(0, 16);
+}
+function ledgerKey(workspace, taskId) {
+  return `${workspaceHashOf(workspace)}:${taskId}`;
+}
 async function createRegistry(deps) {
   const kill = deps.killFn ?? defaultKillFn;
   const stopGraceMs = deps.stopGraceMs ?? 5e3;
@@ -101,9 +109,6 @@ async function createRegistry(deps) {
   const states = /* @__PURE__ */ new Map();
   const fds = /* @__PURE__ */ new Map();
   const graceTimers = /* @__PURE__ */ new Map();
-  function workspaceHash(workspace) {
-    return createHash("sha256").update(path2.resolve(workspace)).digest("hex").slice(0, 16);
-  }
   async function loadState(hash) {
     try {
       const raw = await readFile(path2.join(deps.dataDir, hash, "state.json"), "utf8");
@@ -117,7 +122,7 @@ async function createRegistry(deps) {
     }
   }
   async function getState(workspace) {
-    const hash = workspaceHash(workspace);
+    const hash = workspaceHashOf(workspace);
     let state = states.get(hash);
     if (state === void 0) {
       state = await loadState(hash);
@@ -132,16 +137,16 @@ async function createRegistry(deps) {
     await writeFile(tmp, JSON.stringify(state), "utf8");
     await rename(tmp, path2.join(dir, "state.json"));
   }
-  async function closeLogFd(taskId) {
-    const fd = fds.get(taskId);
+  async function closeLogFd(key) {
+    const fd = fds.get(key);
     if (fd === void 0) return;
-    fds.delete(taskId);
+    fds.delete(key);
     await closeFd2(fd).catch(() => void 0);
   }
-  function clearGraceTimer(taskId) {
-    const timer = graceTimers.get(taskId);
+  function clearGraceTimer(key) {
+    const timer = graceTimers.get(key);
     if (timer === void 0) return;
-    graceTimers.delete(taskId);
+    graceTimers.delete(key);
     clearTimeout(timer);
   }
   function finalizeDeadTask(task) {
@@ -179,7 +184,7 @@ async function createRegistry(deps) {
       await rm(logPath, { force: true });
       throw err;
     }
-    fds.set(id, spawned.logFd);
+    fds.set(ledgerKey(args.workspace, id), spawned.logFd);
     const task = {
       id,
       workspace: args.workspace,
@@ -213,14 +218,15 @@ async function createRegistry(deps) {
     task.status = "stopping";
     await persist(hash, state);
     if (task.pid !== null) kill(task.pid, "SIGTERM");
+    const key = ledgerKey(args.workspace, args.taskId);
     const timer = setTimeout(() => {
-      graceTimers.delete(args.taskId);
+      graceTimers.delete(key);
       const current = states.get(hash)?.tasks.find((candidate) => candidate.id === args.taskId);
       if (current === void 0 || current.status !== "stopping" || current.pid === null) return;
       kill(current.pid, "SIGKILL");
     }, stopGraceMs);
     timer.unref();
-    graceTimers.set(args.taskId, timer);
+    graceTimers.set(key, timer);
     return { ok: true, task };
   }
   async function list(workspace) {
@@ -238,8 +244,8 @@ async function createRegistry(deps) {
         if (task.status !== "running" && task.status !== "stopping" || task.pid === null) continue;
         if (isAlive(task.pid)) continue;
         finalizeDeadTask(task);
-        clearGraceTimer(task.id);
-        await closeLogFd(task.id);
+        clearGraceTimer(ledgerKey(task.workspace, task.id));
+        await closeLogFd(ledgerKey(task.workspace, task.id));
         changed = true;
       }
       if (changed) await persist(hash, state);
@@ -253,7 +259,7 @@ async function createRegistry(deps) {
     clearInterval(reapTimer);
     for (const timer of graceTimers.values()) clearTimeout(timer);
     graceTimers.clear();
-    await Promise.all([...fds.keys()].map((taskId) => closeLogFd(taskId)));
+    await Promise.all([...fds.keys()].map((key) => closeLogFd(key)));
   }
   return { start, stop, list, get, dispose };
 }
@@ -286,7 +292,7 @@ function reconcileState(state, deps) {
     finalized += 1;
     return {
       ...task,
-      status: task.status === "stopping" ? "finished" : "failed",
+      status: "finished",
       finishedAt: deps.now(),
       exitCode: null,
       pid: null
@@ -350,7 +356,7 @@ function suffixOf(pathname) {
   if (pathname !== ROUTE_PREFIX && !pathname.startsWith(`${ROUTE_PREFIX}/`)) return void 0;
   return pathname.slice(ROUTE_PREFIX.length).replace(/^\/+/u, "").replace(/\/+$/u, "");
 }
-function workspaceHashOf(workspace) {
+function workspaceHashOf2(workspace) {
   return createHash2("sha256").update(path4.resolve(workspace)).digest("hex").slice(0, 16);
 }
 function parseUrl(request) {
@@ -415,7 +421,7 @@ async function handleRosterRequest(deps, request) {
       return fail(400, "bad-request", "workspace is too long");
     }
     const workspace = path4.resolve(workspaceParam.trim());
-    await deps.reconcile(workspaceHashOf(workspace));
+    await deps.reconcile(workspaceHashOf2(workspace));
     return { status: 200, body: { ok: true, workspace, tasks: await deps.registry.list(workspace) } };
   });
 }
@@ -521,7 +527,7 @@ async function handleOutputRequest(deps, request) {
     if (task === void 0) {
       return fail(404, "not-found", `no task ${taskId} in ${workspace}`);
     }
-    const log = await deps.readLog(workspaceHashOf(workspace), taskId, after);
+    const log = await deps.readLog(workspaceHashOf2(workspace), taskId, after);
     if (log === void 0) {
       return { status: 200, body: { ok: true, taskId, after, chunk: "", logBytes: 0, status: task.status } };
     }

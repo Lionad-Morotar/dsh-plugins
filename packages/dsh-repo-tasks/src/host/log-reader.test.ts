@@ -64,10 +64,42 @@ describe("readLogTail", () => {
     const result = await readLogTail(dataDir, HASH, "root-dev-0001", 0);
 
     expect(result).toBeDefined();
-    expect(result?.logBytes).toBe(300000);
     expect(result?.chunk.length).toBeLessThanOrEqual(65536);
     expect(result?.chunk.startsWith("中")).toBe(true);
     expect(result?.chunk.endsWith("中")).toBe(true);
     expect(result?.chunk.includes("�")).toBe(false);
+  });
+
+  it("anchors logBytes at the read position on truncation, not the file size", async () => {
+    await writeLog("root-dev-0001", "中".repeat(100000));
+
+    const result = await readLogTail(dataDir, HASH, "root-dev-0001", 0);
+
+    expect(result).toBeDefined();
+    // 截断路径：logBytes = after + 实际返回字节数。报文件总大小会让
+    // 客户端 cursor 跳到文件尾，未送达的 64KiB 之后内容永久丢失。
+    expect(result?.logBytes).toBe(Buffer.byteLength(result!.chunk));
+    expect(result?.logBytes).toBeLessThan(300000);
+  });
+
+  it("lets the client continue from the truncated logBytes without losing bytes", async () => {
+    const content = "中".repeat(100000);
+    await writeLog("root-dev-0001", content);
+
+    // 以返回的 logBytes 为 cursor 循环续读：拼接结果必须不重不漏还原全文。
+    let cursor = 0;
+    let assembled = "";
+    for (let i = 0; i < 10; i += 1) {
+      const slice = await readLogTail(dataDir, HASH, "root-dev-0001", cursor);
+      expect(slice).toBeDefined();
+      assembled += slice!.chunk;
+      if (slice!.chunk === "" && slice!.logBytes === cursor) break;
+      expect(slice!.logBytes).toBeGreaterThan(cursor);
+      cursor = slice!.logBytes;
+    }
+
+    expect(assembled).toBe(content);
+    // 最后一程读到文件尾，非截断路径恢复如实报文件总大小。
+    expect(cursor).toBe(300000);
   });
 });

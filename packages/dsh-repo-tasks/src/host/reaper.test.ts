@@ -50,14 +50,14 @@ describe("reconcileState", () => {
     expect(result).toEqual({ adopted: 1, finalized: 0, note: null });
   });
 
-  it("lands a dead running task on failed, stamping finishedAt from the injected now", () => {
+  it("lands a dead running task on finished, stamping finishedAt from the injected now", () => {
     const { state, result } = reconcileState(
       { tasks: [makeTask({ status: "running", pid: 4321 })], seq: 1 },
       deps({ isAlive: () => false, now: () => 4242 }),
     );
 
     expect(state.tasks[0]).toEqual(
-      expect.objectContaining({ status: "failed", finishedAt: 4242, exitCode: null, pid: null }),
+      expect.objectContaining({ status: "finished", finishedAt: 4242, exitCode: null, pid: null }),
     );
     expect(result).toEqual({ adopted: 0, finalized: 1, note: null });
   });
@@ -108,7 +108,7 @@ describe("reconcileState", () => {
     expect(frozen.tasks[0]).toEqual(makeTask({ status: "running", pid: 4321 }));
   });
 
-  it("reconciles a mixed roster: one adopted running, one failed, one finished", () => {
+  it("reconciles a mixed roster: one adopted running, two finalized on finished", () => {
     const tasks = [
       makeTask({ id: "a", status: "running", pid: 101 }),
       makeTask({ id: "b", status: "running", pid: 202 }),
@@ -122,7 +122,7 @@ describe("reconcileState", () => {
     );
 
     expect(result).toEqual({ adopted: 1, finalized: 2, note: null });
-    expect(state.tasks.map((task) => task.status)).toEqual(["failed", "running", "finished", "finished"]);
+    expect(state.tasks.map((task) => task.status)).toEqual(["finished", "running", "finished", "finished"]);
     expect(state.tasks[0]).toEqual(expect.objectContaining({ finishedAt: 8888, pid: null }));
     expect(state.tasks[1]).toEqual(expect.objectContaining({ status: "running", pid: 202, finishedAt: null }));
     expect(state.tasks[2]).toEqual(expect.objectContaining({ finishedAt: 8888, pid: null }));
@@ -164,7 +164,7 @@ describe("reconcileWorkspace", () => {
     await expect(readFile(path.join(dir, "state.json"), "utf8")).resolves.toBe("not json{");
   });
 
-  it("persists a dead running task as failed back to state.json", async () => {
+  it("persists a dead running task as finished back to state.json", async () => {
     const dir = path.join(dataDir, hash);
     await mkdir(dir, { recursive: true });
     const disk = { tasks: [makeTask({ status: "running", pid: 999_999 })], seq: 3 };
@@ -180,7 +180,7 @@ describe("reconcileWorkspace", () => {
     const reread = JSON.parse(await readFile(path.join(dir, "state.json"), "utf8")) as WorkspaceState;
     expect(reread.seq).toBe(3);
     expect(reread.tasks[0]).toEqual(
-      expect.objectContaining({ status: "failed", finishedAt: 4242, exitCode: null, pid: null }),
+      expect.objectContaining({ status: "finished", finishedAt: 4242, exitCode: null, pid: null }),
     );
   });
 });

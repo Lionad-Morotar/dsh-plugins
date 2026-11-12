@@ -264,6 +264,63 @@ describe("registry reap poll", () => {
   });
 });
 
+describe("registry ledger keys", () => {
+  it("同名 taskId 跨 workspace 不互相干扰：停止一个只发信号给它的 pid", async () => {
+    await boot({ reapIntervalMs: 60_000, stopGraceMs: 40 });
+    const otherWorkspace = path.join(root, "other-repo");
+    const args = { pkgPath: ".", script: "dev", command: "vite", pm: "pnpm" as const };
+
+    const first = await registry.start({ workspace, ...args });
+    const second = await registry.start({ workspace: otherWorkspace, ...args });
+    if (!first.ok || !second.ok) throw new Error("expected both starts to succeed");
+    // 两个 workspace 各自 seq 从 1 起：同 pkgPath+script 必然撞出同一个 taskId，
+    // 这正是台账键必须带 workspaceHash 的前提。
+    expect(first.task.id).toBe(second.task.id);
+    expect(first.task.pid).not.toBe(second.task.pid);
+
+    const stopped = await registry.stop({ workspace, taskId: first.task.id });
+    expect(stopped.ok).toBe(true);
+
+    // grace 40ms 已过：SIGKILL 由停止那个 workspace 的计时器发出，
+    // 且只能落在它自己的 pid 上；另一个 workspace 的计时器与 fd 不受影响。
+    await sleep(150);
+    expect(kills).toEqual([
+      { pid: first.task.pid, sig: "SIGTERM" },
+      { pid: first.task.pid, sig: "SIGKILL" },
+    ]);
+    expect((await registry.get(otherWorkspace, second.task.id))?.status).toBe("running");
+
+    // 另一个 workspace 的 log fd 没被误关：dispose 幂等且它的日志仍完整可读。
+    await expect(registry.dispose()).resolves.toBeUndefined();
+    await expect(registry.dispose()).resolves.toBeUndefined();
+    const log = await readFile(calls[1]!.logPath, "utf8");
+    expect(log).toContain("fake pnpm run dev");
+  });
+
+  it("同名 taskId 双 stop 后 dispose 清掉双方计时器，不再有信号落地", async () => {
+    await boot({ reapIntervalMs: 60_000, stopGraceMs: 80 });
+    const otherWorkspace = path.join(root, "other-repo");
+    const args = { pkgPath: ".", script: "dev", command: "vite", pm: "pnpm" as const };
+
+    const first = await registry.start({ workspace, ...args });
+    const second = await registry.start({ workspace: otherWorkspace, ...args });
+    if (!first.ok || !second.ok) throw new Error("expected both starts to succeed");
+    expect(first.task.id).toBe(second.task.id);
+
+    await registry.stop({ workspace, taskId: first.task.id });
+    await registry.stop({ workspace: otherWorkspace, taskId: second.task.id });
+    // dispose 在 grace 窗口内清计时器：台账键若不带 workspaceHash，
+    // 先停一方的计时器在 Map 里被同 id 覆盖、清不掉，grace 到点后误发 SIGKILL。
+    await registry.dispose();
+    await sleep(200);
+
+    expect(kills).toEqual([
+      { pid: first.task.pid, sig: "SIGTERM" },
+      { pid: second.task.pid, sig: "SIGTERM" },
+    ]);
+  });
+});
+
 describe("registry state recovery", () => {
   it("treats a corrupt state.json as an empty workspace instead of throwing", async () => {
     await boot();

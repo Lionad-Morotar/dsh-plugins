@@ -3,9 +3,12 @@ import path from "node:path";
 
 /**
  * One incremental slice of a task log, as served by the output route.
- * `chunk` holds the decoded text; the client advances its byte cursor by
- * `Buffer.byteLength(chunk)`, which is only well-defined because the chunk
- * never starts or ends inside a multi-byte character.
+ * `chunk` holds the decoded text; `logBytes` is the byte position reading
+ * has actually reached, and the client's next poll anchors its cursor on
+ * it. After a truncated read (the 64KiB cap or a multi-byte tail repair)
+ * that is `after + Buffer.byteLength(chunk)`; after a read that reached the
+ * file end it is the file's total size. The chunk never starts or ends
+ * inside a multi-byte character, so `Buffer.byteLength(chunk)` is exact.
  */
 export interface LogSlice {
   chunk: string;
@@ -89,17 +92,25 @@ function decodeCapped(bytes: Buffer): string {
  * size answers with an empty chunk and the fresh size, which is the normal
  * "nothing appended since last poll" shape; a missing log file answers
  * undefined, so a task that has produced no output yet degrades to an empty
- * slice at the route layer instead of an error. The size is read before the
- * data, so a grow between the two is picked up by the next poll: no byte is
- * ever skipped, because the client re-bases from the returned size.
+ * slice at the route layer instead of an error.
+ *
+ * `logBytes` semantics anchor the client's cursor. When the read reaches the
+ * file end in one go, `logBytes` is the file's total size. When the read is
+ * truncated (64KiB cap, or the cap landing inside a multi-byte character and
+ * backing off), `logBytes` is `after` plus the bytes actually returned, so
+ * the cursor stops where reading stopped: reporting the file size instead
+ * would jump the cursor past the unsent remainder and lose it forever. The
+ * size is read before the data, so a grow between the two is picked up by
+ * the next poll and never skipped, because the client re-bases from the
+ * returned `logBytes`.
  *
  * @param dataDir - the package's host data root (`<dshHome>/repo-tasks/`).
  * @param workspaceHash - first 16 hex chars of the resolved workspace's sha256.
  * @param taskId - one registry-issued task id; anything outside
  *   `[A-Za-z0-9_-]` is rejected before it touches the filesystem.
  * @param after - byte cursor into the log; must be a non-negative integer.
- * @returns the decoded slice plus the current byte size, or undefined when no
- *   log exists for the task yet.
+ * @returns the decoded slice plus the reached byte position, or undefined
+ *   when no log exists for the task yet.
  */
 export async function readLogTail(
   dataDir: string,
@@ -111,15 +122,18 @@ export async function readLogTail(
     throw new Error(`taskId must match ${TASK_ID_PATTERN.source}`);
   }
   const file = path.join(dataDir, workspaceHash, `${taskId}.log`);
-  const logBytes = await fileSize(file);
-  if (logBytes === undefined) return undefined;
-  if (after >= logBytes) return { chunk: "", logBytes };
+  const size = await fileSize(file);
+  if (size === undefined) return undefined;
+  if (after >= size) return { chunk: "", logBytes: size };
 
   const fd = await openFile(file);
   try {
-    const buffer = Buffer.alloc(Math.min(logBytes - after, MAX_CHUNK_BYTES));
+    const buffer = Buffer.alloc(Math.min(size - after, MAX_CHUNK_BYTES));
     const bytesRead = await readAt(fd, buffer, after);
-    return { chunk: decodeCapped(buffer.subarray(0, bytesRead)), logBytes };
+    const chunk = decodeCapped(buffer.subarray(0, bytesRead));
+    // 读完与截断的分水岭：覆盖到文件尾如实报总大小；截断锚在已读位置。
+    const logBytes = after + bytesRead >= size ? size : after + Buffer.byteLength(chunk);
+    return { chunk, logBytes };
   } finally {
     await closeFd(fd);
   }
