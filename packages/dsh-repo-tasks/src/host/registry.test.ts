@@ -1,0 +1,333 @@
+import { open } from "node:fs";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { pmRunArgs, type SpawnFn } from "./spawn.ts";
+import { createRegistry, type Registry } from "./registry.ts";
+
+/**
+ * argv 映射是 spawn 契约里唯一不需要真实子进程就能守护的部分（pm 的
+ * 目录前缀参数各不相同，写错即静默跑错目录）；真实 spawn 路径按
+ * process-port 约定留给真机验收，所以本文件不 import spawnTask 本身。
+ * 切片限三个新文件，这组断言随 registry 测试同文件落地。
+ */
+describe("pmRunArgs", () => {
+  it("routes each package manager to its own directory-prefix flag", () => {
+    expect(pmRunArgs("pnpm", "/ws", "dev")).toEqual(["-C", "/ws", "run", "dev"]);
+    expect(pmRunArgs("npm", "/ws", "dev")).toEqual(["--prefix", "/ws", "run", "dev"]);
+    expect(pmRunArgs("yarn", "/ws", "dev")).toEqual(["--cwd", "/ws", "run", "dev"]);
+  });
+});
+
+let root: string;
+let dataDir = "";
+let registry: Registry;
+let calls: Array<{ pm: string; dir: string; script: string; logPath: string }>;
+let kills: Array<{ pid: number; sig: string }>;
+let spawnPid: number;
+let nowMs: number;
+let workspace: string;
+
+function openAppendFd(file: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    open(file, "a", (err, fd) => (err ? reject(err) : resolve(fd)));
+  });
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(predicate: () => Promise<boolean>, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await predicate()) return;
+    if (Date.now() > deadline) throw new Error("waitFor timed out");
+    await sleep(15);
+  }
+}
+
+/**
+ * Boot a registry against a fake spawnFn: monotonically increasing pids from
+ * 990001 (no such processes exist, so the reap probe's process.kill(pid, 0)
+ * deterministically throws ESRCH), every call recorded, a fake log line
+ * written through a real append fd so fd lifecycle is exercised for real.
+ */
+async function boot(options: { reapIntervalMs?: number; stopGraceMs?: number } = {}): Promise<void> {
+  dataDir = await mkdtemp(path.join(tmpdir(), "repo-tasks-registry-"));
+  calls = [];
+  kills = [];
+  spawnPid = 990_000;
+  nowMs = 1_000;
+  workspace = path.join(root, "repo");
+  const spawnFn: SpawnFn = async (args) => {
+    calls.push(args);
+    const logFd = await openAppendFd(args.logPath);
+    await writeFile(args.logPath, `fake ${args.pm} run ${args.script}\n`, { flag: "a" });
+    spawnPid += 1;
+    return { pid: spawnPid, logFd };
+  };
+  registry = await createRegistry({
+    dataDir,
+    spawnFn,
+    killFn: (pid, sig) => {
+      kills.push({ pid, sig });
+      return true;
+    },
+    now: () => (nowMs += 1000),
+    reapIntervalMs: options.reapIntervalMs ?? 60_000,
+    stopGraceMs: options.stopGraceMs ?? 60_000,
+  });
+}
+
+async function stateDir(): Promise<string> {
+  const entries = await readdir(dataDir);
+  expect(entries).toHaveLength(1);
+  return path.join(dataDir, entries[0]!);
+}
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), "repo-tasks-fixture-"));
+});
+
+afterEach(async () => {
+  await registry?.dispose().catch(() => undefined);
+  await rm(root, { recursive: true, force: true });
+  if (dataDir !== "") await rm(dataDir, { recursive: true, force: true });
+  dataDir = "";
+});
+
+describe("registry.start", () => {
+  it("persists a running task with a slugged id and a parseable state.json", async () => {
+    await boot();
+
+    const result = await registry.start({
+      workspace,
+      pkgPath: ".",
+      script: "dev",
+      command: "vite",
+      pm: "pnpm",
+    });
+
+    if (!result.ok) throw new Error("expected start to succeed");
+    const { task } = result;
+    expect(task.id).toMatch(/^root-dev-\d{4}$/);
+    expect(task.workspace).toBe(workspace);
+    expect(task.pkgPath).toBe(".");
+    expect(task.script).toBe("dev");
+    expect(task.command).toBe("vite");
+    expect(task.status).toBe("running");
+    expect(task.pid).toBe(990_001);
+    expect(task.startedAt).toBe(2_000);
+    expect(task.finishedAt).toBeNull();
+    expect(task.exitCode).toBeNull();
+    expect(task.logBytes).toBe(0);
+
+    const dir = await stateDir();
+    const state = JSON.parse(await readFile(path.join(dir, "state.json"), "utf8")) as {
+      tasks: Array<Record<string, unknown>>;
+      seq: number;
+    };
+    expect(state.seq).toBe(1);
+    expect(state.tasks).toHaveLength(1);
+    expect(state.tasks[0]?.id).toBe(task.id);
+    expect(state.tasks[0]?.status).toBe("running");
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEqual({
+      pm: "pnpm",
+      dir: workspace,
+      script: "dev",
+      logPath: path.join(dir, `${task.id}.log`),
+    });
+  });
+
+  it("refuses a duplicate {workspace, pkgPath, script} while one is running, without respawning", async () => {
+    await boot();
+    const args = { workspace, pkgPath: "packages/app", script: "dev", command: "vite", pm: "pnpm" as const };
+
+    const first = await registry.start(args);
+    const second = await registry.start(args);
+
+    expect(first.ok).toBe(true);
+    expect(second).toEqual({ ok: false, code: "already-running", message: expect.any(String) });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("starts two tasks for different scripts of one package, encoding seq in the id", async () => {
+    await boot();
+    const base = { workspace, pkgPath: "packages/app", pm: "pnpm" as const };
+
+    const a = await registry.start({ ...base, script: "dev", command: "vite" });
+    const b = await registry.start({ ...base, script: "build", command: "tsc" });
+
+    if (!a.ok || !b.ok) throw new Error("expected both starts to succeed");
+    expect(a.task.id).toBe("packages-app-dev-0001");
+    expect(b.task.id).toBe("packages-app-build-0002");
+    expect((await registry.list(workspace)).map((t) => t.id)).toEqual([
+      "packages-app-dev-0001",
+      "packages-app-build-0002",
+    ]);
+  });
+});
+
+describe("registry.stop", () => {
+  it("moves a running task to stopping and sends SIGTERM", async () => {
+    await boot();
+    const started = await registry.start({
+      workspace,
+      pkgPath: ".",
+      script: "dev",
+      command: "vite",
+      pm: "pnpm",
+    });
+    if (!started.ok) throw new Error("expected start to succeed");
+
+    const stopped = await registry.stop({ workspace, taskId: started.task.id });
+
+    if (!stopped.ok) throw new Error("expected stop to succeed");
+    expect(stopped.task.status).toBe("stopping");
+    expect(kills).toEqual([{ pid: 990_001, sig: "SIGTERM" }]);
+    expect((await registry.get(workspace, started.task.id))?.status).toBe("stopping");
+  });
+
+  it("answers not-found for an unknown task id", async () => {
+    await boot();
+
+    const result = await registry.stop({ workspace, taskId: "nope" });
+
+    expect(result).toEqual({ ok: false, code: "not-found", message: expect.any(String) });
+  });
+
+  it("answers not-running once the task has reached a terminal status", async () => {
+    await boot({ reapIntervalMs: 20 });
+    const started = await registry.start({
+      workspace,
+      pkgPath: ".",
+      script: "dev",
+      command: "vite",
+      pm: "pnpm",
+    });
+    if (!started.ok) throw new Error("expected start to succeed");
+    await waitFor(async () => (await registry.get(workspace, started.task.id))?.status === "failed");
+
+    const result = await registry.stop({ workspace, taskId: started.task.id });
+
+    expect(result).toEqual({ ok: false, code: "not-running", message: expect.any(String) });
+  });
+});
+
+describe("registry reap poll", () => {
+  it("lands a stopping task on finished when the pid is gone, closes the log fd", async () => {
+    await boot({ reapIntervalMs: 20 });
+    const started = await registry.start({
+      workspace,
+      pkgPath: ".",
+      script: "dev",
+      command: "vite",
+      pm: "pnpm",
+    });
+    if (!started.ok) throw new Error("expected start to succeed");
+    await registry.stop({ workspace, taskId: started.task.id });
+
+    await waitFor(async () => (await registry.get(workspace, started.task.id))?.status === "finished");
+
+    const task = await registry.get(workspace, started.task.id);
+    expect(task?.status).toBe("finished");
+    expect(task?.finishedAt).not.toBeNull();
+    expect(task?.exitCode).toBeNull();
+    expect(task?.pid).toBeNull();
+
+    // The fd ledger is empty after reap, so disposing twice must not throw,
+    // and the log written through the fake spawn fd must still be readable.
+    await expect(registry.dispose()).resolves.toBeUndefined();
+    await expect(registry.dispose()).resolves.toBeUndefined();
+    const log = await readFile(calls[0]!.logPath, "utf8");
+    expect(log).toContain("fake pnpm run dev");
+  });
+
+  it("lands a running task on failed when the pid dies without a stop request", async () => {
+    await boot({ reapIntervalMs: 20 });
+    const started = await registry.start({
+      workspace,
+      pkgPath: ".",
+      script: "dev",
+      command: "vite",
+      pm: "pnpm",
+    });
+    if (!started.ok) throw new Error("expected start to succeed");
+
+    await waitFor(async () => (await registry.get(workspace, started.task.id))?.status === "failed");
+
+    const task = await registry.get(workspace, started.task.id);
+    expect(task?.status).toBe("failed");
+    expect(task?.finishedAt).not.toBeNull();
+  });
+});
+
+describe("registry state recovery", () => {
+  it("treats a corrupt state.json as an empty workspace instead of throwing", async () => {
+    await boot();
+    const started = await registry.start({
+      workspace,
+      pkgPath: ".",
+      script: "dev",
+      command: "vite",
+      pm: "pnpm",
+    });
+    if (!started.ok) throw new Error("expected start to succeed");
+    await registry.dispose();
+
+    const dir = await stateDir();
+    await writeFile(path.join(dir, "state.json"), "not json{", "utf8");
+
+    await boot();
+    await expect(registry.list(workspace)).resolves.toEqual([]);
+  });
+});
+
+describe("registry.dispose", () => {
+  it("halts the reap poll and the grace timer: no SIGKILL, no status migration after dispose", async () => {
+    await boot({ reapIntervalMs: 25, stopGraceMs: 40 });
+    const started = await registry.start({
+      workspace,
+      pkgPath: ".",
+      script: "dev",
+      command: "vite",
+      pm: "pnpm",
+    });
+    if (!started.ok) throw new Error("expected start to succeed");
+    // process.pid is alive, so neither the grace timer nor the reap poll has a
+    // legitimate path to a transition; anything that fires after dispose is a leak.
+    await registry.stop({ workspace, taskId: started.task.id });
+    await registry.dispose();
+    await sleep(120);
+
+    expect(kills).toEqual([{ pid: started.task.pid, sig: "SIGTERM" }]);
+    expect((await registry.get(workspace, started.task.id))?.status).toBe("stopping");
+  });
+});
+
+describe("registry start failure", () => {
+  it("removes the log placeholder and persists nothing when spawnFn throws", async () => {
+    dataDir = await mkdtemp(path.join(tmpdir(), "repo-tasks-registry-"));
+    calls = [];
+    const failing: SpawnFn = async (args) => {
+      calls.push(args);
+      throw new Error("spawn boom");
+    };
+    registry = await createRegistry({
+      dataDir,
+      spawnFn: failing,
+      now: () => 1,
+    });
+    workspace = path.join(root, "repo");
+
+    await expect(
+      registry.start({ workspace, pkgPath: ".", script: "dev", command: "vite", pm: "pnpm" }),
+    ).rejects.toThrow("spawn boom");
+
+    expect(await registry.list(workspace)).toEqual([]);
+    const dir = await stateDir();
+    await expect(readFile(path.join(dir, "root-dev-0001.log"), "utf8")).rejects.toThrow();
+  });
+});
