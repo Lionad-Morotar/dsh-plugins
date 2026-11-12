@@ -85,7 +85,7 @@
 | `dsh-session-interruption` | `src/client/entry.ts` | `lib/client.js` | `sidebar.session.row.leading` 红点、`sidebar.session.row.hover` 中断说明与 `sidebar.workspaces.session.menu.item` 忽略项三座共享一个读数面（legacy 菜单槽在共享菜单内容区渲染，忽略行排在 footer 的 Archive 之前）；`inject = ["slots", "locale", "sessions"]`，投影值走列表快照 `projectionsBySession` 并按 `running` 排除进行中会话 |
 | `dsh-command-panel` | `src/client/entry.ts` → `createRuntime` | `lib/client.js` | `slots.register({ name: "shell.overlay", id: "command-panel.palette", order: 50 })` 承载面板（组件内 portal 到 body），另在 `conversation.input.overlay` 挂 `id: command-panel.bridge` 的隐形会话桥以取当前会话与 `inputActions`；`inject = ["slots", "shortcuts", "sessions", "workspaces", "uiWorkspace", "conversation", "remote", "remote.fileReferences", "remote.commands", "locale"]`（Remote 命名空间是独立的点号服务） |
 | `dsh-workbench-core` | `src/client/entry.ts` | `lib/client.js` | `provide("workbench")` 后再注册 `slots.register({ name: "settings.section", id: "workbench", order: 60 })` 与 `conversation.session.header.views.actions`（id `workbench.return-to-chat`）；另注册九条 `workbench.view.digit1..9`（设置页开关控制，关掉即释放）并在 web 端装一个 `⌥+数字` 的捕获阶段本地路由；`inject = ["slots", "locale", "shortcuts"]` |
-| `dsh-fs-explorer` | `src/client/entry.ts` | `lib/client.js` + `lib/client.preview.js` + 五个家族 chunk（`lib/client.scene3d.js` / `lib/client.raster.js` / `lib/client.cad.js` / `lib/client.image.js` / `lib/client.pdf.js`） | `slots.register({ name: "conversation.view", id: "fs-explorer", order: 100 })`；另有可选地址桥（见下）；`inject = ["slots", "locale", "workbench", "remote"]`；CodeMirror 与 Markdown 渲染器在懒 chunk，二进制家族渲染器按家族懒加载；引用 chip 的点击先走 `workbench.views.open`，不可用时以 `viewFocus` 排队加 `openViewOrSwitch` 切回本视图并投递 `reveal:` |
+| `dsh-fs-explorer` | `src/client/entry.ts` | `lib/client.js` + `lib/client.preview.js` + 五个家族 chunk（`lib/client.scene3d.js` / `lib/client.raster.js` / `lib/client.cad.js` / `lib/client.image.js` / `lib/client.pdf.js`） | `slots.register({ name: "conversation.view", id: "fs-explorer", order: 100 })`；另有可选地址桥（详见下文）；`inject = ["slots", "locale", "workbench", "remote"]`；CodeMirror 与 Markdown 渲染器在懒 chunk，二进制家族渲染器按家族懒加载；引用 chip 的点击先走 `workbench.views.open`，不可用时以 `viewFocus` 排队加 `openViewOrSwitch` 切回本视图并投递 `reveal:` |
 | `dsh-git-explorer` | `src/client/entry.ts` | `lib/client.js`（宿主半 `lib/index.js`） | `slots.register({ name: "conversation.view", id: "git-explorer", order: 110 })`；`inject` 同文件面板，数据走 `remote.gitExplorer` 的 snapshot / query / commit；引用 chip 的点击走同一套 `views.open` / `viewFocus` 加 `openViewOrSwitch` 兜底，焦点为 `commit:<小写 hash>` |
 | `dsh-term-dock` | `src/client/entry.ts` | `lib/index.js` + `lib/client.js` + `lib/client.terminal.js` | `slots.register({ name: "conversation.composer.dock", id: "term-dock" })`，仅在 core 的 `dockVisible` 为真时注册；客户端 `inject = ["slots", "locale", "workbench"]`，宿主半 `inject = ["subprocess", "sessions", "sessionPersistence"]` 并轮询 `webServer`；xterm 在懒 chunk |
 | `dsh-arch` | `src/client/entry.ts` | `lib/client.js` + `lib/client.diagram.js` | `slots.register({ name: "conversation.view", id: "arch", order: 120 })` 会话标签（文件 100、Git 110 之后），另经 `workbench.registerDockPanelKind` 可选注册 kind `arch`；SVG 渲染器在懒 chunk；宿主半 `lib/index.js` 提供 `/arch/api` 三路由；`inject = ["slots", "locale", "workbench"]`；引用 chip 的点击不走工作台：按 `copy.ts` 的 `arch.tabTitle` 精确匹配 `[data-conversation-tabs]` 里的 `[role="tab"]` 点击切 tab，焦点经同包 `focus-store` 交给图 |
@@ -118,6 +118,13 @@
 | ---- | ---- | ---- |
 | slot `sidebar.right.pane.tab` | key `dsh-fs-explorer:bridge` | 转发 tab 的正文注册位；宿主经 `useTabInfo` 交出当前 tab 与地址，正文在挂载与关闭之间不画东西 |
 | 类型注册表 `sidebarRightTabs` | id `dsh-fs-explorer:bridge`，kind `fs-explorer-bridge`，patterns `dsh-resource://file/**`，priority `extension` | `canOpen` 走允许清单（共享格式目录的家族后缀 + 文本后缀 + 无后缀白名单），让位名单只剩 Office 与 `csv` / `tsv`（图片与 PDF 已改由工作台认领）；命中后按 `abs:<绝对路径>:<行号>`（相对路径用 `path:`，行号缺省 1）交给 `workbench` |
+
+### 会话顶栏动作（`conversation.session.header.actions`）
+
+| occupant | order | 来源 | 说明 |
+| -------- | ----- | ---- | ---- |
+| job-list | 20 | 宿主自带 | 后台任务列表控件，hover/pin 交互、460px 容器断点与行形状的定义者，本仓控件对齐的基准 |
+| `dsh-repo-tasks` | 30 | 本仓 | 会话顶栏「仓库任务」action（id `repo-tasks`）：宿主五条 `/repo-tasks/api/{scripts,roster,start,stop,output}` 路由做数据面，视觉与交互逐项对齐 job-list |
 
 ## 市场分发产物
 
