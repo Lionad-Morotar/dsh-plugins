@@ -6,14 +6,15 @@
  *
  * The context is typed structurally, same as the terminal dock's entry:
  * the loader hands a cordis context at runtime, and the client bundle only
- * needs these three seats to do its work.
+ * needs these three seats to do its work. Host augmentation packages are
+ * deliberately not imported for types either: third-party entry types stay
+ * self-sufficient, same discipline as the testboard/arch/fs-explorer
+ * entries, and the namespace declaration below needs no host d.ts merge.
  */
 import { createRepoTasksApi } from "./api.ts";
 import { en, NS, zh, type RepoTasksKey } from "./locales.ts";
 import { RepoTasksAction, type RepoTasksInjected } from "./RepoTasksAction.tsx";
 import { ensureActionStyles } from "./styles.ts";
-import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
-import type {} from "@deepseek-ai/dsh-client-locale/client";
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {

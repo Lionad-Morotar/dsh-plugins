@@ -24,8 +24,12 @@ import {
   Tooltip,
   useDismissOnOutsidePointer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
+// No `import type {} from the host conversation client`: the SlotMap
+// augmentation ships in the host's d.ts, which skipLibCheck keeps out of
+// this program, so pulling it resolves PropsRuntime to never. Owner props
+// are hand-written instead, same self-sufficient discipline as the
+// testboard/arch/fs-explorer entries.
+import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 
 import type { OutputResponse, RepoTask, RosterResponse, ScriptsResponse } from "../shared.ts";
 import type { RepoTasksApi } from "./api.ts";
@@ -48,11 +52,15 @@ export interface RepoTasksInjected {
   api: RepoTasksApi;
 }
 
-/** Full props for the session-header repo-tasks action. */
-export type RepoTasksActionProps =
-  PropsRuntime<"conversation.session.header.actions">
-  & PropsLocale<typeof NS>
-  & InjectFace<RepoTasksInjected>;
+/** Owner props the host passes to a `conversation.session.header.actions` entry. */
+export interface RepoTasksActionProps {
+  /** The bound session's id; the header actions slot is session-scoped. */
+  readonly sessionId?: string;
+  /** The namespace translator the slot registry binds from `locale: NS`. */
+  readonly t: TranslateNS<typeof NS>;
+  /** The injected data face (five host routes behind one api object). */
+  readonly api: RepoTasksApi;
+}
 
 /** Roster poll cadence while the popover is open and the page visible. */
 const ROSTER_POLL_MS = 2_000;
@@ -85,9 +93,9 @@ type MenuMode = "closed" | "hover" | "pinned";
  * client-side clear, and each workspace package group lists its scripts with
  * a command preview and a start button that a running task replaces.
  * @param props - runtime slot currency, the namespace translator, the api face.
- * @returns the trigger and its portaled popover list.
+ * @returns the trigger and its portaled popover list, or null without a session.
  */
-export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): ReactElement {
+export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): ReactElement | null {
   const activityId = useId();
   const [scripts, setScripts] = useState<ScriptsResponse | undefined>(undefined);
   const [tasks, setTasks] = useState<readonly RepoTask[]>(NO_TASKS);
@@ -97,7 +105,7 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
   // not re-arm on every appended chunk; assignment is idempotent per render.
   const outputsRef = useRef(outputs);
   outputsRef.current = outputs;
-  const [menuState, setMenuState] = useState<{ sessionId: string; mode: MenuMode }>({ sessionId, mode: "closed" });
+  const [menuState, setMenuState] = useState<{ sessionId: string | undefined; mode: MenuMode }>({ sessionId, mode: "closed" });
   const hoverOpenTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const hoverCloseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   if (menuState.sessionId !== sessionId) setMenuState({ sessionId, mode: "closed" });
@@ -202,8 +210,10 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
 
   // Runnable scripts: fetched on mount and again on every open, so a popover
   // opened long after mount does not list stale package scripts. The effect
-  // runs on mount (open closed) and re-runs on each open transition.
+  // runs on mount (open closed) and re-runs on each open transition. Without
+  // a session there is no workspace to enumerate, so the fetch stays out.
   useEffect(() => {
+    if (sessionId === undefined) return;
     let cancelled = false;
     void api.scripts(sessionId).then((answer) => {
       if (cancelled || answer === undefined) return;
@@ -365,6 +375,12 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
     for (const task of liveRows) map.set(`${task.pkgPath}\n${task.script}`, task);
     return map;
   }, [liveRows]);
+
+  // The header-actions slot is session-scoped, so a mounted entry always
+  // carries a sessionId; the prop stays optional only because hand-written
+  // structural props cannot assert host behaviour. Rendering null beats
+  // firing session routes with an undefined key.
+  if (sessionId === undefined) return null;
 
   const scriptKey = (pkgPath: string, script: string): string => `${pkgPath}\n${script}`;
 
