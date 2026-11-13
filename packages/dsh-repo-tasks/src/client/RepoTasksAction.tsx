@@ -45,6 +45,7 @@ import {
   orderedTasks,
   type KillState,
 } from "./task-row.tsx";
+import { triggerLabel } from "./trigger-label.ts";
 
 /** Registration-side business face for the repo-tasks action. */
 export interface RepoTasksInjected {
@@ -62,7 +63,7 @@ export interface RepoTasksActionProps {
   readonly api: RepoTasksApi;
 }
 
-/** Roster poll cadence while the popover is open and the page visible. */
+/** Roster poll cadence while the page is visible, popover open or closed. */
 const ROSTER_POLL_MS = 2_000;
 
 /** Output poll cadence while a row's panel is expanded. */
@@ -85,11 +86,11 @@ function cursorOf(outputs: ReadonlyMap<string, OutputBuffer>, taskId: string): n
 type MenuMode = "closed" | "hover" | "pinned";
 
 /**
- * Session-header entry point for this session's repo tasks. The trigger's
- * count reads the live roster (falling back to the visible total, zero
- * included, like the jobs control); opening the popover fetches the runnable
- * script snapshot and starts the roster poll, both released on close. Live
- * tasks lead the list, settled tasks fold under their count with a
+ * Session-header entry point for this session's repo tasks. The trigger reads
+ * the workspace's runnable-script total with a running suffix, and the roster
+ * poll runs from mount (not from open) so a session switch refreshes the
+ * count without a hover. Opening the popover re-fetches the script snapshot;
+ * live tasks lead the list, settled tasks fold under their count with a
  * client-side clear, and each workspace package group lists its scripts with
  * a command preview and a start button that a running task replaces.
  * @param props - runtime slot currency, the namespace translator, the api face.
@@ -138,9 +139,13 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
     [tasks, clearedKeys],
   );
   const settledExpanded = settledOpen ?? liveRows.length === 0;
-  const visibleCount = liveRows.length + settledRows.length;
-  const count = liveRows.length > 0 ? liveRows.length : visibleCount;
-  const countLabel = t(count === 1 ? "count.running.one" : "count.running.other", { count });
+  const totalScripts = useMemo(
+    () => (scripts !== undefined && scripts.ok
+      ? scripts.packages.reduce((sum, pkg) => sum + pkg.scripts.length, 0)
+      : undefined),
+    [scripts],
+  );
+  const countLabel = triggerLabel(totalScripts, liveRows.length, t);
 
   // The stylesheet is owned by this plugin and installed at apply time; the
   // call here only guards stories that mount the component without apply.
@@ -230,10 +235,12 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
     return () => { cancelled = true; };
   }, [open, sessionId, api]);
 
-  // Roster poll follows the open popover: one immediate read, then every 2s
-  // while the page is visible; close or unmount releases the interval.
+  // Roster poll runs from mount, open or closed: the closed trigger's running
+  // suffix must stay live, and a session switch must refresh without a hover.
+  // One immediate read, then every 2s while the page is visible; unmount or a
+  // workspace change releases the interval.
   useEffect(() => {
-    if (!open || workspace === undefined) return;
+    if (workspace === undefined) return;
     let cancelled = false;
     const poll = async (): Promise<void> => {
       if (document.visibilityState !== "visible") return;
@@ -248,7 +255,7 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
       cancelled = true;
       clearInterval(timer);
     };
-  }, [open, workspace, api]);
+  }, [workspace, api]);
 
   // The clock only runs while an open list is showing something that moves.
   useEffect(() => {

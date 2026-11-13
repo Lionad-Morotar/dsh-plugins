@@ -12,8 +12,10 @@ export const NS = "repoTasks";
 
 /** Simplified Chinese dictionary (the key-set source of truth). */
 export const zh = {
-  "count.running.one": "{count} 个仓库任务",
-  "count.running.other": "{count} 个仓库任务",
+  "count.loading": "仓库任务",
+  "count.total.one": "{count} 个仓库任务",
+  "count.total.other": "{count} 个仓库任务",
+  "count.runningSuffix": "（{count} 运行中）",
   "list.aria": "仓库任务",
   "section.live": "进行中",
   "section.available": "可启动",
@@ -57,8 +59,10 @@ export const zh = {
 
 /** English dictionary, key-identical to the Chinese source of truth. */
 export const en: Record<RepoTasksKey, string> = {
-  "count.running.one": "{count} repo task",
-  "count.running.other": "{count} repo tasks",
+  "count.loading": "Repo tasks",
+  "count.total.one": "{count} repo task",
+  "count.total.other": "{count} repo tasks",
+  "count.runningSuffix": " ({count} running)",
   "list.aria": "Repo tasks",
   "section.live": "Running",
   "section.available": "Runnable",
