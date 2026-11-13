@@ -162,16 +162,18 @@ function packageOf(workspace: string, scope: RunScope): string | undefined {
 }
 
 /**
- * The workspace-relative directory a project's files are printed from.
+ * The path of something below one root, spelled the way a reporter would.
  *
- * Repo-relative with forward slashes on every platform, because that is the
- * vocabulary the board, its routes and its snapshot all speak.
- * @param workspace - the canonical workspace root.
- * @param directory - the project's absolute directory.
- * @returns the relative path, e.g. `packages/dsh-arch`.
+ * Forward slashes on every platform, because that is the vocabulary the board,
+ * its routes, its snapshot and vitest's own filters all speak. `from` is the
+ * root the path is relative to: the workspace for the board, the package (or the
+ * config's root) for a filter handed to a single project.
+ * @param from - the absolute directory the path is relative to.
+ * @param target - the absolute path being described.
+ * @returns the relative path, e.g. `packages/dsh-arch` or `test/x.test.ts`.
  */
-function projectDirectoryOf(workspace: string, directory: string): string {
-  return relative(workspace, directory).split("\\").join("/");
+function reporterPathOf(from: string, target: string): string {
+  return relative(from, target).split("\\").join("/");
 }
 
 /**
@@ -200,7 +202,7 @@ async function writeProjectsConfig(
   const entries = projects.map(project => ({
     ...(project.configFile === undefined ? {} : { extends: project.configFile }),
     root: project.directory,
-    test: { name: projectDirectoryOf(workspace, project.directory) },
+    test: { name: reporterPathOf(workspace, project.directory) },
   }));
   const body = [
     "export default {",
@@ -235,13 +237,27 @@ export async function planVitestRun(input: PlanInput): Promise<PlannedRun> {
   if (scope.kind === "file" && rootConfig === undefined) {
     const directory = packageOf(workspace, scope);
     if (directory !== undefined && (await configOf(directory)) !== undefined) {
-      // cwd is the package so vitest picks its config up itself. The reporter is
-      // back to printing paths relative to the package, so the live paths say
-      // where that root sits in the workspace.
+      // cwd is the package so vitest picks its config up itself, and the filter
+      // has to be spelled the way that project names its own files: a positional
+      // filter is matched against the files the project collected, which are
+      // relative to the config's root. A workspace-relative filter matches none
+      // of them, and vitest then runs nothing and reports an empty result, which
+      // is how a one-file rerun used to wipe four hundred rows.
+      //
+      // The reporter prints from the same root, so the live paths say where that
+      // root sits in the workspace.
       return {
-        argv: [binary, "run", scope.path, "--reporter=verbose", "--reporter=json", "--outputFile", outputFile],
+        argv: [
+          binary,
+          "run",
+          reporterPathOf(directory, join(workspace, scope.path)),
+          "--reporter=verbose",
+          "--reporter=json",
+          "--outputFile",
+          outputFile,
+        ],
         cwd: directory,
-        livePaths: { root: projectDirectoryOf(workspace, directory), projects: [] },
+        livePaths: { root: reporterPathOf(workspace, directory), projects: [] },
       };
     }
   }
@@ -268,7 +284,7 @@ export async function planVitestRun(input: PlanInput): Promise<PlannedRun> {
         livePaths: {
           root: "",
           projects: projects.map(project => {
-            const directory = projectDirectoryOf(workspace, project.directory);
+            const directory = reporterPathOf(workspace, project.directory);
             return { name: directory, directory };
           }),
         },

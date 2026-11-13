@@ -127,7 +127,11 @@ describe("planVitestRun", () => {
     });
 
     expect(plan.cwd).toBe(join(workspace, "packages", "alpha"));
-    expect(plan.argv).toContain("packages/alpha/test/one.test.ts");
+    // The filter is in the package's own vocabulary: vitest matches a positional
+    // filter against the files the project collected, which are relative to the
+    // config's root. A workspace-relative filter matches none of them, and the
+    // run then reports an empty result instead of running the file.
+    expect(plan.argv).toContain("test/one.test.ts");
     expect(plan.argv.join(" ")).not.toContain("--config");
     // The reporter prints from the package, so live paths need the root it
     // printed from.

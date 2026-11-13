@@ -105,7 +105,7 @@ const STRINGS: TestboardViewStrings = {
 };
 
 /** Which static state the page should show instead of the demoting demo loop. */
-type PreviewState = "demo" | "empty" | "loading" | "running" | "cached" | "tree" | "history";
+type PreviewState = "demo" | "empty" | "loading" | "running" | "cached" | "stale" | "tree" | "history";
 
 /**
  * Read the requested state from the query string.
@@ -122,6 +122,7 @@ function requestedState(search: string): PreviewState {
     value === "loading" ||
     value === "running" ||
     value === "cached" ||
+    value === "stale" ||
     value === "tree" ||
     value === "history"
     ? value
@@ -419,6 +420,48 @@ function cachedRuntime(base: TestboardRuntime, snapshot: TestSnapshot): Testboar
 }
 
 /**
+ * A board whose most recent run produced no reading.
+ *
+ * The rows are the previous reading and the run is the attempt that failed to
+ * add to it: the shape a reader meets after a run that reached none of its
+ * scope. The board must not go blank for it, and the reason has to be visible
+ * somewhere, so this frame is the one to look at when either changes.
+ * @param base - the fixture runtime.
+ * @param snapshot - the committed snapshot to render.
+ * @returns the runtime whose run errored over the cached board.
+ */
+function staleRuntime(base: TestboardRuntime, snapshot: TestSnapshot): TestboardRuntime {
+  const cached = cachedRuntime(base, snapshot);
+  return {
+    ...cached,
+    loadState: async (sessionId: string, runId?: string) => {
+      const state = await cached.loadState(sessionId, runId);
+      const log = state.run;
+      if (log === undefined) return state;
+      return {
+        ...state,
+        // The reading that produced the rows, and the attempt that did not: the
+        // board and the chart go with the former, the error line with the latter.
+        log,
+        run: {
+          ...log,
+          runId: "stale-run",
+          runNumber: log.runNumber + 1,
+          status: "error",
+          phase: "error",
+          elapsedMs: 1800,
+          counts: { passed: 0, failed: 0, skipped: 0, total: 0 },
+          series: [],
+          failures: [],
+          cases: [],
+          message: "vitest reported no test results for packages/dsh-arch/test/relations-wiring.test.ts",
+        },
+      };
+    },
+  };
+}
+
+/**
  * A cached board with a few older readings to switch between.
  *
  * The history picker is a host feature, but the preview can stand in for the
@@ -553,7 +596,9 @@ function mount(host: HTMLElement, snapshot: TestSnapshot, sources: SourceBundle,
         ? loadingRuntime(fixture)
         : state === "running"
           ? runningRuntime(fixture, snapshot)
-          : state === "cached"
+          : state === "stale"
+            ? staleRuntime(fixture, snapshot)
+            : state === "cached"
           ? cachedRuntime(fixture, snapshot)
           : state === "tree"
             // The tree state is a still board: the fixture's demo loop would keep

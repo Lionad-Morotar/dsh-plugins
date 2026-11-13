@@ -176,6 +176,10 @@ function incompleteTailBytes(buffer) {
 }
 var STREAM_POLL_MS = 200;
 var SERIES_BUCKET_MS = 1e3;
+function coversScope(snapshot, scope) {
+  if (scope.kind === "all") return snapshot.packages.length > 0;
+  return snapshot.packages.some((pkg) => pkg.files.some((file) => file.path === scope.path));
+}
 function createRunEngine(options) {
   const now = options.now ?? Date.now;
   const entries = /* @__PURE__ */ new Map();
@@ -406,6 +410,14 @@ function createRunEngine(options) {
       entry.controller = void 0;
     };
     try {
+      if (scope.kind === "file" && entry.snapshot === void 0 && options.restore !== void 0) {
+        try {
+          const restored = await options.restore(workspace);
+          if (restored?.snapshot !== void 0) entry.snapshot = restored.snapshot;
+          if (entry.log === void 0 && restored?.log !== void 0) entry.log = restored.log;
+        } catch {
+        }
+      }
       if (options.plan !== void 0) planned = await options.plan({ workspace, scope, outputFile });
       const handle = options.subprocess.spawn({
         argv: planned.argv,
@@ -465,6 +477,11 @@ function createRunEngine(options) {
         generatedAt: new Date(now()).toISOString(),
         wallClockMs: Math.max(0, now() - startedAtMs)
       });
+      if (!coversScope(parsed, scope)) {
+        const message = scope.kind === "file" ? `vitest reported no test results for ${scope.path}` : "vitest reported no test results";
+        settle("error", "error", message);
+        return;
+      }
       entry.snapshot = scope.kind === "file" ? mergeScoped(entry.snapshot, parsed, scope.path) : parsed;
       settle("finished", runFailed(parsed, exitCode) ? "failed" : "passed");
       if (scope.kind === "all" || entry.log === void 0) entry.log = entry.run;
@@ -529,12 +546,21 @@ function resultDirectory(now) {
   const time = `${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
   return join2(RESULT_ROOT, day, time);
 }
+function carriesFiles(value) {
+  const packages = value.packages;
+  if (!Array.isArray(packages)) return false;
+  return packages.some((pkg) => {
+    const files = pkg.files;
+    return Array.isArray(files) && files.length > 0;
+  });
+}
 function readRecord(value) {
   if (value === null || typeof value !== "object") return void 0;
   const fields = value;
   if (fields.version !== RESULT_VERSION) return void 0;
   if (fields.snapshot === null || typeof fields.snapshot !== "object") return void 0;
   if (fields.run === null || typeof fields.run !== "object") return void 0;
+  if (!carriesFiles(fields.snapshot)) return void 0;
   const run = fields.run;
   if (typeof run.phase !== "string" || typeof run.startedAt !== "string") return void 0;
   const savedAt = typeof fields.savedAt === "string" ? fields.savedAt : run.finishedAt ?? run.startedAt;
@@ -693,7 +719,7 @@ function createResultsStore() {
           try {
             const summary = readSummary(JSON.parse(await readFile2(join2(root, day, time, SUMMARY_FILE), "utf8")));
             if (summary !== void 0) {
-              runs.push(summary);
+              if (summary.files > 0) runs.push(summary);
               continue;
             }
           } catch {
@@ -974,8 +1000,8 @@ function packageOf(workspace, scope) {
   const match = /^packages\/([^/]+)\//u.exec(scope.path);
   return match?.[1] === void 0 ? void 0 : join4(workspace, "packages", match[1]);
 }
-function projectDirectoryOf(workspace, directory) {
-  return relative(workspace, directory).split("\\").join("/");
+function reporterPathOf(from, target) {
+  return relative(from, target).split("\\").join("/");
 }
 async function writeProjectsConfig(workspace, projects) {
   const directory = await mkdtemp(join4(tmpdir2(), "dsh-testboard-plan-"));
@@ -983,7 +1009,7 @@ async function writeProjectsConfig(workspace, projects) {
   const entries = projects.map((project) => ({
     ...project.configFile === void 0 ? {} : { extends: project.configFile },
     root: project.directory,
-    test: { name: projectDirectoryOf(workspace, project.directory) }
+    test: { name: reporterPathOf(workspace, project.directory) }
   }));
   const body = [
     "export default {",
@@ -1007,9 +1033,17 @@ async function planVitestRun(input) {
     const directory = packageOf(workspace, scope);
     if (directory !== void 0 && await configOf(directory) !== void 0) {
       return {
-        argv: [binary, "run", scope.path, "--reporter=verbose", "--reporter=json", "--outputFile", outputFile],
+        argv: [
+          binary,
+          "run",
+          reporterPathOf(directory, join4(workspace, scope.path)),
+          "--reporter=verbose",
+          "--reporter=json",
+          "--outputFile",
+          outputFile
+        ],
         cwd: directory,
-        livePaths: { root: projectDirectoryOf(workspace, directory), projects: [] }
+        livePaths: { root: reporterPathOf(workspace, directory), projects: [] }
       };
     }
   }
@@ -1035,7 +1069,7 @@ async function planVitestRun(input) {
         livePaths: {
           root: "",
           projects: projects.map((project) => {
-            const directory = projectDirectoryOf(workspace, project.directory);
+            const directory = reporterPathOf(workspace, project.directory);
             return { name: directory, directory };
           })
         }
@@ -1329,6 +1363,10 @@ function apply(ctx) {
       },
       fileTextOf: (workspace, path) => readWorkspaceFileSync(workspace, path),
       plan: planVitestRun,
+      // A file-scoped run patches a board. This process may have none of its own
+      // (a restart, or a session opened on a workspace nobody ran here yet), and
+      // the newest cached result is the board the reader is looking at.
+      restore: (workspace) => results.latest(workspace),
       onSettled: (workspace, result) => {
         void results.save(workspace, result);
       }

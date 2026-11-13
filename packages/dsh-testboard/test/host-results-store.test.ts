@@ -187,6 +187,30 @@ describe("createResultsStore", () => {
     expect(await createResultsStore().latest(workspace)).toBeUndefined();
   });
 
+  it("skips a record that covers no file instead of opening an empty board", async () => {
+    const empty: TestSnapshot = { version: 1, statusSource: "vitest", packages: [] };
+    const directory = join(workspace, RESULT_ROOT, "261113", "103513");
+    await mkdir(directory, { recursive: true });
+    await writeFile(
+      join(directory, RESULT_FILE),
+      // A run whose filter matched nothing writes this shape: a report with no
+      // results, saved as if it were a reading.
+      JSON.stringify({ version: 1, run: { ...finishedRun(1), counts: { passed: 0, failed: 0, skipped: 0, total: 0 } }, snapshot: empty }),
+      "utf8",
+    );
+    // A writable older run, so the fallback has something to choose.
+    await createResultsStore().save(workspace, { run: finishedRun(2), snapshot: SNAPSHOT }, new Date(2026, 10, 12, 9, 0, 0));
+
+    const runs = await createResultsStore().list(workspace);
+    const latest = await createResultsStore().latest(workspace);
+
+    // The record is on disk and still ignored: picking it would paint an empty
+    // panel, and the newest reading the reader can actually see is the older one.
+    expect(runs.map(entry => entry.id)).toEqual(["261112/090000"]);
+    expect(latest?.run.runNumber).toBe(2);
+    expect(await createResultsStore().load(workspace, "261113/103513")).toBeUndefined();
+  });
+
   it("lists the cached runs newest first for the history picker", async () => {
     const store = createResultsStore();
     await store.save(workspace, { run: finishedRun(1), snapshot: SNAPSHOT }, new Date(2026, 10, 11, 9, 0, 0));

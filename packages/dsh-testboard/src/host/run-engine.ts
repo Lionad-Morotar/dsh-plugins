@@ -124,6 +124,25 @@ export interface RunEngineOptions {
     readonly livePaths?: PlannedLivePaths;
   }>;
   /**
+   * The board this process does not have, for a run that needs one to patch.
+   *
+   * A file-scoped run is a patch: it replaces one file's rows and keeps every
+   * other row. That only works against a board, and this process may have booted
+   * after the board was written (a restart, or a session opened on a workspace
+   * nothing has run in yet). Without this the patch would replace the whole board
+   * with the one file it ran, which is the difference between "rerun this file"
+   * and "throw away four hundred rows".
+   *
+   * Read once, lazily, and only when the engine has nothing of its own. A cache
+   * that cannot be read is not a reason to refuse the run: the engine then
+   * patches what it has, which is what it did before this hook existed.
+   * @param workspace - the canonical workspace root.
+   * @returns the newest board and its run log, when the cache has one.
+   */
+  readonly restore?: (
+    workspace: string,
+  ) => Promise<{ readonly snapshot?: TestSnapshot; readonly log?: RunProgress } | undefined>;
+  /**
    * Called once a run has settled with a snapshot to show.
    *
    * Separate from the engine's own state because persistence is a side effect
@@ -222,6 +241,25 @@ interface LiveProgress {
   readonly cases: RunCaseEvent[];
   readonly failures: RunFailure[];
   completedFiles: number;
+}
+
+/**
+ * Whether a report actually covers the run's scope.
+ *
+ * The json reporter writes a file even when it collected nothing to run, and an
+ * empty report is not an empty suite: it means the scope was not reached (a
+ * filter that matched no file, a file deleted between the click and the run, a
+ * config that now excludes it). A full run is covered as soon as the runner
+ * reported any file; a scoped run is only covered by its own file, because
+ * "some results" is not the file the reader asked to run.
+ *
+ * @param snapshot - the report as parsed.
+ * @param scope - what the run was asked to cover.
+ * @returns whether the report describes the scope.
+ */
+export function coversScope(snapshot: TestSnapshot, scope: RunScope): boolean {
+  if (scope.kind === "all") return snapshot.packages.length > 0;
+  return snapshot.packages.some(pkg => pkg.files.some(file => file.path === scope.path));
 }
 
 /**
@@ -623,6 +661,18 @@ export function createRunEngine(options: RunEngineOptions): RunEngine {
     };
 
     try {
+      // A scoped run needs a board to patch. This process may have none of its
+      // own (a restart, a new session on a workspace nobody ran here), and in
+      // that case the board on disk is the only one there is.
+      if (scope.kind === "file" && entry.snapshot === undefined && options.restore !== undefined) {
+        try {
+          const restored = await options.restore(workspace);
+          if (restored?.snapshot !== undefined) entry.snapshot = restored.snapshot;
+          if (entry.log === undefined && restored?.log !== undefined) entry.log = restored.log;
+        } catch {
+          // A cache read that fails is a run without a base, not a failed run.
+        }
+      }
       if (options.plan !== undefined) planned = await options.plan({ workspace, scope, outputFile });
       const handle = options.subprocess.spawn({
         argv: planned.argv,
@@ -695,6 +745,20 @@ export function createRunEngine(options: RunEngineOptions): RunEngine {
         generatedAt: new Date(now()).toISOString(),
         wallClockMs: Math.max(0, now() - startedAtMs),
       });
+      // A report with no results for the scope is not a reading. It means the
+      // runner collected nothing to run: a filter that matched no file, a file
+      // deleted between the click and the run, a config that now excludes it.
+      // Taking it as an empty result would wipe the board and cache a "0 用例"
+      // run the reader can only mistake for a broken panel, so the run is
+      // reported as an error and the board keeps the reading it had.
+      if (!coversScope(parsed, scope)) {
+        const message =
+          scope.kind === "file"
+            ? `vitest reported no test results for ${scope.path}`
+            : "vitest reported no test results";
+        settle("error", "error", message);
+        return;
+      }
       entry.snapshot =
         scope.kind === "file" ? mergeScoped(entry.snapshot, parsed, scope.path) : parsed;
       settle("finished", runFailed(parsed, exitCode) ? "failed" : "passed");

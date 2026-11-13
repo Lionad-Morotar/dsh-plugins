@@ -216,6 +216,10 @@ export function apply(ctx: Context): void {
       },
       fileTextOf: (workspace, path) => readWorkspaceFileSync(workspace, path),
       plan: planVitestRun,
+      // A file-scoped run patches a board. This process may have none of its own
+      // (a restart, or a session opened on a workspace nobody ran here yet), and
+      // the newest cached result is the board the reader is looking at.
+      restore: workspace => results.latest(workspace),
       onSettled: (workspace, result) => {
         // Best effort: a read-only checkout or a full disk must not turn a run
         // that produced a reading into a failed run.

@@ -264,6 +264,22 @@ body[data-ds-dark-theme] [data-testid="testboard"] {
   font-size: var(--tst-fs-small);
 }
 
+/* Why a run produced no new reading. The board below is still the last good
+   one, so this line is the only thing that explains the click; a stderr tail is
+   several lines long, which is why the height is capped instead of pushing the
+   rows down. */
+[data-tst="run-error"] {
+  flex: none;
+  margin: 0 0 14px;
+  max-height: 4.8em;
+  overflow: auto;
+  color: var(--tst-fail);
+  font-family: var(--tst-mono);
+  font-size: var(--tst-fs-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* History picker ---------------------------------------------------------- */
 
 /* A quiet row between the header and the chart: this is a reading control, not

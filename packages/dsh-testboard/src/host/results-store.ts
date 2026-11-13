@@ -138,6 +138,23 @@ export function resultDirectory(now: Date): string {
 }
 
 /**
+ * Whether a snapshot describes a board with rows in it.
+ *
+ * Shallow on purpose, like the rest of the read path: the question is only
+ * whether rendering this record would show anything.
+ * @param value - the snapshot half of a record.
+ * @returns whether it has at least one file.
+ */
+function carriesFiles(value: unknown): boolean {
+  const packages = (value as { readonly packages?: unknown }).packages;
+  if (!Array.isArray(packages)) return false;
+  return packages.some(pkg => {
+    const files = (pkg as { readonly files?: unknown }).files;
+    return Array.isArray(files) && files.length > 0;
+  });
+}
+
+/**
  * Validate one parsed file before the board is allowed to render it.
  *
  * The snapshot is the load-bearing half: a run without one has nothing to show.
@@ -158,6 +175,11 @@ function readRecord(value: unknown): CachedResult | undefined {
   if (fields.version !== RESULT_VERSION) return undefined;
   if (fields.snapshot === null || typeof fields.snapshot !== "object") return undefined;
   if (fields.run === null || typeof fields.run !== "object") return undefined;
+  // A record whose snapshot carries no files describes no board: the run found
+  // nothing to run, which is not a reading (see `coversScope`). Treating it as
+  // unreadable keeps the next newest reading in play and keeps an unrenderable
+  // entry out of the picker.
+  if (!carriesFiles(fields.snapshot)) return undefined;
   const run = fields.run as RunProgress;
   if (typeof run.phase !== "string" || typeof run.startedAt !== "string") return undefined;
   const savedAt = typeof fields.savedAt === "string" ? fields.savedAt : run.finishedAt ?? run.startedAt;
@@ -367,8 +389,11 @@ export function createResultsStore(): ResultsStore {
           if (!isRunId(id)) continue;
           try {
             const summary = readSummary(JSON.parse(await readFile(join(root, day, time, SUMMARY_FILE), "utf8")));
+            // A sidecar is only read for its label, so the same rule has to be
+            // applied here: a run that covered no file is not a run the reader
+            // can pick.
             if (summary !== undefined) {
-              runs.push(summary);
+              if (summary.files > 0) runs.push(summary);
               continue;
             }
           } catch {

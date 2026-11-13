@@ -10,7 +10,8 @@ import { readFile, writeFile } from "node:fs/promises";
 
 import { describe, expect, it } from "vitest";
 
-import type { RunScope } from "../src/shared.ts";
+import type { RunProgress, RunScope } from "../src/shared.ts";
+import type { TestSnapshot } from "../src/client/model.ts";
 import {
   createRunEngine,
   type RunEngine,
@@ -641,6 +642,49 @@ describe("createRunEngine: single-file rerun", () => {
     ],
   };
 
+  /** The board a previous process cached, as the restore hook hands it back. */
+  const CACHED_BOARD: TestSnapshot = {
+    version: 2,
+    statusSource: "vitest",
+    packages: [
+      {
+        name: "alpha",
+        files: [
+          {
+            path: "packages/alpha/test/one.test.ts",
+            cases: [{ path: "packages/alpha/test/one.test.ts", name: "adds", line: 1, status: "passed", durationMs: 5 }],
+          },
+        ],
+      },
+    ],
+  };
+
+  /** The full run that board came from, which the rerun's chart story patches. */
+  const CACHED_LOG: RunProgress = {
+    runId: "cached-run",
+    scope: ALL,
+    status: "passed",
+    phase: "finished",
+    runNumber: 1,
+    startedAt: "2026-11-13T00:00:00.000Z",
+    finishedAt: "2026-11-13T00:00:01.000Z",
+    elapsedMs: 1000,
+    completedFiles: 1,
+    totalFiles: null,
+    counts: { passed: 1, failed: 0, skipped: 0, total: 1 },
+    series: [],
+    failures: [],
+    cases: [
+      {
+        path: "packages/alpha/test/one.test.ts",
+        name: "adds",
+        status: "passed",
+        durationMs: 5,
+        atMs: 5,
+      },
+    ],
+  };
+
   /** One file with two cases sharing a title, as two describes can produce. */
   const DUPLICATE_TITLES = {
     testResults: [
@@ -838,6 +882,98 @@ describe("createRunEngine: single-file rerun", () => {
     const files = engine.getState(WORKSPACE).snapshot?.packages.flatMap(pkg => pkg.files) ?? [];
     expect(files).toHaveLength(1);
     expect(files[0]?.path).toBe("packages/beta/test/two.test.ts");
+  });
+
+  it("treats a report that covers nothing as an error and keeps the board", async () => {
+    const { subprocess } = makeSequence([TWO_FILES, { testResults: [] }]);
+    const settled: string[] = [];
+    const engine = createRunEngine({
+      subprocess,
+      onSettled: (_workspace, result) => settled.push(result.run.runId),
+    });
+
+    await startOk(engine, WORKSPACE, ALL).done;
+    const before = engine.getState(WORKSPACE).snapshot;
+
+    await startOk(engine, WORKSPACE, { kind: "file", path: "packages/beta/test/two.test.ts" }).done;
+    const state = engine.getState(WORKSPACE);
+
+    // vitest writes its report even when it collected nothing to run. That is
+    // not an empty suite: it is a run that never reached its file, and taking it
+    // as a reading is what blanked the board and stored a "0 用例" record.
+    expect(state.run?.phase).toBe("error");
+    expect(state.run?.message).toContain("packages/beta/test/two.test.ts");
+    expect(state.snapshot).toEqual(before);
+    // Only the full run was worth caching, so the picker gains no empty entry.
+    expect(settled).toEqual([state.log?.runId]);
+  });
+
+  it("treats a full run that collected nothing as an error, not an empty board", async () => {
+    const { subprocess } = makeSequence([TWO_FILES, { testResults: [] }]);
+    const engine = createRunEngine({ subprocess });
+
+    await startOk(engine, WORKSPACE, ALL).done;
+    const before = engine.getState(WORKSPACE).snapshot;
+
+    await startOk(engine, WORKSPACE, ALL).done;
+    const state = engine.getState(WORKSPACE);
+
+    expect(state.run?.phase).toBe("error");
+    expect(state.run?.message).toBe("vitest reported no test results");
+    expect(state.snapshot).toEqual(before);
+  });
+
+  it("patches the board it is handed when this process has none", async () => {
+    const { subprocess } = makeSequence([BETA_ONLY]);
+    const engine = createRunEngine({
+      subprocess,
+      // A restart leaves the engine empty, and the cache is the only board there
+      // is. Without it a one-file rerun would replace the whole board.
+      restore: async () => ({ snapshot: CACHED_BOARD, log: CACHED_LOG }),
+    });
+
+    await startOk(engine, WORKSPACE, { kind: "file", path: "packages/beta/test/two.test.ts" }).done;
+    const state = engine.getState(WORKSPACE);
+    const files = state.snapshot?.packages.flatMap(pkg => pkg.files) ?? [];
+
+    expect(files.map(file => file.path).sort()).toEqual([
+      "packages/alpha/test/one.test.ts",
+      "packages/beta/test/two.test.ts",
+    ]);
+    // The chart keeps narrating the cached full run, with the rerun folded in.
+    expect(state.log?.runId).toBe("cached-run");
+    expect(state.log?.counts.total).toBe(2);
+  });
+
+  it("does not read a board a full run would replace", async () => {
+    let asked = 0;
+    const engine = createRunEngine({
+      subprocess: makeSequence([TWO_FILES]).subprocess,
+      restore: async () => {
+        asked += 1;
+        return undefined;
+      },
+    });
+
+    await startOk(engine, WORKSPACE, ALL).done;
+
+    expect(asked).toBe(0);
+  });
+
+  it("does not read a board it already has", async () => {
+    let asked = 0;
+    const engine = createRunEngine({
+      subprocess: makeSequence([TWO_FILES, BETA_ONLY]).subprocess,
+      restore: async () => {
+        asked += 1;
+        return undefined;
+      },
+    });
+
+    await startOk(engine, WORKSPACE, ALL).done;
+    await startOk(engine, WORKSPACE, { kind: "file", path: "packages/beta/test/two.test.ts" }).done;
+
+    expect(asked).toBe(0);
   });
 
   it("keeps the previous snapshot when a rerun produced no report", async () => {

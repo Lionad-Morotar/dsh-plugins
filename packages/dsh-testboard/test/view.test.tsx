@@ -1798,6 +1798,38 @@ describe("testboard motion", () => {
     expect(ticks[0]?.getAttribute("data-state")).toBe(file.cases[0]?.status);
   });
 
+  it("shows the host's reason when a run produced no new reading", async () => {
+    runtime.setState({
+      snapshot: SNAPSHOT,
+      run: {
+        ...runningRun(),
+        status: "error",
+        phase: "error",
+        finishedAt: new Date().toISOString(),
+        counts: { passed: 0, failed: 0, skipped: 0, total: 0 },
+        failures: [],
+        cases: [],
+        message: "vitest reported no test results for packages/dsh-arch/test/x.test.ts",
+      },
+    });
+    await mount();
+
+    // The board is still the last reading: an attempt that produced nothing
+    // must not be mistaken for a board with nothing in it.
+    expect(rows(host)).toHaveLength(TOTAL_FILES);
+    expect(host.querySelector('[data-testid="run-error"]')?.textContent).toContain(
+      "packages/dsh-arch/test/x.test.ts",
+    );
+  });
+
+  it("keeps the run button available after a failed run", async () => {
+    // A failed run is a dead end only if the reader cannot try again.
+    runtime.setState({ snapshot: SNAPSHOT, error: "run-failed" });
+    await mount();
+
+    expect(host.querySelector<HTMLElement>('[data-testid="run-all"]')?.hasAttribute("disabled")).toBe(false);
+  });
+
   it("draws the tree from the run's own cases while it is going", async () => {
     await mount();
     runtime.setState({ snapshot: SNAPSHOT, run: runningRun() });

@@ -1043,7 +1043,19 @@ export function createTestboardView(options: TestboardViewOptions): (props: Conv
     );
 
     const running = run?.phase === "running";
-    const canRun = sessionId !== undefined && sessionId !== "" && stateError === undefined && !running;
+    // A run that failed is not a dead end: the reader fixes the cause and runs
+    // again. The rest of the error codes describe a workspace or a host that
+    // cannot run at all, which retrying would not change.
+    const canRun =
+      sessionId !== undefined &&
+      sessionId !== "" &&
+      !running &&
+      (stateError === undefined || stateError === "run-failed");
+    // An errored run is invisible on a board that already has a reading: the
+    // rows below are the last good one, and the header describes the board
+    // rather than the attempt. The host's message is the only thing that says
+    // why the click produced nothing, so it sits with the controls that ran it.
+    const runErrorText = run?.status === "error" ? (run.message ?? strings.errorRunFailed) : undefined;
 
     /**
      * Draw one file row, wherever the tree decides it belongs.
@@ -1189,9 +1201,15 @@ export function createTestboardView(options: TestboardViewOptions): (props: Conv
     // Which run the chart and the "last run" line speak for. A scoped rerun is
     // live while it runs, then the board goes back to the canonical log: its
     // rows and header counts have already been patched, and rewriting the chart
-    // with a three-case run would erase the full run's shape.
-    const scopedRun = run !== undefined && run.scope.kind === "file";
-    const storyRun = scopedRun && run.phase !== "running" ? (log ?? run) : run;
+    // with a three-case run would erase the full run's shape. A run that ended
+    // without a reading (cancelled, errored) belongs to the log for the same
+    // reason: the rows below are the last reading that landed, so the chart goes
+    // with them and the attempt is reported on its own line.
+    const settledWithoutReading =
+      run !== undefined &&
+      run.phase !== "running" &&
+      (run.scope.kind === "file" || run.phase === "error" || run.phase === "cancelled");
+    const storyRun = settledWithoutReading ? (log ?? run) : run;
     // With no run in flight the header still has a number to show: the last
     // reading's own duration. Reporting 0.0s would say the suite took no time.
     const elapsedMs = storyRun === undefined ? summary.wallClockMs : elapsedOf(storyRun, nowMs);
@@ -1311,6 +1329,11 @@ export function createTestboardView(options: TestboardViewOptions): (props: Conv
         {metaText === "" ? null : (
           <p data-testid="run-meta" data-tst="run-meta" data-cached={cached ? "true" : "false"}>
             {metaText}
+          </p>
+        )}
+        {runErrorText === undefined ? null : (
+          <p data-testid="run-error" data-tst="run-error" role="status">
+            {runErrorText}
           </p>
         )}
         <Toolbar
