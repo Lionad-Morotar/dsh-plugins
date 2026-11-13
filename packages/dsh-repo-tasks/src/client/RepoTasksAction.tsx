@@ -46,6 +46,14 @@ import {
   type KillState,
 } from "./task-row.tsx";
 import { triggerLabel } from "./trigger-label.ts";
+import {
+  buildPackageTree,
+  nodeLabel,
+  readCollapsed,
+  writeCollapsed,
+  type FlatPackage,
+  type PackageNode,
+} from "./tree.ts";
 
 /** Registration-side business face for the repo-tasks action. */
 export interface RepoTasksInjected {
@@ -71,6 +79,9 @@ const OUTPUT_POLL_MS = 2_000;
 
 /** Stable empty list so a workspace without tasks keeps one array identity. */
 const NO_TASKS: readonly RepoTask[] = [];
+
+/** Stable empty list so the tree memo does not re-run before scripts land. */
+const NO_PACKAGES: readonly FlatPackage[] = [];
 
 /** One expanded task's accumulated output and its byte cursor. */
 interface OutputBuffer {
@@ -125,6 +136,9 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
   // Rows the user cleared from the settled tail (client-side hide only; the
   // registry keeps its records and a later settlement reappears normally).
   const [clearedKeys, setClearedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  // Tree fold state, remembered per workspace in localStorage; re-read when
+  // the resolved workspace changes so two repos never share one memory.
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   // One stop affordance advances at a time: arming a row disarms any other.
   const [killPhase, setKillPhase] = useState<{ key: string; state: Exclude<KillState, "idle"> } | undefined>(undefined);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -205,6 +219,10 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
     setClearedKeys(new Set());
     setKillPhase(undefined);
   }, [sessionId]);
+
+  useEffect(() => {
+    setCollapsed(workspace === undefined ? new Set() : readCollapsed(workspace));
+  }, [workspace]);
 
   const anchorName = `--dsh-repo-tasks-${useId().replaceAll(":", "")}`;
   useDismissOnOutsidePointer(rootRef, open, changeOpen, menuRef);
@@ -390,12 +408,18 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
   };
 
   const workspaceKnown = workspace !== undefined;
-  const scriptPackages = scripts !== undefined && scripts.ok ? scripts.packages : [];
+  const scriptPackages = scripts !== undefined && scripts.ok ? scripts.packages : NO_PACKAGES;
   const liveByScript = useMemo(() => {
     const map = new Map<string, RepoTask>();
     for (const task of liveRows) map.set(`${task.pkgPath}\n${task.script}`, task);
     return map;
   }, [liveRows]);
+  const liveByPkg = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const task of liveRows) map.set(task.pkgPath, (map.get(task.pkgPath) ?? 0) + 1);
+    return map;
+  }, [liveRows]);
+  const packageTree = useMemo(() => buildPackageTree(scriptPackages), [scriptPackages]);
 
   // The header-actions slot is session-scoped, so a mounted entry always
   // carries a sessionId; the prop stays optional only because hand-written
@@ -422,21 +446,65 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
     />
   );
 
-  const scriptGroups = scriptPackages.map((pkg) => [
-    <li key={`group:${pkg.pkgPath}`} className={css.group} title={pkg.pkgPath}>{pkg.pkgPath}</li>,
-    ...pkg.scripts.map((entry) => (
-      <ScriptItem
-        key={scriptKey(pkg.pkgPath, entry.script)}
-        pkgPath={pkg.pkgPath}
-        script={entry.script}
-        command={entry.command}
-        running={liveByScript.get(scriptKey(pkg.pkgPath, entry.script))}
-        now={now}
-        onStart={() => { pressStart(pkg.pkgPath, entry.script); }}
-        t={t}
-      />
-    )),
-  ]);
+  const toggleNode = (pkgPath: string): void => {
+    if (workspace === undefined) return;
+    const next = new Set(collapsed);
+    if (next.has(pkgPath)) next.delete(pkgPath);
+    else next.add(pkgPath);
+    setCollapsed(next);
+    writeCollapsed(workspace, next);
+  };
+
+  const runningIn = (node: PackageNode): number =>
+    (liveByPkg.get(node.pkgPath) ?? 0) + node.children.reduce((sum, child) => sum + runningIn(child), 0);
+
+  const scriptItem = (pkgPath: string, entry: { script: string; command: string }) => (
+    <ScriptItem
+      key={scriptKey(pkgPath, entry.script)}
+      pkgPath={pkgPath}
+      script={entry.script}
+      command={entry.command}
+      running={liveByScript.get(scriptKey(pkgPath, entry.script))}
+      now={now}
+      onStart={() => { pressStart(pkgPath, entry.script); }}
+      t={t}
+    />
+  );
+
+  // The runnable section is a repo/submodule/subpackage tree: each node folds
+  // its scripts and nested packages together, and the fold state persists per
+  // workspace. The root node carries the workspace directory name.
+  const renderPackageNode = (node: PackageNode): ReactElement => {
+    const folded = collapsed.has(node.pkgPath);
+    const label = nodeLabel(node, workspace ?? "");
+    const running = runningIn(node);
+    return (
+      <li key={`tree:${node.pkgPath}`} className={css.treeNode}>
+        <button
+          type="button"
+          className={css.treeHeader}
+          aria-expanded={!folded}
+          aria-label={t("tree.toggleAria", { label })}
+          title={node.pkgPath}
+          onClick={() => { toggleNode(node.pkgPath); }}
+        >
+          <IconChevronDownOutlineRegular
+            size={12}
+            className={folded ? css.sectionChevron : `${css.sectionChevron} ${css.sectionChevronOpen}`}
+          />
+          <span className={css.treeLabel}>{label}</span>
+          {node.kind === "submodule" ? <span className={css.treeBadge}>{t("tree.submodule")}</span> : null}
+          {running > 0 ? <span className={css.treeRunning}>{t("tree.running", { count: running })}</span> : null}
+        </button>
+        {!folded ? (
+          <ul className={css.treeChildren}>
+            {node.scripts.map((entry) => scriptItem(node.pkgPath, entry))}
+            {node.children.map(renderPackageNode)}
+          </ul>
+        ) : null}
+      </li>
+    );
+  };
 
   return (
     <div ref={rootRef} data-repo-tasks style={{ anchorName }} onKeyDown={onKeyDown}>
@@ -511,10 +579,10 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
                   </li>
                 ) : null}
                 {settledExpanded ? settledRows.map(taskItem) : null}
-                {scriptPackages.length > 0 ? (
+                {packageTree !== undefined ? (
                   <li className={css.sectionHeader} aria-hidden="true">{t("section.available")}</li>
                 ) : null}
-                {scriptGroups}
+                {packageTree !== undefined ? renderPackageNode(packageTree) : null}
                 {scriptPackages.length === 0 && liveRows.length === 0 && settledRows.length === 0 ? (
                   <li className={css.empty}>{t("empty.noScripts")}</li>
                 ) : null}

@@ -393,16 +393,77 @@
   line-height: 16px;
 }
 
-/* Package group title over the runnable section. */
-[data-repo-tasks] .group {
-  margin: 4px 8px 1px;
-  overflow: hidden;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 10px;
+/* Collapsible package tree in the runnable section: repo root, submodules
+   and subpackages nest by directory ancestry; the fold state is a per-
+   workspace preference, so the header is a plain toggle row. */
+[data-repo-tasks] .treeNode {
+  display: flex;
+  flex-direction: column;
+}
+
+[data-repo-tasks] .treeHeader {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 24px;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
   line-height: 16px;
+  text-align: left;
+  cursor: pointer;
+}
+
+[data-repo-tasks] .treeHeader:focus-visible {
+  background: var(--dsw-alias-fill-l1);
+}
+
+@media (hover: hover) {
+  [data-repo-tasks] .treeHeader:hover {
+    background: var(--dsw-alias-fill-l1);
+  }
+}
+
+[data-repo-tasks] .treeLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
   font-family: var(--dsw-font-mono);
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* Submodule boundary badge; same chip story as the live-row package badge. */
+[data-repo-tasks] .treeBadge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-fill-l2);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+[data-repo-tasks] .treeRunning {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-repo-tasks] .treeChildren {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0 0 0 14px;
+  list-style: none;
 }
 
 [data-repo-tasks] .label {

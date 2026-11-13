@@ -54,7 +54,7 @@ describe("createRepoTasksApi", () => {
       jsonResponse({
         ok: true,
         workspace: "/repo",
-        packages: [{ pkgPath: ".", pm: "pnpm", scripts: [{ script: "build", command: "tsc" }] }],
+        packages: [{ pkgPath: ".", kind: "root", pm: "pnpm", scripts: [{ script: "build", command: "tsc" }] }],
       }),
     );
     const api = createRepoTasksApi(fetchImpl);
@@ -62,7 +62,7 @@ describe("createRepoTasksApi", () => {
     expect(answer).toEqual({
       ok: true,
       workspace: "/repo",
-      packages: [{ pkgPath: ".", pm: "pnpm", scripts: [{ script: "build", command: "tsc" }] }],
+      packages: [{ pkgPath: ".", kind: "root", pm: "pnpm", scripts: [{ script: "build", command: "tsc" }] }],
     });
     expect(calls[0]?.url).toBe(`${ROUTE_PREFIX}/scripts?sessionId=sess-1`);
   });

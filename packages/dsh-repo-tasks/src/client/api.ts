@@ -11,6 +11,7 @@
  */
 import {
   ROUTE_PREFIX,
+  isPackageKind,
   isTaskStatus,
   type OutputResponse,
   type RosterResponse,
@@ -60,7 +61,7 @@ export function isScriptsResponse(value: unknown): value is ScriptsResponse {
   return record.packages.every((pkg) => {
     if (pkg === null || typeof pkg !== "object") return false;
     const entry = pkg as Record<string, unknown>;
-    if (typeof entry.pkgPath !== "string" || !isPmName(entry.pm)) return false;
+    if (typeof entry.pkgPath !== "string" || !isPackageKind(entry.kind) || !isPmName(entry.pm)) return false;
     if (!Array.isArray(entry.scripts)) return false;
     return entry.scripts.every((script) => {
       if (script === null || typeof script !== "object") return false;
