@@ -25,7 +25,13 @@
 - 相对路径以当前会话快照中的 `cwd` 为基准；没有可用工作目录时显示明确错误。
 - 解析不调用 `stat`、`realpath`，也不检查文件是否存在。
 
-默认配置位置是 `~/.data/dsh-fav-explorer/favorites.json`。本切片不执行迁移，也不提供删除或排序。
+默认配置位置是 `~/.data/dsh-fav-explorer/favorites.json`。启动与客户端 `apply` 不会自动迁移，也不与 VSCode 双向同步；本切片不提供删除或排序。
+
+## 非覆盖导入
+
+包导出 `migrateFavorites({ source, target })`，需要显式调用。目标不存在且源文档有效时，首次导入返回 `status: "migrated"`；目标已存在时返回 `status: "exists"`，不覆盖目标内容，并发占位也不会替换后来出现的文件。真实配置执行已验证这两种结果。
+
+默认目标就是上述 `~/.data` 路径，只按给定路径创建，不强制调用 `realpath`；源文档仍需可读且格式有效。导入只负责一次性复制源文档，不是启动钩子、自动迁移或 VSCode 同步。
 
 ## 接入
 
