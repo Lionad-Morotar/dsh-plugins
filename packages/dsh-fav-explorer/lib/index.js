@@ -49,6 +49,7 @@ var __privateMethod = (obj, member, method) => (__accessCheck(obj, member, "acce
 
 // src/host/service.ts
 import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
+import { homedir as homedir2 } from "node:os";
 
 // src/shared.ts
 var FAV_STORAGE_SERVICE = "favStorage";
@@ -154,6 +155,78 @@ function appendFavorite(document, input) {
   return { document: insert(document, 0), item: located, added };
 }
 
+// src/paths.ts
+var WINDOWS_ABSOLUTE = /^[A-Za-z]:[\\/]/;
+var UNC_ABSOLUTE = /^(?:\\\\|\/\/)/;
+function isAbsoluteFavoritePath(target) {
+  return target.startsWith("/") || WINDOWS_ABSOLUTE.test(target) || UNC_ABSOLUTE.test(target);
+}
+function isTildeFavoritePath(target) {
+  return target === "~" || target.startsWith("~/") || target.startsWith("~\\");
+}
+function separatorOf(target) {
+  return target.includes("\\") && !target.includes("/") ? "\\" : "/";
+}
+function splitAbsolute(target) {
+  const drive = /^([A-Za-z]:)([\\/])([\s\S]*)$/.exec(target);
+  if (drive !== null) {
+    const prefix = drive[1];
+    const separator = drive[2] === "\\" ? "\\" : "/";
+    if (prefix === void 0 || separator === void 0) return void 0;
+    return { prefix: `${prefix}${separator}`, rest: drive[3] ?? "", separator };
+  }
+  if (UNC_ABSOLUTE.test(target)) {
+    const match = /^(\\\\|\/\/)([^\\/]+)[\\/]+([^\\/]+)(?:[\\/]([\s\S]*))?$/.exec(target);
+    if (match === null) return { prefix: target.slice(0, 2), rest: target.slice(2), separator: separatorOf(target) };
+    const root = match[1];
+    const server = match[2];
+    const share = match[3];
+    if (root === void 0 || server === void 0 || share === void 0) return void 0;
+    const separator = separatorOf(target);
+    return { prefix: `${root}${server}${separator}${share}`, rest: match[4] ?? "", separator };
+  }
+  if (target.startsWith("/")) return { prefix: "/", rest: target.replace(/^\/+/, ""), separator: "/" };
+  return void 0;
+}
+function normalizeSegments(rest) {
+  const segments = [];
+  for (const segment of rest.split(/[\\/]/)) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  return segments;
+}
+function normalizeFavoriteAbsolutePath(target) {
+  const parts = splitAbsolute(target);
+  if (parts === void 0) throw new FavoriteInputError(`\u6536\u85CF\u8DEF\u5F84\u4E0D\u662F\u7EDD\u5BF9\u8DEF\u5F84: ${target}`);
+  const segments = normalizeSegments(parts.rest);
+  const root = parts.prefix.endsWith(parts.separator) ? parts.prefix : `${parts.prefix}${parts.separator}`;
+  const body = segments.join(parts.separator);
+  const trailing = /[\\/]$/.test(target) && body !== "" ? parts.separator : "";
+  return `${root}${body}${trailing}`;
+}
+function joinLiteral(base, target) {
+  const separator = separatorOf(base);
+  return `${base.replace(/[\\/]+$/, "")}${separator}${target}`;
+}
+function resolveFavoritePath(request, home) {
+  const raw = request.resourcePath;
+  if (raw.trim() === "") throw new FavoriteInputError("\u6536\u85CF\u8D44\u6E90\u8DEF\u5F84\u4E0D\u80FD\u4E3A\u7A7A");
+  if (isTildeFavoritePath(raw)) {
+    if (home === "") throw new FavoriteInputError("\u5BBF\u4E3B\u7528\u6237\u76EE\u5F55\u4E0D\u53EF\u7528\uFF0C\u65E0\u6CD5\u89E3\u6790 ~ \u6536\u85CF\u8DEF\u5F84");
+    return normalizeFavoriteAbsolutePath(raw === "~" ? home : joinLiteral(home, raw.slice(2)));
+  }
+  if (isAbsoluteFavoritePath(raw)) return normalizeFavoriteAbsolutePath(raw);
+  if (request.cwd === "" || !isAbsoluteFavoritePath(request.cwd)) {
+    throw new FavoriteInputError("\u5F53\u524D\u4F1A\u8BDD\u5DE5\u4F5C\u76EE\u5F55\u4E0D\u53EF\u7528\uFF0C\u65E0\u6CD5\u89E3\u6790\u76F8\u5BF9\u6536\u85CF\u8DEF\u5F84");
+  }
+  return normalizeFavoriteAbsolutePath(joinLiteral(request.cwd, raw));
+}
+
 // src/host/store.ts
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -229,13 +302,15 @@ var FavoritesStore = class {
 };
 
 // src/host/service.ts
-var _add_dec, _list_dec, _a, _init;
-var FavStorageService = class extends (_a = TypertRemoteService, _list_dec = [Remote], _add_dec = [Remote], _a) {
+var _resolve_dec, _add_dec, _list_dec, _a, _init;
+var FavStorageService = class extends (_a = TypertRemoteService, _list_dec = [Remote], _add_dec = [Remote], _resolve_dec = [Remote], _a) {
   constructor(ctx, options = {}) {
     super(ctx, FAV_STORAGE_SERVICE);
     __runInitializers(_init, 5, this);
     __publicField(this, "store");
+    __publicField(this, "home");
     this.store = new FavoritesStore(options);
+    this.home = options.home ?? homedir2();
   }
   async list(request, signal) {
     void request;
@@ -245,10 +320,15 @@ var FavStorageService = class extends (_a = TypertRemoteService, _list_dec = [Re
     const result = await this.store.add(request, signal);
     return { configPath: this.store.configPath, ...result };
   }
+  async resolve(request, signal) {
+    signal?.throwIfAborted();
+    return resolveFavoritePath(request, this.home);
+  }
 };
 _init = __decoratorStart(_a);
 __decorateElement(_init, 1, "list", _list_dec, FavStorageService);
 __decorateElement(_init, 1, "add", _add_dec, FavStorageService);
+__decorateElement(_init, 1, "resolve", _resolve_dec, FavStorageService);
 __decoratorMetadata(_init, FavStorageService);
 __publicField(FavStorageService, "inject", []);
 

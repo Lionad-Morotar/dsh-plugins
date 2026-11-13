@@ -11,6 +11,7 @@ describe("host bundle contract", () => {
 
     expect(bundle).toMatch(/async list\(request, signal\)/);
     expect(bundle).toMatch(/async add\(request, signal\)/);
+    expect(bundle).toMatch(/async resolve\(request, signal\)/);
     expect(bundle).toContain('"@deepseek-ai/dsh-typert-protocol"');
     expect(bundle).not.toContain("var TypertRemoteService = class");
   });

@@ -31,6 +31,11 @@ export interface AddFavoriteInput {
 
 export interface ListFavoritesRequest {}
 
+export interface ResolveFavoritePathRequest {
+  resourcePath: string;
+  cwd: string;
+}
+
 export type AddFavoriteRequest = AddFavoriteInput;
 
 export interface FavoritesListResult {

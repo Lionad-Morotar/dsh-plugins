@@ -26,7 +26,7 @@ describe("FavStorageService", () => {
 
     expect(await service.list({})).toEqual({ configPath, document: [] });
     expect(service.name).toBe("favStorage");
-    expect(remoteMethods(service).map(marker => marker.exportName ?? marker.method)).toEqual(["list", "add"]);
+    expect(remoteMethods(service).map(marker => marker.exportName ?? marker.method)).toEqual(["list", "add", "resolve"]);
     expect(await readdir(root)).toEqual([]);
   });
 
