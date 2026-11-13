@@ -18,7 +18,9 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type Keyboard
 import { createPortal } from "react-dom";
 import {
   IconChevronDownOutlineRegular,
+  IconCloseOutlineRegular,
   IconPlayOutlineRegular,
+  IconSearchOutlineRegular,
   MenuSurface,
   StateDot,
   Tooltip,
@@ -37,6 +39,7 @@ import { NS } from "./locales.ts";
 import { classes as css, ensureActionStyles, SCOPE_ATTRIBUTE } from "./styles.ts";
 import {
   FOCUSABLE,
+  Highlight,
   KILL_ARM_MS,
   KILL_FAILED_MS,
   ScriptItem,
@@ -54,6 +57,8 @@ import {
   type FlatPackage,
   type PackageNode,
 } from "./tree.ts";
+import { countScripts, filterTree, normalizeQuery } from "./search.ts";
+import { isPinned, readPinned, togglePin, writePinned, type PinnedRef } from "./pinned.ts";
 
 /** Registration-side business face for the repo-tasks action. */
 export interface RepoTasksInjected {
@@ -139,6 +144,11 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
   // Tree fold state, remembered per workspace in localStorage; re-read when
   // the resolved workspace changes so two repos never share one memory.
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  // Live search query over the runnable tree; cleared on close and on session
+  // switch so a reopened panel starts from the full list.
+  const [query, setQuery] = useState("");
+  // Pinned script coordinates, remembered per workspace like the fold state.
+  const [pinned, setPinned] = useState<readonly PinnedRef[]>([]);
   // One stop affordance advances at a time: arming a row disarms any other.
   const [killPhase, setKillPhase] = useState<{ key: string; state: Exclude<KillState, "idle"> } | undefined>(undefined);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -175,6 +185,7 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
   const changeOpen = useCallback((next: boolean): void => {
     cancelHover();
     if (next) setNow(Date.now());
+    else setQuery("");
     setMenuState({ sessionId, mode: next ? "pinned" : "closed" });
   }, [cancelHover, sessionId]);
 
@@ -218,10 +229,12 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
     setExpandedKey(undefined);
     setClearedKeys(new Set());
     setKillPhase(undefined);
+    setQuery("");
   }, [sessionId]);
 
   useEffect(() => {
     setCollapsed(workspace === undefined ? new Set() : readCollapsed(workspace));
+    setPinned(workspace === undefined ? [] : readPinned(workspace));
   }, [workspace]);
 
   const anchorName = `--dsh-repo-tasks-${useId().replaceAll(":", "")}`;
@@ -388,6 +401,8 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     const trigger = triggerRef.current;
     if (event.key === "Escape") {
+      // The search input consumes Esc to clear a non-empty query first.
+      if (event.defaultPrevented) return;
       event.preventDefault();
       changeOpen(false);
       trigger?.focus();
@@ -420,6 +435,30 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
     return map;
   }, [liveRows]);
   const packageTree = useMemo(() => buildPackageTree(scriptPackages), [scriptPackages]);
+  const searching = normalizeQuery(query) !== "";
+  const filteredTree = useMemo(() => filterTree(packageTree, query), [packageTree, query]);
+  const matchCount = useMemo(() => countScripts(filteredTree), [filteredTree]);
+  const scriptByPath = useMemo(() => {
+    const map = new Map<string, FlatPackage>();
+    for (const pkg of scriptPackages) map.set(pkg.pkgPath, pkg);
+    return map;
+  }, [scriptPackages]);
+  // Pinned rows re-resolve against the live enumeration; a removed script
+  // stays visible as stale (start disabled) until the user unpins it.
+  const pinnedRows = useMemo(() => {
+    const q = normalizeQuery(query);
+    return pinned
+      .map((ref) => {
+        const entry = scriptByPath.get(ref.pkgPath)?.scripts.find((s) => s.script === ref.script);
+        return { ref, entry };
+      })
+      .filter(({ ref, entry }) => {
+        if (q === "") return true;
+        return ref.pkgPath.toLowerCase().includes(q)
+          || ref.script.toLowerCase().includes(q)
+          || (entry !== undefined && entry.command.toLowerCase().includes(q));
+      });
+  }, [pinned, scriptByPath, query]);
 
   // The header-actions slot is session-scoped, so a mounted entry always
   // carries a sessionId; the prop stays optional only because hand-written
@@ -455,10 +494,17 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
     writeCollapsed(workspace, next);
   };
 
+  const pressPin = (ref: PinnedRef): void => {
+    if (workspace === undefined) return;
+    const next = togglePin(pinned, ref);
+    setPinned(next);
+    writePinned(workspace, next);
+  };
+
   const runningIn = (node: PackageNode): number =>
     (liveByPkg.get(node.pkgPath) ?? 0) + node.children.reduce((sum, child) => sum + runningIn(child), 0);
 
-  const scriptItem = (pkgPath: string, entry: { script: string; command: string }) => (
+  const scriptItem = (pkgPath: string, entry: { script: string; command: string }, pathBadge?: string) => (
     <ScriptItem
       key={scriptKey(pkgPath, entry.script)}
       pkgPath={pkgPath}
@@ -468,6 +514,9 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
       now={now}
       onStart={() => { pressStart(pkgPath, entry.script); }}
       t={t}
+      query={query}
+      pathBadge={pathBadge}
+      pin={{ pinned: isPinned(pinned, { pkgPath, script: entry.script }), onToggle: () => { pressPin({ pkgPath, script: entry.script }); } }}
     />
   );
 
@@ -475,7 +524,9 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
   // its scripts and nested packages together, and the fold state persists per
   // workspace. The root node carries the workspace directory name.
   const renderPackageNode = (node: PackageNode): ReactElement => {
-    const folded = collapsed.has(node.pkgPath);
+    // Searching force-expands every branch so matches are never hidden by a
+    // remembered fold; the fold state itself is left untouched.
+    const folded = searching ? false : collapsed.has(node.pkgPath);
     const label = nodeLabel(node, workspace ?? "");
     const running = runningIn(node);
     return (
@@ -492,7 +543,7 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
             size={12}
             className={folded ? css.sectionChevron : `${css.sectionChevron} ${css.sectionChevronOpen}`}
           />
-          <span className={css.treeLabel}>{label}</span>
+          <span className={css.treeLabel}><Highlight text={label} query={query} /></span>
           {node.kind === "submodule" ? <span className={css.treeBadge}>{t("tree.submodule")}</span> : null}
           {running > 0 ? <span className={css.treeRunning}>{t("tree.running", { count: running })}</span> : null}
         </button>
@@ -554,7 +605,40 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
             {!workspaceKnown ? (
               <div className={css.empty}>{t("empty.noWorkspace")}</div>
             ) : (
-              <ul className={css.menuBody} aria-label={t("list.aria")}>
+              <>
+                <div className={css.searchRow}>
+                  <IconSearchOutlineRegular size={12} className={css.searchIcon} />
+                  <input
+                    className={css.searchInput}
+                    type="text"
+                    value={query}
+                    placeholder={t("search.placeholder")}
+                    aria-label={t("search.placeholder")}
+                    onChange={(event) => { setQuery(event.target.value); }}
+                    onKeyDown={(event) => {
+                      // Esc clears a non-empty query first; a second Esc (or an
+                      // empty query) falls through to close the popover.
+                      if (event.key === "Escape" && query !== "") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setQuery("");
+                      }
+                    }}
+                  />
+                  {searching ? <span className={css.searchCount}>{t("search.count", { count: matchCount })}</span> : null}
+                  {query !== "" ? (
+                    <button
+                      type="button"
+                      className={css.searchClear}
+                      aria-label={t("search.clearAria")}
+                      title={t("search.clearAria")}
+                      onClick={() => { setQuery(""); }}
+                    >
+                      <IconCloseOutlineRegular size={10} />
+                    </button>
+                  ) : null}
+                </div>
+                <ul className={css.menuBody} aria-label={t("list.aria")}>
                 {liveRows.length > 0 ? (
                   <li className={css.sectionHeader} aria-hidden="true">{t("section.live")}</li>
                 ) : null}
@@ -579,14 +663,41 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
                   </li>
                 ) : null}
                 {settledExpanded ? settledRows.map(taskItem) : null}
-                {packageTree !== undefined ? (
+                {pinnedRows.length > 0 ? (
+                  <li className={css.sectionHeader} aria-hidden="true">{t("pin.section")}</li>
+                ) : null}
+                {pinnedRows.map(({ ref, entry }) =>
+                  entry !== undefined
+                    ? scriptItem(ref.pkgPath, entry, ref.pkgPath === "." ? undefined : ref.pkgPath)
+                    : (
+                      <ScriptItem
+                        key={scriptKey(ref.pkgPath, ref.script)}
+                        pkgPath={ref.pkgPath}
+                        script={ref.script}
+                        command=""
+                        running={undefined}
+                        now={now}
+                        onStart={() => {}}
+                        t={t}
+                        query={query}
+                        stale
+                        pathBadge={ref.pkgPath === "." ? undefined : ref.pkgPath}
+                        pin={{ pinned: true, onToggle: () => { pressPin(ref); } }}
+                      />
+                    ),
+                )}
+                {filteredTree !== undefined ? (
                   <li className={css.sectionHeader} aria-hidden="true">{t("section.available")}</li>
                 ) : null}
-                {packageTree !== undefined ? renderPackageNode(packageTree) : null}
-                {scriptPackages.length === 0 && liveRows.length === 0 && settledRows.length === 0 ? (
+                {filteredTree !== undefined ? renderPackageNode(filteredTree) : null}
+                {searching && filteredTree === undefined && pinnedRows.length === 0 && liveRows.length === 0 && settledRows.length === 0 ? (
+                  <li className={css.empty}>{t("search.empty")}</li>
+                ) : null}
+                {!searching && scriptPackages.length === 0 && pinned.length === 0 && liveRows.length === 0 && settledRows.length === 0 ? (
                   <li className={css.empty}>{t("empty.noScripts")}</li>
                 ) : null}
-              </ul>
+                </ul>
+              </>
             )}
           </MenuSurface>,
           document.body,

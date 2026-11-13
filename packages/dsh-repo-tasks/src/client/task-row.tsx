@@ -8,6 +8,8 @@
 import { useMemo, type ReactElement } from "react";
 import {
   IconChevronDownOutlineRegular,
+  IconPinFillRegular,
+  IconPinOutlineRegular,
   IconStopFillRegular,
   StateDot,
   TerminalBlock,
@@ -18,10 +20,11 @@ import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 
 import type { RepoTask, TaskStatus } from "../shared.ts";
 import { NS } from "./locales.ts";
+import { highlightSegments } from "./search.ts";
 import { classes as css } from "./styles.ts";
 
 /** Keyboard-reachable controls follow document order inside the panel. */
-const FOCUSABLE = 'button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
 
 /** How long an armed stop waits for its confirming press before disarming. */
 export const KILL_ARM_MS = 3_000;
@@ -110,6 +113,24 @@ export function labelOf(task: RepoTask): string {
   return task.pkgPath === "." ? task.script : `${task.pkgPath}: ${task.script}`;
 }
 
+
+/**
+ * Render text with every query match wrapped in a highlight mark. With no
+ * query (or no match) it renders the plain text, so callers can wrap labels
+ * unconditionally without branching on search state.
+ */
+export function Highlight({ text, query }: { text: string; query: string }): ReactElement {
+  const segments = highlightSegments(text, query);
+  return (
+    <>
+      {segments.map((segment, index) =>
+        segment.hit
+          ? <mark key={index} className={css.hit}>{segment.text}</mark>
+          : <span key={index}>{segment.text}</span>,
+      )}
+    </>
+  );
+}
 
 /** Live rows first in start order, then settled rows newest-first. */
 export function orderedTasks(tasks: readonly RepoTask[]): RepoTask[] {
@@ -241,7 +262,7 @@ export { FOCUSABLE };
  * task's state dot with its ticking duration. The whole row is inert (no
  * toggle), so it renders as a static row body.
  */
-export function ScriptItem({ pkgPath, script, command, running, now, onStart, t }: {
+export function ScriptItem({ pkgPath, script, command, running, now, onStart, t, query = "", pin, pathBadge, stale = false }: {
   pkgPath: string;
   script: string;
   command: string;
@@ -250,20 +271,43 @@ export function ScriptItem({ pkgPath, script, command, running, now, onStart, t 
   now: number;
   onStart: () => void;
   t: TranslateNS<typeof NS>;
+  /** Active search query; matches in name/command are highlighted. */
+  query?: string;
+  /** Pin affordance; omitted where pinning does not apply. */
+  pin?: { pinned: boolean; onToggle: () => void };
+  /** Package path badge for rows shown out of tree context (pinned section). */
+  pathBadge?: string;
+  /** A pinned script the package no longer declares: start is disabled. */
+  stale?: boolean;
 }): ReactElement {
   const label = pkgPath === "." ? script : `${pkgPath}: ${script}`;
+  const pinTitle = pin === undefined ? undefined : t(pin.pinned ? "pin.unpinAria" : "pin.pinAria", { label });
   return (
     <li className={css.item}>
       <div className={css.rowLine}>
         <div className={`${css.row} ${css.rowStatic}`}>
           <span className={css.main}>
             <span className={css.primary}>
-              <span className={css.label} title={label}>{script}</span>
+              {pathBadge !== undefined ? <span className={css.kind} title={pathBadge}>{pathBadge}</span> : null}
+              <span className={css.label} title={label}><Highlight text={script} query={query} /></span>
             </span>
             <span className={css.secondary}>
-              <span className={css.command} title={command}>{command}</span>
+              <span className={css.command} title={command}><Highlight text={command} query={query} /></span>
+              {stale ? <span className={css.kind}>{t("pin.stale")}</span> : null}
             </span>
           </span>
+          {pin !== undefined ? (
+            <button
+              type="button"
+              className={pin.pinned ? `${css.pin} ${css.pinActive}` : css.pin}
+              aria-label={pinTitle}
+              title={pinTitle}
+              aria-pressed={pin.pinned}
+              onClick={pin.onToggle}
+            >
+              {pin.pinned ? <IconPinFillRegular size={11} /> : <IconPinOutlineRegular size={11} />}
+            </button>
+          ) : null}
           {running !== undefined ? (
             <>
               <StateDot state="ongoing" className={css.rowDot} />
@@ -279,6 +323,7 @@ export function ScriptItem({ pkgPath, script, command, running, now, onStart, t 
               type="button"
               className={css.start}
               aria-label={`${t("row.start")} ${label}`}
+              disabled={stale}
               onClick={onStart}
             >
               {t("row.start")}
