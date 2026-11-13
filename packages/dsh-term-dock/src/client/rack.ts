@@ -9,7 +9,13 @@
  *
  * Views are keyed by `(scopeKey, panelId)` because the same panel id may be
  * reopened in another workspace-branch scope; the rack never hands one scope's
- * view to another. The host view itself is created under the scope's anchor
+ * view to another. Nothing here observes the session list either: a scope's
+ * views outlive the conversation that opened them, which is why closing every
+ * session in a workspace does not close its terminals.
+ *
+ * TODO(scope-teardown): if a future change reclaims a scope's views when its
+ * last session goes away, it must ask before closing. These processes may hold
+ * unsaved shell state, and a silent close is data loss. The host view itself is created under the scope's anchor
  * session, because the host terminal service is session-owned and one session has
  * to answer for a shared scope's processes.
  *

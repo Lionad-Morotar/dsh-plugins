@@ -29,6 +29,18 @@ describe("terminal rack", () => {
     expect(rack.size()).toBe(1);
   });
 
+  it("shares one view across sessions of the same scope, keeping the first opener as anchor", () => {
+    const { host, views } = createHost();
+    const rack = createTerminalRack({ host });
+
+    const first = rack.open("ws::main", "terminal-1", "s1");
+    const second = rack.open("ws::main", "terminal-1", "s2");
+
+    expect(second).toBe(first);
+    expect(views).toHaveLength(1);
+    expect(views[0]?.args[0]).toBe("s1");
+  });
+
   it("keeps the same panel id independent between scopes", () => {
     const { host, views } = createHost();
     const rack = createTerminalRack({ host });

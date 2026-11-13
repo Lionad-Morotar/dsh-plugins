@@ -67,6 +67,7 @@ import { CONTINUE_ID, CONTINUE_ORDER, CONTINUE_SLOT } from "./continue-turn.ts";
 import { installContinueStyles } from "./continue-styles.ts";
 import { installSettingsSurfaceStyles } from "./settings-surface.ts";
 import { installLinkHover } from "./link-hover.ts";
+import { installSessionRepos } from "./session-repo-wire.ts";
 import { submitContinue } from "./continue-submit.ts";
 import { createSeat, type SeatDeps, type SeatProps } from "./seat.tsx";
 import { modelPopupSpec, openContext, openSegment, type PopupOpenerLike } from "./trigger.ts";
@@ -528,6 +529,15 @@ export const clientPlugin = {
     // it does. See settings-surface.ts for why the token keeps the hue and only
     // the alpha is removed.
     ctx.effect(() => installSettingsSurfaceStyles(doc), "dsh-better: settings panel surface");
+    // The repository prefix on the session title, and the title's own click into
+    // the shell's rename dialog. One effect owns the sheet, the observer and the
+    // document listener together, so a reload takes all three away and leaves no
+    // mark on the header. See session-repo-title.ts for why the label is a
+    // pseudo-element rather than a node.
+    ctx.effect(
+      () => (doc === undefined ? () => undefined : installSessionRepos(ctx, doc)),
+      "dsh-better: session title repository",
+    );
 
     // Skill aliases. One document is shared by three surfaces: the settings page
     // that edits it, the `/` source that lists it in the shipped slash menu, and
