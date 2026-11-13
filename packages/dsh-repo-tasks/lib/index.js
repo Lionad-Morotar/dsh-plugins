@@ -585,13 +585,14 @@ function registerRepoTasksRoutes(webServer, deps) {
 // src/host/scripts.ts
 import { access, readFile as readFile3, readdir } from "node:fs/promises";
 import path5 from "node:path";
+var MAX_SUBMODULE_DEPTH = 3;
 async function enumerateScripts(root) {
   const rootPkg = await readPackageJson(path5.join(root, "package.json"));
   if (rootPkg === null) return [];
-  const packages = [];
+  const byPath = /* @__PURE__ */ new Map();
   const rootScripts = extractScripts(rootPkg);
   if (rootScripts !== null) {
-    packages.push({ pkgPath: ".", pm: await detectPm(root), scripts: rootScripts });
+    byPath.set(".", { pkgPath: ".", kind: "root", pm: await detectPm(root), scripts: rootScripts });
   }
   const { include, exclude } = await readWorkspaceGlobs(path5.join(root, "pnpm-workspace.yaml"));
   const excluded = /* @__PURE__ */ new Set();
@@ -609,9 +610,81 @@ async function enumerateScripts(root) {
     if (pkg === null) continue;
     const scripts = extractScripts(pkg);
     if (scripts === null) continue;
-    packages.push({ pkgPath: dir, pm: await detectPm(abs), scripts });
+    byPath.set(dir, { pkgPath: dir, kind: "workspace", pm: await detectPm(abs), scripts });
   }
-  return packages;
+  await collectSubmodules(root, "", byPath, /* @__PURE__ */ new Set([path5.resolve(root)]), 0);
+  const rootEntry = byPath.get(".");
+  const rest = [...byPath.values()].filter((pkg) => pkg.pkgPath !== ".").sort((left, right) => left.pkgPath < right.pkgPath ? -1 : left.pkgPath > right.pkgPath ? 1 : 0);
+  return rootEntry !== void 0 ? [rootEntry, ...rest] : rest;
+}
+async function collectSubmodules(root, prefix, byPath, visited, depth) {
+  if (depth > MAX_SUBMODULE_DEPTH) return;
+  const dirAbs = prefix === "" ? root : path5.join(root, prefix);
+  for (const rel of await readSubmodulePaths(path5.join(dirAbs, ".gitmodules"))) {
+    const subRel = prefix === "" ? rel : `${prefix}/${rel}`;
+    const abs = path5.join(root, subRel);
+    const resolved = path5.resolve(abs);
+    if (visited.has(resolved)) continue;
+    visited.add(resolved);
+    const globs = await readWorkspaceGlobs(path5.join(abs, "pnpm-workspace.yaml"));
+    const existing = byPath.get(subRel);
+    if (existing !== void 0) {
+      existing.kind = "submodule";
+    } else {
+      const pkg = await readPackageJson(path5.join(abs, "package.json"));
+      if (pkg !== null || globs.include.length > 0) {
+        byPath.set(subRel, {
+          pkgPath: subRel,
+          kind: "submodule",
+          pm: await detectPm(abs),
+          scripts: pkg !== null ? extractScripts(pkg) ?? [] : []
+        });
+      }
+    }
+    const excluded = /* @__PURE__ */ new Set();
+    for (const pattern of globs.exclude) {
+      for (const dir of await expandGlob(abs, pattern)) excluded.add(dir);
+    }
+    const members = /* @__PURE__ */ new Set();
+    for (const pattern of globs.include) {
+      for (const dir of await expandGlob(abs, pattern)) members.add(dir);
+    }
+    for (const member of [...members].filter((dir) => dir !== "" && !excluded.has(dir)).sort()) {
+      const memberRel = `${subRel}/${member}`;
+      if (byPath.has(memberRel)) continue;
+      const memberAbs = path5.join(abs, member);
+      const pkg = await readPackageJson(path5.join(memberAbs, "package.json"));
+      if (pkg === null) continue;
+      const scripts = extractScripts(pkg);
+      if (scripts === null) continue;
+      byPath.set(memberRel, { pkgPath: memberRel, kind: "workspace", pm: await detectPm(memberAbs), scripts });
+    }
+    await collectSubmodules(root, subRel, byPath, visited, depth + 1);
+  }
+}
+async function readSubmodulePaths(file) {
+  let text;
+  try {
+    text = await readFile3(file, "utf8");
+  } catch {
+    return [];
+  }
+  const paths = [];
+  let inSubmodule = false;
+  for (const line of text.split("\n")) {
+    const section = /^\s*\[([^\]]*)\]/.exec(line);
+    if (section !== null) {
+      inSubmodule = /^submodule\b/.test((section[1] ?? "").trim());
+      continue;
+    }
+    if (!inSubmodule) continue;
+    const match = /^\s*path\s*=\s*(.*)$/.exec(line);
+    if (match === null) continue;
+    const value = stripQuotes((match[1] ?? "").trim());
+    if (value === "" || value === "." || value.startsWith("/") || value.split("/").includes("..")) continue;
+    paths.push(value);
+  }
+  return paths;
 }
 async function detectPm(dir) {
   if (await fileExists(path5.join(dir, "pnpm-lock.yaml"))) return "pnpm";

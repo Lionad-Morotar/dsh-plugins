@@ -1,6 +1,6 @@
 import { access, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
-import type { PmName } from "../shared.ts";
+import type { PackageKind, PmName } from "../shared.ts";
 
 /**
  * One workspace package's runnable scripts, as enumerated from disk.
@@ -13,9 +13,17 @@ import type { PmName } from "../shared.ts";
  */
 export interface EnumeratedPackage {
   pkgPath: string;
+  kind: PackageKind;
   pm: PmName;
   scripts: Array<{ script: string; command: string }>;
 }
+
+/**
+ * How deep nested `.gitmodules` chains are followed. Four levels of submodule
+ * nesting is already beyond any real layout; the cap turns a pathological
+ * chain into a bounded read instead of an unbounded recursion.
+ */
+const MAX_SUBMODULE_DEPTH = 3;
 
 /**
  * Enumerate the npm scripts of every package in the workspace rooted at `root`.
@@ -45,15 +53,22 @@ export interface EnumeratedPackage {
  * - Members are deduplicated (overlapping globs), sorted lexicographically and
  *   appended after the root package, so two runs over unchanged files produce
  *   byte-identical output the client can diff cheaply between polls.
+ * - Git submodules (`.gitmodules`) join the list as `submodule` packages, and
+ *   each submodule's own pnpm-workspace.yaml members and nested submodules are
+ *   followed recursively (depth-capped, visited-set guarded). A directory the
+ *   root workspace globs already matched keeps its scripts but is re-marked
+ *   `submodule`: the repo boundary outranks the glob that happened to find it.
+ *   A submodule root without scripts is still emitted as an empty branch when
+ *   it has member packages, so the client tree can nest them under it.
  */
 export async function enumerateScripts(root: string): Promise<EnumeratedPackage[]> {
   const rootPkg = await readPackageJson(path.join(root, "package.json"));
   if (rootPkg === null) return [];
 
-  const packages: EnumeratedPackage[] = [];
+  const byPath = new Map<string, EnumeratedPackage>();
   const rootScripts = extractScripts(rootPkg);
   if (rootScripts !== null) {
-    packages.push({ pkgPath: ".", pm: await detectPm(root), scripts: rootScripts });
+    byPath.set(".", { pkgPath: ".", kind: "root", pm: await detectPm(root), scripts: rootScripts });
   }
 
   const { include, exclude } = await readWorkspaceGlobs(path.join(root, "pnpm-workspace.yaml"));
@@ -74,9 +89,112 @@ export async function enumerateScripts(root: string): Promise<EnumeratedPackage[
     if (pkg === null) continue;
     const scripts = extractScripts(pkg);
     if (scripts === null) continue;
-    packages.push({ pkgPath: dir, pm: await detectPm(abs), scripts });
+    byPath.set(dir, { pkgPath: dir, kind: "workspace", pm: await detectPm(abs), scripts });
   }
-  return packages;
+
+  await collectSubmodules(root, "", byPath, new Set([path.resolve(root)]), 0);
+
+  const rootEntry = byPath.get(".");
+  const rest = [...byPath.values()]
+    .filter((pkg) => pkg.pkgPath !== ".")
+    .sort((left, right) => (left.pkgPath < right.pkgPath ? -1 : left.pkgPath > right.pkgPath ? 1 : 0));
+  return rootEntry !== undefined ? [rootEntry, ...rest] : rest;
+}
+
+/**
+ * Walk one directory's `.gitmodules`, register each submodule root and its own
+ * workspace members, then recurse into the submodule. `prefix` is the
+ * workspace-root-relative path of the directory being read ("" for the root),
+ * so nested discoveries keep one coordinate space. `visited` holds resolved
+ * absolute directories: a submodule reachable through two paths is read once,
+ * and together with the depth cap it bounds every recursion.
+ */
+async function collectSubmodules(
+  root: string,
+  prefix: string,
+  byPath: Map<string, EnumeratedPackage>,
+  visited: Set<string>,
+  depth: number,
+): Promise<void> {
+  if (depth > MAX_SUBMODULE_DEPTH) return;
+  const dirAbs = prefix === "" ? root : path.join(root, prefix);
+  for (const rel of await readSubmodulePaths(path.join(dirAbs, ".gitmodules"))) {
+    const subRel = prefix === "" ? rel : `${prefix}/${rel}`;
+    const abs = path.join(root, subRel);
+    const resolved = path.resolve(abs);
+    if (visited.has(resolved)) continue;
+    visited.add(resolved);
+
+    const globs = await readWorkspaceGlobs(path.join(abs, "pnpm-workspace.yaml"));
+    const existing = byPath.get(subRel);
+    if (existing !== undefined) {
+      existing.kind = "submodule";
+    } else {
+      const pkg = await readPackageJson(path.join(abs, "package.json"));
+      // A script-less submodule root still earns a branch node when its own
+      // workspace has members; the client prunes branches that stay empty.
+      if (pkg !== null || globs.include.length > 0) {
+        byPath.set(subRel, {
+          pkgPath: subRel,
+          kind: "submodule",
+          pm: await detectPm(abs),
+          scripts: pkg !== null ? (extractScripts(pkg) ?? []) : [],
+        });
+      }
+    }
+
+    const excluded = new Set<string>();
+    for (const pattern of globs.exclude) {
+      for (const dir of await expandGlob(abs, pattern)) excluded.add(dir);
+    }
+    const members = new Set<string>();
+    for (const pattern of globs.include) {
+      for (const dir of await expandGlob(abs, pattern)) members.add(dir);
+    }
+    for (const member of [...members].filter((dir) => dir !== "" && !excluded.has(dir)).sort()) {
+      const memberRel = `${subRel}/${member}`;
+      if (byPath.has(memberRel)) continue;
+      const memberAbs = path.join(abs, member);
+      const pkg = await readPackageJson(path.join(memberAbs, "package.json"));
+      if (pkg === null) continue;
+      const scripts = extractScripts(pkg);
+      if (scripts === null) continue;
+      byPath.set(memberRel, { pkgPath: memberRel, kind: "workspace", pm: await detectPm(memberAbs), scripts });
+    }
+
+    await collectSubmodules(root, subRel, byPath, visited, depth + 1);
+  }
+}
+
+/**
+ * Read the `path =` values of every `[submodule …]` section in a .gitmodules
+ * file. Paths are relative to the repo that owns the file; absolute paths and
+ * `..` segments are dropped because they would hand the enumeration (and the
+ * later spawn resolution) a directory outside the workspace.
+ */
+async function readSubmodulePaths(file: string): Promise<string[]> {
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch {
+    return [];
+  }
+  const paths: string[] = [];
+  let inSubmodule = false;
+  for (const line of text.split("\n")) {
+    const section = /^\s*\[([^\]]*)\]/.exec(line);
+    if (section !== null) {
+      inSubmodule = /^submodule\b/.test((section[1] ?? "").trim());
+      continue;
+    }
+    if (!inSubmodule) continue;
+    const match = /^\s*path\s*=\s*(.*)$/.exec(line);
+    if (match === null) continue;
+    const value = stripQuotes((match[1] ?? "").trim());
+    if (value === "" || value === "." || value.startsWith("/") || value.split("/").includes("..")) continue;
+    paths.push(value);
+  }
+  return paths;
 }
 
 /**

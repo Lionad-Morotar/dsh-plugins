@@ -38,6 +38,7 @@ describe("enumerateScripts", () => {
     expect(result).toEqual([
       {
         pkgPath: ".",
+        kind: "root",
         pm: "pnpm",
         scripts: [
           { script: "build", command: "tsc" },
@@ -45,6 +46,111 @@ describe("enumerateScripts", () => {
           { script: "dev", command: "vite" },
         ],
       },
+    ]);
+  });
+
+  it("marks root and workspace members with their package kind", async () => {
+    await writeJson("package.json", { scripts: { dev: "vite" } });
+    await writeText("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
+    await writeJson("packages/a/package.json", { scripts: { build: "tsc" } });
+
+    const result = await enumerateScripts(root);
+
+    expect(result.map((p) => [p.pkgPath, p.kind])).toEqual([
+      [".", "root"],
+      ["packages/a", "workspace"],
+    ]);
+  });
+
+  it("discovers git submodules from .gitmodules and marks them submodule", async () => {
+    await writeJson("package.json", { scripts: { dev: "vite" } });
+    await writeText(".gitmodules", '[submodule "vendor/jump"]\n\tpath = vendor/jump\n\turl = https://example.com/jump\n');
+    await writeJson("vendor/jump/package.json", { scripts: { build: "tsc" } });
+
+    const result = await enumerateScripts(root);
+
+    expect(result.map((p) => [p.pkgPath, p.kind])).toEqual([
+      [".", "root"],
+      ["vendor/jump", "submodule"],
+    ]);
+  });
+
+  it("lists a submodule's own workspace members beneath it", async () => {
+    await writeJson("package.json", { scripts: { dev: "vite" } });
+    await writeText(".gitmodules", '[submodule "vendor/jump"]\n\tpath = vendor/jump\n');
+    await writeJson("vendor/jump/package.json", { scripts: { build: "tsc" } });
+    await writeText("vendor/jump/pnpm-workspace.yaml", "packages:\n  - packages/*\n");
+    await writeJson("vendor/jump/packages/x/package.json", { scripts: { test: "vitest" } });
+
+    const result = await enumerateScripts(root);
+
+    expect(result.map((p) => [p.pkgPath, p.kind])).toEqual([
+      [".", "root"],
+      ["vendor/jump", "submodule"],
+      ["vendor/jump/packages/x", "workspace"],
+    ]);
+  });
+
+  it("marks a workspace-matched submodule dir as submodule exactly once", async () => {
+    await writeJson("package.json", { scripts: { dev: "vite" } });
+    await writeText("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
+    await writeText(".gitmodules", '[submodule "packages/jump"]\n\tpath = packages/jump\n');
+    await writeJson("packages/jump/package.json", { scripts: { build: "tsc" } });
+
+    const result = await enumerateScripts(root);
+
+    expect(result.map((p) => [p.pkgPath, p.kind])).toEqual([
+      [".", "root"],
+      ["packages/jump", "submodule"],
+    ]);
+  });
+
+  it("keeps a script-less submodule root as a branch when it has member packages", async () => {
+    await writeJson("package.json", { scripts: { dev: "vite" } });
+    await writeText(".gitmodules", '[submodule "vendor/mono"]\n\tpath = vendor/mono\n');
+    await writeJson("vendor/mono/package.json", { name: "mono" });
+    await writeText("vendor/mono/pnpm-workspace.yaml", "packages:\n  - packages/*\n");
+    await writeJson("vendor/mono/packages/x/package.json", { scripts: { test: "vitest" } });
+
+    const result = await enumerateScripts(root);
+
+    expect(result.map((p) => [p.pkgPath, p.kind, p.scripts.length])).toEqual([
+      [".", "root", 1],
+      ["vendor/mono", "submodule", 0],
+      ["vendor/mono/packages/x", "workspace", 1],
+    ]);
+  });
+
+  it("ignores submodule paths that escape the workspace", async () => {
+    await writeJson("package.json", { scripts: { dev: "vite" } });
+    await writeText(".gitmodules", '[submodule "rel"]\n\tpath = ../evil\n[submodule "abs"]\n\tpath = /etc\n');
+
+    const result = await enumerateScripts(root);
+
+    expect(result.map((p) => p.pkgPath)).toEqual(["."]);
+  });
+
+  it("stops descending nested submodules at the depth cap", async () => {
+    await writeJson("package.json", { scripts: { dev: "vite" } });
+    await writeText(".gitmodules", '[submodule "a"]\n\tpath = vendor/a\n');
+    await writeJson("vendor/a/package.json", { scripts: { build: "tsc" } });
+    await writeText("vendor/a/.gitmodules", '[submodule "b"]\n\tpath = nested/b\n');
+    await writeJson("vendor/a/nested/b/package.json", { scripts: { build: "tsc" } });
+    await writeText("vendor/a/nested/b/.gitmodules", '[submodule "c"]\n\tpath = nested/c\n');
+    await writeJson("vendor/a/nested/b/nested/c/package.json", { scripts: { build: "tsc" } });
+    await writeText("vendor/a/nested/b/nested/c/.gitmodules", '[submodule "d"]\n\tpath = nested/d\n');
+    await writeJson("vendor/a/nested/b/nested/c/nested/d/package.json", { scripts: { build: "tsc" } });
+    await writeText("vendor/a/nested/b/nested/c/nested/d/.gitmodules", '[submodule "e"]\n\tpath = nested/e\n');
+    await writeJson("vendor/a/nested/b/nested/c/nested/d/nested/e/package.json", { scripts: { build: "tsc" } });
+
+    const result = await enumerateScripts(root);
+
+    expect(result.map((p) => p.pkgPath)).toEqual([
+      ".",
+      "vendor/a",
+      "vendor/a/nested/b",
+      "vendor/a/nested/b/nested/c",
+      "vendor/a/nested/b/nested/c/nested/d",
     ]);
   });
 

@@ -19,6 +19,7 @@ const HASH = "abcd1234abcd1234";
 const PACKAGES: EnumeratedPackage[] = [
   {
     pkgPath: ".",
+    kind: "root",
     pm: "pnpm",
     scripts: [
       { script: "dev", command: "vite" },
@@ -27,6 +28,7 @@ const PACKAGES: EnumeratedPackage[] = [
   },
   {
     pkgPath: "packages/api",
+    kind: "workspace",
     pm: "npm",
     scripts: [{ script: "test", command: "vitest run" }],
   },

@@ -85,6 +85,24 @@ export interface WorkspaceState {
 export type PmName = "pnpm" | "npm" | "yarn";
 
 /**
+ * How a package sits in the workspace tree. `root` is the workspace's own
+ * package.json, `workspace` a pnpm-workspace.yaml member, `submodule` a git
+ * submodule root (its own repo, possibly with its own workspace members).
+ * The client builds the collapsible tree from pkgPath ancestry and uses the
+ * kind only for the submodule badge, so the host must report what the
+ * filesystem said, not what the directory name suggests.
+ */
+export type PackageKind = "root" | "workspace" | "submodule";
+
+/** Runtime table of every PackageKind literal, same drift-proof pattern as TASK_STATUSES. */
+export const PACKAGE_KINDS = ["root", "workspace", "submodule"] as const;
+
+/** Narrow an untrusted value (route output) to PackageKind. */
+export function isPackageKind(value: unknown): value is PackageKind {
+  return typeof value === "string" && (PACKAGE_KINDS as readonly string[]).includes(value);
+}
+
+/**
  * One runnable script from one workspace package. `pkgPath` is relative to the
  * workspace root with "." for the root so the same value renders in the UI and
  * resolves on the host without a second mapping. `command` is the raw
@@ -114,6 +132,7 @@ export type ScriptsResponse =
       workspace: string;
       packages: Array<{
         pkgPath: string;
+        kind: PackageKind;
         pm: PmName;
         scripts: Array<{ script: string; command: string }>;
       }>;
