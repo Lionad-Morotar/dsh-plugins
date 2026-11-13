@@ -1,3 +1,5 @@
+import { createFavoriteAddForm } from "./add-form.ts";
+import type { FavoriteAddFormController, FavoriteAddFormDeps } from "./add-form.ts";
 import type {
   CommandPanelFace,
   FavoriteClientContext,
@@ -6,7 +8,7 @@ import type {
 } from "./contracts.ts";
 import { loadFavorites } from "./load.ts";
 import { EN, LOCALE_NAMESPACE, ZH } from "./locales.ts";
-import { favoriteFailureMessage, listFavorites } from "./wire.ts";
+import { createFavStorageWire, favoriteFailureMessage, listFavorites } from "./wire.ts";
 
 export interface ClientContextLike extends FavoriteClientContext {
   readonly commandPanel: CommandPanelFace;
@@ -19,23 +21,63 @@ export const inject = ["commandPanel", "workbench", "locale", "remote", "session
 type ModuleRequire = (specifier: string) => unknown;
 let loaderRequire: ModuleRequire | null = null;
 
-/** Capture the factory handover even though this React-free slice does not resolve platform components. */
+/** Capture the factory handover; React and ReactDOM stay platform-owned. */
 export function boot(require: ModuleRequire): void {
   loaderRequire = require;
 }
 
+type AddFormPlatform = Pick<
+  FavoriteAddFormDeps,
+  "React" | "createRoot" | "createPortal" | "useModalLayer"
+>;
+
+function resolveAddFormPlatform(): AddFormPlatform | null {
+  if (loaderRequire === null) return null;
+  try {
+    const React = loaderRequire("react") as FavoriteAddFormDeps["React"];
+    const roots = loaderRequire("react-dom/client") as Pick<FavoriteAddFormDeps, "createRoot">;
+    const dom = loaderRequire("react-dom") as Pick<FavoriteAddFormDeps, "createPortal">;
+    const primitives = loaderRequire("@deepseek-ai/dsh-client-ui-primitives") as {
+      readonly useModalLayer?: FavoriteAddFormDeps["useModalLayer"];
+    };
+    if (
+      typeof React.createElement !== "function"
+      || typeof React.useEffect !== "function"
+      || typeof React.useRef !== "function"
+      || typeof React.useState !== "function"
+      || typeof roots.createRoot !== "function"
+      || typeof dom.createPortal !== "function"
+    ) return null;
+    return {
+      React,
+      createRoot: roots.createRoot,
+      createPortal: dom.createPortal,
+      useModalLayer: primitives.useModalLayer,
+    };
+  } catch {
+    return null;
+  }
+}
+
 let registeredMode: (() => void) | undefined;
 let registeredCommand: (() => void) | undefined;
+let registeredAddCommand: (() => void) | undefined;
 let registeredDictionaries: (() => void) | undefined;
+let activeAddForm: FavoriteAddFormController | undefined;
 
 export function apply(ctx: ClientContextLike): () => void {
+  activeAddForm?.dispose();
+  activeAddForm = undefined;
   registeredMode?.();
   registeredCommand?.();
+  registeredAddCommand?.();
   registeredDictionaries?.();
   registeredMode = undefined;
   registeredCommand = undefined;
+  registeredAddCommand = undefined;
   registeredDictionaries = undefined;
 
+  let ownedAddForm: FavoriteAddFormController | undefined;
   const offLocale = ctx.locale.register(LOCALE_NAMESPACE, { zh: ZH, en: EN });
   registeredDictionaries = offLocale;
   const t = ctx.locale.bind(LOCALE_NAMESPACE);
@@ -60,8 +102,15 @@ export function apply(ctx: ClientContextLike): () => void {
         if (workbench == null || typeof workbench.openViewOrSwitch !== "function") {
           throw new Error(t("edit.workbenchMissing"));
         }
-        const opened = workbench.openViewOrSwitch("fs-explorer", `abs:${configPath}`);
-        if (!opened.opened) throw new Error(t("edit.viewMissing"));
+        const focus = `abs:${configPath}`;
+        workbench.viewFocus?.request("fs-explorer", focus);
+        const opened = workbench.openViewOrSwitch("fs-explorer", focus);
+        if (opened.focused) {
+          workbench.viewFocus?.take("fs-explorer");
+        } else if (!opened.opened) {
+          workbench.viewFocus?.take("fs-explorer");
+          throw new Error(t("edit.viewMissing"));
+        }
         context.close();
       } catch (error) {
         context.notify(`${t("edit.failed")}：${favoriteFailureMessage(error)}`, "error");
@@ -69,8 +118,47 @@ export function apply(ctx: ClientContextLike): () => void {
     },
   });
   registeredCommand = offCommand;
+  const offAddCommand = ctx.commandPanel.registerCommand({
+    id: "fav.add",
+    category: t("command.category"),
+    label: t("command.add"),
+    run: context => {
+      activeAddForm?.dispose();
+      activeAddForm = undefined;
+      ownedAddForm = undefined;
+      const platform = resolveAddFormPlatform();
+      if (platform === null || typeof document === "undefined") {
+        context.notify(t("add.unavailable"), "error");
+        return;
+      }
+      context.close();
+      try {
+        const form = createFavoriteAddForm({
+          ...platform,
+          document,
+          add: (request, signal) => createFavStorageWire(ctx).add(request, signal),
+          refresh: () => context.refresh(),
+          notify: (text, tone) => context.notify(text, tone),
+          t,
+        });
+        ownedAddForm = form;
+        activeAddForm = form;
+        form.open();
+      } catch (error) {
+        context.notify(`${t("add.failed")}：${favoriteFailureMessage(error)}`, "error");
+      }
+    },
+  });
+  registeredAddCommand = offAddCommand;
 
   return () => {
+    ownedAddForm?.dispose();
+    if (activeAddForm === ownedAddForm) activeAddForm = undefined;
+    ownedAddForm = undefined;
+    if (registeredAddCommand === offAddCommand) {
+      offAddCommand();
+      registeredAddCommand = undefined;
+    }
     if (registeredCommand === offCommand) {
       offCommand();
       registeredCommand = undefined;

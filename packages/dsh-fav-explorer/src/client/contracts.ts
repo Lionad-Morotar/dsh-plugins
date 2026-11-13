@@ -1,4 +1,4 @@
-import type { ListFavoritesRequest, ResolveFavoritePathRequest } from "../shared.ts";
+import type { AddFavoriteRequest, ListFavoritesRequest, ResolveFavoritePathRequest } from "../shared.ts";
 
 export interface FavoriteLoadRequest {
   readonly query: string;
@@ -25,6 +25,7 @@ export interface FavoriteLoadResult {
 
 export interface FavStorageRemoteFace {
   list?(request: ListFavoritesRequest, signal?: AbortSignal): Promise<unknown>;
+  add?(request: AddFavoriteRequest, signal?: AbortSignal): Promise<unknown>;
   resolve?(request: ResolveFavoritePathRequest, signal?: AbortSignal): Promise<unknown>;
 }
 
@@ -53,6 +54,7 @@ export interface FavoriteCommandPanelMode {
 
 export interface FavoritePanelCommandContext {
   close(): void;
+  refresh(): void;
   notify(text: string, tone?: "info" | "error"): void;
 }
 
@@ -70,6 +72,11 @@ export interface CommandPanelFace {
 
 export interface WorkbenchFace {
   openViewOrSwitch(id: string, focus?: string): { readonly opened: boolean; readonly focused: boolean };
+  readonly viewFocus?: {
+    request(view: string, focus: string): void;
+    pending(): { readonly view: string; readonly focus: string } | undefined;
+    take(view: string): string | undefined;
+  };
 }
 
 export interface LocaleFace {

@@ -1,5 +1,8 @@
 import {
+  isFavoritesGroup,
   parseFavoritesDocument,
+  type AddFavoriteRequest,
+  type AddFavoriteResult,
   type FavoritesListResult,
   type ResolveFavoritePathRequest,
 } from "../shared.ts";
@@ -7,6 +10,7 @@ import type { FavoriteWireContext } from "./contracts.ts";
 
 export interface FavStorageWire {
   list(signal?: AbortSignal): Promise<FavoritesListResult>;
+  add(request: AddFavoriteRequest, signal?: AbortSignal): Promise<AddFavoriteResult>;
   resolve(request: ResolveFavoritePathRequest, signal?: AbortSignal): Promise<string>;
 }
 
@@ -57,7 +61,7 @@ function rawRpc(ctx: FavoriteWireContext): GatewayRpc | undefined {
 
 async function callRaw(
   ctx: FavoriteWireContext,
-  endpoint: "list" | "resolve",
+  endpoint: "list" | "add" | "resolve",
   request: unknown,
   signal?: AbortSignal,
 ): Promise<unknown> {
@@ -79,6 +83,24 @@ export function createFavStorageWire(ctx: FavoriteWireContext): FavStorageWire {
         throw new Error("收藏列表响应格式无效");
       }
       return { configPath: value.configPath, document: parseFavoritesDocument(value.document) };
+    },
+    async add(request, signal) {
+      const face = directFace(ctx);
+      const response = face?.add !== undefined
+        ? await face.add(request, signal)
+        : await callRaw(ctx, "add", request, signal);
+      const value = unwrapRemote(response);
+      if (!isRecord(value) || typeof value.configPath !== "string" || typeof value.added !== "boolean") {
+        throw new Error("添加收藏响应格式无效");
+      }
+      const [item] = parseFavoritesDocument([value.item]);
+      if (item === undefined || isFavoritesGroup(item)) throw new Error("添加收藏响应格式无效");
+      return {
+        configPath: value.configPath,
+        document: parseFavoritesDocument(value.document),
+        item,
+        added: value.added,
+      };
     },
     async resolve(request, signal) {
       const face = directFace(ctx);

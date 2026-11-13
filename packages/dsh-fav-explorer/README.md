@@ -1,6 +1,6 @@
 # dsh-fav-explorer
 
-把 VSCode Fav 兼容的收藏文档接进 `dsh-command-panel`。本切片提供收藏导航与配置编辑，不新增会话标签页，也不另画一棵树。
+把 VSCode Fav 兼容的收藏文档接进 `dsh-command-panel`。本切片提供收藏导航、添加收藏与配置编辑，不新增会话标签页，也不另画一棵树。
 
 ## 使用
 
@@ -10,7 +10,11 @@
 - `⌘↵` / `Ctrl↵`：交给文件工作台。
 - `⇧↵`：在右侧栏预览。
 
-执行命令「收藏：编辑收藏项目」会重新读取配置位置，并用 `fs-explorer` 的 `abs:` 焦点打开该 JSON。读取或打开失败会给出中文错误，不会静默关闭面板。
+执行命令「收藏：编辑收藏项目」会重新读取配置位置，先经 `viewFocus` 投递目标，再用 `fs-explorer` 的 `abs:` 焦点打开该 JSON；已挂载但尚未聚焦的视图会自己取走队列。读取或打开失败会给出中文错误，不会静默关闭面板。
+
+执行命令「收藏：添加收藏项目」会先关闭命令面板，再打开独立的二次模态表单。依次填写分组、展示名称与地址；分组用 `/` 表达嵌套，例如 `工作/文档`。三个字段都按 trim 校验非空，地址保留原文，不要求绝对路径、真实路径或目标存在。`Enter` 提交（输入法合成期间不提交），`Tab` 在表单内循环，`Esc` 取消并恢复之前焦点。
+
+添加成功后表单关闭，提示「已添加收藏：<名称>」并刷新收藏模式；再次输入 `fav ` 即可检索新增项。重复收藏保留表单并提示「该收藏已存在」，失败也保留输入与中文错误。取消不写配置。
 
 ## 路径口径
 
@@ -21,11 +25,11 @@
 - 相对路径以当前会话快照中的 `cwd` 为基准；没有可用工作目录时显示明确错误。
 - 解析不调用 `stat`、`realpath`，也不检查文件是否存在。
 
-默认配置位置是 `~/.data/dsh-fav-explorer/favorites.json`。本切片不执行迁移，也不提供添加表单、删除或排序。
+默认配置位置是 `~/.data/dsh-fav-explorer/favorites.json`。本切片不执行迁移，也不提供删除或排序。
 
 ## 接入
 
-客户端清单声明 `dsh.client.inject: ["dsh-command-panel", "dsh-workbench-core"]`，Cordis 侧注入 `commandPanel`、`workbench`、`locale`、`remote` 与 `sessions`。数据读取优先走 `ctx.remote.favStorage`，没有生成 Remote mount 时退回 `/api` 的 `favStorage/list` 与 `favStorage/resolve` 原始 RPC。
+客户端清单声明 `dsh.client.inject: ["dsh-command-panel", "dsh-workbench-core"]`，Cordis 侧注入 `commandPanel`、`workbench`、`locale`、`remote` 与 `sessions`。数据读写优先走 `ctx.remote.favStorage`，没有生成 Remote mount 时退回 `/api` 的 `favStorage/list`、`favStorage/add` 与 `favStorage/resolve` 原始 RPC。React 与 ReactDOM 只经 loader 的 `require("react")`、`require("react-dom")`、`require("react-dom/client")` 取得；表单由独立 body portal 承载，关闭或重复 apply 时完整卸载。
 
 `lib/index.js` 与 `lib/client.js` 都是提交入库的构建产物，安装态不跑构建。
 

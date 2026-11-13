@@ -14,6 +14,9 @@ describe("client bundle contract", () => {
     expect(bundle).toContain("window.__ModuleLoader__.load");
     expect(bundle).toContain("module.exports.boot(require)");
     expect(bundle).toContain("fav.edit");
+    expect(bundle).toContain("fav.add");
+    expect(bundle).toContain("react-dom/client");
+    expect(bundle).toContain("viewFocus");
     expect(bundle).toContain("fs-explorer");
     expect(bundle).not.toMatch(/require\(["']node:/);
     expect(bundle).not.toMatch(/from\s+["']node:/);
