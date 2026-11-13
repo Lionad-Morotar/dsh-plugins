@@ -1,48 +1,93 @@
-# PRODUCT.md
+# Product
 
-> 推断说明：本文件由代理仅从仓库证据（README、package manifests、源码结构）推断生成，未经人工访谈确认；与用户意图有出入处以用户口头澄清为准。
+<!-- impeccable:product-schema 1 -->
 
-## 产品定位
+> 本文件由代理从仓库证据与上一版 PRODUCT.md 更新（261113），未经逐条人工访谈；与用户意图有出入处以用户口头澄清为准。
 
-Lionad 个人的 DeepSeek Harness（DSH）插件集合。产品线从单一皮肤扩展为四个面向不同使用面的插件，共用同一套 DSH 插件发行模型（Loader row 注入 + `lib/` 提交入库）：
+## Platform
 
-- 视觉：把 [ascii.rest](https://ascii.rest) 的 ASCII 场景艺术搬进 DSH 工作区背景，随亮暗主题呈现可调参的场景视觉
-- 键盘：给 DSH Web GUI 加组合键跳跃导航（默认 Cmd+H / Cmd+U，两个键都能在设置里改，改完立刻生效），免鼠标点选；修正输入框内 Home/End 的默认行为，让按键跟随光标语义而不是滚动聊天区
-- 剪贴板：给 DSH TUI 加 `/copy`，把最近 n 轮回复直接放进系统剪贴板
-- 会话切换：给 web 与 desktop 加 `/resume`，像点侧边栏一样切到另一个会话，默认只看当前项目，可切到全部，不碰归档
+web
 
-## 目标用户
+DSH 客户端插件集合：主面是 web GUI，desktop 应用装的是同一套 web bundle；另有 TUI 半边与纯宿主半边，按包划分，不改变平台判断。
 
-- 主要是作者本人（DSH 重度用户，同时使用 web 与 tui 两种 profile，个人工作流优化）
-- 次要：任何想给 DSH 客户端换背景皮肤、加键盘导航或补剪贴板动作的社区用户（仓库公开、MIT）
+## Users
 
-## 产品构成
+- 主要是作者本人：DSH 重度用户，web、desktop 与 tui 三种 profile 并用，边用边改，插件先解决自己每天碰到的摩擦。
+- 次要：愿意读源码、自己装 profile 的 DSH 开发者与社区用户，想要皮肤、键盘修正、命令或工作台能力的人。
+- 读者画像的共同点：能接受 `link:` 安装与手动重启宿主，不需要图形化安装器。
 
-| 产物 | 角色 |
-| --- | --- |
-| `@lionad/dsh-client-ui-skin-ascii-rest` | 面向 DSH 的皮肤包：Loader row 注入、客户端脚本、34 个场景分块、设置面板（lil-gui 调参） |
-| `ascii-rest-scenes` | 可独立测试的纯逻辑层：场景目录、cover 取景几何、墨水-纸色调色板、设置归一化 |
-| `dsh-jump` | Web GUI 键盘跳跃导航：组合键打 label 即点或即聚焦，Esc 退出；两个激活键在设置页「跳跃导航快捷键」一行里可录制改键（存 localStorage，不写包配置）；纯 client 半边 |
-| `dsh-better-keybindings` | Web 与 desktop 共用的键盘修正：输入框聚焦时 Home/End / Ctrl+Home/End / Shift+Home/End 按行或按文档移动光标，并抑制浏览器的滚动副作用；纯 client 半边 |
-| `dsh-slash-commands` | 三端 slash 命令：TUI 的 `/copy` 把最近 n 轮最终回复进系统剪贴板（`--all` 连真人发言一起带），web 与 desktop 的 `/rename` 改当前会话标题、`/resume` 切换会话；host 半按终端能力分派命令，client 半注册 `/resume` 并给页面剪贴板写入加上限 |
-| `dsh-fs-markdown` | 文件浏览器的 Markdown 编辑器：把 `.md` / `.markdown` 正文接管为可编辑的 CodeMirror 6，光标块显示 Markdown 标记、其他块恢复排版，源码模式复用同一个编辑器实例 |
+## Product Purpose
 
-## 品牌承诺与体验目标
+把日常使用 DSH 时反复出现的摩擦做成插件：视觉（ASCII 皮肤）、键盘（跳跃、翻页、光标语义）、命令（slash）、工作台（文件、Git、PR、架构、评审、测试、终端）、会话治理（计时、中断、活跃度、归档落点）与宿主扩展（模型选择、推理等级、MCP 超时、任务）。
 
-- 亮暗主题双套配色（墨水-纸色），场景切换不重启（皮肤管理器热切换）
-- 安装即用：profile 依赖一条或 cordis patch 一段，零额外构建步骤（lib 直接入库）
-- 可被发现：三个 web 类包面向 DSH 插件市场与 awesome 社区目录投稿，索引与目录条目从包自身元数据派生（不手写），安装来源可钉 git commit 也可走 npm 精确版本
-- 键位属于用户：跳跃导航的两个激活键不是编译期常量，改成别的组合键不会因为插件重载而回退；录制期与运行期共用同一份校验，存得下的键一定按得动
-- 键盘动作不打断输入：jump 激活态吃下全部 keydown，聚焦输入框时按键不会泄露进正文
-- 键盘动作只作用于焦点所在：better-keybindings 只在可编辑目标与转录滚动容器上接管 Home/End 与 PageUp/PageDown，聊天区在无输入焦点时保留原生滚动；聊天滚动容器的 scrollTop 永不被该插件写
-- 剪贴板不假装成功：三条路径并发触发，只有可验证路径全失败时才转警告色并写明「仅经 OSC 52 发出」
+成功的标志不是功能数量，而是：作者每天在用；装上即用、不需要构建；行为有测试或真机读数兜底；出问题时能降级而不是拖垮宿主。
 
-## 持久产品事实
+## Positioning
 
-- `lib/` 构建产物刻意提交入库：DSH profile 安装态直接读包内 `lib/`，不跑 build，四个包一致
-- 上游场景源 ascii.rest 钉在 commit `c556be4`，升级走 git 依赖换 sha + 重新生成场景目录
-- 三种清单形态并存，另加一份显示元数据：skin 包用 `skin.json`（皮肤管理器读）、dsh-slash-commands 用 `dsh-plugin.json`（Community Draft 0.15，声明式命令与 `commands.invoke` 权限）、其余只有 `cordis.patch.yml`。三个可投稿包各带 `locale/{zh,en}.json`，其 `meta` 是市场索引与目录条目的标题与描述来源，不属于清单（宿主读它不求值插件）。共同点是都带 Loader row patch
-- 发布面分两档：三个 web 类包（`dsh-jump`、`dsh-better-keybindings`、`dsh-slash-commands`）已移除 `private`、补齐 author/homepage/repository/keywords/icon/engines.dsh 供市场投稿，皮肤包与 `ascii-rest-scenes` 保持私有。全部包 `files` 白名单严格控制发布面，仓根 `private: true`，LICENSE MIT
-- dsh-jump 与 dsh-better-keybindings 只面向 web 类 profile（desktop 跑同一套客户端 bundle，因此一并覆盖）；dsh-slash-commands 三端都装，但命令本身按端归属：`/copy` 写本机剪贴板，只在终端组合注册，`/rename` 走全局命令注册表三端可用，`/resume` 走客户端导航因此只在 web 与 desktop
-- 翻页单位是「半屏」而非「整屏」：整屏翻页两屏之间没有共用行，读者按一下就把刚读到的位置推出视野，半屏永远留着上一屏的一半内容作锚点
-- TUI 端不存在这条修正面：`@deepseek-harness-tui/dsh-tui` 的 PromptInput 原生就是按行处理 Home/End，且没有对外的键位覆写缝，故 better-keybindings 不产出 TUI 半边
+不是通用 IDE，也不是聊天客户端的替代品，而是贴着 DSH 宿主契约生长的个人插件集合。
+
+- 每个包只补一个宿主没做好的面，能软探针降级就不硬依赖；
+- 不改宿主源码、不 fork 宿主、不引入常驻后台服务；
+- 发行靠 Loader row 注入 + `lib/` 提交入库，profile 安装态零构建；
+- 与「大而全的客户端替代品」相反，选择薄、可拆、可回退：任意包卸掉，其余部分照常工作。
+
+## Operating Context
+
+- 三端归属：web 与 desktop 共用客户端 bundle；TUI 只有宿主半边；部分命令按端注册（剪贴板只能落在终端，导航只能落在 web 与 desktop）。
+- 安装面：profile 依赖、`cordis.patch.yml` 注入、本地 `link:` 开发；npm 通道只给已发布的包。
+- 工作台是会话内的第二层：文件树、Git、PR、架构、评审、测试与终端 dock 共用 `workbench` 服务与视图切换 seam；终端按工作区与分支共享，而不是按会话。
+- 发现与分发：市场投稿脚本从包自身元数据派生 `market/index.json` 与 `market/awesome/*.yml`，不手写产物；当前索引只钉已独立成仓并发 npm 的 `dsh-jump`，仓内其余包保持 `private`。
+- 上游内容：皮肤场景来自 ascii.rest，钉在固定 commit；升级走换 sha 加重新生成场景目录，不复制上游资产到清单之外。
+- 文档事实源：README 与各包 README 描述能力与边界；`.planning/codebase/*` 是代码库分析产物；本文件是产品事实，不承载实现细节。
+
+## Capabilities and Constraints
+
+能力面（按包族，31 份包清单）：
+
+- 视觉：ASCII 皮肤与场景逻辑层，34 个场景、亮暗双主题、设置页调参。
+- 键盘：jump 跳跃导航、输入框 Home/End 与半屏翻页修正、命令面板与斜杠命令。
+- 工作台：文件树与预览、Git 变更与提交图、PR 对比、LikeC4 架构图、评审地图、测试看板、终端 dock。
+- 会话治理：计时口径（重试、等待）、中断标记、活跃度、归档落点、空白新会话。
+- 宿主扩展：模型选择与推理等级、MCP 配置、任务运行、外部事件唤醒、仓库 merge 提醒。
+- 基础层：预览渲染器、文本语言目录、场景目录等无 `lib` 的内部源码包。
+
+约束与边界：
+
+- 宿主契约优先：slots、`settings.section`、`conversation.view`、`contextMenus`、`webServer` 路由、`webTerminals`、`sessions` 与 `subprocess` 都按实际注入面使用，缺失时静默不挂载。
+- 不写宿主源码与宿主存储；需要持久化时用自己的 localStorage 或宿主 storageDomain，缺失时降级。
+- git 一律只读：子命令走白名单，diff 固定 `--no-ext-diff --no-textconv` 与空 `GIT_EXTERNAL_DIFF`，不做 push。
+- `lib/` 与清单入库；`private` 包不参与市场索引；包内 `files` 白名单控制发布面。
+- 客户端插件依赖宿主版本，老宿主会静默不挂载；宿主半改动需要重启宿主，客户端改动刷新页面即可。
+- 无自动化安装器；安装、升级与回滚都要读者自己动手。
+
+## Brand Commitments
+
+- 安装即用：一条 profile 依赖或一段 cordis patch，不需要构建步骤。
+- 键位属于用户：可录制、可改、可回退；录制期与运行期共用同一份校验，存得下的键一定按得动。
+- 不假装成功：剪贴板三条路径、终端上限、连接失败、降级路径都显式说明，不把失败画成成功。
+- 只作用于目标：键盘修正不写聊天滚动容器的 `scrollTop`；面板切换与自动建面板不抢输入框焦点。
+- 视觉服从皮肤 token：半透明皮肤下把面板画实色，而不是让壁纸叠到字符后面；主题切换不重启。
+- 中文优先，术语保留英文原词；错误状态写清下一步，而不只报错。
+
+## Evidence on Hand
+
+- 根 README 与各包 README：安装、能力、边界与已知限制。
+- `.planning/codebase/`：STACK、ARCHITECTURE、STRUCTURE、CONVENTIONS、TESTING、INTEGRATIONS、CONCERNS、PAGES。
+- 测试：各包 vitest 套件，按包跑（如 term-dock 115 个）；类型检查与 `lib/` 构建产物。
+- 真机证据：`docs/debug/<YYMMDD>/` 下的前后截图（git-ignored，作为验收材料）。
+- 分发产物：`market/index.json` 与 `market/awesome/`，由脚本从包元数据派生。
+- 发行物：各包 `lib/`、`skin.json`、`dsh-plugin.json`、`cordis.patch.yml` 与 `locale/{zh,en}.json`。
+
+## Product Principles
+
+- 一个包补一个宿主面；能软降级就不硬依赖。
+- 能测量就不猜：截图、读数、退出码作为验收，模型与子代理的自述不算。
+- 安装零构建：`lib/` 入库、清单自描述、市场产物派生。
+- 状态属于用户：键位、面板宽度、布局、终端作用域都要可解释、可恢复、可回退。
+- 先保真再扩写：文档与实现不一致时，先让文档说真话，再谈新能力。
+
+## Accessibility & Inclusion
+
+- 键盘可达：主要操作不依赖指针；翻页以半屏为单位保留上下文；输入框 Home/End 跟随光标语义而不是滚动聊天区。
+- 尊重 `prefers-reduced-motion`：开屏与边动效不强制播放。
+- 文本可读性优先：终端与面板保持实色底，肤色（皮肤半透明）不牺牲正文字符的对比度。
