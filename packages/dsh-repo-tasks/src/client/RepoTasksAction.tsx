@@ -9,9 +9,10 @@
  *
  * Interaction contract mirrors the jobs header list: non-touch hover opens
  * after 150ms and closes 120ms after leaving both trigger and portal, click
- * pins, ArrowDown opens and focuses the first control, Escape and outside
- * pointer dismiss, Tab bridges the portaled list back to the trigger, the
- * 460px container breakpoint hides the count, and a running row's stop is a
+ * pins and focuses the search input (hover-open keeps focus where it was),
+ * ArrowDown opens and focuses the search input, Escape and outside pointer
+ * dismiss, Tab bridges the portaled list back to the trigger, the 460px
+ * container breakpoint hides the count, and a running row's stop is a
  * two-press affordance with a 3-second confirm window.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactElement } from "react";
@@ -155,6 +156,7 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
   const triggerRef = useRef<HTMLButtonElement>(null);
   const countRef = useRef<HTMLSpanElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   const open = menuState.mode !== "closed";
   const liveRows = useMemo(() => orderedTasks(tasks).filter(isLive), [tasks]);
@@ -569,7 +571,15 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
           aria-describedby={liveRows.length > 0 ? activityId : undefined}
           onPointerEnter={hoverEnter}
           onPointerLeave={hoverLeave}
-          onClick={() => { changeOpen(!open || (allowsHoverOpen() && menuState.mode !== "pinned")) }}
+          onClick={() => {
+            const willOpen = !open || (allowsHoverOpen() && menuState.mode !== "pinned");
+            changeOpen(willOpen);
+            // Click-open lands focus in the search box so typing filters
+            // immediately. Hover-open deliberately does not steal focus, and
+            // clicks inside the surface must keep focus on the row control
+            // they hit, so only this trigger path focuses.
+            if (willOpen) queueMicrotask(() => { searchRef.current?.focus(); });
+          }}
           onKeyDown={(event) => {
             if (event.key !== "ArrowDown") return;
             event.preventDefault();
@@ -609,6 +619,7 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
                 <div className={css.searchRow}>
                   <IconSearchOutlineRegular size={12} className={css.searchIcon} />
                   <input
+                    ref={searchRef}
                     className={css.searchInput}
                     type="text"
                     value={query}
