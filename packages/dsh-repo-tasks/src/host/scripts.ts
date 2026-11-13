@@ -53,13 +53,17 @@ const MAX_SUBMODULE_DEPTH = 3;
  * - Members are deduplicated (overlapping globs), sorted lexicographically and
  *   appended after the root package, so two runs over unchanged files produce
  *   byte-identical output the client can diff cheaply between polls.
- * - Git submodules (`.gitmodules`) join the list as `submodule` packages, and
- *   each submodule's own pnpm-workspace.yaml members and nested submodules are
- *   followed recursively (depth-capped, visited-set guarded). A directory the
- *   root workspace globs already matched keeps its scripts but is re-marked
- *   `submodule`: the repo boundary outranks the glob that happened to find it.
- *   A submodule root without scripts is still emitted as an empty branch when
- *   it has member packages, so the client tree can nest them under it.
+ * - Git submodules (`.gitmodules`) join the list as `submodule` packages, but
+ *   only when the owning workspace claims their mount point: workspace
+ *   membership is the repo's statement of "this package participates in my
+ *   build/dev loop", and an unclaimed submodule (a read-only reference mount)
+ *   is outside the task surface. Claimed submodules' own pnpm-workspace.yaml
+ *   members and nested submodules are followed recursively under the same
+ *   claim rule (depth-capped, visited-set guarded). A directory the workspace
+ *   globs already matched keeps its scripts but is re-marked `submodule`: the
+ *   repo boundary outranks the glob that happened to find it. A submodule root
+ *   without scripts is still emitted as an empty branch when it has member
+ *   packages, so the client tree can nest them under it.
  */
 export async function enumerateScripts(root: string): Promise<EnumeratedPackage[]> {
   const rootPkg = await readPackageJson(path.join(root, "package.json"));
@@ -92,7 +96,7 @@ export async function enumerateScripts(root: string): Promise<EnumeratedPackage[
     byPath.set(dir, { pkgPath: dir, kind: "workspace", pm: await detectPm(abs), scripts });
   }
 
-  await collectSubmodules(root, "", byPath, new Set([path.resolve(root)]), 0);
+  await collectSubmodules(root, "", byPath, new Set([path.resolve(root)]), 0, new Set(sorted));
 
   const rootEntry = byPath.get(".");
   const rest = [...byPath.values()]
@@ -102,12 +106,15 @@ export async function enumerateScripts(root: string): Promise<EnumeratedPackage[
 }
 
 /**
- * Walk one directory's `.gitmodules`, register each submodule root and its own
- * workspace members, then recurse into the submodule. `prefix` is the
- * workspace-root-relative path of the directory being read ("" for the root),
- * so nested discoveries keep one coordinate space. `visited` holds resolved
- * absolute directories: a submodule reachable through two paths is read once,
- * and together with the depth cap it bounds every recursion.
+ * Walk one directory's `.gitmodules`, register each claimed submodule root and
+ * its own workspace members, then recurse into the submodule. `claimed` is the
+ * set of mount points the owning workspace's globs matched: unclaimed
+ * submodules are reference mounts outside the task surface and are skipped.
+ * `prefix` is the workspace-root-relative path of the directory being read
+ * ("" for the root), so nested discoveries keep one coordinate space.
+ * `visited` holds resolved absolute directories: a submodule reachable through
+ * two paths is read once, and together with the depth cap it bounds every
+ * recursion.
  */
 async function collectSubmodules(
   root: string,
@@ -115,10 +122,12 @@ async function collectSubmodules(
   byPath: Map<string, EnumeratedPackage>,
   visited: Set<string>,
   depth: number,
+  claimed: ReadonlySet<string>,
 ): Promise<void> {
   if (depth > MAX_SUBMODULE_DEPTH) return;
   const dirAbs = prefix === "" ? root : path.join(root, prefix);
   for (const rel of await readSubmodulePaths(path.join(dirAbs, ".gitmodules"))) {
+    if (!claimed.has(rel)) continue;
     const subRel = prefix === "" ? rel : `${prefix}/${rel}`;
     const abs = path.join(root, subRel);
     const resolved = path.resolve(abs);
@@ -151,7 +160,8 @@ async function collectSubmodules(
     for (const pattern of globs.include) {
       for (const dir of await expandGlob(abs, pattern)) members.add(dir);
     }
-    for (const member of [...members].filter((dir) => dir !== "" && !excluded.has(dir)).sort()) {
+    const memberSorted = [...members].filter((dir) => dir !== "" && !excluded.has(dir)).sort();
+    for (const member of memberSorted) {
       const memberRel = `${subRel}/${member}`;
       if (byPath.has(memberRel)) continue;
       const memberAbs = path.join(abs, member);
@@ -162,7 +172,7 @@ async function collectSubmodules(
       byPath.set(memberRel, { pkgPath: memberRel, kind: "workspace", pm: await detectPm(memberAbs), scripts });
     }
 
-    await collectSubmodules(root, subRel, byPath, visited, depth + 1);
+    await collectSubmodules(root, subRel, byPath, visited, depth + 1, new Set(memberSorted));
   }
 }
 

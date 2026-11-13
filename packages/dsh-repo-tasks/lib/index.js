@@ -612,15 +612,16 @@ async function enumerateScripts(root) {
     if (scripts === null) continue;
     byPath.set(dir, { pkgPath: dir, kind: "workspace", pm: await detectPm(abs), scripts });
   }
-  await collectSubmodules(root, "", byPath, /* @__PURE__ */ new Set([path5.resolve(root)]), 0);
+  await collectSubmodules(root, "", byPath, /* @__PURE__ */ new Set([path5.resolve(root)]), 0, new Set(sorted));
   const rootEntry = byPath.get(".");
   const rest = [...byPath.values()].filter((pkg) => pkg.pkgPath !== ".").sort((left, right) => left.pkgPath < right.pkgPath ? -1 : left.pkgPath > right.pkgPath ? 1 : 0);
   return rootEntry !== void 0 ? [rootEntry, ...rest] : rest;
 }
-async function collectSubmodules(root, prefix, byPath, visited, depth) {
+async function collectSubmodules(root, prefix, byPath, visited, depth, claimed) {
   if (depth > MAX_SUBMODULE_DEPTH) return;
   const dirAbs = prefix === "" ? root : path5.join(root, prefix);
   for (const rel of await readSubmodulePaths(path5.join(dirAbs, ".gitmodules"))) {
+    if (!claimed.has(rel)) continue;
     const subRel = prefix === "" ? rel : `${prefix}/${rel}`;
     const abs = path5.join(root, subRel);
     const resolved = path5.resolve(abs);
@@ -649,7 +650,8 @@ async function collectSubmodules(root, prefix, byPath, visited, depth) {
     for (const pattern of globs.include) {
       for (const dir of await expandGlob(abs, pattern)) members.add(dir);
     }
-    for (const member of [...members].filter((dir) => dir !== "" && !excluded.has(dir)).sort()) {
+    const memberSorted = [...members].filter((dir) => dir !== "" && !excluded.has(dir)).sort();
+    for (const member of memberSorted) {
       const memberRel = `${subRel}/${member}`;
       if (byPath.has(memberRel)) continue;
       const memberAbs = path5.join(abs, member);
@@ -659,7 +661,7 @@ async function collectSubmodules(root, prefix, byPath, visited, depth) {
       if (scripts === null) continue;
       byPath.set(memberRel, { pkgPath: memberRel, kind: "workspace", pm: await detectPm(memberAbs), scripts });
     }
-    await collectSubmodules(root, subRel, byPath, visited, depth + 1);
+    await collectSubmodules(root, subRel, byPath, visited, depth + 1, new Set(memberSorted));
   }
 }
 async function readSubmodulePaths(file) {

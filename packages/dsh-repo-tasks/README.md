@@ -28,7 +28,7 @@
 ## 核心能力
 
 - 位置与视觉：占 `conversation.session.header.actions` 的 order 30，紧跟 jobs（order 20）。28×28 幽灵按钮，460px 容器断点下只留图标，hover 150ms 打开、离开触发器与 portal 后 120ms 关闭、点击 pin、ArrowDown 打开并聚焦第一个控件、Escape 与外部指针关闭、Tab 在触发器与 portal 列表之间搭桥。这套交互逐项对齐 jobs 控件，读者在两个控件之间来回不需要重新学。图标是 IconPlayOutlineRegular 的播放形，jobs 用 layers 系：一个是「跑脚本」，一个是「看后台」，形状先说话，tooltip 再补充。
-- 枚举答「这里能跑什么」：根 package.json 加 pnpm-workspace.yaml 声明的成员，glob 支持 `*`、`?` 与整段 `**`（`app/**` 含 `app` 自身），`!` 开头的项是排除。每个成员的包管理器按 lockfile 探测序 pnpm → npm → yarn 判定，一份 lockfile 都没有时缺省 pnpm：迁移中的仓库可能同时躺几份 lockfile，展示与执行用的运行前缀必须与团队真实装依赖的那份一致。枚举刻意零运行时依赖：workspace yaml 只读顶层 `packages:` 列表，glob 手写展开，不追符号链接以免成环；没有 package.json 或没有 scripts 的成员静默跳过，结果去重、字典序、根包在前，两次读同一份磁盘产出字节级一致，客户端轮询之间 diff 得便宜。git submodule 从 `.gitmodules` 逐节解析 path 并标 submodule，子模块自带的 pnpm-workspace 成员与嵌套 submodule 递归跟随（深度上限 3、visited 集合防环，绝对路径与 `..` 段丢弃）；子模块根被根 workspace glob 命中时保留脚本但改标 submodule，仓库边界优先于碰巧命中它的 glob；无脚本的子模块根在有成员包时仍出空分支节点。
+- 枚举答「这里能跑什么」：根 package.json 加 pnpm-workspace.yaml 声明的成员，glob 支持 `*`、`?` 与整段 `**`（`app/**` 含 `app` 自身），`!` 开头的项是排除。每个成员的包管理器按 lockfile 探测序 pnpm → npm → yarn 判定，一份 lockfile 都没有时缺省 pnpm：迁移中的仓库可能同时躺几份 lockfile，展示与执行用的运行前缀必须与团队真实装依赖的那份一致。枚举刻意零运行时依赖：workspace yaml 只读顶层 `packages:` 列表，glob 手写展开，不追符号链接以免成环；没有 package.json 或没有 scripts 的成员静默跳过，结果去重、字典序、根包在前，两次读同一份磁盘产出字节级一致，客户端轮询之间 diff 得便宜。git submodule 从 `.gitmodules` 逐节解析 path 并标 submodule，但只跟随 workspace 认领的挂载点：workspace 成员资格是仓库对「参与我的构建/dev 循环」的表态，未认领的子模块（只读参考挂载）不进任务面。认领的子模块自带的 pnpm-workspace 成员与嵌套 submodule 按同一认领规则递归跟随（深度上限 3、visited 集合防环，绝对路径与 `..` 段丢弃）；子模块根被 workspace glob 命中时保留脚本但改标 submodule，仓库边界优先于碰巧命中它的 glob；无脚本的子模块根在有成员包时仍出空分支节点。
 - 树形与计数：触发器读工作区可启动脚本总数，仅有运行中任务时追加「N 运行中」后缀，未启动不再显示误导性的「0 个」；roster 轮询挂载即跑（页面可见时 2s 一轮），切换会话后计数无需悬浮即刷新。可启动区是 repo/submodule/subpackage 树，按 pkgPath 祖先关系 nesting：根节点取工作区目录名，submodule 节点带边界徽标，有运行中任务的节点显示子树计数；折叠态按工作区记忆在 localStorage，记忆缺失或损坏降级为全展开，绝不藏脚本。
 - 一键启停：启动按 {workspace, pkgPath, script} 幂等，同三元组已有运行中或停止中的任务时返回 409 already-running，连点、双击、两个窗口同时按都起不出第二个 dev server。停止是 two-press：第一下把停止钮展成带文字的确认胶囊，3 秒内再按才真发请求，超时、失焦或任务先行落定都会解除，悬停误触带不走一个跑了两小时的服务。宿主收到停止先 SIGTERM，5 秒宽限后进程还在就升级 SIGKILL；信号 0 探活拿不到退出码，终态一律记 exitCode null，被请求的停止收敛为 finished，无人申请的死收敛为 failed。
 - 跨重启持久化：任务以 detached 加 unref 方式 spawn，脱离宿主进程组，宿主崩溃或插件重载不会拖走运行中的任务；stdin 接 /dev/null，子进程不会拽住宿主的输入。状态与日志落 `<dshHome>/repo-tasks/<workspace-hash>/`（默认 `~/.dsh/`，hash 是规范化工作区路径 sha256 的前 16 位，非 git 目录照常工作），state.json 每次状态迁移走临时文件加 rename，宿主崩在任何一步都只留旧态或新态之一。宿主重启后第一次拉名册自动 re-adopt：pid 还活着的任务保持 running 继续被台账托管，pid 已死的老任务如实落 finished 或 failed，不假装还在跑；re-adopt 折进每次名册轮询里，重启自愈不需要专门路由或清扫按钮。
@@ -37,7 +37,7 @@
 
 ## 已知边界
 
-- yarn 按 classic 语法起（`yarn --cwd dir run script`），因为 lockfile 探测认的就是 classic 的 yarn.lock；yarn berry 不在范围。普通目录里嵌套的 workspace 不递归，嵌套 workspace 只沿 submodule 链跟随（深度上限 3）。非 git 工作区照常工作，workspaceHash 基于路径而非仓库。
+- yarn 按 classic 语法起（`yarn --cwd dir run script`），因为 lockfile 探测认的就是 classic 的 yarn.lock；yarn berry 不在范围。普通目录里嵌套的 workspace 不递归，嵌套 workspace 只沿认领的 submodule 链跟随（深度上限 3）；workspace 外的 vendored 子模块不显示，需要时把挂载点写进 workspace globs 即纳入。非 git 工作区照常工作，workspaceHash 基于路径而非仓库。
 - 宿主重启把 SIGKILL 宽限计时器一起带走：重启前停在 stopping 的任务没人替它升级信号，re-adopt 时刻原样保留 stopping，由 registry 的 pid 探活轮询（默认 1.5 秒）在进程死掉后收割为 finished，最坏多等一个轮询。
 - 「清空」只清客户端 settled 区的显示，台账记录与日志文件留在磁盘，之后再 settle 的任务会正常重新出现；长期积累需手动清 `~/.dsh/repo-tasks/`（或 `DSH_HOME` 指向下的同名目录）。
 - 460px 断点是 CSS 容器查询，假设 slot 的渲染环境自带 containment，与 jobs 控件是同一个假设。
