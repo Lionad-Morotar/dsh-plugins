@@ -1008,6 +1008,50 @@ describe("external modes", () => {
     h.runtime.dispose();
   });
 
+  it("keeps a disabled contributed path searchable but blocks insert, reveal and sidebar navigation", async () => {
+    const h = harness();
+    commandPanel(h).registerMode({
+      id: "fav",
+      prefix: "fav ",
+      label: "收藏",
+      placeholder: "搜索收藏",
+      empty: "没有收藏",
+      interaction: "paths",
+      load: () => ({
+        rows: [{
+          key: "fav:broken",
+          label: "Broken favorite",
+          alias: "~/broken.md",
+          detail: "~/broken.md",
+          hint: "路径不可用",
+          kind: "file",
+          origin: "filesystem",
+          action: { kind: "insert-path", absolutePath: "~/broken.md", disabled: true },
+        }],
+        status: "ready",
+      }),
+    });
+    expect(commandPanel(h).open("fav")).toBe(true);
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows).toHaveLength(1));
+    h.verbs.setQuery("broken");
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows).toHaveLength(1));
+    const row = h.store.getSnapshot().rows[0];
+    if (row === undefined) throw new Error("disabled favorite row is missing");
+
+    h.verbs.accept(row);
+    h.verbs.revealActive();
+    h.verbs.openInSidebar();
+
+    expect(h.inserted).toEqual([]);
+    expect(h.workbench.openView).not.toHaveBeenCalled();
+    expect(h.workbench.openViewOrSwitch).not.toHaveBeenCalled();
+    expect(h.sidebar.openResource).not.toHaveBeenCalled();
+    expect(h.store.getSnapshot().notice).toBe("路径不可用，无法打开");
+    expect(h.store.getSnapshot().noticeTone).toBe("error");
+    expect(h.store.getSnapshot().open).toBe(true);
+    h.runtime.dispose();
+  });
+
   it("refreshes contributed data and returns to navigate when its registration disappears", async () => {
     const h = harness();
     let revision = 0;

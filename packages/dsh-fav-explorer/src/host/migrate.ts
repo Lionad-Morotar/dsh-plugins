@@ -1,3 +1,4 @@
+/* An existing target always wins; a hard-link claim prevents a concurrent import from replacing it. */
 import { link, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, posix, win32 } from "node:path";
@@ -56,13 +57,13 @@ export async function migrateFavorites(
     body = await readFile(source, "utf8");
   } catch (error) {
     if (errorCode(error) === "ENOENT") return undefined;
-    throw new Error(`无法读取迁移源 ${source}`, { cause: error });
+    throw new Error(`dsh-fav-explorer: 无法读取迁移源 ${source}`, { cause: error });
   }
   try {
     const value: unknown = JSON.parse(body);
     parseFavoritesDocument(value);
   } catch (error) {
-    throw new Error(`迁移源 ${source} 格式无效: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    throw new Error(`dsh-fav-explorer: 迁移源 ${source} 格式无效: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 
   signal?.throwIfAborted();
@@ -82,7 +83,7 @@ export async function migrateFavorites(
     }
     return { status: "migrated", source, target };
   } catch (error) {
-    throw new Error(`无法写入迁移目标 ${target}`, { cause: error });
+    throw new Error(`dsh-fav-explorer: 无法写入迁移目标 ${target}`, { cause: error });
   } finally {
     await rm(temporary, { force: true }).catch(() => undefined);
   }

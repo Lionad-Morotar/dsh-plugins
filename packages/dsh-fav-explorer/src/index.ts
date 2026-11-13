@@ -1,3 +1,4 @@
+/* The host entry exposes one storage service; browser React is loaded only by the client bundle. */
 import type { Context } from "@deepseek-ai/cordis";
 
 import { FavStorageService } from "./host/service.ts";

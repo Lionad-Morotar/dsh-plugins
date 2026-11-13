@@ -14,7 +14,11 @@ export interface FavoritePanelRow {
   readonly hint?: string;
   readonly group?: string;
   readonly origin?: "filesystem";
-  readonly action: { readonly kind: "insert-path"; readonly absolutePath: string };
+  readonly action: {
+    readonly kind: "insert-path";
+    readonly absolutePath: string;
+    readonly disabled?: boolean;
+  };
 }
 
 export interface FavoriteLoadResult {

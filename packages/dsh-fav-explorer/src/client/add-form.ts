@@ -1,3 +1,4 @@
+/* The portal owns focus, Abort and duplicate-submit lifecycle; React is supplied by the host loader. */
 import type { AddFavoriteRequest, AddFavoriteResult } from "../shared.ts";
 import { favoriteFailureMessage } from "./wire.ts";
 
@@ -94,6 +95,15 @@ const ADD_FORM_STYLES = `
 }
 [data-fav-add-actions] button:disabled { cursor: default; opacity: 0.55; }
 `;
+
+interface FavoriteAddFieldOptions {
+  readonly key: "group" | "label" | "resourcePath";
+  readonly testId: string;
+  readonly labelKey: string;
+  readonly value: string;
+  readonly update: (next: string) => void;
+  readonly placeholder?: string;
+}
 
 export function createFavoriteAddForm(deps: FavoriteAddFormDeps): FavoriteAddFormController {
   const dom = deps.document ?? document;
@@ -232,14 +242,7 @@ export function createFavoriteAddForm(deps: FavoriteAddFormDeps): FavoriteAddFor
       };
     }, []);
 
-    const field = (
-      key: "group" | "label" | "resourcePath",
-      testId: string,
-      labelKey: string,
-      value: string,
-      update: (next: string) => void,
-      placeholder?: string,
-    ): ReturnType<FavoriteAddReact["createElement"]> =>
+    const field = ({ key, testId, labelKey, value, update, placeholder }: FavoriteAddFieldOptions) =>
       h("div", { "data-fav-add-field": "" },
         h("label", { htmlFor: testId }, deps.t(labelKey)),
         h("input", {
@@ -273,9 +276,9 @@ export function createFavoriteAddForm(deps: FavoriteAddFormDeps): FavoriteAddFor
             void submit();
           },
         },
-          field("group", "fav-add-group", "add.group", group, setGroup, "add.groupHint"),
-          field("label", "fav-add-label", "add.label", label, setLabel),
-          field("resourcePath", "fav-add-resource", "add.resource", resourcePath, setResourcePath),
+          field({ key: "group", testId: "fav-add-group", labelKey: "add.group", value: group, update: setGroup, placeholder: "add.groupHint" }),
+          field({ key: "label", testId: "fav-add-label", labelKey: "add.label", value: label, update: setLabel }),
+          field({ key: "resourcePath", testId: "fav-add-resource", labelKey: "add.resource", value: resourcePath, update: setResourcePath }),
           h("p", { "data-fav-add-error": "", role: "alert" }, error),
           h("div", { "data-fav-add-actions": "" },
             h("button", { type: "button", "data-testid": "fav-add-cancel", onClick: close }, deps.t("add.cancel")),

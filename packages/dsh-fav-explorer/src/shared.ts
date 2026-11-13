@@ -1,3 +1,4 @@
+/* Validation preserves extension fields and raw resource paths; append never normalizes them. */
 export interface FavoritesGroup {
   label: string;
   children: FavoritesNode[];
@@ -74,27 +75,27 @@ function hasOwn(node: Record<string, unknown>, key: string): boolean {
 
 function validateNode(value: unknown, path: string): void {
   if (!isRecord(value)) {
-    throw new FavoritesFormatError(`收藏配置 ${path} 必须是组或收藏项对象`);
+    throw new FavoritesFormatError(`dsh-fav-explorer: 收藏配置 ${path} 必须是组或收藏项对象`);
   }
   if (typeof value.label !== "string" || value.label.trim() === "") {
-    throw new FavoritesFormatError(`收藏配置 ${path} 缺少非空 label`);
+    throw new FavoritesFormatError(`dsh-fav-explorer: 收藏配置 ${path} 缺少非空 label`);
   }
   if (hasOwn(value, "children")) {
     if (!Array.isArray(value.children)) {
-      throw new FavoritesFormatError(`收藏配置 ${path}.children 必须是数组`);
+      throw new FavoritesFormatError(`dsh-fav-explorer: 收藏配置 ${path}.children 必须是数组`);
     }
     value.children.forEach((child, index) => validateNode(child, `${path}.children[${String(index)}]`));
     return;
   }
   if (typeof value.resourcePath !== "string" || value.resourcePath.trim() === "") {
-    throw new FavoritesFormatError(`收藏配置 ${path} 缺少非空 resourcePath`);
+    throw new FavoritesFormatError(`dsh-fav-explorer: 收藏配置 ${path} 缺少非空 resourcePath`);
   }
 }
 
 /** Validate without normalizing so every extension field and path survives a write. */
 export function parseFavoritesDocument(value: unknown): FavoritesDocument {
   if (!Array.isArray(value)) {
-    throw new FavoritesFormatError("收藏配置根节点必须是数组");
+    throw new FavoritesFormatError("dsh-fav-explorer: 收藏配置根节点必须是数组");
   }
   value.forEach((node, index) => validateNode(node, `$[${String(index)}]`));
   return value as FavoritesDocument;
@@ -133,10 +134,10 @@ export function flattenFavorites(document: FavoritesDocument): FlattenedFavorite
 export function appendFavorite(document: FavoritesDocument, input: AddFavoriteInput): AppendFavoriteResult {
   const segments = input.group.split("/").map(segment => segment.trim());
   if (segments.some(segment => segment === "")) {
-    throw new FavoriteInputError("组路径不能为空，且 / 两侧必须都有组名");
+    throw new FavoriteInputError("dsh-fav-explorer: 组路径不能为空，且 / 两侧必须都有组名");
   }
-  if (input.label.trim() === "") throw new FavoriteInputError("收藏名称不能为空");
-  if (input.resourcePath.trim() === "") throw new FavoriteInputError("资源路径不能为空");
+  if (input.label.trim() === "") throw new FavoriteInputError("dsh-fav-explorer: 收藏名称不能为空");
+  if (input.resourcePath.trim() === "") throw new FavoriteInputError("dsh-fav-explorer: 资源路径不能为空");
 
   const item: FavoritesLeaf = { label: input.label, resourcePath: input.resourcePath };
   let located = item;
@@ -157,12 +158,12 @@ export function appendFavorite(document: FavoritesDocument, input: AddFavoriteIn
     const groupIndex = nodes.findIndex(node => isFavoritesGroup(node) && node.label === label);
     if (groupIndex < 0) {
       if (nodes.some(node => !isFavoritesGroup(node) && node.label === label)) {
-        throw new FavoriteInputError(`组路径 ${segments.slice(0, depth + 1).join("/")} 已被同名收藏项占用`);
+        throw new FavoriteInputError(`dsh-fav-explorer: 组路径 ${segments.slice(0, depth + 1).join("/")} 已被同名收藏项占用`);
       }
       return [...nodes, { label: label ?? "", children: insert([], depth + 1) }];
     }
     const group = nodes[groupIndex];
-    if (group === undefined || !isFavoritesGroup(group)) throw new FavoriteInputError("目标组不可读");
+    if (group === undefined || !isFavoritesGroup(group)) throw new FavoriteInputError("dsh-fav-explorer: 目标组不可读");
     const children = insert(group.children, depth + 1);
     if (!added) return nodes;
     return nodes.map((node, index) => index === groupIndex ? { ...node, children } : node);

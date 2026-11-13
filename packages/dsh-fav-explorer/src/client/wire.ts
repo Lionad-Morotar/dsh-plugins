@@ -1,3 +1,4 @@
+/* Remote and raw RPC failures cross the same package-prefixed error boundary. */
 import {
   isFavoritesGroup,
   parseFavoritesDocument,
@@ -19,13 +20,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function favoriteFailureMessage(error: unknown, fallback = "收藏服务请求失败"): string {
-  if (error instanceof Error && error.message !== "") return error.message;
-  if (typeof error === "string" && error !== "") return error;
-  if (isRecord(error)) {
-    if (typeof error.message === "string" && error.message !== "") return error.message;
-    if (typeof error.code === "string" && error.code !== "") return error.code;
+  const prefix = "dsh-fav-explorer: ";
+  if (error instanceof Error && error.message !== "") {
+    return error.message.startsWith(prefix) ? error.message : `${prefix}${error.message}`;
   }
-  return fallback;
+  if (typeof error === "string" && error !== "") return error.startsWith(prefix) ? error : `${prefix}${error}`;
+  if (isRecord(error)) {
+    if (typeof error.message === "string" && error.message !== "") {
+      return error.message.startsWith(prefix) ? error.message : `${prefix}${error.message}`;
+    }
+    if (typeof error.code === "string" && error.code !== "") return `${prefix}${error.code}`;
+  }
+  return `${prefix}${fallback}`;
 }
 
 function unwrapRemote(value: unknown): unknown {
@@ -70,46 +76,63 @@ async function callRaw(
   return await rpc.call("/api", `favStorage/${endpoint}`, { args: { request } }, signal);
 }
 
+function asWireError(error: unknown): Error {
+  if (error instanceof Error && error.name === "AbortError") return error;
+  return new Error(favoriteFailureMessage(error), { cause: error });
+}
+
 /** Read the typed Remote first; the raw gateway fallback lives beside it for ungenerated mounts. */
 export function createFavStorageWire(ctx: FavoriteWireContext): FavStorageWire {
   return {
     async list(signal) {
-      const face = directFace(ctx);
-      const response = face?.list !== undefined
-        ? await face.list({}, signal)
-        : await callRaw(ctx, "list", {}, signal);
-      const value = unwrapRemote(response);
-      if (!isRecord(value) || typeof value.configPath !== "string") {
-        throw new Error("收藏列表响应格式无效");
+      try {
+        const face = directFace(ctx);
+        const response = face?.list !== undefined
+          ? await face.list({}, signal)
+          : await callRaw(ctx, "list", {}, signal);
+        const value = unwrapRemote(response);
+        if (!isRecord(value) || typeof value.configPath !== "string") {
+          throw new Error("收藏列表响应格式无效");
+        }
+        return { configPath: value.configPath, document: parseFavoritesDocument(value.document) };
+      } catch (error) {
+        throw asWireError(error);
       }
-      return { configPath: value.configPath, document: parseFavoritesDocument(value.document) };
     },
     async add(request, signal) {
-      const face = directFace(ctx);
-      const response = face?.add !== undefined
-        ? await face.add(request, signal)
-        : await callRaw(ctx, "add", request, signal);
-      const value = unwrapRemote(response);
-      if (!isRecord(value) || typeof value.configPath !== "string" || typeof value.added !== "boolean") {
-        throw new Error("添加收藏响应格式无效");
+      try {
+        const face = directFace(ctx);
+        const response = face?.add !== undefined
+          ? await face.add(request, signal)
+          : await callRaw(ctx, "add", request, signal);
+        const value = unwrapRemote(response);
+        if (!isRecord(value) || typeof value.configPath !== "string" || typeof value.added !== "boolean") {
+          throw new Error("添加收藏响应格式无效");
+        }
+        const [item] = parseFavoritesDocument([value.item]);
+        if (item === undefined || isFavoritesGroup(item)) throw new Error("添加收藏响应格式无效");
+        return {
+          configPath: value.configPath,
+          document: parseFavoritesDocument(value.document),
+          item,
+          added: value.added,
+        };
+      } catch (error) {
+        throw asWireError(error);
       }
-      const [item] = parseFavoritesDocument([value.item]);
-      if (item === undefined || isFavoritesGroup(item)) throw new Error("添加收藏响应格式无效");
-      return {
-        configPath: value.configPath,
-        document: parseFavoritesDocument(value.document),
-        item,
-        added: value.added,
-      };
     },
     async resolve(request, signal) {
-      const face = directFace(ctx);
-      const response = face?.resolve !== undefined
-        ? await face.resolve(request, signal)
-        : await callRaw(ctx, "resolve", request, signal);
-      const value = unwrapRemote(response);
-      if (typeof value !== "string" || value === "") throw new Error("收藏路径解析响应格式无效");
-      return value;
+      try {
+        const face = directFace(ctx);
+        const response = face?.resolve !== undefined
+          ? await face.resolve(request, signal)
+          : await callRaw(ctx, "resolve", request, signal);
+        const value = unwrapRemote(response);
+        if (typeof value !== "string" || value === "") throw new Error("收藏路径解析响应格式无效");
+        return value;
+      } catch (error) {
+        throw asWireError(error);
+      }
     },
   };
 }

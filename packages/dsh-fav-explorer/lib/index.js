@@ -67,25 +67,25 @@ function hasOwn(node, key) {
 }
 function validateNode(value, path) {
   if (!isRecord(value)) {
-    throw new FavoritesFormatError(`\u6536\u85CF\u914D\u7F6E ${path} \u5FC5\u987B\u662F\u7EC4\u6216\u6536\u85CF\u9879\u5BF9\u8C61`);
+    throw new FavoritesFormatError(`dsh-fav-explorer: \u6536\u85CF\u914D\u7F6E ${path} \u5FC5\u987B\u662F\u7EC4\u6216\u6536\u85CF\u9879\u5BF9\u8C61`);
   }
   if (typeof value.label !== "string" || value.label.trim() === "") {
-    throw new FavoritesFormatError(`\u6536\u85CF\u914D\u7F6E ${path} \u7F3A\u5C11\u975E\u7A7A label`);
+    throw new FavoritesFormatError(`dsh-fav-explorer: \u6536\u85CF\u914D\u7F6E ${path} \u7F3A\u5C11\u975E\u7A7A label`);
   }
   if (hasOwn(value, "children")) {
     if (!Array.isArray(value.children)) {
-      throw new FavoritesFormatError(`\u6536\u85CF\u914D\u7F6E ${path}.children \u5FC5\u987B\u662F\u6570\u7EC4`);
+      throw new FavoritesFormatError(`dsh-fav-explorer: \u6536\u85CF\u914D\u7F6E ${path}.children \u5FC5\u987B\u662F\u6570\u7EC4`);
     }
     value.children.forEach((child, index) => validateNode(child, `${path}.children[${String(index)}]`));
     return;
   }
   if (typeof value.resourcePath !== "string" || value.resourcePath.trim() === "") {
-    throw new FavoritesFormatError(`\u6536\u85CF\u914D\u7F6E ${path} \u7F3A\u5C11\u975E\u7A7A resourcePath`);
+    throw new FavoritesFormatError(`dsh-fav-explorer: \u6536\u85CF\u914D\u7F6E ${path} \u7F3A\u5C11\u975E\u7A7A resourcePath`);
   }
 }
 function parseFavoritesDocument(value) {
   if (!Array.isArray(value)) {
-    throw new FavoritesFormatError("\u6536\u85CF\u914D\u7F6E\u6839\u8282\u70B9\u5FC5\u987B\u662F\u6570\u7EC4");
+    throw new FavoritesFormatError("dsh-fav-explorer: \u6536\u85CF\u914D\u7F6E\u6839\u8282\u70B9\u5FC5\u987B\u662F\u6570\u7EC4");
   }
   value.forEach((node, index) => validateNode(node, `$[${String(index)}]`));
   return value;
@@ -119,10 +119,10 @@ function flattenFavorites(document) {
 function appendFavorite(document, input) {
   const segments = input.group.split("/").map((segment) => segment.trim());
   if (segments.some((segment) => segment === "")) {
-    throw new FavoriteInputError("\u7EC4\u8DEF\u5F84\u4E0D\u80FD\u4E3A\u7A7A\uFF0C\u4E14 / \u4E24\u4FA7\u5FC5\u987B\u90FD\u6709\u7EC4\u540D");
+    throw new FavoriteInputError("dsh-fav-explorer: \u7EC4\u8DEF\u5F84\u4E0D\u80FD\u4E3A\u7A7A\uFF0C\u4E14 / \u4E24\u4FA7\u5FC5\u987B\u90FD\u6709\u7EC4\u540D");
   }
-  if (input.label.trim() === "") throw new FavoriteInputError("\u6536\u85CF\u540D\u79F0\u4E0D\u80FD\u4E3A\u7A7A");
-  if (input.resourcePath.trim() === "") throw new FavoriteInputError("\u8D44\u6E90\u8DEF\u5F84\u4E0D\u80FD\u4E3A\u7A7A");
+  if (input.label.trim() === "") throw new FavoriteInputError("dsh-fav-explorer: \u6536\u85CF\u540D\u79F0\u4E0D\u80FD\u4E3A\u7A7A");
+  if (input.resourcePath.trim() === "") throw new FavoriteInputError("dsh-fav-explorer: \u8D44\u6E90\u8DEF\u5F84\u4E0D\u80FD\u4E3A\u7A7A");
   const item = { label: input.label, resourcePath: input.resourcePath };
   let located = item;
   let added = true;
@@ -142,12 +142,12 @@ function appendFavorite(document, input) {
     const groupIndex = nodes.findIndex((node) => isFavoritesGroup(node) && node.label === label);
     if (groupIndex < 0) {
       if (nodes.some((node) => !isFavoritesGroup(node) && node.label === label)) {
-        throw new FavoriteInputError(`\u7EC4\u8DEF\u5F84 ${segments.slice(0, depth + 1).join("/")} \u5DF2\u88AB\u540C\u540D\u6536\u85CF\u9879\u5360\u7528`);
+        throw new FavoriteInputError(`dsh-fav-explorer: \u7EC4\u8DEF\u5F84 ${segments.slice(0, depth + 1).join("/")} \u5DF2\u88AB\u540C\u540D\u6536\u85CF\u9879\u5360\u7528`);
       }
       return [...nodes, { label: label ?? "", children: insert([], depth + 1) }];
     }
     const group = nodes[groupIndex];
-    if (group === void 0 || !isFavoritesGroup(group)) throw new FavoriteInputError("\u76EE\u6807\u7EC4\u4E0D\u53EF\u8BFB");
+    if (group === void 0 || !isFavoritesGroup(group)) throw new FavoriteInputError("dsh-fav-explorer: \u76EE\u6807\u7EC4\u4E0D\u53EF\u8BFB");
     const children = insert(group.children, depth + 1);
     if (!added) return nodes;
     return nodes.map((node, index) => index === groupIndex ? { ...node, children } : node);
@@ -202,7 +202,7 @@ function normalizeSegments(rest) {
 }
 function normalizeFavoriteAbsolutePath(target) {
   const parts = splitAbsolute(target);
-  if (parts === void 0) throw new FavoriteInputError(`\u6536\u85CF\u8DEF\u5F84\u4E0D\u662F\u7EDD\u5BF9\u8DEF\u5F84: ${target}`);
+  if (parts === void 0) throw new FavoriteInputError(`dsh-fav-explorer: \u6536\u85CF\u8DEF\u5F84\u4E0D\u662F\u7EDD\u5BF9\u8DEF\u5F84: ${target}`);
   const segments = normalizeSegments(parts.rest);
   const root = parts.prefix.endsWith(parts.separator) ? parts.prefix : `${parts.prefix}${parts.separator}`;
   const body = segments.join(parts.separator);
@@ -215,14 +215,14 @@ function joinLiteral(base, target) {
 }
 function resolveFavoritePath(request, home) {
   const raw = request.resourcePath;
-  if (raw.trim() === "") throw new FavoriteInputError("\u6536\u85CF\u8D44\u6E90\u8DEF\u5F84\u4E0D\u80FD\u4E3A\u7A7A");
+  if (raw.trim() === "") throw new FavoriteInputError("dsh-fav-explorer: \u6536\u85CF\u8D44\u6E90\u8DEF\u5F84\u4E0D\u80FD\u4E3A\u7A7A");
   if (isTildeFavoritePath(raw)) {
-    if (home === "") throw new FavoriteInputError("\u5BBF\u4E3B\u7528\u6237\u76EE\u5F55\u4E0D\u53EF\u7528\uFF0C\u65E0\u6CD5\u89E3\u6790 ~ \u6536\u85CF\u8DEF\u5F84");
+    if (home === "") throw new FavoriteInputError("dsh-fav-explorer: \u5BBF\u4E3B\u7528\u6237\u76EE\u5F55\u4E0D\u53EF\u7528\uFF0C\u65E0\u6CD5\u89E3\u6790 ~ \u6536\u85CF\u8DEF\u5F84");
     return normalizeFavoriteAbsolutePath(raw === "~" ? home : joinLiteral(home, raw.slice(2)));
   }
   if (isAbsoluteFavoritePath(raw)) return normalizeFavoriteAbsolutePath(raw);
   if (request.cwd === "" || !isAbsoluteFavoritePath(request.cwd)) {
-    throw new FavoriteInputError("\u5F53\u524D\u4F1A\u8BDD\u5DE5\u4F5C\u76EE\u5F55\u4E0D\u53EF\u7528\uFF0C\u65E0\u6CD5\u89E3\u6790\u76F8\u5BF9\u6536\u85CF\u8DEF\u5F84");
+    throw new FavoriteInputError("dsh-fav-explorer: \u5F53\u524D\u4F1A\u8BDD\u5DE5\u4F5C\u76EE\u5F55\u4E0D\u53EF\u7528\uFF0C\u65E0\u6CD5\u89E3\u6790\u76F8\u5BF9\u6536\u85CF\u8DEF\u5F84");
   }
   return normalizeFavoriteAbsolutePath(joinLiteral(request.cwd, raw));
 }
@@ -266,13 +266,13 @@ async function migrateFavorites(options, signal) {
     body = await readFile(source, "utf8");
   } catch (error) {
     if (errorCode(error) === "ENOENT") return void 0;
-    throw new Error(`\u65E0\u6CD5\u8BFB\u53D6\u8FC1\u79FB\u6E90 ${source}`, { cause: error });
+    throw new Error(`dsh-fav-explorer: \u65E0\u6CD5\u8BFB\u53D6\u8FC1\u79FB\u6E90 ${source}`, { cause: error });
   }
   try {
     const value = JSON.parse(body);
     parseFavoritesDocument(value);
   } catch (error) {
-    throw new Error(`\u8FC1\u79FB\u6E90 ${source} \u683C\u5F0F\u65E0\u6548: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    throw new Error(`dsh-fav-explorer: \u8FC1\u79FB\u6E90 ${source} \u683C\u5F0F\u65E0\u6548: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
   signal?.throwIfAborted();
   const directory = dirname(target);
@@ -289,7 +289,7 @@ async function migrateFavorites(options, signal) {
     }
     return { status: "migrated", source, target };
   } catch (error) {
-    throw new Error(`\u65E0\u6CD5\u5199\u5165\u8FC1\u79FB\u76EE\u6807 ${target}`, { cause: error });
+    throw new Error(`dsh-fav-explorer: \u65E0\u6CD5\u5199\u5165\u8FC1\u79FB\u76EE\u6807 ${target}`, { cause: error });
   } finally {
     await rm(temporary, { force: true }).catch(() => void 0);
   }
@@ -344,13 +344,13 @@ var FavoritesStore = class {
       source = await readFile2(this.configPath, "utf8");
     } catch (error) {
       if (errorCode2(error) === "ENOENT") return [];
-      throw new Error(`\u65E0\u6CD5\u8BFB\u53D6\u6536\u85CF\u914D\u7F6E ${this.configPath}`, { cause: error });
+      throw new Error(`dsh-fav-explorer: \u65E0\u6CD5\u8BFB\u53D6\u6536\u85CF\u914D\u7F6E ${this.configPath}`, { cause: error });
     }
     try {
       const value = JSON.parse(source);
       return parseFavoritesDocument(value);
     } catch (error) {
-      throw new Error(`\u6536\u85CF\u914D\u7F6E ${this.configPath} \u683C\u5F0F\u65E0\u6548: ${error instanceof Error ? error.message : String(error)}`, {
+      throw new Error(`dsh-fav-explorer: \u6536\u85CF\u914D\u7F6E ${this.configPath} \u683C\u5F0F\u65E0\u6548: ${error instanceof Error ? error.message : String(error)}`, {
         cause: error
       });
     }
@@ -368,7 +368,7 @@ var FavoritesStore = class {
       });
       await rename(temporary, this.configPath);
     } catch (error) {
-      throw new Error(`\u65E0\u6CD5\u5199\u5165\u6536\u85CF\u914D\u7F6E ${this.configPath}`, { cause: error });
+      throw new Error(`dsh-fav-explorer: \u65E0\u6CD5\u5199\u5165\u6536\u85CF\u914D\u7F6E ${this.configPath}`, { cause: error });
     } finally {
       await rm2(temporary, { force: true }).catch(() => void 0);
     }

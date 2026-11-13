@@ -66,13 +66,16 @@ describe("favorite panel loading", () => {
     expect(resolveRequests).toEqual([{ resourcePath: "~/notes/../todo.md", cwd: "/workspace/project" }]);
   });
 
-  it("explains when a relative favorite has no current session cwd", async () => {
+  it("keeps a relative favorite searchable but disabled when its session cwd is missing", async () => {
     const ctx: FavoriteClientContext = {
       remote: {
         favStorage: {
           list: async () => ({
             configPath: "/home/tester/.data/favorites.json",
-            document: [{ label: "Missing", resourcePath: "docs/missing.md" }],
+            document: [
+              { label: "Missing", resourcePath: "docs/missing.md" },
+              { label: "Absolute", resourcePath: "/not-required-to-exist.md" },
+            ],
           }),
         },
       },
@@ -81,9 +84,48 @@ describe("favorite panel loading", () => {
 
     const result = await loadFavorites(ctx, request("missing-session"));
 
-    expect(result.status).toBe("error");
-    expect(result.rows).toEqual([]);
-    expect(result.message).toMatch(/工作目录不可用/);
+    expect(result.status).toBe("ready");
+    expect(result.rows).toHaveLength(2);
+    expect(result.rows[0]).toMatchObject({
+      label: "Missing",
+      detail: "docs/missing.md",
+      hint: "路径不可用",
+      group: "未分组",
+      origin: "filesystem",
+      action: { kind: "insert-path", absolutePath: "docs/missing.md", disabled: true },
+    });
+    expect(result.rows[0]?.alias).toContain("docs/missing.md");
+    expect(result.rows[1]?.action).toEqual({ kind: "insert-path", absolutePath: "/not-required-to-exist.md" });
+  });
+
+  it("isolates a failed tilde resolution instead of rejecting the whole list", async () => {
+    const ctx: FavoriteClientContext = {
+      remote: {
+        favStorage: {
+          list: async () => ({
+            configPath: "/home/tester/.data/favorites.json",
+            document: [
+              { label: "Work", children: [{ label: "Broken", resourcePath: "~/broken.md" }] },
+              { label: "Healthy", resourcePath: "/healthy.md" },
+            ],
+          }),
+          resolve: async () => { throw new Error("host home unavailable"); },
+        },
+      },
+      sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
+    };
+
+    const result = await loadFavorites(ctx, request(null));
+
+    expect(result.status).toBe("ready");
+    expect(result.rows.map(row => row.label)).toEqual(["Broken", "Healthy"]);
+    expect(result.rows[0]).toMatchObject({
+      detail: "~/broken.md",
+      group: "Work",
+      hint: "路径不可用",
+      action: { absolutePath: "~/broken.md", disabled: true },
+    });
+    expect(result.rows[1]?.action).toEqual({ kind: "insert-path", absolutePath: "/healthy.md" });
   });
 
   it.each([
@@ -107,7 +149,7 @@ describe("favorite panel loading", () => {
 
     expect(result.status).toBe("error");
     expect(result.rows).toEqual([]);
-    expect(result.message).toBe(message);
+    expect(result.message).toBe(`dsh-fav-explorer: ${message}`);
   });
 
   it("reports a rejected list call rather than swallowing it", async () => {
@@ -119,7 +161,7 @@ describe("favorite panel loading", () => {
     const result = await loadFavorites(ctx, request(null));
 
     expect(result.status).toBe("error");
-    expect(result.message).toBe("收藏读取被拒绝");
+    expect(result.message).toBe("dsh-fav-explorer: 收藏读取被拒绝");
   });
 
   it("uses the raw API gateway when the typed Remote namespace is not mounted", async () => {

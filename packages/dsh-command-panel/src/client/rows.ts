@@ -34,6 +34,8 @@ export type RowAction =
   | {
       readonly kind: "insert-path";
       readonly absolutePath: string;
+      /** A provider may retain an unresolved row for search without permitting navigation. */
+      readonly disabled?: boolean;
       /** Where a symlinked entry really lives, when the listing already knew. */
       readonly link?: string;
     }

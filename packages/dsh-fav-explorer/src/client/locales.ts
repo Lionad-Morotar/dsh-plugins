@@ -1,9 +1,13 @@
+/* The host locale binds these complete tables; fallback keys are never user-facing. */
 export const LOCALE_NAMESPACE = "dsh-fav-explorer";
 
 export const ZH: Record<string, string> = {
   "mode.label": "收藏",
   "mode.placeholder": "搜索收藏",
   "mode.empty": "没有收藏",
+  "group.ungrouped": "未分组",
+  "load.failed": "无法读取收藏",
+  "load.pathUnavailable": "路径不可用",
   "command.category": "收藏",
   "command.edit": "编辑收藏项目",
   "command.add": "添加收藏项目",
@@ -30,6 +34,9 @@ export const EN: Record<string, string> = {
   "mode.label": "Favorites",
   "mode.placeholder": "Search favorites",
   "mode.empty": "No favorites",
+  "group.ungrouped": "Ungrouped",
+  "load.failed": "Could not read favorites",
+  "load.pathUnavailable": "Path unavailable",
   "command.category": "Favorites",
   "command.edit": "Edit favorites",
   "command.add": "Add favorite",

@@ -1132,10 +1132,16 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     }
   }
 
+  function rejectDisabledPath(row: PanelRow | undefined): boolean {
+    if (row?.action.kind !== "insert-path" || row.action.disabled !== true) return false;
+    notice(copy().noticePathUnavailable, "error");
+    return true;
+  }
+
   function accept(row: PanelRow): void {
     switch (row.action.kind) {
       case "insert-path":
-        acceptPath(row.action.absolutePath);
+        if (!rejectDisabledPath(row)) acceptPath(row.action.absolutePath);
         return;
       case "open-commit":
         openCommit(row.action.hash);
@@ -1470,6 +1476,7 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
       openCommit(row.action.hash);
       return;
     }
+    if (rejectDisabledPath(row)) return;
     const target = revealTarget(row);
     if (target === undefined) return;
     const workbench = refs.workbench;
@@ -1531,6 +1538,7 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     if (!treeActive()) return;
     const snapshot = store.getSnapshot();
     const row = snapshot.rows[clampHighlight(snapshot.model.highlight, snapshot.rows.length)];
+    if (rejectDisabledPath(row)) return;
     const target = revealTarget(row);
     if (target === undefined) return;
     const sidebar = refs.sidebarRight;

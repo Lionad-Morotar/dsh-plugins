@@ -1,3 +1,4 @@
+/* Invalid documents fail reads and adds without overwriting bytes; import, list and add share one queue, and import only claims a missing target. */
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -77,13 +78,13 @@ export class FavoritesStore {
       source = await readFile(this.configPath, "utf8");
     } catch (error) {
       if (errorCode(error) === "ENOENT") return [];
-      throw new Error(`无法读取收藏配置 ${this.configPath}`, { cause: error });
+      throw new Error(`dsh-fav-explorer: 无法读取收藏配置 ${this.configPath}`, { cause: error });
     }
     try {
       const value: unknown = JSON.parse(source);
       return parseFavoritesDocument(value);
     } catch (error) {
-      throw new Error(`收藏配置 ${this.configPath} 格式无效: ${error instanceof Error ? error.message : String(error)}`, {
+      throw new Error(`dsh-fav-explorer: 收藏配置 ${this.configPath} 格式无效: ${error instanceof Error ? error.message : String(error)}`, {
         cause: error,
       });
     }
@@ -101,7 +102,7 @@ export class FavoritesStore {
       });
       await rename(temporary, this.configPath);
     } catch (error) {
-      throw new Error(`无法写入收藏配置 ${this.configPath}`, { cause: error });
+      throw new Error(`dsh-fav-explorer: 无法写入收藏配置 ${this.configPath}`, { cause: error });
     } finally {
       await rm(temporary, { force: true }).catch(() => undefined);
     }

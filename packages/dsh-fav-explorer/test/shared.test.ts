@@ -25,6 +25,7 @@ describe("favorites document boundary", () => {
     { name: "missing resource", value: [{ label: "Spec" }], message: /resourcePath/ },
     { name: "blank resource", value: [{ label: "Spec", resourcePath: "  " }], message: /resourcePath/ },
   ])("rejects $name instead of dropping data", ({ value, message }) => {
+    expect(() => parseFavoritesDocument(value)).toThrow(/^dsh-fav-explorer: /);
     expect(() => parseFavoritesDocument(value)).toThrow(message);
   });
 });

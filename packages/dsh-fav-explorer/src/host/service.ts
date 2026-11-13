@@ -1,3 +1,4 @@
+/* Construction warms one import; its warning is observed while store operations still wait for that attempt. */
 import type { Context } from "@deepseek-ai/cordis";
 import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { homedir } from "node:os";

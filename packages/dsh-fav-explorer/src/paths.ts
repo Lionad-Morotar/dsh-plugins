@@ -1,3 +1,4 @@
+/* Only current-user ~ needs host home; dot normalization never checks whether a path exists. */
 import { FavoriteInputError } from "./shared.ts";
 
 export interface AbsolutePathParts {
@@ -61,7 +62,7 @@ function normalizeSegments(rest: string): string[] {
 /** Normalize dot segments only: no realpath, existence check, case folding, or symlink resolution. */
 export function normalizeFavoriteAbsolutePath(target: string): string {
   const parts = splitAbsolute(target);
-  if (parts === undefined) throw new FavoriteInputError(`收藏路径不是绝对路径: ${target}`);
+  if (parts === undefined) throw new FavoriteInputError(`dsh-fav-explorer: 收藏路径不是绝对路径: ${target}`);
   const segments = normalizeSegments(parts.rest);
   const root = parts.prefix.endsWith(parts.separator) ? parts.prefix : `${parts.prefix}${parts.separator}`;
   const body = segments.join(parts.separator);
@@ -80,14 +81,14 @@ export function resolveFavoritePath(
   home: string,
 ): string {
   const raw = request.resourcePath;
-  if (raw.trim() === "") throw new FavoriteInputError("收藏资源路径不能为空");
+  if (raw.trim() === "") throw new FavoriteInputError("dsh-fav-explorer: 收藏资源路径不能为空");
   if (isTildeFavoritePath(raw)) {
-    if (home === "") throw new FavoriteInputError("宿主用户目录不可用，无法解析 ~ 收藏路径");
+    if (home === "") throw new FavoriteInputError("dsh-fav-explorer: 宿主用户目录不可用，无法解析 ~ 收藏路径");
     return normalizeFavoriteAbsolutePath(raw === "~" ? home : joinLiteral(home, raw.slice(2)));
   }
   if (isAbsoluteFavoritePath(raw)) return normalizeFavoriteAbsolutePath(raw);
   if (request.cwd === "" || !isAbsoluteFavoritePath(request.cwd)) {
-    throw new FavoriteInputError("当前会话工作目录不可用，无法解析相对收藏路径");
+    throw new FavoriteInputError("dsh-fav-explorer: 当前会话工作目录不可用，无法解析相对收藏路径");
   }
   return normalizeFavoriteAbsolutePath(joinLiteral(request.cwd, raw));
 }

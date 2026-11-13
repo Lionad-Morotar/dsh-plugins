@@ -1,3 +1,4 @@
+/* Reapply disposes only this plugin's registrations and portal; loader require never installs React. */
 import { createFavoriteAddForm } from "./add-form.ts";
 import type { FavoriteAddFormController, FavoriteAddFormDeps } from "./add-form.ts";
 import type {
@@ -88,7 +89,7 @@ export function apply(ctx: ClientContextLike): () => void {
     placeholder: t("mode.placeholder"),
     empty: t("mode.empty"),
     interaction: "paths",
-    load: request => loadFavorites(ctx, request),
+    load: request => loadFavorites(ctx, request, t),
   });
   registeredMode = offMode;
   const offCommand = ctx.commandPanel.registerCommand({

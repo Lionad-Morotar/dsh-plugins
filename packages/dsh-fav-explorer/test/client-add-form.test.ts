@@ -165,7 +165,7 @@ describe("favorite add dialog", () => {
 
     await act(async () => click("fav-add-submit"));
 
-    expect(document.querySelector('[role="alert"]')?.textContent).toBe("添加收藏失败：收藏配置无法写入");
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("添加收藏失败：dsh-fav-explorer: 收藏配置无法写入");
     expect(field("fav-add-group").value).toBe("工作/文档");
     expect(field("fav-add-label").value).toBe("规范");
     expect(field("fav-add-resource").value).toBe("missing/spec.md");

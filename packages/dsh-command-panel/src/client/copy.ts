@@ -64,6 +64,7 @@ export interface Copy {
   readonly noticeRevealUnfocused: string;
   readonly noticeOpenedBySystem: string;
   readonly noticeOpenUnavailable: string;
+  readonly noticePathUnavailable: string;
   readonly noticeSidebarUnavailable: string;
   readonly noticeSidebarOpenFailed: string;
   /** Said when a symlink was followed, naming the file that actually opened. */
@@ -166,6 +167,7 @@ const ZH: Copy = {
   noticeRevealUnfocused: "已切到文件面板；这个宿主没把定位能力交给插件，请手动打开该文件",
   noticeOpenedBySystem: "已用系统默认应用打开",
   noticeOpenUnavailable: "文件面板不可用，用系统默认应用打开也失败了",
+  noticePathUnavailable: "路径不可用，无法打开",
   noticeSidebarUnavailable: "这个宿主没有可用的右侧栏，无法在侧边栏打开",
   noticeSidebarOpenFailed: "右侧栏没有能打开这个文件的类型",
   noticeOpenedLink: real => `已打开链接指向的文件：${real}`,
@@ -285,6 +287,7 @@ const EN: Copy = {
   noticeRevealUnfocused: "Switched to the file panel; this host hands out no focus capability, so open the file there",
   noticeOpenedBySystem: "Opened with the system default application",
   noticeOpenUnavailable: "No file panel, and the system application failed to open it",
+  noticePathUnavailable: "Path unavailable; cannot open it",
   noticeSidebarUnavailable: "This host has no right column, so the file cannot open in the sidebar",
   noticeSidebarOpenFailed: "No tab type in the right column opens this file",
   noticeOpenedLink: real => `Opened the file the link points at: ${real}`,

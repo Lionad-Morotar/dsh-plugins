@@ -170,6 +170,16 @@ describe("FavStorageService", () => {
     expect(new Set(rows)).toEqual(new Set(inputs.map(input => input.resourcePath)));
   });
 
+  it("refuses to overwrite a dirty target on add", async () => {
+    const configPath = join(root, "favorites.json");
+    await writeFile(configPath, "not a favorites document");
+    const service = new FavStorageService(new Context(), { home: root, path: configPath, migrationSource: false });
+
+    await expect(service.add({ group: "Work", label: "A", resourcePath: "a.md" }))
+      .rejects.toThrow(/^dsh-fav-explorer: 收藏配置 .* 格式无效/);
+    expect(await readFile(configPath, "utf8")).toBe("not a favorites document");
+  });
+
   it("reports a write failure and lets the next queued write succeed", async () => {
     const directory = join(root, "data");
     const configPath = join(directory, "favorites.json");
