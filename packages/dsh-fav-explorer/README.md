@@ -25,13 +25,15 @@
 - 相对路径以当前会话快照中的 `cwd` 为基准；没有可用工作目录时显示明确错误。
 - 解析不调用 `stat`、`realpath`，也不检查文件是否存在。
 
-默认配置位置是 `~/.data/dsh-fav-explorer/favorites.json`。启动与客户端 `apply` 不会自动迁移，也不与 VSCode 双向同步；本切片不提供删除或排序。
+默认配置位置是 `~/.data/dsh-fav-explorer/favorites.json`。宿主 `FavStorageService` 构造时启动一次 VSCode Insiders 收藏的非覆盖导入；首次 `list` / `add` 与导入共用串行队列，读取不会先返回空，新增也不会被导入覆盖。导入不是 VSCode 同步；本切片不提供删除或排序。
 
-## 非覆盖导入
+## 自动非覆盖导入
 
-包导出 `migrateFavorites({ source, target })`，需要显式调用。目标不存在且源文档有效时，首次导入返回 `status: "migrated"`；目标已存在时返回 `status: "exists"`，不覆盖目标内容，并发占位也不会替换后来出现的文件。真实配置执行已验证这两种结果。
+默认源按平台 config 根定位到 `Code - Insiders/User/globalStorage/fredjeck.fav/favorites.json`：macOS 使用 `~/Library/Application Support`，Windows 使用 `%APPDATA%`，Linux 使用 `$XDG_CONFIG_HOME` 或 `~/.config`。`FavoritesStoreOptions.migrationSource` 可覆盖源路径，设为 `false` 可禁用导入；测试必须注入 `home` 或源覆盖，避免访问真实用户配置。
 
-默认目标就是上述 `~/.data` 路径，只按给定路径创建，不强制调用 `realpath`；源文档仍需可读且格式有效。导入只负责一次性复制源文档，不是启动钩子、自动迁移或 VSCode 同步。
+首次读取前调用 `migrateFavorites({ source, target })`。目标不存在且源文档有效时返回 `status: "migrated"`；目标已存在时返回 `status: "exists"`，不读取源、不覆盖目标，并发占位也不会替换后来出现的文件。源不存在是正常空启动，不报错、不创建空目标。坏 JSON 等其他导入错误经 `ctx.logger.warn` 暴露原始 cause，随后仍按当前目标情况读取。
+
+默认目标不强制调用 `realpath`；源文档需可读且格式有效。
 
 ## 接入
 

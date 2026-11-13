@@ -23,6 +23,9 @@ export class FavStorageService extends TypertRemoteService {
     super(ctx, FAV_STORAGE_SERVICE);
     this.store = new FavoritesStore(options);
     this.home = options.home ?? homedir();
+    void this.store.prepare().catch((error: unknown) => {
+      ctx.logger.warn("收藏自动导入失败：%s", error);
+    });
   }
 
   @Remote

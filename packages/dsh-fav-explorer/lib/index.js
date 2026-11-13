@@ -228,22 +228,96 @@ function resolveFavoritePath(request, home) {
 }
 
 // src/host/store.ts
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { mkdir as mkdir2, readFile as readFile2, rename, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
+import { randomUUID as randomUUID2 } from "node:crypto";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename as basename2, dirname as dirname2, join as join2 } from "node:path";
+
+// src/host/migrate.ts
+import { link, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { basename, dirname, join, posix, win32 } from "node:path";
+function errorCode(error) {
+  return typeof error === "object" && error !== null && "code" in error ? error.code : void 0;
+}
+function vscodeInsidersFavoritesPath(home, platform = process.platform, env = process.env) {
+  const suffix = ["Code - Insiders", "User", "globalStorage", "fredjeck.fav", "favorites.json"];
+  if (platform === "darwin") return posix.join(home, "Library", "Application Support", ...suffix);
+  if (platform === "win32") {
+    return win32.join(env.APPDATA ?? win32.join(home, "AppData", "Roaming"), ...suffix);
+  }
+  return posix.join(env.XDG_CONFIG_HOME ?? posix.join(home, ".config"), ...suffix);
+}
+async function exists(path) {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return false;
+    throw error;
+  }
+}
+async function migrateFavorites(options, signal) {
+  const { source, target } = options;
+  signal?.throwIfAborted();
+  if (await exists(target)) return { status: "exists", source, target };
+  let body;
+  try {
+    body = await readFile(source, "utf8");
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return void 0;
+    throw new Error(`\u65E0\u6CD5\u8BFB\u53D6\u8FC1\u79FB\u6E90 ${source}`, { cause: error });
+  }
+  try {
+    const value = JSON.parse(body);
+    parseFavoritesDocument(value);
+  } catch (error) {
+    throw new Error(`\u8FC1\u79FB\u6E90 ${source} \u683C\u5F0F\u65E0\u6548: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+  signal?.throwIfAborted();
+  const directory = dirname(target);
+  const temporary = join(directory, `.${basename(target)}.tmp-${String(process.pid)}-${randomUUID()}`);
+  try {
+    await mkdir(directory, { recursive: true });
+    await writeFile(temporary, body, { encoding: "utf8", mode: 384, flag: "wx" });
+    signal?.throwIfAborted();
+    try {
+      await link(temporary, target);
+    } catch (error) {
+      if (errorCode(error) === "EEXIST") return { status: "exists", source, target };
+      throw error;
+    }
+    return { status: "migrated", source, target };
+  } catch (error) {
+    throw new Error(`\u65E0\u6CD5\u5199\u5165\u8FC1\u79FB\u76EE\u6807 ${target}`, { cause: error });
+  } finally {
+    await rm(temporary, { force: true }).catch(() => void 0);
+  }
+}
+
+// src/host/store.ts
 function favoritesConfigPath(options = {}) {
   if (options.path !== void 0) return options.path;
-  return join(options.home ?? homedir(), ".data", "dsh-fav-explorer", "favorites.json");
+  return join2(options.home ?? homedir(), ".data", "dsh-fav-explorer", "favorites.json");
 }
-function errorCode(error) {
+function errorCode2(error) {
   return typeof error === "object" && error !== null && "code" in error ? error.code : void 0;
 }
 var FavoritesStore = class {
   configPath;
   queue = Promise.resolve();
+  ready;
   constructor(options = {}) {
     this.configPath = favoritesConfigPath(options);
+    const migrationSource = options.migrationSource ?? vscodeInsidersFavoritesPath(options.home ?? homedir());
+    this.ready = this.enqueue(async () => {
+      if (migrationSource === false) return;
+      await migrateFavorites({ source: migrationSource, target: this.configPath });
+    });
+    void this.ready.catch(() => void 0);
+  }
+  prepare() {
+    return this.ready;
   }
   async list(signal) {
     return await this.enqueue(async () => await this.read(signal));
@@ -267,9 +341,9 @@ var FavoritesStore = class {
     signal?.throwIfAborted();
     let source;
     try {
-      source = await readFile(this.configPath, "utf8");
+      source = await readFile2(this.configPath, "utf8");
     } catch (error) {
-      if (errorCode(error) === "ENOENT") return [];
+      if (errorCode2(error) === "ENOENT") return [];
       throw new Error(`\u65E0\u6CD5\u8BFB\u53D6\u6536\u85CF\u914D\u7F6E ${this.configPath}`, { cause: error });
     }
     try {
@@ -282,11 +356,11 @@ var FavoritesStore = class {
     }
   }
   async write(document) {
-    const directory = dirname(this.configPath);
-    const temporary = join(directory, `.${basename(this.configPath)}.tmp-${String(process.pid)}-${randomUUID()}`);
+    const directory = dirname2(this.configPath);
+    const temporary = join2(directory, `.${basename2(this.configPath)}.tmp-${String(process.pid)}-${randomUUID2()}`);
     try {
-      await mkdir(directory, { recursive: true });
-      await writeFile(temporary, `${JSON.stringify(document, null, 2)}
+      await mkdir2(directory, { recursive: true });
+      await writeFile2(temporary, `${JSON.stringify(document, null, 2)}
 `, {
         encoding: "utf8",
         mode: 384,
@@ -296,7 +370,7 @@ var FavoritesStore = class {
     } catch (error) {
       throw new Error(`\u65E0\u6CD5\u5199\u5165\u6536\u85CF\u914D\u7F6E ${this.configPath}`, { cause: error });
     } finally {
-      await rm(temporary, { force: true }).catch(() => void 0);
+      await rm2(temporary, { force: true }).catch(() => void 0);
     }
   }
 };
@@ -311,6 +385,9 @@ var FavStorageService = class extends (_a = TypertRemoteService, _list_dec = [Re
     __publicField(this, "home");
     this.store = new FavoritesStore(options);
     this.home = options.home ?? homedir2();
+    void this.store.prepare().catch((error) => {
+      ctx.logger.warn("\u6536\u85CF\u81EA\u52A8\u5BFC\u5165\u5931\u8D25\uFF1A%s", error);
+    });
   }
   async list(request, signal) {
     void request;
@@ -331,59 +408,6 @@ __decorateElement(_init, 1, "add", _add_dec, FavStorageService);
 __decorateElement(_init, 1, "resolve", _resolve_dec, FavStorageService);
 __decoratorMetadata(_init, FavStorageService);
 __publicField(FavStorageService, "inject", []);
-
-// src/host/migrate.ts
-import { link, lstat, mkdir as mkdir2, readFile as readFile2, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
-import { randomUUID as randomUUID2 } from "node:crypto";
-import { basename as basename2, dirname as dirname2, join as join2 } from "node:path";
-function errorCode2(error) {
-  return typeof error === "object" && error !== null && "code" in error ? error.code : void 0;
-}
-async function exists(path) {
-  try {
-    await lstat(path);
-    return true;
-  } catch (error) {
-    if (errorCode2(error) === "ENOENT") return false;
-    throw error;
-  }
-}
-async function migrateFavorites(options, signal) {
-  const { source, target } = options;
-  signal?.throwIfAborted();
-  if (await exists(target)) return { status: "exists", source, target };
-  let body;
-  try {
-    body = await readFile2(source, "utf8");
-  } catch (error) {
-    throw new Error(`\u65E0\u6CD5\u8BFB\u53D6\u8FC1\u79FB\u6E90 ${source}`, { cause: error });
-  }
-  try {
-    const value = JSON.parse(body);
-    parseFavoritesDocument(value);
-  } catch (error) {
-    throw new Error(`\u8FC1\u79FB\u6E90 ${source} \u683C\u5F0F\u65E0\u6548: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
-  }
-  signal?.throwIfAborted();
-  const directory = dirname2(target);
-  const temporary = join2(directory, `.${basename2(target)}.tmp-${String(process.pid)}-${randomUUID2()}`);
-  try {
-    await mkdir2(directory, { recursive: true });
-    await writeFile2(temporary, body, { encoding: "utf8", mode: 384, flag: "wx" });
-    signal?.throwIfAborted();
-    try {
-      await link(temporary, target);
-    } catch (error) {
-      if (errorCode2(error) === "EEXIST") return { status: "exists", source, target };
-      throw error;
-    }
-    return { status: "migrated", source, target };
-  } catch (error) {
-    throw new Error(`\u65E0\u6CD5\u5199\u5165\u8FC1\u79FB\u76EE\u6807 ${target}`, { cause: error });
-  } finally {
-    await rm2(temporary, { force: true }).catch(() => void 0);
-  }
-}
 
 // src/index.ts
 var name = "dsh-fav-explorer";

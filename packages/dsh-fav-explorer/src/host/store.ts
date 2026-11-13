@@ -10,10 +10,13 @@ import {
   type AppendFavoriteResult,
   type FavoritesDocument,
 } from "../shared.ts";
+import { migrateFavorites, vscodeInsidersFavoritesPath } from "./migrate.ts";
 
 export interface FavoritesStoreOptions {
   home?: string;
   path?: string;
+  /** Undefined selects the platform VSCode Insiders source; false disables import. */
+  migrationSource?: string | false;
 }
 
 export function favoritesConfigPath(options: FavoritesStoreOptions = {}): string {
@@ -28,9 +31,22 @@ function errorCode(error: unknown): unknown {
 export class FavoritesStore {
   readonly configPath: string;
   private queue: Promise<void> = Promise.resolve();
+  private readonly ready: Promise<void>;
 
   constructor(options: FavoritesStoreOptions = {}) {
     this.configPath = favoritesConfigPath(options);
+    const migrationSource = options.migrationSource
+      ?? vscodeInsidersFavoritesPath(options.home ?? homedir());
+    this.ready = this.enqueue(async () => {
+      if (migrationSource === false) return;
+      await migrateFavorites({ source: migrationSource, target: this.configPath });
+    });
+    // Direct store users can await list/add without preparing; service still observes this rejection for logging.
+    void this.ready.catch(() => undefined);
+  }
+
+  prepare(): Promise<void> {
+    return this.ready;
   }
 
   async list(signal?: AbortSignal): Promise<FavoritesDocument> {

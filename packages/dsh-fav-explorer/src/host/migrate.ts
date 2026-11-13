@@ -1,6 +1,6 @@
 import { link, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, posix, win32 } from "node:path";
 
 import { parseFavoritesDocument } from "../shared.ts";
 
@@ -19,6 +19,19 @@ function errorCode(error: unknown): unknown {
   return typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
 }
 
+export function vscodeInsidersFavoritesPath(
+  home: string,
+  platform: NodeJS.Platform = process.platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  const suffix = ["Code - Insiders", "User", "globalStorage", "fredjeck.fav", "favorites.json"];
+  if (platform === "darwin") return posix.join(home, "Library", "Application Support", ...suffix);
+  if (platform === "win32") {
+    return win32.join(env.APPDATA ?? win32.join(home, "AppData", "Roaming"), ...suffix);
+  }
+  return posix.join(env.XDG_CONFIG_HOME ?? posix.join(home, ".config"), ...suffix);
+}
+
 async function exists(path: string): Promise<boolean> {
   try {
     await lstat(path);
@@ -33,7 +46,7 @@ async function exists(path: string): Promise<boolean> {
 export async function migrateFavorites(
   options: MigrateFavoritesOptions,
   signal?: AbortSignal,
-): Promise<MigrateFavoritesResult> {
+): Promise<MigrateFavoritesResult | undefined> {
   const { source, target } = options;
   signal?.throwIfAborted();
   if (await exists(target)) return { status: "exists", source, target };
@@ -42,6 +55,7 @@ export async function migrateFavorites(
   try {
     body = await readFile(source, "utf8");
   } catch (error) {
+    if (errorCode(error) === "ENOENT") return undefined;
     throw new Error(`无法读取迁移源 ${source}`, { cause: error });
   }
   try {
