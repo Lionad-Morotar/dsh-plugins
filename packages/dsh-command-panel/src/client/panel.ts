@@ -37,6 +37,8 @@ export interface PanelVerbs {
   readonly move: (delta: number) => void;
   readonly highlight: (index: number) => void;
   readonly setQuery: (query: string) => void;
+  /** Placeholder and empty copy of the current built-in or contributed mode. */
+  readonly modeText: () => { readonly placeholder: string; readonly empty: string };
   /**
    * Backspace on an empty field leaves command mode when the `>` mark put it
    * there. The view only swallows the key when this answers true, so ordinary
@@ -321,7 +323,8 @@ export function createPanelView(deps: PanelViewDeps): (props: unknown) => unknow
     });
 
     const crumb = deps.crumbLabel();
-    const status = statusLine(snapshot.status, snapshot.message, rows.length, model, copy);
+    const modeText = deps.modeText();
+    const status = statusLine(snapshot.status, snapshot.message, rows.length, model, copy, modeText.empty);
 
     const card = h(
       "div",
@@ -346,7 +349,7 @@ export function createPanelView(deps: PanelViewDeps): (props: unknown) => unknow
           ...INPUT_PROPS,
           ref: inputRef,
           value: model.query,
-          placeholder: copy.placeholder[model.mode],
+          placeholder: crumb ?? modeText.placeholder,
           "aria-label": copy.title,
           onChange: (event: { currentTarget: HTMLInputElement }) => deps.setQuery(event.currentTarget.value),
         }),
@@ -416,9 +419,10 @@ function statusLine(
   count: number,
   model: PanelModel,
   copy: Copy,
+  empty: string,
 ): string {
   if (status === "error") return message ?? copy.failed;
   if (count === 0 && model.query !== "") return copy.noResults;
-  if (count === 0) return copy.empty[model.mode];
+  if (count === 0) return empty;
   return copy.loading;
 }

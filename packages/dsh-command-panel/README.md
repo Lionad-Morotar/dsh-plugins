@@ -150,6 +150,73 @@ Web 端还有一层浏览器限制：宿主白名单不接受 `⌘P`、`⌘O` �
 - 命令目录拉取偶尔会撞上宿主正在写会话日志（`session/writer-held`）。此时面板保留自己的模式行并把原因放在底部提示里，不会整体退化成错误页。
 - 会话列表的宿主顺序是手工顺序而不是最近活跃，第二级按 `updatedAt` 自己重排。
 
+## 第三方模式与运行时命令
+
+客户端通过 Cordis 提供 `commandPanel` 服务。消费插件在 `dsh.client.inject` 声明 `dsh-command-panel`，在 `apply(ctx)` 读取 `ctx.commandPanel`；不要 import 本包的 client runtime，跨包只依赖下面这组结构类型。
+
+```ts
+interface CommandPanelFace {
+  registerMode(mode: {
+    id: string
+    prefix: string
+    label: string
+    placeholder: string
+    empty: string
+    interaction?: "paths"
+    load(request: LoadRequest): LoadResult | Promise<LoadResult>
+  }): () => void
+  registerCommand(command: {
+    id: string
+    category: string
+    label: string
+    availability?(context: CommandPanelCommandContext): boolean
+    run(context: CommandPanelCommandContext): void | Promise<void>
+  }): () => void
+  open(mode: string): boolean
+  refresh(): void
+}
+```
+
+`LoadRequest` 就是本包 sources 的现有请求，含 `query`、`sessionId`、`signal` 以及模式、层级和当前文案；`LoadResult` 仍返回未排序的 `PanelRow[]` 与 `ready | error` 状态。面板负责检索、排序、行渲染和键盘，不为外源增加另一套行模型。`open(mode)` 打开内建或已注册的外源模式，未知 id 返回 `false`；`refresh()` 重新读取当前数据，注册或卸载返回的 disposer 可以重复调用。卸载正在显示的模式会退回文件导航，不会让已失效的 loader 继续占据面板。
+
+以收藏插件为例，模式 id 为 `fav`、prefix 为 `fav `（末尾空格属于契约），两个运行时命令使用稳定 id：
+
+```ts
+const offMode = ctx.commandPanel.registerMode({
+  id: "fav",
+  prefix: "fav ",
+  label: "收藏",
+  placeholder: "搜索收藏",
+  empty: "没有收藏",
+  interaction: "paths",
+  load: ({ query, sessionId, signal }) => favoriteRows({ query, sessionId, signal }),
+})
+
+const offAdd = ctx.commandPanel.registerCommand({
+  id: "fav.add",
+  category: "收藏",
+  label: "添加收藏",
+  availability: ({ currentSessionId }) => currentSessionId() !== null,
+  run: async ({ close, refresh, notify, currentSessionId }) => {
+    await addFavorite(currentSessionId())
+    refresh()
+    close()
+    notify("已添加收藏")
+  },
+})
+
+ctx.commandPanel.registerCommand({
+  id: "fav.edit",
+  category: "收藏",
+  label: "编辑收藏",
+  run: ({ open }) => { open("fav") },
+})
+```
+
+收藏叶子直接给现有 `PanelRow`，例如 `{ key, label, kind: "file", origin: "filesystem", action: { kind: "insert-path", absolutePath } }`，不需要 fav 专用 action。`interaction: "paths"` 复用导航模式的 `←` / `→`、Enter 插入路径、`⌘/Ctrl+Enter` 文件面板与 `Shift+Enter` 右侧栏；目录行沿用 `kind: "directory"` 和尾分隔符。外源 loader 按 query 取数，因此 query 也参与缓存和慢响应判旧。
+
+输入完整的 `fav ` 才切换模式；在 fav 内输入不带空格的 `fav` 只是普通查询。由前缀进入后，空字段 Backspace 退回文件导航，与 `>` 的规则一致。命令模式自动出现外源模式导航行和外源命令，命令标签渲染为 `分类：标签`；availability 在清单生成和执行前各判定一次。run 上下文只有 `close`、`refresh`、`open`、`notify`、`currentSessionId` 这五个面板能力，业务读写留在消费插件自己一侧。
+
 ## 开发
 
 ```sh

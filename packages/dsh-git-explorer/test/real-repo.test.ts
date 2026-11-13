@@ -68,7 +68,9 @@ describe.runIf(hasGit)("real repository smoke", () => {
   it("reads the HEAD commit detail against its first parent", async () => {
     const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim();
     const subject = execFileSync("git", ["log", "-1", "--pretty=format:%s", head], { cwd: repoRoot, encoding: "utf8" });
-    const changed = execFileSync("git", ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "-m", "--first-parent", head], {
+    // Commit detail detects renames: a pure rename is one new-path row with
+    // origPath, not an additional deleted-file row for its former location.
+    const changed = execFileSync("git", ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "-m", "--first-parent", "-M", head], {
       cwd: repoRoot,
       encoding: "utf8",
     })
