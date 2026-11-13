@@ -34,7 +34,7 @@ import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import type { OutputResponse, RepoTask, RosterResponse, ScriptsResponse } from "../shared.ts";
 import type { RepoTasksApi } from "./api.ts";
 import { NS } from "./locales.ts";
-import { classes as css, ensureActionStyles } from "./styles.ts";
+import { classes as css, ensureActionStyles, SCOPE_ATTRIBUTE } from "./styles.ts";
 import {
   FOCUSABLE,
   KILL_ARM_MS,
@@ -464,6 +464,12 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
           <MenuSurface
             ref={menuRef}
             className={css.menu}
+            // The portal breaks the ancestor chain to the wrapper that owns
+            // the scope attribute, and every stylesheet rule is scoped under
+            // that attribute, so the portaled surface must carry it itself or
+            // no popover rule (.menu positioning/size/shadow included) would
+            // ever match it.
+            {...{ [SCOPE_ATTRIBUTE]: "" }}
             style={{ positionAnchor: anchorName }}
             onPointerEnter={hoverEnter}
             onPointerLeave={hoverLeave}

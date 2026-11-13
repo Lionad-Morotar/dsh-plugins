@@ -89,8 +89,11 @@
   }
 }
 
-/* Portaled above the right sidebar (at most 40) and below modal overlays (1000). */
-[data-repo-tasks] .menu {
+/* Portaled above the right sidebar (at most 40) and below modal overlays (1000).
+   The surface is portaled to document.body, so the scope attribute rides on
+   this same element: write both the descendant and the same-element shape. */
+[data-repo-tasks] .menu,
+[data-repo-tasks].menu {
   position: fixed;
   z-index: 100;
   box-sizing: border-box;
