@@ -188,11 +188,12 @@ describe("the uncommitted row in the history list", () => {
     expect(row.querySelector(".gx-del")?.textContent).toBe("-3");
   });
 
-  it("leaves the refs, author and hash cells empty", async () => {
+  it("leaves the subject chips, author and hash cells empty", async () => {
     await mount({ dirty: true });
     const row = uncommittedRow();
     if (row === undefined) throw new Error("uncommitted row missing");
-    expect(row.querySelector('[data-testid="git-history-refs"]')?.textContent).toBe("");
+    // The working tree carries no ref: the chip box is not even mounted.
+    expect(row.querySelector('[data-testid="git-history-refs"]')).toBeNull();
     expect(row.querySelector(".gx-author")?.textContent).toBe("");
     expect(row.querySelector(".gx-hash")?.textContent).toBe("");
   });

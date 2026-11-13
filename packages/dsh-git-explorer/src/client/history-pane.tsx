@@ -15,6 +15,7 @@ import { computeWindow, graphLaneCount, HISTORY_ROW_HEIGHT, relativeTime, reveal
 import { cursorActionOf, nearTail, pageRowCount, stepCursor } from "./cursor.ts";
 import type { Translate } from "./copy.ts";
 import { useRowHeight } from "./font-scale.ts";
+import { truncateRefName } from "./ref-label.ts";
 import type { GitCommitNode } from "../host/types.ts";
 import { GraphSvg } from "./graph.tsx";
 import {
@@ -183,20 +184,23 @@ function CommitRow({
       onClick={() => onSelect(commit.hash)}
     >
       {row === undefined ? <span className="gx-graph" style={{ width: graphColumnWidth(laneCount) }} /> : <GraphSvg row={row} laneCount={laneCount} height={rowHeight} />}
-      {/* The refs cell sits between the graph and the subject, so a long branch
-          name has a column of its own to be truncated in rather than pushing the
-          subject around. */}
-      <span className="gx-refs" data-testid="git-history-refs">
-        {commit.refs.slice(0, 2).map(ref => (
-          // The row is one button, and a button's own title wins over a child's,
-          // so the chip carries its full name in a hover label instead.
-          <span key={`${ref.kind}:${ref.name}`} className="gx-ref" data-kind={ref.kind}>
-            <span className="gx-ref-name">{ref.name}</span>
-            <span className="gx-ref-tip" role="tooltip">{ref.name}</span>
-          </span>
-        ))}
+      {/* The refs ride inside the subject cell: a dedicated column spent most of
+          its width as blank space on rows without refs, and the subject is the
+          elastic track that can lend the chips room without a second column
+          model. */}
+      <span className="gx-subject">
+        <span className="gx-refs" data-testid="git-history-refs">
+          {commit.refs.map(ref => (
+            // The row is one button, and a button's own title wins over a child's,
+            // so the chip carries its full name in a hover label instead.
+            <span key={`${ref.kind}:${ref.name}`} className="gx-ref" data-kind={ref.kind}>
+              <span className="gx-ref-name">{truncateRefName(ref.name)}</span>
+              <span className="gx-ref-tip" role="tooltip">{ref.name}</span>
+            </span>
+          ))}
+        </span>
+        <span className="gx-subject-text">{commit.subject}</span>
       </span>
-      <span className="gx-subject">{commit.subject}</span>
       <span className="gx-time" title={new Date(commit.time * 1000).toLocaleString()}>
         {relativeTime(commit.time)}
       </span>
@@ -280,9 +284,8 @@ function UncommittedRow({
           aria-hidden="true"
         />
       </svg>
-      <span className="gx-refs" data-testid="git-history-refs" />
       <span className="gx-subject gx-uncommitted-label">
-        {`${t("uncommitted.label")} (${String(summary.fileCount)})`}
+        <span className="gx-subject-text">{`${t("uncommitted.label")} (${String(summary.fileCount)})`}</span>
       </span>
       <span className="gx-time">
         {/* A tree of only untracked paths has no line counts, so the cell stays
@@ -300,10 +303,9 @@ function UncommittedRow({
   );
 }
 
-/** The six column labels, in the same order the row grid lays its cells out. */
+/** The five column labels, in the same order the row grid lays its cells out. */
 const COLUMN_LABELS = [
   { id: "graph", key: "history.col.graph" },
-  { id: "refs", key: "history.col.refs" },
   { id: "subject", key: "history.col.subject" },
   { id: "time", key: "history.col.time" },
   { id: "author", key: "history.col.author" },
@@ -707,7 +709,6 @@ export function HistoryPane(props: HistoryPaneProps) {
     () =>
       ({
         "--gx-col-graph": `${String(graphColumnWidth(laneCount))}px`,
-        "--gx-col-refs": `${String(widths.refs)}px`,
         "--gx-col-time": `${String(widths.time)}px`,
         "--gx-col-author": `${String(widths.author)}px`,
         "--gx-col-hash": `${String(widths.hash)}px`,

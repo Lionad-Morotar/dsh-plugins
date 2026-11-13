@@ -41,13 +41,12 @@ function storedSparse(store: PaneWidthStorage): Record<string, number> {
 }
 
 describe("HISTORY_COLUMN_SPECS", () => {
-  it("declares the four resizable columns in visual order", () => {
-    expect(HISTORY_COLUMN_SPECS.map(spec => spec.id)).toEqual(["refs", "time", "author", "hash"]);
+  it("declares the three resizable columns in visual order", () => {
+    expect(HISTORY_COLUMN_SPECS.map(spec => spec.id)).toEqual(["time", "author", "hash"]);
   });
 
   it("gives each column the shipped bounds and default width", () => {
     expect(HISTORY_COLUMN_SPECS).toEqual([
-      { id: "refs", min: 64, max: 400, fallback: 168 },
       { id: "time", min: 56, max: 160, fallback: 84 },
       { id: "author", min: 56, max: 200, fallback: 96 },
       { id: "hash", min: 48, max: 120, fallback: 68 },
@@ -63,39 +62,38 @@ describe("HISTORY_COLUMN_SPECS", () => {
 });
 
 describe("DEFAULT_HISTORY_COLUMN_WIDTHS", () => {
-  it("covers all four columns with the spec fallbacks", () => {
-    expect(DEFAULT_HISTORY_COLUMN_WIDTHS).toEqual({ refs: 168, time: 84, author: 96, hash: 68 });
+  it("covers all three columns with the spec fallbacks", () => {
+    expect(DEFAULT_HISTORY_COLUMN_WIDTHS).toEqual({ time: 84, author: 96, hash: 68 });
   });
 
   it("answers every column id, so a caller never reads undefined", () => {
-    const ids: readonly HistoryColumnId[] = ["refs", "time", "author", "hash"];
+    const ids: readonly HistoryColumnId[] = ["time", "author", "hash"];
     for (const id of ids) expect(typeof DEFAULT_HISTORY_COLUMN_WIDTHS[id]).toBe("number");
   });
 });
 
 describe("clampHistoryColumnWidth", () => {
   it("keeps both bounds and every width between them as-is", () => {
-    expect(clampHistoryColumnWidth("refs", 64)).toBe(64);
-    expect(clampHistoryColumnWidth("refs", 400)).toBe(400);
-    expect(clampHistoryColumnWidth("refs", 220)).toBe(220);
+    expect(clampHistoryColumnWidth("time", 56)).toBe(56);
+    expect(clampHistoryColumnWidth("time", 160)).toBe(160);
+    expect(clampHistoryColumnWidth("time", 120)).toBe(120);
     expect(clampHistoryColumnWidth("hash", 48)).toBe(48);
     expect(clampHistoryColumnWidth("hash", 120)).toBe(120);
   });
 
   it("pulls out-of-range widths onto the nearest bound of that column", () => {
-    expect(clampHistoryColumnWidth("refs", 0)).toBe(64);
-    expect(clampHistoryColumnWidth("refs", 63)).toBe(64);
-    expect(clampHistoryColumnWidth("refs", 401)).toBe(400);
-    expect(clampHistoryColumnWidth("time", 9999)).toBe(160);
+    expect(clampHistoryColumnWidth("time", 0)).toBe(56);
+    expect(clampHistoryColumnWidth("time", 55)).toBe(56);
+    expect(clampHistoryColumnWidth("time", 161)).toBe(160);
+    expect(clampHistoryColumnWidth("author", 9999)).toBe(200);
     expect(clampHistoryColumnWidth("author", -5)).toBe(56);
     expect(clampHistoryColumnWidth("hash", 121)).toBe(120);
   });
 
   it("clamps per column rather than to one shared range", () => {
-    // 130 is legal for refs and author, too wide for time, too wide for hash.
-    expect(clampHistoryColumnWidth("refs", 130)).toBe(130);
-    expect(clampHistoryColumnWidth("author", 130)).toBe(130);
+    // 130 is legal for time and author, too wide for hash.
     expect(clampHistoryColumnWidth("time", 130)).toBe(130);
+    expect(clampHistoryColumnWidth("author", 130)).toBe(130);
     expect(clampHistoryColumnWidth("hash", 130)).toBe(120);
   });
 });
@@ -107,19 +105,19 @@ describe("readHistoryColumnWidths", () => {
   });
 
   it("merges a sparse entry onto the defaults, leaving untouched columns alone", () => {
-    const store = memoryStorage({ [HISTORY_COLUMNS_KEY]: JSON.stringify({ refs: 220 }) });
-    expect(readHistoryColumnWidths(store)).toEqual({ refs: 220, time: 84, author: 96, hash: 68 });
+    const store = memoryStorage({ [HISTORY_COLUMNS_KEY]: JSON.stringify({ time: 120 }) });
+    expect(readHistoryColumnWidths(store)).toEqual({ time: 120, author: 96, hash: 68 });
   });
 
   it("reads a full entry as written, bounds included", () => {
     const store = memoryStorage({
-      [HISTORY_COLUMNS_KEY]: JSON.stringify({ refs: 64, time: 160, author: 56, hash: 120 }),
+      [HISTORY_COLUMNS_KEY]: JSON.stringify({ time: 160, author: 56, hash: 120 }),
     });
-    expect(readHistoryColumnWidths(store)).toEqual({ refs: 64, time: 160, author: 56, hash: 120 });
+    expect(readHistoryColumnWidths(store)).toEqual({ time: 160, author: 56, hash: 120 });
   });
 
   it("falls back to the defaults on unparseable JSON", () => {
-    expect(readHistoryColumnWidths(memoryStorage({ [HISTORY_COLUMNS_KEY]: "{refs:220" }))).toEqual(
+    expect(readHistoryColumnWidths(memoryStorage({ [HISTORY_COLUMNS_KEY]: "{time:120" }))).toEqual(
       DEFAULT_HISTORY_COLUMN_WIDTHS,
     );
     expect(readHistoryColumnWidths(memoryStorage({ [HISTORY_COLUMNS_KEY]: "" }))).toEqual(
@@ -128,7 +126,7 @@ describe("readHistoryColumnWidths", () => {
   });
 
   it("falls back to the defaults when the top level is not a record", () => {
-    for (const raw of ["null", "42", '"refs"', "[]", "true"]) {
+    for (const raw of ["null", "42", '"time"', "[]", "true"]) {
       expect(readHistoryColumnWidths(memoryStorage({ [HISTORY_COLUMNS_KEY]: raw }))).toEqual(
         DEFAULT_HISTORY_COLUMN_WIDTHS,
       );
@@ -137,23 +135,25 @@ describe("readHistoryColumnWidths", () => {
 
   it("falls back per column on a non-finite or non-numeric value, sparing the others", () => {
     const store = memoryStorage({
-      [HISTORY_COLUMNS_KEY]: JSON.stringify({ refs: "220", time: null, author: 130, hash: 90 }),
+      [HISTORY_COLUMNS_KEY]: JSON.stringify({ time: "120", author: null, hash: 90 }),
     });
-    expect(readHistoryColumnWidths(store)).toEqual({ refs: 168, time: 84, author: 130, hash: 90 });
+    expect(readHistoryColumnWidths(store)).toEqual({ time: 84, author: 96, hash: 90 });
   });
 
   it("falls back per column on an out-of-range value instead of clamping it", () => {
     // A width written under older rules was not a deliberate width under
     // today's: pinning it to the edge would invent an intent nobody expressed.
     const store = memoryStorage({
-      [HISTORY_COLUMNS_KEY]: JSON.stringify({ refs: 900, time: 10, author: 150, hash: 68 }),
+      [HISTORY_COLUMNS_KEY]: JSON.stringify({ time: 10, author: 250, hash: 68 }),
     });
-    expect(readHistoryColumnWidths(store)).toEqual({ refs: 168, time: 84, author: 150, hash: 68 });
+    expect(readHistoryColumnWidths(store)).toEqual({ time: 84, author: 96, hash: 68 });
   });
 
   it("ignores keys that are not column ids", () => {
+    // `refs` was a resizable column once; stores from that era carry its width
+    // and must not leak it into the table now that the column is gone.
     const store = memoryStorage({ [HISTORY_COLUMNS_KEY]: JSON.stringify({ subject: 300, refs: 220 }) });
-    expect(readHistoryColumnWidths(store)).toEqual({ refs: 220, time: 84, author: 96, hash: 68 });
+    expect(readHistoryColumnWidths(store)).toEqual({ time: 84, author: 96, hash: 68 });
   });
 
   it("answers the defaults when the store is missing or throws", () => {
@@ -166,23 +166,23 @@ describe("readHistoryColumnWidths", () => {
 describe("saveHistoryColumnWidth", () => {
   it("round-trips a width and returns the full table", () => {
     const store = memoryStorage();
-    const widths = saveHistoryColumnWidth(store, "refs", 220);
-    expect(widths).toEqual({ refs: 220, time: 84, author: 96, hash: 68 });
+    const widths = saveHistoryColumnWidth(store, "time", 120);
+    expect(widths).toEqual({ time: 120, author: 96, hash: 68 });
     expect(readHistoryColumnWidths(store)).toEqual(widths);
   });
 
   it("stores only the columns that differ from the defaults", () => {
     const store = memoryStorage();
-    saveHistoryColumnWidth(store, "refs", 220);
-    expect(storedSparse(store)).toEqual({ refs: 220 });
+    saveHistoryColumnWidth(store, "time", 120);
+    expect(storedSparse(store)).toEqual({ time: 120 });
     saveHistoryColumnWidth(store, "author", 130);
-    expect(storedSparse(store)).toEqual({ refs: 220, author: 130 });
+    expect(storedSparse(store)).toEqual({ time: 120, author: 130 });
   });
 
   it("drops an entry that lands back on the default instead of leaving it in the key", () => {
     const store = memoryStorage();
-    saveHistoryColumnWidth(store, "refs", 220);
-    saveHistoryColumnWidth(store, "refs", DEFAULT_HISTORY_COLUMN_WIDTHS.refs);
+    saveHistoryColumnWidth(store, "time", 120);
+    saveHistoryColumnWidth(store, "time", DEFAULT_HISTORY_COLUMN_WIDTHS.time);
     expect(storedSparse(store)).toEqual({});
     expect(readHistoryColumnWidths(store)).toEqual(DEFAULT_HISTORY_COLUMN_WIDTHS);
   });
@@ -196,37 +196,36 @@ describe("saveHistoryColumnWidth", () => {
 
   it("clamps then rounds, and returns what it stored", () => {
     const store = memoryStorage();
-    expect(saveHistoryColumnWidth(store, "refs", 10)).toEqual({ refs: 64, time: 84, author: 96, hash: 68 });
-    expect(saveHistoryColumnWidth(store, "refs", 9999)).toEqual({ refs: 400, time: 84, author: 96, hash: 68 });
-    expect(saveHistoryColumnWidth(store, "refs", 220.6)).toEqual({ refs: 221, time: 84, author: 96, hash: 68 });
-    expect(storedSparse(store)).toEqual({ refs: 221 });
+    expect(saveHistoryColumnWidth(store, "time", 10)).toEqual({ time: 56, author: 96, hash: 68 });
+    expect(saveHistoryColumnWidth(store, "time", 9999)).toEqual({ time: 160, author: 96, hash: 68 });
+    expect(saveHistoryColumnWidth(store, "time", 120.6)).toEqual({ time: 121, author: 96, hash: 68 });
+    expect(storedSparse(store)).toEqual({ time: 121 });
   });
 
   it("keeps the other stored columns when saving one", () => {
-    const store = memoryStorage({ [HISTORY_COLUMNS_KEY]: JSON.stringify({ refs: 220, hash: 100 }) });
-    expect(saveHistoryColumnWidth(store, "time", 120)).toEqual({ refs: 220, time: 120, author: 96, hash: 100 });
-    expect(storedSparse(store)).toEqual({ refs: 220, time: 120, hash: 100 });
+    const store = memoryStorage({ [HISTORY_COLUMNS_KEY]: JSON.stringify({ author: 130, hash: 100 }) });
+    expect(saveHistoryColumnWidth(store, "time", 120)).toEqual({ time: 120, author: 130, hash: 100 });
+    expect(storedSparse(store)).toEqual({ time: 120, author: 130, hash: 100 });
   });
 
   it("rebuilds the key from validated widths, dropping whatever was corrupt", () => {
     const store = memoryStorage({ [HISTORY_COLUMNS_KEY]: JSON.stringify({ refs: 900, hash: 100 }) });
-    expect(saveHistoryColumnWidth(store, "time", 120)).toEqual({ refs: 168, time: 120, author: 96, hash: 100 });
+    expect(saveHistoryColumnWidth(store, "time", 120)).toEqual({ time: 120, author: 96, hash: 100 });
     expect(storedSparse(store)).toEqual({ time: 120, hash: 100 });
   });
 
   it("returns the table without throwing when the store refuses writes", () => {
-    expect(saveHistoryColumnWidth(deniedStorage(), "refs", 220)).toEqual({
-      refs: 220,
-      time: 84,
+    expect(saveHistoryColumnWidth(deniedStorage(), "time", 120)).toEqual({
+      time: 120,
       author: 96,
       hash: 68,
     });
   });
 
   it("returns the table when the store is missing", () => {
-    const expected: HistoryColumnWidths = { refs: 220, time: 84, author: 96, hash: 68 };
-    expect(saveHistoryColumnWidth(undefined, "refs", 220)).toEqual(expected);
-    expect(saveHistoryColumnWidth(null, "refs", 220)).toEqual(expected);
+    const expected: HistoryColumnWidths = { time: 120, author: 96, hash: 68 };
+    expect(saveHistoryColumnWidth(undefined, "time", 120)).toEqual(expected);
+    expect(saveHistoryColumnWidth(null, "time", 120)).toEqual(expected);
   });
 });
 

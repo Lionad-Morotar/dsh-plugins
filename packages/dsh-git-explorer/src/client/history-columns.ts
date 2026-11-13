@@ -1,23 +1,26 @@
 /**
  * History-list column widths, DOM-free so tests inject the store.
  *
- * The history list is a grid whose resizable columns sit between the graph
- * (sized by its lane count) and the subject (which absorbs the remainder), so
- * these four widths are the only ones a user can drag. They are global: one
- * table serves every session and every repository, matching the left column
- * and detail pane that already live in the same storage domain.
+ * The history list is a grid whose resizable columns sit after the subject
+ * (which absorbs the remainder between it and the graph), so these three
+ * widths are the only ones a user can drag. They are global: one table serves
+ * every session and every repository, matching the left column and detail
+ * pane that already live in the same storage domain.
  *
  * The stored value is a sparse JSON object rather than a full table, because a
  * width the user never touched should keep following the shipped default. A
  * full table would freeze today's defaults into every existing install, and a
  * later adjustment to `HISTORY_COLUMN_SPECS` would then reach only new users.
  * Writing only the differences keeps an untouched column a live default.
+ * Entries written for a column the layout no longer carries (the refs column
+ * retired into the subject cell) read as unknown keys and are ignored, so an
+ * old store does not corrupt the new table.
  */
 
 import { dragReturnedToBase, type PaneWidthStorage } from "./pane-width.ts";
 
 /** The history columns a user can resize; graph and subject are not among them. */
-export type HistoryColumnId = "refs" | "time" | "author" | "hash";
+export type HistoryColumnId = "time" | "author" | "hash";
 
 export interface HistoryColumnSpec {
   readonly id: HistoryColumnId;
@@ -27,11 +30,10 @@ export interface HistoryColumnSpec {
 }
 
 /**
- * Declaration order is visual order: refs sits after the graph and before the
- * subject, then the date, the author and finally the short hash.
+ * Declaration order is visual order: the date, the author and finally the
+ * short hash follow the subject, which absorbs the remaining width.
  */
 export const HISTORY_COLUMN_SPECS: readonly HistoryColumnSpec[] = [
-  { id: "refs", min: 64, max: 400, fallback: 168 },
   { id: "time", min: 56, max: 160, fallback: 84 },
   { id: "author", min: 56, max: 200, fallback: 96 },
   { id: "hash", min: 48, max: 120, fallback: 68 },
@@ -46,7 +48,6 @@ export const HISTORY_COLUMN_STEP = 16;
 export type HistoryColumnWidths = Readonly<Record<HistoryColumnId, number>>;
 
 export const DEFAULT_HISTORY_COLUMN_WIDTHS: HistoryColumnWidths = {
-  refs: 168,
   time: 84,
   author: 96,
   hash: 68,
@@ -119,7 +120,6 @@ export function readHistoryColumnWidths(storage: PaneWidthStorage | null | undef
   const entry = parseEntry(raw);
   if (entry === null) return DEFAULT_HISTORY_COLUMN_WIDTHS;
   return {
-    refs: readColumn(entry, "refs") ?? DEFAULT_HISTORY_COLUMN_WIDTHS.refs,
     time: readColumn(entry, "time") ?? DEFAULT_HISTORY_COLUMN_WIDTHS.time,
     author: readColumn(entry, "author") ?? DEFAULT_HISTORY_COLUMN_WIDTHS.author,
     hash: readColumn(entry, "hash") ?? DEFAULT_HISTORY_COLUMN_WIDTHS.hash,
@@ -166,7 +166,7 @@ export function saveHistoryColumnWidth(
 }
 
 /**
- * Drop every stored width; all four columns return to their shipped defaults.
+ * Drop every stored width; all three columns return to their shipped defaults.
  */
 export function resetHistoryColumnWidths(storage: PaneWidthStorage | null | undefined): HistoryColumnWidths {
   if (storage === null || storage === undefined) return DEFAULT_HISTORY_COLUMN_WIDTHS;

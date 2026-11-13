@@ -373,7 +373,7 @@ body.gx-row-resizing { user-select: none; cursor: row-resize; }
   left: 0;
   right: 0;
   display: grid;
-  grid-template-columns: var(--gx-col-graph, 16px) var(--gx-col-refs, 168px) minmax(140px, 1fr) var(--gx-col-time, 84px) var(--gx-col-author, 96px) var(--gx-col-hash, 68px);
+  grid-template-columns: var(--gx-col-graph, 16px) minmax(140px, 1fr) var(--gx-col-time, 84px) var(--gx-col-author, 96px) var(--gx-col-hash, 68px);
   align-items: center;
   column-gap: 8px;
   height: var(--gx-row-h);
@@ -399,14 +399,27 @@ body.gx-row-resizing { user-select: none; cursor: row-resize; }
 /* The hash column moved to the end, where it reads as the commit's identity
    rather than as a prefix in front of the subject. */
 .gx-hash { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--gx-caption); font-family: var(--gx-mono); font-size: calc(var(--gx-fs-code) * 0.9545); text-align: right; }
-.gx-subject { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: calc(var(--gx-fs) * 0.8571); }
-/* The refs cell clips its own chips: a column narrower than the names has to
-   truncate them rather than push the subject off its track. */
-.gx-refs { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
+.gx-subject {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(var(--gx-fs) * 0.8571);
+}
+/* The subject text is one flex item beside the refs chips, so the ellipsis
+   moves onto its own box: the parent now clips the row, not the sentence. */
+.gx-subject-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The refs chips share the subject cell. The container never grows beyond its
+   content and clips from the right, so a commit carrying many refs degrades
+   into shorter chips before it can push the date column off the row. */
+.gx-refs { display: flex; align-items: center; gap: 4px; flex: none; min-width: 0; overflow: hidden; }
+.gx-refs:empty { display: none; }
 .gx-ref {
   position: relative;
-  flex: none;
-  max-width: 12ch;
+  flex: 0 1 auto;
+  min-width: 4ch;
+  max-width: 40ch;
   padding: 0 5px;
   border: 1px solid color-mix(in srgb, var(--gx-accent) 35%, transparent);
   border-radius: 999px;
@@ -449,7 +462,7 @@ body.gx-row-resizing { user-select: none; cursor: row-resize; }
    outside the scroller, so the pane pads it by the scrollbar gutter instead. */
 .gx-colhead {
   display: grid;
-  grid-template-columns: var(--gx-col-graph, 16px) var(--gx-col-refs, 168px) minmax(140px, 1fr) var(--gx-col-time, 84px) var(--gx-col-author, 96px) var(--gx-col-hash, 68px);
+  grid-template-columns: var(--gx-col-graph, 16px) minmax(140px, 1fr) var(--gx-col-time, 84px) var(--gx-col-author, 96px) var(--gx-col-hash, 68px);
   align-items: center;
   column-gap: 8px;
   flex: none;
@@ -1048,7 +1061,7 @@ body.gx-col-resizing { user-select: none; cursor: col-resize; }
      one template only would shift every later label off its cells. */
   .gx-author, .gx-colhead-author { display: none; }
   .gx-row, .gx-colhead {
-    grid-template-columns: var(--gx-col-graph, 16px) var(--gx-col-refs, 168px) minmax(140px, 1fr) var(--gx-col-time, 84px) var(--gx-col-hash, 68px);
+    grid-template-columns: var(--gx-col-graph, 16px) minmax(140px, 1fr) var(--gx-col-time, 84px) var(--gx-col-hash, 68px);
   }
 }
 `;

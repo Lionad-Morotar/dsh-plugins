@@ -329,7 +329,7 @@ describe("HistoryPane columns", () => {
     host.remove();
   });
 
-  /** A list whose first commit carries two refs, so the refs column has content. */
+  /** A list whose first commit carries two refs, so the subject cell's chips have content. */
   function refCommits(): GitCommitNode[] {
     const list = commits(6);
     const first = list[0];
@@ -398,26 +398,59 @@ describe("HistoryPane columns", () => {
     return event;
   }
 
-  it("lays each row out as graph, refs, subject, time, author, hash", async () => {
+  it("lays each row out as graph, subject, time, author, hash", async () => {
     await mount({ list: refCommits() });
     const row = host.querySelector<HTMLElement>('[data-testid="git-history-row"]');
     if (row === null) throw new Error("row missing");
     // The graph cell is an SVG, whose `className` is an SVGAnimatedString; the
     // class attribute is the only form that reads the same on both.
     const classes = [...row.children].map(child => child.getAttribute("class"));
-    expect(classes).toEqual(["gx-graph", "gx-refs", "gx-subject", "gx-time", "gx-author", "gx-hash"]);
+    expect(classes).toEqual(["gx-graph", "gx-subject", "gx-time", "gx-author", "gx-hash"]);
   });
 
-  it("puts the refs column ahead of the subject, as its own cell", async () => {
+  it("rides the refs chips inside the subject cell, ahead of its text", async () => {
     await mount({ list: refCommits() });
     const row = host.querySelector<HTMLElement>('[data-testid="git-history-row"]');
     if (row === null) throw new Error("row missing");
-    const refs = row.querySelector<HTMLElement>('[data-testid="git-history-refs"]');
     const subject = row.querySelector<HTMLElement>(".gx-subject");
-    if (refs === null || subject === null) throw new Error("refs or subject missing");
-    // Node.DOCUMENT_POSITION_FOLLOWING: the subject comes after the refs cell.
-    expect(refs.compareDocumentPosition(subject) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    if (subject === null) throw new Error("subject missing");
+    const refs = subject.querySelector<HTMLElement>('[data-testid="git-history-refs"]');
+    const text = subject.querySelector<HTMLElement>(".gx-subject-text");
+    if (refs === null || text === null) throw new Error("refs or subject text missing");
+    // Node.DOCUMENT_POSITION_FOLLOWING: the text comes after the chips.
+    expect(refs.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(refs.querySelectorAll(".gx-ref")).toHaveLength(2);
+  });
+
+  it("shows a ref name in full when it fits the label budget", async () => {
+    const list = commits(2);
+    const first = list[0];
+    if (first !== undefined) {
+      list[0] = { ...first, refs: [{ kind: "branch", name: "worktree-panel-empty-state", head: false }] };
+    }
+    await mount({ list });
+    const chip = host.querySelector<HTMLElement>('[data-testid="git-history-refs"] .gx-ref');
+    expect(chip?.querySelector(".gx-ref-name")?.textContent).toBe("worktree-panel-empty-state");
+    expect(chip?.querySelector(".gx-ref-tip")?.textContent).toBe("worktree-panel-empty-state");
+  });
+
+  it("middle-truncates a long ref name so the distinguishing tail survives", async () => {
+    const full = "worktree-git-explorer-refs-inline-and-a-long-slug-tail";
+    const list = commits(2);
+    const first = list[0];
+    if (first !== undefined) {
+      list[0] = { ...first, refs: [{ kind: "branch", name: full, head: false }] };
+    }
+    await mount({ list });
+    const chip = host.querySelector<HTMLElement>('[data-testid="git-history-refs"] .gx-ref');
+    const label = chip?.querySelector(".gx-ref-name")?.textContent;
+    if (label === undefined || label === null) throw new Error("ref label missing");
+    expect(label.length).toBeLessThanOrEqual(40);
+    expect(label).toContain("...");
+    expect(label.startsWith("worktree-git-explorer-r")).toBe(true);
+    expect(label.endsWith("long-slug-tail")).toBe(true);
+    // The hover label keeps the full name the chip no longer shows.
+    expect(chip?.querySelector(".gx-ref-tip")?.textContent).toBe(full);
   });
 
   it("keeps the short hash in the last column", async () => {
@@ -428,14 +461,13 @@ describe("HistoryPane columns", () => {
     expect(row.lastElementChild?.textContent).toBe("hash00");
   });
 
-  it("renders a header with the six column labels in the same order", async () => {
+  it("renders a header with the five column labels in the same order", async () => {
     await mount();
     const head = host.querySelector<HTMLElement>('[data-testid="git-history-colhead"]');
     if (head === null) throw new Error("column header missing");
     const labels = [...head.children].map(cell => cell.textContent);
     expect(labels).toEqual([
       "history.col.graph",
-      "history.col.refs",
       "history.col.subject",
       "history.col.time",
       "history.col.author",
@@ -446,7 +478,7 @@ describe("HistoryPane columns", () => {
   it("puts each header label in its own box so the cell can stop clipping", async () => {
     await mount();
     const cells = [...host.querySelectorAll<HTMLElement>(".gx-colhead-cell")];
-    expect(cells).toHaveLength(6);
+    expect(cells).toHaveLength(5);
     for (const cell of cells) {
       const label = cell.querySelector<HTMLElement>(":scope > .gx-colhead-label");
       // The text lives in the inner box: the cell itself must overflow visibly
@@ -459,7 +491,7 @@ describe("HistoryPane columns", () => {
 
   it("keeps each handle a child of its own header cell", async () => {
     await mount();
-    for (const id of ["refs", "time", "author", "hash"]) {
+    for (const id of ["time", "author", "hash"]) {
       const handle = host.querySelector<HTMLElement>(`[data-testid="gx-col-handle-${id}"]`);
       if (handle === null) throw new Error(`handle ${id} missing`);
       const cell = handle.parentElement;
@@ -487,7 +519,7 @@ describe("HistoryPane columns", () => {
 
   it("exposes one separator per resizable column, with its bounds", async () => {
     await mount();
-    for (const id of ["refs", "time", "author", "hash"]) {
+    for (const id of ["time", "author", "hash"]) {
       const separator = handle(id);
       expect(separator.getAttribute("role")).toBe("separator");
       expect(separator.getAttribute("aria-orientation")).toBe("vertical");
@@ -503,7 +535,6 @@ describe("HistoryPane columns", () => {
 
   it("starts every column on its shipped default", async () => {
     await mount();
-    expect(columnWidth("refs")).toBe(`${String(DEFAULT_HISTORY_COLUMN_WIDTHS.refs)}px`);
     expect(columnWidth("time")).toBe(`${String(DEFAULT_HISTORY_COLUMN_WIDTHS.time)}px`);
     expect(columnWidth("author")).toBe(`${String(DEFAULT_HISTORY_COLUMN_WIDTHS.author)}px`);
     expect(columnWidth("hash")).toBe(`${String(DEFAULT_HISTORY_COLUMN_WIDTHS.hash)}px`);
@@ -520,20 +551,20 @@ describe("HistoryPane columns", () => {
   it("nudges a column by one step on the bare arrows", async () => {
     const store = memoryStorage();
     await mount({ storage: store });
-    const start = DEFAULT_HISTORY_COLUMN_WIDTHS.refs;
-    const event = await pressOn("refs", "ArrowRight");
+    const start = DEFAULT_HISTORY_COLUMN_WIDTHS.time;
+    const event = await pressOn("time", "ArrowRight");
     expect(event.defaultPrevented).toBe(true);
-    expect(columnWidth("refs")).toBe(`${String(start + HISTORY_COLUMN_STEP)}px`);
-    await pressOn("refs", "ArrowLeft");
-    expect(columnWidth("refs")).toBe(`${String(start)}px`);
+    expect(columnWidth("time")).toBe(`${String(start + HISTORY_COLUMN_STEP)}px`);
+    await pressOn("time", "ArrowLeft");
+    expect(columnWidth("time")).toBe(`${String(start)}px`);
   });
 
   it("parks a column on its bounds with Home and End", async () => {
     await mount({ storage: memoryStorage() });
-    await pressOn("refs", "Home");
-    expect(columnWidth("refs")).toBe("64px");
-    await pressOn("refs", "End");
-    expect(columnWidth("refs")).toBe("400px");
+    await pressOn("author", "Home");
+    expect(columnWidth("author")).toBe("56px");
+    await pressOn("author", "End");
+    expect(columnWidth("author")).toBe("200px");
   });
 
   it("restores a column's default on Delete and Backspace", async () => {
@@ -546,52 +577,52 @@ describe("HistoryPane columns", () => {
   });
 
   it("resets only the column whose handle was pressed", async () => {
-    const store = memoryStorage({ [HISTORY_COLUMNS_KEY]: JSON.stringify({ refs: 220, hash: 100 }) });
+    const store = memoryStorage({ [HISTORY_COLUMNS_KEY]: JSON.stringify({ time: 120, hash: 100 }) });
     await mount({ storage: store });
     await pressOn("hash", "Delete");
     expect(columnWidth("hash")).toBe(`${String(DEFAULT_HISTORY_COLUMN_WIDTHS.hash)}px`);
     // The handle speaks for one column, so the neighbour keeps the width the
     // user gave it.
-    expect(columnWidth("refs")).toBe("220px");
-    expect(store.getItem(HISTORY_COLUMNS_KEY)).toBe(JSON.stringify({ refs: 220 }));
+    expect(columnWidth("time")).toBe("120px");
+    expect(store.getItem(HISTORY_COLUMNS_KEY)).toBe(JSON.stringify({ time: 120 }));
   });
 
   it("leaves modified chords and unrelated keys to the host", async () => {
     await mount({ storage: memoryStorage() });
-    const before = columnWidth("refs");
-    const chorded = await pressOn("refs", "ArrowRight", { ctrlKey: true });
+    const before = columnWidth("time");
+    const chorded = await pressOn("time", "ArrowRight", { ctrlKey: true });
     expect(chorded.defaultPrevented).toBe(false);
-    const shifted = await pressOn("refs", "ArrowRight", { shiftKey: true });
+    const shifted = await pressOn("time", "ArrowRight", { shiftKey: true });
     expect(shifted.defaultPrevented).toBe(false);
-    const typed = await pressOn("refs", "a");
+    const typed = await pressOn("time", "a");
     expect(typed.defaultPrevented).toBe(false);
-    expect(columnWidth("refs")).toBe(before);
+    expect(columnWidth("time")).toBe(before);
   });
 
   it("persists a keyboard nudge so the next mount reads it back", async () => {
     const store = memoryStorage();
     await mount({ storage: store });
-    await pressOn("refs", "ArrowRight");
-    expect(store.getItem(HISTORY_COLUMNS_KEY)).toBe(JSON.stringify({ refs: DEFAULT_HISTORY_COLUMN_WIDTHS.refs + HISTORY_COLUMN_STEP }));
+    await pressOn("time", "ArrowRight");
+    expect(store.getItem(HISTORY_COLUMNS_KEY)).toBe(JSON.stringify({ time: DEFAULT_HISTORY_COLUMN_WIDTHS.time + HISTORY_COLUMN_STEP }));
     await act(async () => root.unmount());
     root = createRoot(host);
     await mount({ storage: store });
-    expect(columnWidth("refs")).toBe(`${String(DEFAULT_HISTORY_COLUMN_WIDTHS.refs + HISTORY_COLUMN_STEP)}px`);
+    expect(columnWidth("time")).toBe(`${String(DEFAULT_HISTORY_COLUMN_WIDTHS.time + HISTORY_COLUMN_STEP)}px`);
   });
 
   it("starts from a stored width instead of the default", async () => {
-    const store = memoryStorage({ [HISTORY_COLUMNS_KEY]: JSON.stringify({ refs: 220, hash: 100 }) });
+    const store = memoryStorage({ [HISTORY_COLUMNS_KEY]: JSON.stringify({ time: 120, hash: 100 }) });
     await mount({ storage: store });
-    expect(columnWidth("refs")).toBe("220px");
+    expect(columnWidth("time")).toBe("120px");
     expect(columnWidth("hash")).toBe("100px");
     // A column the entry does not carry keeps following the shipped default.
-    expect(columnWidth("time")).toBe(`${String(DEFAULT_HISTORY_COLUMN_WIDTHS.time)}px`);
+    expect(columnWidth("author")).toBe(`${String(DEFAULT_HISTORY_COLUMN_WIDTHS.author)}px`);
   });
 
   it("drags a column edge and writes once at rest", async () => {
     const store = memoryStorage();
     await mount({ storage: store });
-    const separator = handle("refs");
+    const separator = handle("time");
     separator.setPointerCapture = () => undefined;
     separator.releasePointerCapture = () => undefined;
 
@@ -601,18 +632,18 @@ describe("HistoryPane columns", () => {
     });
     // Moving only changes state; the store is untouched until the pointer rests.
     expect(store.getItem(HISTORY_COLUMNS_KEY)).toBeNull();
-    expect(columnWidth("refs")).toBe(`${String(DEFAULT_HISTORY_COLUMN_WIDTHS.refs + 40)}px`);
+    expect(columnWidth("time")).toBe(`${String(DEFAULT_HISTORY_COLUMN_WIDTHS.time + 40)}px`);
 
     await act(async () => {
       separator.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, clientX: 340, bubbles: true }));
     });
-    expect(store.getItem(HISTORY_COLUMNS_KEY)).toBe(JSON.stringify({ refs: DEFAULT_HISTORY_COLUMN_WIDTHS.refs + 40 }));
+    expect(store.getItem(HISTORY_COLUMNS_KEY)).toBe(JSON.stringify({ time: DEFAULT_HISTORY_COLUMN_WIDTHS.time + 40 }));
   });
 
   it("undoes a drag that lands back where it began instead of pinning the pixels", async () => {
     const store = memoryStorage();
     await mount({ storage: store });
-    const separator = handle("refs");
+    const separator = handle("time");
     separator.setPointerCapture = () => undefined;
     separator.releasePointerCapture = () => undefined;
 
@@ -621,13 +652,13 @@ describe("HistoryPane columns", () => {
       separator.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, clientX: 340, bubbles: true }));
       separator.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, clientX: 300, bubbles: true }));
     });
-    expect(columnWidth("refs")).toBe(`${String(DEFAULT_HISTORY_COLUMN_WIDTHS.refs)}px`);
+    expect(columnWidth("time")).toBe(`${String(DEFAULT_HISTORY_COLUMN_WIDTHS.time)}px`);
     expect(store.getItem(HISTORY_COLUMNS_KEY)).toBeNull();
   });
 
   it("marks the document while a column drag is live", async () => {
     await mount({ storage: memoryStorage() });
-    const separator = handle("refs");
+    const separator = handle("time");
     separator.setPointerCapture = () => undefined;
     separator.releasePointerCapture = () => undefined;
     await act(async () => {
