@@ -38,6 +38,7 @@ export type RowAction =
       readonly link?: string;
     }
   | { readonly kind: "execute-command"; readonly name: string; readonly needsInput: boolean }
+  | { readonly kind: "run-contributed-command"; readonly id: string }
   | { readonly kind: "open-mode"; readonly mode: PanelMode }
   | { readonly kind: "drill"; readonly scope: SessionScope; readonly title: string }
   | { readonly kind: "open-session"; readonly sessionId: string }

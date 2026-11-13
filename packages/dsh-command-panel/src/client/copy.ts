@@ -8,7 +8,7 @@
  */
 
 import type { ActionCategory } from "./catalog.ts";
-import type { PanelMode } from "./panel-state.ts";
+import type { BuiltinPanelMode } from "./panel-state.ts";
 
 export interface FooterHint {
   readonly move: string;
@@ -28,8 +28,8 @@ export interface FooterHint {
 export interface Copy {
   /** Dialog accessible name. */
   readonly title: string;
-  readonly placeholder: Record<PanelMode, string>;
-  readonly empty: Record<PanelMode, string>;
+  readonly placeholder: Record<BuiltinPanelMode, string>;
+  readonly empty: Record<BuiltinPanelMode, string>;
   readonly loading: string;
   readonly noResults: string;
   readonly failed: string;
@@ -58,8 +58,8 @@ export interface Copy {
   readonly sessionsCount: (count: number) => string;
   readonly running: string;
   readonly needsInput: string;
-  readonly modeNames: Record<PanelMode, string>;
-  readonly modeDescriptions: Record<PanelMode, string>;
+  readonly modeNames: Record<BuiltinPanelMode, string>;
+  readonly modeDescriptions: Record<BuiltinPanelMode, string>;
   readonly footer: FooterHint;
   readonly noticeRevealUnfocused: string;
   readonly noticeOpenedBySystem: string;

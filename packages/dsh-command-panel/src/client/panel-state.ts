@@ -12,13 +12,14 @@
  * is.
  */
 
-/** The three ways the panel can be opened. */
-export type PanelMode = "navigate" | "command" | "switch";
+/** Built-in modes keep their localized copy; contributed modes carry their own. */
+export type BuiltinPanelMode = "navigate" | "command" | "switch";
+export type PanelMode = BuiltinPanelMode | (string & {});
 
 /** The switch mode's two levels; the other modes are always `root`. */
 export type PanelLevel = "root" | "sessions";
 
-export const PANEL_MODES: readonly PanelMode[] = ["navigate", "command", "switch"];
+export const PANEL_MODES: readonly BuiltinPanelMode[] = ["navigate", "command", "switch"];
 
 /** Which sessions the switch mode's second level lists. */
 export type SessionScope =

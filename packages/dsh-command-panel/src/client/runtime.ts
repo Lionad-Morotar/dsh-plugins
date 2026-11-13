@@ -75,11 +75,13 @@ import {
   readPrefix,
   readQuitAccept,
   withQuery,
+  type BuiltinPanelMode,
   type PanelMode,
   type SessionScope,
 } from "./panel-state.ts";
 import { GIT_VIEW_ID, GIT_VIEW_SLOT, gitViewPresent, installCommitLinks } from "./commit-ref.ts";
 import { createReferenceResolver, installReferenceLinks, type ReferenceProbeAnswer, type ResolvedReference } from "./reference-link.ts";
+import { createCommandPanelRegistry, type CommandPanelCommandContext } from "./service.ts";
 import { composeInsertion } from "./paths.ts";
 import { rankRows } from "./ranking.ts";
 import type { PanelDomSlice, PanelPrimitives, ReactSlice } from "./react.ts";
@@ -153,8 +155,11 @@ const MODE_BY_ID: ReadonlyMap<string, PanelMode> = new Map([
   [COMMAND_IDS.switch, "switch"],
 ] as const);
 
+/** Cordis can apply the desktop bundle twice; the newest provider replaces ours. */
+let providedCommandPanel: Unsubscribe | undefined;
+
 /** The inverse for registration, where the mode is the loop variable. */
-const ID_BY_MODE: Readonly<Record<PanelMode, string>> = {
+const ID_BY_MODE: Readonly<Record<BuiltinPanelMode, string>> = {
   navigate: COMMAND_IDS.navigate,
   command: COMMAND_IDS.commands,
   switch: COMMAND_IDS.switch,
@@ -521,8 +526,9 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     scopeKey: string,
     sessionId: string | null,
     archivedOnly = false,
+    query = "",
   ): string {
-    return [mode, level, scopeKey, sessionId ?? "-", archivedOnly ? "archived" : "live"].join("|");
+    return [mode, level, scopeKey, sessionId ?? "-", archivedOnly ? "archived" : "live", query].join("|");
   }
 
   function keyOf(snapshot: ReturnType<typeof store.getSnapshot>): string {
@@ -533,7 +539,8 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
         : model.scope.kind === "workspace"
           ? model.scope.workspaceId
           : model.scope.kind;
-    return cacheKey(model.mode, model.level, scopeKey, currentSessionId(), model.archivedOnly);
+    const query = commandPanel.mode(model.mode) === undefined ? "" : model.query;
+    return cacheKey(model.mode, model.level, scopeKey, currentSessionId(), model.archivedOnly, query);
   }
 
   // ── loading ─────────────────────────────────────────────────────────────
@@ -629,6 +636,37 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     })();
   }
 
+  function contributedCommandContext(): CommandPanelCommandContext {
+    return {
+      close,
+      refresh: () => commandPanel.refresh(),
+      open: mode => commandPanel.open(mode),
+      notify: (text, tone) => {
+        if (store.getSnapshot().open) notice(text, tone);
+        else notifyComposer(text, tone);
+      },
+      currentSessionId,
+    };
+  }
+
+  function contributedCommandRows(): PanelRow[] {
+    const context = contributedCommandContext();
+    return commandPanel.commands().flatMap(command => {
+      try {
+        if (command.availability?.(context) === false) return [];
+      } catch {
+        return [];
+      }
+      return [{
+        key: `contributed-command:${command.id}`,
+        label: `${command.category}：${command.label}`,
+        alias: command.id,
+        group: command.category,
+        action: { kind: "run-contributed-command", id: command.id },
+      }];
+    });
+  }
+
   /**
    * The panel's own rows, ahead of the host's slash commands.
    *
@@ -652,7 +690,23 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     const keyRows = shortcuts === undefined
       ? []
       : shortcutRows(shortcuts.catalog.getSnapshot(), copy(), covered);
-    return [...catalogRows(copy(), entries, keycapHints()), ...keyRows, ...clientCommandRows(refs.commandUi, currentSessionId(), copy()), ...notifyMuteRow(refs.commandUi, currentSessionId(), copy()), ...hostRows];
+    const contributedModes: PanelRow[] = commandPanel.modes().map(mode => ({
+      key: `mode:${mode.id}`,
+      label: mode.label,
+      alias: mode.prefix.trim(),
+      detail: mode.placeholder,
+      group: copy().groupBuiltin,
+      action: { kind: "open-mode", mode: mode.id },
+    }));
+    return [
+      ...catalogRows(copy(), entries, keycapHints()),
+      ...contributedModes,
+      ...contributedCommandRows(),
+      ...keyRows,
+      ...clientCommandRows(refs.commandUi, currentSessionId(), copy()),
+      ...notifyMuteRow(refs.commandUi, currentSessionId(), copy()),
+      ...hostRows,
+    ];
   }
 
   /** What the executors may call; one object per dispatch keeps them pure of globals. */
@@ -731,11 +785,16 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
 
     try {
       const loadRequest = request(local.signal);
-      const result = await loadRows(services, loadRequest);
+      const result = await loadRows(services, loadRequest, commandPanel.mode(loadRequest.mode));
       if (disposed || ticket !== sequence) return;
       const latest = store.getSnapshot();
       if (!latest.open) return;
-      if (latest.model.mode !== loadRequest.mode || currentSessionId() !== loadRequest.sessionId) {
+      const contributed = commandPanel.mode(loadRequest.mode) !== undefined;
+      if (
+        latest.model.mode !== loadRequest.mode
+        || currentSessionId() !== loadRequest.sessionId
+        || (contributed && latest.model.query !== loadRequest.query)
+      ) {
         queued = true;
         return;
       }
@@ -830,7 +889,14 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     prefixEntry = false;
     const model = withQuery(modelFor(mode), initialQuery);
     const sessionId = currentSessionId();
-    const cached = cache.get(cacheKey(mode, "root", "-", sessionId));
+    const cached = cache.get(cacheKey(
+      mode,
+      "root",
+      "-",
+      sessionId,
+      false,
+      commandPanel.mode(mode) === undefined ? "" : initialQuery,
+    ));
     // Rebuild local actions even when a previous host result is cached.
     const hostRows = (cached ?? []).filter(row => row.key.startsWith("command:"));
     if (mode === "command") {
@@ -1046,6 +1112,26 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     scheduleLoad(0);
   }
 
+  async function runContributedCommand(id: string): Promise<void> {
+    const command = commandPanel.commands().find(entry => entry.id === id);
+    if (command === undefined) {
+      scheduleLoad(0);
+      return;
+    }
+    const context = contributedCommandContext();
+    try {
+      if (command.availability?.(context) === false) {
+        scheduleLoad(0);
+        return;
+      }
+      await command.run(context);
+    } catch (error) {
+      const text = copy().actions.failed(command.label, failureCode(error));
+      if (store.getSnapshot().open) notice(text, "error");
+      else notifyComposer(text, "error");
+    }
+  }
+
   function accept(row: PanelRow): void {
     switch (row.action.kind) {
       case "insert-path":
@@ -1053,6 +1139,9 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
         return;
       case "open-commit":
         openCommit(row.action.hash);
+        return;
+      case "run-contributed-command":
+        void runContributedCommand(row.action.id);
         return;
       case "execute-command":
         if (row.key.startsWith("notify-mute:")) {
@@ -1145,13 +1234,12 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
   }
 
   /**
-   * Whether the horizontal arrows and the reveal accelerator belong to the tree.
-   *
-   * Only navigate mode has directories; in the other modes the arrows must keep
-   * moving the caret inside the query field.
+   * Whether horizontal arrows and file accelerators follow path semantics.
+   * Contributed modes opt in explicitly; every other mode leaves the caret alone.
    */
   function treeActive(): boolean {
-    return store.getSnapshot().model.mode === "navigate";
+    const mode = store.getSnapshot().model.mode;
+    return mode === "navigate" || commandPanel.mode(mode)?.interaction === "paths";
   }
 
   /**
@@ -1230,6 +1318,19 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
       prefixEntry = true;
       return;
     }
+    const contributed = commandPanel.modes().find(mode => raw.startsWith(mode.prefix));
+    if (contributed !== undefined) {
+      const query = raw.slice(contributed.prefix.length);
+      if (snapshot.model.mode !== contributed.id) {
+        show(contributed.id, query);
+        prefixEntry = true;
+        return;
+      }
+      store.set({ model: withQuery(snapshot.model, query), notice: null, noticeTone: undefined });
+      rankLocal();
+      scheduleLoad(90);
+      return;
+    }
     store.set({ model: withQuery(snapshot.model, reading.query), notice: null, noticeTone: undefined });
     rankLocal();
     scheduleLoad(90);
@@ -1245,7 +1346,9 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
    */
   function backspaceToNavigate(): boolean {
     const snapshot = store.getSnapshot();
-    if (!prefixEntry || snapshot.model.mode !== "command" || snapshot.model.query !== "") return false;
+    if (!prefixEntry || snapshot.model.query !== "") return false;
+    if (snapshot.model.mode !== "command" && commandPanel.mode(snapshot.model.mode) === undefined) return false;
+    prefixEntry = false;
     show("navigate");
     return true;
   }
@@ -1842,6 +1945,31 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     return () => clearInterval(timer);
   }
 
+  const commandPanel = createCommandPanelRegistry({
+    open: mode => show(mode),
+    refresh: () => {
+      for (const key of cache.keys()) {
+        const [mode] = key.split("|", 1);
+        if (mode !== undefined && commandPanel.mode(mode) !== undefined) cache.delete(key);
+      }
+      scheduleLoad(0);
+    },
+  });
+  const offRegistryChange = commandPanel.onChange(() => {
+    const snapshot = store.getSnapshot();
+    const builtin = PANEL_MODES.includes(snapshot.model.mode as BuiltinPanelMode);
+    if (!builtin && commandPanel.mode(snapshot.model.mode) === undefined) {
+      if (snapshot.open) {
+        prefixEntry = false;
+        show("navigate");
+      } else {
+        store.set({ model: modelFor("navigate"), rows: [] });
+      }
+      return;
+    }
+    if (snapshot.open) scheduleLoad(0);
+  });
+
   /** The runtime's side of the view contract, built once for both consumers. */
   const verbs: PanelVerbs = {
     move: delta => {
@@ -1853,6 +1981,17 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
       store.set({ model: highlightAt(snapshot.model, index, snapshot.rows.length) });
     },
     setQuery: applyQuery,
+    modeText: () => {
+      const snapshot = store.getSnapshot();
+      const contributed = commandPanel.mode(snapshot.model.mode);
+      const builtin = PANEL_MODES.includes(snapshot.model.mode as BuiltinPanelMode)
+        ? snapshot.model.mode as BuiltinPanelMode
+        : "navigate";
+      return {
+        placeholder: contributed?.placeholder ?? copy().placeholder[builtin],
+        empty: contributed?.empty ?? copy().empty[builtin],
+      };
+    },
     backspaceToNavigate,
     acceptActive,
     acceptFirst,
@@ -2039,6 +2178,15 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
   disposers.push(deps.ctx.inject(["slots"], installSlots));
   disposers.push(deps.ctx.inject(["shortcuts"], installShortcuts));
   disposers.push(deps.ctx.inject(["sessions", "workspaces"], watchCatalogs));
+
+  providedCommandPanel?.();
+  const offCommandPanel = deps.ctx.provide?.("commandPanel", commandPanel);
+  providedCommandPanel = offCommandPanel;
+  disposers.push(() => {
+    offRegistryChange();
+    offCommandPanel?.();
+    if (providedCommandPanel === offCommandPanel) providedCommandPanel = undefined;
+  });
 
   return {
     __test: { store, verbs, publishScreenSession },

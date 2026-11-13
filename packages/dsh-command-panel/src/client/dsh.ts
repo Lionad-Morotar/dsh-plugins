@@ -627,6 +627,7 @@ export interface LocaleService {
 /** The Cordis context slice the runtime assembles against. */
 export interface ClientContext {
   get<T>(name: string): T | undefined;
+  provide?(name: string, service: unknown): Unsubscribe;
   inject(names: readonly string[], callback: (scope: ClientContext) => void): Unsubscribe;
   effect(callback: () => Unsubscribe, label?: string): Unsubscribe;
 }

@@ -16,6 +16,8 @@ import { describe, expect, it, vi } from "vitest";
 import { PANEL_MODAL, type PanelVerbs } from "../src/client/panel.ts";
 import type { ReactSlice } from "../src/client/react.ts";
 import { createRuntime, type PanelPlatform } from "../src/client/runtime.ts";
+import type { CommandPanelCommandContext, CommandPanelService } from "../src/client/service.ts";
+import type { LoadRequest, LoadResult } from "../src/client/sources.ts";
 import { copyFor } from "../src/client/copy.ts";
 import { forgetLinked, linkOfTarget } from "../src/client/link-marks.ts";
 import type {
@@ -129,6 +131,7 @@ interface HarnessOptions {
 
 interface Harness {
   readonly runtime: ReturnType<typeof createRuntime>;
+  readonly provided: Map<string, unknown>;
   readonly commands: ShortcutCommand[];
   readonly shortcuts: {
     readonly edit: ReturnType<typeof vi.fn>;
@@ -159,6 +162,7 @@ interface Harness {
 
 function harness(options: HarnessOptions = {}): Harness {
   const commands: ShortcutCommand[] = [];
+  const provided = new Map<string, unknown>();
   const inserted: string[] = [];
   const edit = vi.fn(async () => ({ status: "saved" }));
   const invoke = vi.fn();
@@ -306,6 +310,12 @@ function harness(options: HarnessOptions = {}): Harness {
     // The raw-RPC tier resolves `connection` through the non-throwing `get`, so
     // the fake has to answer there too or every gateway call looks absent.
     get: (name: string) => fakes[name],
+    provide: (name: string, service: unknown) => {
+      provided.set(name, service);
+      return () => {
+        if (provided.get(name) === service) provided.delete(name);
+      };
+    },
   } as unknown as ClientContext;
 
   const runtime = createRuntime({
@@ -334,6 +344,7 @@ function harness(options: HarnessOptions = {}): Harness {
 
   return {
     runtime,
+    provided,
     commands,
     shortcuts: { edit, describeBinding, invoke },
     files,
@@ -382,6 +393,12 @@ function fakeSessionsWithScope(): {
   };
 }
 
+function commandPanel(h: Harness): CommandPanelService {
+  const service = h.provided.get("commandPanel") as CommandPanelService | undefined;
+  if (service === undefined) throw new Error("commandPanel service was not provided");
+  return service;
+}
+
 /** Resolve one registered command the way the host would. */
 function runCommand(h: Harness, id: string): void {
   const command = h.commands.find(entry => entry.id === id);
@@ -400,6 +417,23 @@ describe("runtime assembly", () => {
       "command-panel.switch",
     ]);
     for (const command of h.commands) expect(command.modals).toContain(PANEL_MODAL);
+  });
+
+  it("provides one commandPanel service across repeated apply and unloads only its own registration", () => {
+    const first = harness();
+    const firstService = first.provided.get("commandPanel") as CommandPanelService | undefined;
+    expect(firstService).toBeDefined();
+
+    const second = harness();
+    expect(first.provided.has("commandPanel")).toBe(false);
+    const secondService = second.provided.get("commandPanel") as CommandPanelService | undefined;
+    expect(secondService).toBeDefined();
+    expect(secondService).not.toBe(firstService);
+
+    first.runtime.dispose();
+    expect(second.provided.get("commandPanel")).toBe(secondService);
+    second.runtime.dispose();
+    expect(second.provided.has("commandPanel")).toBe(false);
   });
 
   it("claims ⌘P and ⌘O once the shortcut config is ready", async () => {
@@ -924,6 +958,249 @@ describe("quit row availability", () => {
     // The second enter reaches the same seat and asks the host to exit.
     h.verbs.acceptActive();
     await vi.waitFor(() => expect(h.shutdownRequest).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("external modes", () => {
+  it("routes only the complete fav prefix and loads with query, session and signal", async () => {
+    const h = harness();
+    const load = vi.fn((request: LoadRequest): LoadResult => ({
+      rows: [{
+        key: "fav:note",
+        label: "fav note",
+        kind: "file",
+        origin: "filesystem",
+        action: { kind: "insert-path", absolutePath: "/tmp/fav-note.md" },
+      }],
+      status: "ready",
+    }));
+    commandPanel(h).registerMode({
+      id: "fav",
+      prefix: "fav ",
+      label: "收藏",
+      placeholder: "搜索收藏",
+      empty: "没有收藏",
+      load,
+    });
+    runCommand(h, "command-panel.navigate");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+
+    h.verbs.setQuery("fav");
+    expect(h.store.getSnapshot().model.mode).toBe("navigate");
+    expect(h.store.getSnapshot().model.query).toBe("fav");
+    expect(load).not.toHaveBeenCalled();
+
+    h.verbs.setQuery("fav ");
+    expect(h.store.getSnapshot().model.mode).toBe("fav");
+    expect(h.store.getSnapshot().model.query).toBe("");
+    await vi.waitFor(() => expect(load).toHaveBeenCalled());
+    expect(load).toHaveBeenLastCalledWith(expect.objectContaining({
+      query: "",
+      sessionId: SESSION_A.id,
+      signal: expect.any(AbortSignal),
+    }));
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows.map(row => row.label)).toEqual(["fav note"]));
+
+    h.verbs.setQuery("fav");
+    expect(h.store.getSnapshot().model.mode).toBe("fav");
+    expect(h.store.getSnapshot().model.query).toBe("fav");
+    await vi.waitFor(() => expect(load).toHaveBeenLastCalledWith(expect.objectContaining({ query: "fav" })));
+    h.runtime.dispose();
+  });
+
+  it("refreshes contributed data and returns to navigate when its registration disappears", async () => {
+    const h = harness();
+    let revision = 0;
+    const load = vi.fn((request: LoadRequest): LoadResult => ({
+      rows: [{ key: `fav:${revision}`, label: `收藏 ${revision} ${request.query}`, action: { kind: "insert-path", absolutePath: "/tmp/fav.md" } }],
+      status: "ready",
+    }));
+    const unregister = commandPanel(h).registerMode({
+      id: "fav",
+      prefix: "fav ",
+      label: "收藏",
+      placeholder: "搜索收藏",
+      empty: "没有收藏",
+      load,
+    });
+    expect(commandPanel(h).open("fav")).toBe(true);
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows.map(row => row.label)).toEqual(["收藏 0 "]));
+
+    h.verbs.setQuery("note");
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows.map(row => row.label)).toEqual(["收藏 0 note"]));
+    revision = 1;
+    commandPanel(h).refresh();
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows.map(row => row.label)).toEqual(["收藏 1 note"]));
+
+    h.verbs.dismiss();
+    revision = 2;
+    commandPanel(h).refresh();
+    expect(commandPanel(h).open("fav")).toBe(true);
+    expect(h.store.getSnapshot().rows).toEqual([]);
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows.map(row => row.label)).toEqual(["收藏 2 "]));
+
+    unregister();
+    expect(h.store.getSnapshot().model.mode).toBe("navigate");
+    expect(commandPanel(h).open("fav")).toBe(false);
+    h.runtime.dispose();
+  });
+
+  it("lists the contributed mode beside built-in navigation and backs out on an empty prefix", async () => {
+    const h = harness();
+    commandPanel(h).registerMode({
+      id: "fav",
+      prefix: "fav ",
+      label: "收藏",
+      placeholder: "搜索收藏",
+      empty: "没有收藏",
+      load: () => ({ rows: [], status: "ready" }),
+    });
+    runCommand(h, "command-panel.commands");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+    const entry = h.store.getSnapshot().rows.find(row => row.action.kind === "open-mode" && row.action.mode === "fav");
+    expect(entry).toMatchObject({ label: "收藏", group: copyFor("zh").groupBuiltin });
+    if (entry === undefined) throw new Error("contributed mode row is missing");
+
+    h.verbs.accept(entry);
+    expect(h.store.getSnapshot().model.mode).toBe("fav");
+    h.verbs.switchMode("navigate");
+    h.verbs.setQuery("fav ");
+    expect(h.store.getSnapshot().model.mode).toBe("fav");
+    h.verbs.setQuery("fav");
+    expect(h.store.getSnapshot().model.mode).toBe("fav");
+    h.verbs.setQuery("");
+    expect(h.verbs.backspaceToNavigate()).toBe(true);
+    expect(h.store.getSnapshot().model.mode).toBe("navigate");
+    h.runtime.dispose();
+  });
+
+  it("reuses navigate path interaction for contributed filesystem rows", async () => {
+    const h = harness();
+    const directory = {
+      key: "fav:docs",
+      label: "docs/",
+      kind: "directory",
+      origin: "filesystem",
+      action: { kind: "insert-path", absolutePath: `${SESSION_A.cwd}/docs/` },
+    } as const;
+    const file = {
+      key: "fav:todo",
+      label: "docs/todo.md",
+      kind: "file",
+      origin: "filesystem",
+      action: { kind: "insert-path", absolutePath: `${SESSION_A.cwd}/docs/todo.md` },
+    } as const;
+    commandPanel(h).registerMode({
+      id: "fav",
+      prefix: "fav ",
+      label: "收藏",
+      placeholder: "搜索收藏",
+      empty: "没有收藏",
+      interaction: "paths",
+      load: request => ({ rows: [request.query === "docs/" ? file : directory], status: "ready" }),
+    });
+    runCommand(h, "command-panel.navigate");
+    h.verbs.setQuery("fav ");
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows.map(row => row.key)).toEqual([directory.key]));
+    expect(h.verbs.treeActive()).toBe(true);
+
+    h.verbs.treeInto();
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows.map(row => row.key)).toEqual([file.key]));
+    h.verbs.revealActive();
+    expect(h.workbench.viewFocus.request).toHaveBeenCalledWith("fs-explorer", `abs:${SESSION_A.cwd}/docs/todo.md`);
+    expect(h.store.getSnapshot().open).toBe(false);
+
+    expect(commandPanel(h).open("fav")).toBe(true);
+    h.verbs.setQuery("docs/");
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows.map(row => row.key)).toEqual([file.key]));
+    h.verbs.treeUp();
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows.map(row => row.key)).toEqual([directory.key]));
+    h.verbs.treeInto();
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows.map(row => row.key)).toEqual([file.key]));
+    h.verbs.openInSidebar();
+    await vi.waitFor(() => expect(h.sidebar.openResource).toHaveBeenCalledWith(
+      `dsh-resource://file/session/${SESSION_A.id}/${SESSION_A.cwd}/docs/todo.md`,
+      { kind: "text" },
+    ));
+    expect(commandPanel(h).open("fav")).toBe(true);
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows.map(row => row.key)).toEqual([directory.key]));
+    h.verbs.acceptActive();
+    expect(h.inserted).toContain(`${SESSION_A.cwd}/docs/`);
+    h.runtime.dispose();
+  });
+});
+
+describe("external commands", () => {
+  it("lists available commands and runs with panel context instead of a private host bridge", async () => {
+    const h = harness();
+    const load = vi.fn((): LoadResult => ({ rows: [], status: "ready" }));
+    commandPanel(h).registerMode({
+      id: "fav",
+      prefix: "fav ",
+      label: "收藏",
+      placeholder: "搜索收藏",
+      empty: "没有收藏",
+      load,
+    });
+    const availability = vi.fn((context: CommandPanelCommandContext) => context.currentSessionId() === SESSION_A.id);
+    const run = vi.fn(async (context: CommandPanelCommandContext) => {
+      expect(context.currentSessionId()).toBe(SESSION_A.id);
+      context.refresh();
+      expect(context.open("fav")).toBe(true);
+      context.close();
+      context.notify("已添加收藏");
+    });
+    commandPanel(h).registerCommand({
+      id: "fav.add",
+      category: "收藏",
+      label: "添加收藏",
+      availability,
+      run,
+    });
+    commandPanel(h).registerCommand({
+      id: "fav.edit",
+      category: "收藏",
+      label: "编辑收藏",
+      availability: () => false,
+      run: vi.fn(),
+    });
+
+    runCommand(h, "command-panel.commands");
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows.some(row => row.label === "收藏：添加收藏")).toBe(true));
+    expect(h.store.getSnapshot().rows.some(row => row.label === "收藏：编辑收藏")).toBe(false);
+    const row = h.store.getSnapshot().rows.find(candidate => candidate.label === "收藏：添加收藏");
+    expect(row).toMatchObject({ key: "contributed-command:fav.add", alias: "fav.add", group: "收藏" });
+    if (row === undefined) throw new Error("contributed command row is missing");
+
+    h.verbs.accept(row);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    expect(availability).toHaveBeenCalled();
+    expect(h.store.getSnapshot().model.mode).toBe("fav");
+    expect(h.input.notify).toHaveBeenCalledWith("info", "已添加收藏");
+    expect(h.store.getSnapshot().open).toBe(false);
+    h.runtime.dispose();
+  });
+
+  it("reports a command failure to the composer after the command closes the panel", async () => {
+    const h = harness();
+    commandPanel(h).registerCommand({
+      id: "fav.add",
+      category: "收藏",
+      label: "添加收藏",
+      run: context => {
+        context.close();
+        throw new Error("保存失败");
+      },
+    });
+    runCommand(h, "command-panel.commands");
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows.some(row => row.label === "收藏：添加收藏")).toBe(true));
+    const row = h.store.getSnapshot().rows.find(candidate => candidate.label === "收藏：添加收藏");
+    if (row === undefined) throw new Error("contributed command row is missing");
+
+    h.verbs.accept(row);
+    await vi.waitFor(() => expect(h.input.notify).toHaveBeenCalledWith("error", expect.stringContaining("保存失败")));
+    expect(h.store.getSnapshot().open).toBe(false);
+    h.runtime.dispose();
   });
 });
 

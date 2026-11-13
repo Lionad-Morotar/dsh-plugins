@@ -24,6 +24,7 @@ import type {
   WorkspacesService,
 } from "./dsh.ts";
 import type { PanelLevel, PanelMode, SessionScope } from "./panel-state.ts";
+import type { CommandPanelMode } from "./service.ts";
 import { escapesWorkspace, hexRefQuery, isTypedAbsolutePath } from "./paths.ts";
 import {
   commandRows,
@@ -107,10 +108,16 @@ async function withSession<T>(
  * @param request - mode, level, scope, query and cancellation.
  * @returns rows in provider order, or an error message worth showing.
  */
-export async function loadRows(services: SourceServices, request: LoadRequest): Promise<LoadResult> {
+export async function loadRows(
+  services: SourceServices,
+  request: LoadRequest,
+  contributedMode?: CommandPanelMode,
+): Promise<LoadResult> {
   if (request.mode === "navigate") return loadFiles(services, request);
   if (request.mode === "command") return loadCommands(services, request);
-  return loadSwitch(services, request);
+  if (request.mode === "switch") return loadSwitch(services, request);
+  if (contributedMode?.id === request.mode) return contributedMode.load(request);
+  return { rows: [], status: "error", message: request.copy.failed };
 }
 
 function loadSwitch(services: SourceServices, request: LoadRequest): LoadResult {
