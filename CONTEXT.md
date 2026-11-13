@@ -40,6 +40,8 @@
 | 市场投稿面（market submission） | 三个 web 类包对外承诺「别人装得上」的那一面：`engines.dsh` 兼容区间、`exports` 里的 icon 与 locale、`dsh.bundle.patch` 可挂载、`files` 白名单与 `npm pack` 产物面。由 `scripts/check-market-manifest.mjs` 逐条断言，任一失败即为「不可发布」而非「不整齐」 |
 | 市场索引（market index） | `market/index.json`，format 1：由包自身元数据派生（不手写），icon 内联为 data URI，安装来源默认钉 git commit + `path:/packages/<name>`。写完用宿主自己的 `parseMarketIndex` 复解一遍，因此成功运行是一次正向测试 |
 | awesome 条目（catalog entry） | `market/awesome/*.yml`，给 awesome-dsh-plugin 社区目录的投稿形态，文件名按 `owner__repo--<sub-dir>.yml` 折叠。社区目录拒收 SVG，因此必须提供 GitHub raw 可达的 `assets/icon-180.png` 光栅图 |
+| 皮肤透底（skin bleed） | 皮肤把宿主面板 token 发布成带 alpha 的地面色，场景、正文与图表从面板里透出来的现象。浮在内容之上的表面必须自己画实色来阻断它，见 ADR-8 |
+| 实色底（solid twin） | 浮层的背景用 `rgb(from <token> r g b / 1)` 把同一 token 的 alpha 固定为 1，保留皮肤色相；前一条保留普通 token 声明，给不支持相对颜色语法的浏览器回落。见 ADR-8 |
 
 ## ADR 布局
 
@@ -99,3 +101,20 @@
 后果：产物入库，所以托管地址指向的是仓库里的一份静态文件，加索引 URL 就能装；代价是产物会相对 HEAD 过期（当前索引钉在生成时的 commit，之后每次提交都会拉大这个差），需要发版或投稿前记得重跑。`--source npm` 与 `--source git` 两条来源形态都支持，但默认走 git：三个包还没发布，git 来源能让「索引已托管、包未上 npm」这段过渡期也可安装。若日后接上 CI，正确的位置是发布流程里重算并校验，而不是提交期。
 
 另外两个相关裁决一起记在这里：三个可投稿包移除了 `private: true`（私有包出现在市场条目里就是承诺一次装不上的安装），皮肤包保持私有不受检；市场的宿主兼容门读 `engines.dsh` 的显式 `>=floor <ceiling` 区间，字符串形态（如皮肤 `skin.json` 里的 `dshCompatibility: "0.2.1rc2"`）不在该检查面内。
+
+### ADR-8: 浮在内容之上的表面自己画实色，不继承皮肤的 alpha
+
+背景：ascii-rest 皮肤把 shell 的面板 token 发布成当前场景地面色的半透明混合（`--dsw-alias-bg-layer-2` 等带 alpha），场景因此能从应用自己的面板里透出来，这是皮肤的产品行为。插件一旦把需要阅读或操作的表面直接铺在这个 token 上，透出来的是任意内容：对话正文、用例行、架构连线、星空壁纸。261103 曾给 Git 分支浮层做磨砂玻璃（`1602d75`），动态场景下对比度不稳定，之后逐包回退；261112 的设置弹层（`bdc5355`）与 Git 悬浮预览卡（`e161ca6`）、261111 的 fs 面包屑浮层（`73c5774`）也各自补过一次；261113 一天内六个包集中收口：git-explorer 的分支/工作区浮层与提交预览卡、better 的技能与链接浮层、command-panel 的卡片、testboard 的右键菜单与底注、arch 的关系浮层、fs-explorer 的 Toast。
+
+决策：凡是浮在任意内容之上、读者需要持续阅读或操作的表面（dialog、popover、menu、toast、hover card、command palette、带文字提示），背景由该表面自己保证 alpha=1，色相仍取自宿主 token：
+
+```css
+background: var(--dsw-alias-bg-layer-2, #ffffff);
+background: rgb(from var(--dsw-alias-bg-layer-2, #ffffff) r g b / 1);
+```
+
+第一条是旧浏览器的回落，第二条把同一 token 的 alpha 固定为 1，亮暗主题与皮肤换色都跟着 token 走。作用域用宿主稳定标记（如 `[data-shortcut-modal="settings"]`、`role="alert"` 加 portal 标记），不用哈希类名；样式表按固定 id 幂等安装，dispose 时移除；portal 到 body 的节点在选择器里认领它自己的标记。canvas 或 xterm 这类拿不到 CSS 变量的表面，在 JS 里读 token、去 alpha 后传具体色值（`dsh-term-dock/src/client/surface.ts`）。
+
+例外：与宿主菜单并排、属于同一菜单族的面（技能别名菜单旁的工作流目录）沿用它旁边那个菜单的半透明底与模糊，否则会读成第二层菜单。除此之外不要自造第二层磨砂：磨砂只决定"看见什么"，不决定"能不能读"。
+
+后果：每个浮层多两行声明与一个稳定选择器，换来文字对比度不随皮肤场景、正文内容与滚动位置变化。漏掉这条的浮层通常在自己的测试数据上好看，真机上字被壁纸吃掉。审查判据一句话：这个面下面能滚过任意内容吗？能，就必须自己画底。
