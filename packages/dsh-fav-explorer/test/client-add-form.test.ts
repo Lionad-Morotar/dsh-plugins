@@ -197,6 +197,32 @@ describe("favorite add dialog", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { testId: "fav-add-group", value: "工作/修订" },
+    { testId: "fav-add-label", value: "修订规范" },
+    { testId: "fav-add-resource", value: "revised/spec.md" },
+  ])("clears a stale submission error when $testId changes", async ({ testId, value }) => {
+    const add = vi.fn(async (request: AddFavoriteRequest) => ({
+      configPath: "/home/tester/.data/dsh-fav-explorer/favorites.json",
+      document: [],
+      item: { label: request.label, resourcePath: request.resourcePath },
+      added: false,
+    }));
+    const { controller } = mount({ add });
+    await act(async () => controller.open());
+    await type(field("fav-add-group"), "工作");
+    await type(field("fav-add-label"), "规范");
+    await type(field("fav-add-resource"), "spec.md");
+    await act(async () => click("fav-add-submit"));
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("该收藏已存在");
+
+    await type(field(testId), value);
+
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("");
+    expect(field(testId).value).toBe(value);
+    expect(add).toHaveBeenCalledTimes(1);
+  });
+
   it("submits on Enter only after IME composition has fully finished", async () => {
     const { controller, add } = mount();
     await act(async () => controller.open());

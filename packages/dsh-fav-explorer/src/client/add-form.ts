@@ -248,7 +248,10 @@ export function createFavoriteAddForm(deps: FavoriteAddFormDeps): FavoriteAddFor
           "data-testid": testId,
           name: key,
           value,
-          onChange: (event: { currentTarget: HTMLInputElement }) => update(event.currentTarget.value),
+          onChange: (event: { currentTarget: HTMLInputElement }) => {
+            setError("");
+            update(event.currentTarget.value);
+          },
           placeholder: placeholder === undefined ? undefined : deps.t(placeholder),
           autoComplete: "off",
         }),
