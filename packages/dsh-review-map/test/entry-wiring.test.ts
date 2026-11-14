@@ -96,7 +96,7 @@ describe("review map client entry", () => {
     const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
       readonly dsh?: { readonly client?: { readonly inject?: unknown } };
     };
-    expect(manifest.dsh?.client?.inject).toEqual(["workbench"]);
+    expect(manifest.dsh?.client?.inject).toEqual(["dsh-workbench-core"]);
   });
 
   it("registers the conversation view tab after files, Git and the board", () => {
