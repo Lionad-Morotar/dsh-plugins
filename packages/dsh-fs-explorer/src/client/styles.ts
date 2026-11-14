@@ -1181,7 +1181,15 @@ ${ENTRY_MARK_STYLES}
 }
 .fx-md hr { margin: 1.6em 0; border: 0; border-top: 1px solid var(--fx-border-soft); }
 .fx-md table { display: block; overflow-x: auto; margin: 1em 0; border-collapse: collapse; }
-.fx-md th, .fx-md td { padding: 4px 10px; border: 1px solid var(--fx-border-soft); }
+/* Cells opt out of the body's overflow-wrap: anywhere, which would shrink each
+   column's min-content to one character; the table scrolls instead. */
+.fx-md th, .fx-md td {
+  min-width: 6em;
+  padding: 4px 10px;
+  border: 1px solid var(--fx-border-soft);
+  word-break: normal;
+  overflow-wrap: normal;
+}
 .fx-md th { background: var(--fx-panel-2); font-weight: 600; }
 .fx-md img { max-width: 100%; }
 .fx-md-img {
