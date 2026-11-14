@@ -252,6 +252,20 @@ async function sizeOnDisk(root: string, path: string): Promise<number | null> {
   }
 }
 
+/** Read a blob's byte size from the same pinned revision as its diff. */
+async function sizeFromRevision(
+  runner: GitRunner,
+  cwd: string,
+  rev: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  const result = await runReadOnly(runner, ["cat-file", "-s", `${rev}:${path}`], { cwd, signal });
+  if (isRefused(result) || result.exitCode !== 0) return null;
+  const size = Number.parseInt(result.stdout.trim(), 10);
+  return Number.isFinite(size) && size >= 0 ? size : null;
+}
+
 /**
  * Whether a byte count exceeds the diff budget.
  *
@@ -297,7 +311,15 @@ export async function collectFileDiff(
   if (file.status === "conflicted") return fail("conflicted", `${request.path} is in conflict`);
 
   if (file.binary) {
-    const bytes = await sizeOnDisk(root, file.path);
+    const bytes = resolved.resolved.kind === "worktree"
+      ? await sizeOnDisk(root, file.path)
+      : await sizeFromRevision(
+          options.runner,
+          root,
+          file.status === "deleted" ? resolved.resolved.baseRef : resolved.resolved.headRef,
+          file.path,
+          signal,
+        );
     // A binary has no lines to count, so size is the only budget that applies.
     if (overBudget(bytes)) return fail("too-large", `${file.path} is ${bytes ?? 0} bytes`);
     return { ok: true, diff: { kind: "binary", path: file.path, bytes } };
@@ -351,7 +373,7 @@ async function collectTextDiff(
   const args =
     resolved.kind === "worktree"
       ? ["diff", "HEAD", "-M", `-U${CONTEXT_LINES}`, "--no-ext-diff", "--no-textconv", ...paths]
-      : ["diff", "-M", `-U${CONTEXT_LINES}`, "--no-ext-diff", "--no-textconv", resolved.baseRef, "HEAD", ...paths];
+      : ["diff", "-M", `-U${CONTEXT_LINES}`, "--no-ext-diff", "--no-textconv", resolved.baseRef, resolved.headRef, ...paths];
   const result = await runReadOnly(runner, args, { cwd: root, signal });
   if (isRefused(result)) return fail("bad-request", "a read-only command was refused");
   if (result.exitCode !== 0) return fail("unreadable", result.stderr.trim() || "git diff failed");

@@ -29,7 +29,7 @@ describe("scope resolution", () => {
 
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
-    expect(resolved.resolved).toEqual({ kind: "worktree", baseRef: "HEAD" });
+    expect(resolved.resolved).toEqual({ kind: "worktree", baseRef: "HEAD", headRef: null });
   });
 
   it("reduces an explicit base ref to its merge base with HEAD", async () => {

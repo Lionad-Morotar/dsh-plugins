@@ -15,8 +15,8 @@
  * them, the way a two-pane Git UI does, would double-count a path that was
  * staged and then changed again.
  *
- * A branch review swaps the status read for `git diff --name-status -M`, since
- * there is no working tree involved: the comparison is between two commits.
+ * A committed review swaps the status read for `git diff --name-status -M`,
+ * since there is no working tree involved: the comparison is between two commits.
  */
 import { basename } from "node:path";
 
@@ -297,8 +297,8 @@ export async function collectFiles(
   }
 
   const [nameStatus, numstat] = await Promise.all([
-    runReadOnly(runner, ["diff", "--name-status", "-M", "-z", "--no-ext-diff", "--no-textconv", resolved.baseRef, "HEAD"], options),
-    runReadOnly(runner, ["diff", "-M", "--numstat", "-z", "--no-ext-diff", "--no-textconv", resolved.baseRef, "HEAD"], options),
+    runReadOnly(runner, ["diff", "--name-status", "-M", "-z", "--no-ext-diff", "--no-textconv", resolved.baseRef, resolved.headRef], options),
+    runReadOnly(runner, ["diff", "-M", "--numstat", "-z", "--no-ext-diff", "--no-textconv", resolved.baseRef, resolved.headRef], options),
   ]);
   if (isRefused(nameStatus) || isRefused(numstat)) return fail("bad-request", "a read-only command was refused");
   if (nameStatus.exitCode !== 0) return fail("no-base", nameStatus.stderr.trim() || "git diff failed");
@@ -422,9 +422,7 @@ export async function collectSnapshot(
       repo: basename(root),
       head: head.head,
       scope: resolved.resolved.kind,
-      // A worktree review's old side is HEAD, which the client already knows;
-      // sending it as a baseline would suggest it is a branch to compare to.
-      baseRef: resolved.resolved.kind === "branch" ? resolved.resolved.baseRef : null,
+      baseRef: resolved.resolved.kind === "worktree" ? null : resolved.resolved.baseRef,
       uncommitted: uncommitted ?? 0,
       files: files.files,
       summary: { files: files.files.length, additions, deletions },

@@ -27,6 +27,7 @@ import { posix } from "node:path";
 
 import {
   ROUTE_PREFIX,
+  isCommitHash,
   type FileDiffResult,
   type ReviewError,
   type ReviewErrorCode,
@@ -115,6 +116,10 @@ function scopeOf(url: URL): ReviewScope | undefined {
   const raw = url.searchParams.get("scope");
   if (raw === null || raw === "") return { kind: "worktree" };
   if (raw === "worktree") return { kind: "worktree" };
+  if (raw === "commit") {
+    const hash = url.searchParams.get("commit");
+    return hash !== null && isCommitHash(hash) ? { kind: "commit", hash } : undefined;
+  }
   if (raw !== "branch") return undefined;
   const base = url.searchParams.get("base");
   // No `baseRef` key at all when the query names none: the data layer resolves
@@ -163,7 +168,7 @@ export async function handleReviewRequest(
   if (sessionId === undefined) return fail("bad-request", "sessionId query parameter is required");
 
   const scope = scopeOf(url);
-  if (scope === undefined) return fail("bad-request", "scope must be worktree or branch");
+  if (scope === undefined) return fail("bad-request", "scope must be worktree, branch, or commit with a hexadecimal hash");
 
   // The path is validated before the workspace is resolved: a path that escapes
   // is a broken client, and no workspace makes it acceptable.

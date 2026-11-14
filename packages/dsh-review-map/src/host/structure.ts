@@ -5,7 +5,7 @@
  *
  * Three reads feed it, and each answers a question the others cannot:
  *
- * - A file list (`ls-files` for a worktree review, `ls-tree` for a branch one)
+ * - A file list (`ls-files` for a worktree review, `ls-tree` for a committed one)
  *   says what exists. It is the only source of the file count, so it has to be
  *   the same list the map lays out.
  * - File contents say how big each file is. The count is `\n` occurrences, which
@@ -593,8 +593,8 @@ async function readHunkRanges(
   signal?: AbortSignal,
 ): Promise<Map<string, HunkRange[]>> {
   const args = ["diff", "-U0", "-M", "--no-ext-diff", "--no-textconv"];
-  if (resolved.kind === "branch") args.push(resolved.baseRef, "HEAD");
-  else args.push("HEAD");
+  if (resolved.kind === "worktree") args.push("HEAD");
+  else args.push(resolved.baseRef, resolved.headRef);
   const result = await runReadOnly(runner, args, { cwd, signal });
   if (isRefused(result) || result.exitCode !== 0) return new Map();
   return parseHunkRanges(result.stdout);
@@ -605,9 +605,10 @@ async function readHunkRanges(
  * chunks.
  *
  * A worktree review lists the index plus the untracked files that are not
- * ignored, which is exactly what a reader sees on disk. A branch review lists
- * the HEAD tree, keeping blobs only: a submodule is a commit pointer, not a file
- * with lines, and counting it as one would put a fake zero in the totals.
+ * ignored, which is exactly what a reader sees on disk. A committed review lists
+ * its resolved new-side tree, keeping blobs only: a submodule is a commit
+ * pointer, not a file with lines, and counting it as one would put a fake zero in
+ * the totals.
  * @param runner - the argv-only runner.
  * @param cwd - the repository top level.
  * @param resolved - the pinned comparison.
@@ -632,7 +633,7 @@ async function listNewSide(
     return { ok: true, entries };
   }
 
-  const result = await runReadOnly(runner, ["ls-tree", "-r", "-z", "-l", "HEAD"], { cwd, signal });
+  const result = await runReadOnly(runner, ["ls-tree", "-r", "-z", "-l", resolved.headRef], { cwd, signal });
   if (isRefused(result)) return fail("bad-request", "a read-only command was refused");
   if (result.exitCode !== 0) return fail("no-base", result.stderr.trim() || "git ls-tree failed");
   if (result.stdoutLossy) return fail("too-large", "the file list exceeded the read budget");
@@ -867,7 +868,7 @@ async function runStructurePass(
     // rather than the whole tree being dropped from the map.
     stopped = true;
   } else {
-    const read = await readBlobChunks(runner, cwd, "HEAD", readOrder, limits, signal, expired);
+    const read = await readBlobChunks(runner, cwd, resolved.headRef, readOrder, limits, signal, expired);
     for (const entry of readOrder) {
       if (expired()) {
         stopped = true;
@@ -1044,9 +1045,8 @@ export async function collectIndex(
   const pass = await runStructurePass({ runner, cwd: root }, resolved.resolved, limits, signal);
   if (!pass.ok) return pass;
 
-  // The alias configuration is read from the workspace, not from the side being
-  // compared: an alias is a property of the project, and a branch that moved a
-  // file does not change what `@/` means.
+  // Alias configuration belongs to the new side being reviewed. A historical
+  // commit must not resolve its imports through a later HEAD's tsconfig.
   const readText = async (path: string): Promise<string | null> => {
     if (resolved.resolved.kind === "worktree") {
       try {
@@ -1055,7 +1055,7 @@ export async function collectIndex(
         return null;
       }
     }
-    return readOneBlob(runner, root, "HEAD", path, signal);
+    return readOneBlob(runner, root, resolved.resolved.headRef, path, signal);
   };
   const compilerPaths = await loadCompilerPaths(readText);
 
@@ -1117,7 +1117,7 @@ export async function collectIndex(
         complete: pass.pass.complete,
         note: pass.pass.note,
       },
-      snapshotId: `${resolved.resolved.kind}:${resolved.resolved.baseRef}..HEAD`,
+      snapshotId: `${resolved.resolved.kind}:${resolved.resolved.baseRef}..${resolved.resolved.kind === "worktree" ? "HEAD" : resolved.resolved.headRef}`,
     },
   };
 }
