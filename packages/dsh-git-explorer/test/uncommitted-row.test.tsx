@@ -188,6 +188,19 @@ describe("the uncommitted row in the history list", () => {
     expect(row.querySelector(".gx-del")?.textContent).toBe("-3");
   });
 
+  it("names the row by its visible label, count and totals, keeping the hint as a tooltip", async () => {
+    await mount({ dirty: true });
+    const row = uncommittedRow();
+    if (row === undefined) throw new Error("uncommitted row missing");
+    // An aria-label wins over the content, so whatever it holds is the whole
+    // accessible name; without one the name is the row's own text.
+    const name = row.getAttribute("aria-label") ?? row.textContent ?? "";
+    expect(name).toContain("uncommitted.label (4)");
+    expect(name).toContain("+14");
+    expect(name).toContain("-3");
+    expect(row.getAttribute("title")).toBe("uncommitted.hint");
+  });
+
   it("leaves the subject chips, author and hash cells empty", async () => {
     await mount({ dirty: true });
     const row = uncommittedRow();
