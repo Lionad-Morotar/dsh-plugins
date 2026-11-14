@@ -1,6 +1,7 @@
 import { access, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
-import type { PackageKind, PmName } from "../shared.ts";
+import type { LocalTasksStatus, PackageKind, PmName } from "../shared.ts";
+import { readLocalTasks } from "./local-tasks.ts";
 
 /**
  * One workspace package's runnable scripts, as enumerated from disk.
@@ -103,6 +104,48 @@ export async function enumerateScripts(root: string): Promise<EnumeratedPackage[
     .filter((pkg) => pkg.pkgPath !== ".")
     .sort((left, right) => (left.pkgPath < right.pkgPath ? -1 : left.pkgPath > right.pkgPath ? 1 : 0));
   return rootEntry !== undefined ? [rootEntry, ...rest] : rest;
+}
+
+/**
+ * The coordinate the synthetic local package occupies. It is a path-shaped
+ * label, not a directory: nothing is ever read from `<root>/.dsh` as a package,
+ * and the registry spawns local tasks in the workspace root instead of joining
+ * this segment. It exists so local tasks reuse the existing `{pkgPath, script}`
+ * coordinate system and the start route needs no special case for them.
+ */
+const LOCAL_PACKAGE_PATH = ".dsh";
+
+/**
+ * Enumerate everything runnable in one workspace: the package scripts plus the
+ * tasks declared in the workspace's local task file.
+ *
+ * The local tasks are appended as one synthetic package rather than merged into
+ * the enumerated ones, for two reasons: they belong to no package.json, and the
+ * client renders the list as a package tree, so they need a node of their own.
+ * The synthetic package is appended last and never participates in glob or
+ * submodule discovery, so a workspace's own layout cannot shadow it.
+ *
+ * A broken local task file contributes no package at all and reports `invalid`:
+ * the caller shows the reason next to the scripts that still work, instead of
+ * rendering rows whose commands were rejected.
+ * @param root - absolute workspace root.
+ * @returns the packages in display order plus the local file's status.
+ */
+export async function collectPackages(
+  root: string,
+): Promise<{ packages: EnumeratedPackage[]; localTasks: LocalTasksStatus }> {
+  const packages = await enumerateScripts(root);
+  const { status, tasks } = await readLocalTasks(root);
+  if (tasks.length === 0) return { packages, localTasks: status };
+  const local: EnumeratedPackage = {
+    pkgPath: LOCAL_PACKAGE_PATH,
+    kind: "local",
+    pm: "shell",
+    // Declaration order is the user's own ordering; re-sorting would make the
+    // panel disagree with the file they are editing.
+    scripts: tasks.map((task) => ({ script: task.name, command: task.command })),
+  };
+  return { packages: [...packages, local], localTasks: status };
 }
 
 /**

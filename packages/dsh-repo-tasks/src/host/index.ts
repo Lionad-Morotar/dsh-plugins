@@ -29,7 +29,7 @@ import { readLogTail } from "./log-reader.ts";
 import { createRegistry } from "./registry.ts";
 import { defaultIsAlive, reconcileWorkspace } from "./reaper.ts";
 import { registerRepoTasksRoutes, type RouteDeps, type WebServerFace } from "./routes.ts";
-import { enumerateScripts } from "./scripts.ts";
+import { collectPackages } from "./scripts.ts";
 import { spawnTask } from "./spawn.ts";
 import { PACKAGE_NAME } from "../shared.ts";
 
@@ -179,7 +179,7 @@ export function apply(ctx: HostContext): void {
 
   const deps: RouteDeps = {
     registry,
-    enumerateScripts,
+    collectPackages,
     resolveWorkspace,
     reconcile: (workspaceHash) => reconcileWorkspace(dataDir, workspaceHash, { isAlive: defaultIsAlive, now: Date.now }),
     readLog: (workspaceHash, taskId, after) => readLogTail(dataDir, workspaceHash, taskId, after),

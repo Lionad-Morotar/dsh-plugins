@@ -103,3 +103,54 @@ export function writeCollapsed(workspace: string, collapsed: ReadonlySet<string>
     // Preference-only state: losing it is acceptable, throwing is not.
   }
 }
+
+/**
+ * Separate the synthetic local package from the enumerated ones.
+ *
+ * The host appends local tasks as one package with `kind: "local"` so the start
+ * route can reuse the `{pkgPath, script}` coordinate. The client does not show
+ * it as a tree branch, though: it belongs to no directory, and its `.dsh` path
+ * would render as a package the user never created. So it is lifted out and
+ * rendered as its own section above the pinned rows.
+ *
+ * At most one local package is expected. If a host ever sends more, the first
+ * wins and the rest stay in the list rather than being silently dropped: a
+ * visible oddity beats a task that cannot be started.
+ * @param packages - the flat package list as served.
+ * @returns the local package, if any, and a new list without it.
+ */
+export function splitLocalPackage(packages: readonly FlatPackage[]): {
+  local: FlatPackage | undefined;
+  packages: FlatPackage[];
+} {
+  const local = packages.find((pkg) => pkg.kind === "local");
+  if (local === undefined) return { local: undefined, packages: [...packages] };
+  const rest = packages.filter((pkg) => pkg !== local);
+  return { local, packages: rest };
+}
+
+/**
+ * Filter the local package's scripts by the live query.
+ *
+ * Name and command only: the local section renders no path badge, so matching
+ * the synthetic `.dsh` path would surface rows whose match the user cannot see.
+ * An empty query keeps every entry, which is what makes the section render
+ * unfiltered.
+ * @param local - the local package, when the workspace has one.
+ * @param rawQuery - the raw search box contents.
+ * @returns the entries to render, in declaration order.
+ */
+export function filterLocalScripts(
+  local: FlatPackage | undefined,
+  rawQuery: string,
+): Array<{ script: string; command: string }> {
+  if (local === undefined) return [];
+  // Normalized inline rather than imported from search.ts: that module already
+  // depends on this one for its node type, and a value import back would close
+  // the cycle.
+  const query = rawQuery.trim().toLowerCase();
+  if (query === "") return local.scripts;
+  return local.scripts.filter(
+    (entry) => entry.script.toLowerCase().includes(query) || entry.command.toLowerCase().includes(query),
+  );
+}

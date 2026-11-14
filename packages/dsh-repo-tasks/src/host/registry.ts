@@ -64,6 +64,21 @@ function defaultKillFn(pid: number, sig: string): boolean {
 }
 
 /**
+ * The directory a task runs in.
+ *
+ * A package script runs inside its own package, because that is where its
+ * manifest and its relative paths live. A local task has no package: its
+ * `pkgPath` is the synthetic `.dsh` coordinate, which names the task file
+ * rather than a directory, so joining it would hand the spawn seam a path that
+ * may not exist. Local commands therefore run at the workspace root, which is
+ * the directory the user was in when they wrote the command.
+ */
+function spawnDir(workspace: string, pkgPath: string, pm: PmName): string {
+  if (pm === "shell") return path.resolve(workspace);
+  return path.resolve(workspace, pkgPath);
+}
+
+/**
  * True while `pid` denotes a live process, probed with signal 0 (no signal
  * delivered). Only ESRCH means dead: EPERM means the process exists but is
  * owned by someone else, and must read as alive so a recycled or foreign pid
@@ -241,8 +256,9 @@ export async function createRegistry(deps: RegistryDeps): Promise<Registry> {
     try {
       spawned = await deps.spawnFn({
         pm: args.pm,
-        dir: path.resolve(args.workspace, args.pkgPath),
+        dir: spawnDir(args.workspace, args.pkgPath, args.pm),
         script: args.script,
+        command: args.command,
         logPath,
       });
     } catch (err) {

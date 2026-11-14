@@ -78,24 +78,35 @@ export interface WorkspaceState {
 }
 
 /**
- * Package managers the script probe recognises. The value decides the run
- * prefix (`pnpm run` / `npm run` / `yarn`), so it is part of the contract
- * rather than a display string: the host runs what the client showed.
+ * Package managers the script probe recognises, plus `shell` for tasks that
+ * declare a raw command line instead of an npm script. The value decides the
+ * run prefix (`pnpm run` / `npm run` / `yarn` / no prefix at all), so it is
+ * part of the contract rather than a display string: the host runs what the
+ * client showed.
  */
-export type PmName = "pnpm" | "npm" | "yarn";
+export type PmName = "pnpm" | "npm" | "yarn" | "shell";
+
+/** Runtime table of every PmName literal, same drift-proof pattern as TASK_STATUSES. */
+export const PM_NAMES = ["pnpm", "npm", "yarn", "shell"] as const;
+
+/** Narrow an untrusted value (route output) to PmName. */
+export function isPmName(value: unknown): value is PmName {
+  return typeof value === "string" && (PM_NAMES as readonly string[]).includes(value);
+}
 
 /**
  * How a package sits in the workspace tree. `root` is the workspace's own
  * package.json, `workspace` a pnpm-workspace.yaml member, `submodule` a git
- * submodule root (its own repo, possibly with its own workspace members).
- * The client builds the collapsible tree from pkgPath ancestry and uses the
- * kind only for the submodule badge, so the host must report what the
- * filesystem said, not what the directory name suggests.
+ * submodule root (its own repo, possibly with its own workspace members),
+ * `local` a task declared in the workspace's own local task file rather than
+ * in any package.json. The client builds the collapsible tree from pkgPath
+ * ancestry and uses the kind only for the submodule badge, so the host must
+ * report what the filesystem said, not what the directory name suggests.
  */
-export type PackageKind = "root" | "workspace" | "submodule";
+export type PackageKind = "root" | "workspace" | "submodule" | "local";
 
 /** Runtime table of every PackageKind literal, same drift-proof pattern as TASK_STATUSES. */
-export const PACKAGE_KINDS = ["root", "workspace", "submodule"] as const;
+export const PACKAGE_KINDS = ["root", "workspace", "submodule", "local"] as const;
 
 /** Narrow an untrusted value (route output) to PackageKind. */
 export function isPackageKind(value: unknown): value is PackageKind {
@@ -119,12 +130,48 @@ export interface ScriptEntry {
 }
 
 /**
+ * Where a workspace keeps its hand-written tasks. Fixed and relative on
+ * purpose: the file travels with the repo, so a teammate who clones it gets
+ * the same task list, and the host never has to ask the client where to look.
+ */
+export const LOCAL_TASKS_RELATIVE_PATH = ".dsh/repo-tasks/repo-tasks.local.json";
+
+/**
+ * One task declared in the local task file. `command` is a raw command line
+ * run by the shell, not an npm script name: these entries exist precisely for
+ * the things a package.json cannot express (a one-off migration, a docker
+ * compose up, a script in a package that has no manifest).
+ */
+export interface LocalTaskEntry {
+  name: string;
+  command: string;
+}
+
+/**
+ * Whether the workspace's local task file could be used. `path` is always the
+ * fixed relative path so the client can render it without a second source of
+ * truth. `invalid` carries one readable reason and no tasks: the file is read
+ * as an atomic unit, so a single bad entry means the user gets an explanation
+ * instead of a silently shortened list they would have to diff by hand.
+ */
+export interface LocalTasksStatus {
+  path: string;
+  state: "absent" | "loaded" | "invalid";
+  message?: string;
+}
+
+/**
  * Answer to "what can I run here". The union keeps failure modes explicit: a
  * workspace that is not a repo, or whose package.json cannot be read, answers
  * `ok: false` with a stable `code` the client can branch on, instead of a
  * status the client has to guess. `workspace` is echoed back so one route can
  * serve a client that wants to confirm the snapshot is about the workspace it
  * thinks it asked about.
+ *
+ * `localTasks` rides the ok branch rather than the package list because the
+ * file's state is reported, not its contents: a broken local task file must
+ * not take the whole script list down with it, and the client needs to say
+ * "your file is wrong, here is why" next to scripts that still work.
  */
 export type ScriptsResponse =
   | {
@@ -136,6 +183,7 @@ export type ScriptsResponse =
         pm: PmName;
         scripts: Array<{ script: string; command: string }>;
       }>;
+      localTasks: LocalTasksStatus;
     }
   | { ok: false; code: string; message: string };
 
