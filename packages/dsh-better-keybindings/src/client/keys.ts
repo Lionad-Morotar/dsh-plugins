@@ -76,8 +76,12 @@ export function classifyTarget(node: EventTarget | null): caretTarget {
   return "none";
 }
 
-/** Input types that carry a text caret and honour setSelectionRange. */
-const TEXT_INPUT_TYPES = new Set(["text", "search", "url", "tel", "email", "password", "number", ""]);
+/**
+ * Input types that carry a text caret and honour setSelectionRange. email and
+ * number show a caret but expose no selection API (selectionStart is null,
+ * setSelectionRange throws), so the browser keeps their Home/End.
+ */
+const TEXT_INPUT_TYPES = new Set(["text", "search", "url", "tel", "password", ""]);
 
 /** The one scroll fraction this plugin implements; see {@link matchScrollKey}. */
 export const HALF_PAGE = 0.5;

@@ -481,6 +481,7 @@ export function createApp(deps: AppDeps = {}): KeysApp {
         if (target === "none") return;
         const action = matchCaretKey(like, target);
         if (action === null) return;
+        if (target === "text-field" && !hasSelectionOffsets(event.target)) return;
 
         event.preventDefault();
 
@@ -510,4 +511,14 @@ export function createApp(deps: AppDeps = {}): KeysApp {
       };
     },
   };
+}
+
+/**
+ * Whether a text field reports numeric selection offsets. Checked before the
+ * default is cancelled: a field with null offsets cannot take setSelectionRange,
+ * and cancelling first would leave the key doing nothing at all.
+ */
+function hasSelectionOffsets(node: EventTarget | null): boolean {
+  const field = node as Partial<TextFieldLike> | null;
+  return typeof field?.selectionStart === "number" && typeof field.selectionEnd === "number";
 }

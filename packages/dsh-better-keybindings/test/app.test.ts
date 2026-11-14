@@ -130,6 +130,40 @@ describe("target gating", () => {
     expect(e.defaultPrevented).toBe(false);
   });
 
+  it.each(["email", "number"])("a %s input keeps the browser's Home/End and does not throw", (type) => {
+    // These types have no selection API: selectionStart is null and
+    // setSelectionRange throws InvalidStateError, so claiming the key would
+    // cancel the native move and then fail.
+    const input = doc.createElement("input");
+    input.type = type;
+    input.value = type === "email" ? "a@b.co" : "42";
+    doc.body.append(input);
+    input.focus();
+    mount();
+    const errors: unknown[] = [];
+    const onError = (event: ErrorEvent) => errors.push(event.error);
+    dom.window.addEventListener("error", onError);
+    const e = keydown({ key: "Home" });
+    input.dispatchEvent(e);
+    dom.window.removeEventListener("error", onError);
+    expect(e.defaultPrevented).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  it.each(["text", "search", "url", "tel", "password"])("a %s input still gets Home moved to the line start", (type) => {
+    const input = doc.createElement("input");
+    input.type = type;
+    input.value = "hello";
+    doc.body.append(input);
+    input.focus();
+    input.setSelectionRange(3, 3);
+    mount();
+    const e = keydown({ key: "Home" });
+    input.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true);
+    expect(input.selectionStart).toBe(0);
+  });
+
   it("Alt+Home is left to the host", () => {
     const el = textarea("one", 1);
     mount();
