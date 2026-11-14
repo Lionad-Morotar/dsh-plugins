@@ -281,6 +281,7 @@ export interface CommitFocus {
 export interface CommitJumpViewFocus {
   request?(view: string, focus: string): void;
   take?(view: string): string | undefined;
+  subscribe?(listener: () => void): () => void;
 }
 
 /** Every seam a commit-file jump may deliver through, newest first. */
@@ -385,6 +386,51 @@ export function createReviewCompareJump({ seam, sessionId }: ReviewCompareWiring
     if (seam.views?.open(sessionId, "pr-explorer", focus) === true) return;
     if (seam.openView?.("pr-explorer", focus) === true) return;
     seam.viewFocus?.request?.("pr-explorer", focus);
+  };
+}
+
+/** Every seam a commit-review jump may deliver through, newest first. */
+export interface CommitReviewSeam {
+  openViewOrSwitch?(id: string, focus?: string): { readonly opened: boolean; readonly focused: boolean };
+  views?: JumpViews;
+  openView?(id: string, focus?: string): boolean | void;
+  viewFocus?: CommitJumpViewFocus;
+}
+
+/** What one commit-review jump closure owns. */
+export interface CommitReviewWiring {
+  readonly seam: CommitReviewSeam;
+  readonly sessionId: string;
+}
+
+/**
+ * Build the commit-detail-to-review-view jump.
+ *
+ * The review view reads `commit:<hash>` and compares that commit with its first
+ * parent. Delivery follows the same queue, switch and legacy fallback order as
+ * the other workbench jumps so a lazily mounted target cannot lose its focus.
+ * @param wiring - the workbench seams and the session whose views open.
+ * @returns a `(hash)` function.
+ */
+export function createCommitReviewJump({ seam, sessionId }: CommitReviewWiring): (hash: string) => void {
+  return hash => {
+    const cleanHash = typeof hash === "string" ? hash.trim().toLowerCase() : "";
+    if (!/^[0-9a-f]{4,64}$/u.test(cleanHash)) return;
+    const focus = `commit:${cleanHash}`;
+
+    if (seam.openViewOrSwitch !== undefined) {
+      seam.viewFocus?.request?.("review-map", focus);
+      const result = seam.openViewOrSwitch("review-map", focus);
+      if (result.focused) {
+        seam.viewFocus?.take?.("review-map");
+        return;
+      }
+      if (result.opened) return;
+      seam.viewFocus?.take?.("review-map");
+    }
+    if (seam.views?.open(sessionId, "review-map", focus) === true) return;
+    if (seam.openView?.("review-map", focus) === true) return;
+    seam.viewFocus?.request?.("review-map", focus);
   };
 }
 

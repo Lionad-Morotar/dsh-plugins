@@ -29,12 +29,14 @@ import type { Translate } from "./copy.ts";
 import { createViewMemoryRegistry } from "./view-memory.ts";
 import {
   createCommitJump,
+  createCommitReviewJump,
   createJump,
   createReviewCompareJump,
   groupChanges,
   layoutGraph,
   parseCommitFocus,
   type CommitJumpSeam,
+  type CommitReviewSeam,
   type GraphRow,
   type ReviewCompareSeam,
 } from "./model.ts";
@@ -975,6 +977,21 @@ export function createGitExplorerView(wiring: ViewWiring) {
       return createReviewCompareJump({ seam, sessionId: sessionId ?? "" });
     }, [workbench, sessionId]);
 
+    const onReviewCommit = useMemo((): ((hash: string) => void) | undefined => {
+      const canSwitch =
+        workbench.openViewOrSwitch !== undefined ||
+        workbench.openView !== undefined ||
+        workbench.views !== undefined;
+      if (!canSwitch) return undefined;
+      const seam: CommitReviewSeam = {
+        ...(workbench.views === undefined ? {} : { views: workbench.views }),
+        ...(workbench.openView === undefined ? {} : { openView: workbench.openView }),
+        ...(workbench.openViewOrSwitch === undefined ? {} : { openViewOrSwitch: workbench.openViewOrSwitch }),
+        ...(workbench.viewFocus === undefined ? {} : { viewFocus: workbench.viewFocus }),
+      };
+      return createCommitReviewJump({ seam, sessionId: sessionId ?? "" });
+    }, [workbench, sessionId]);
+
     // One reference write: the span comes from the composer's own capture, the
     // chip from the session facade, and plain text is the last resort. The
     // facade is resolved per click rather than per mount because it throws once
@@ -1211,6 +1228,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
                   onSelect={selectRow}
                   onOpenFile={onOpenCommitFile}
                   {...(onCompareToHead === undefined ? {} : { onCompareToHead })}
+                  {...(onReviewCommit === undefined ? {} : { onReviewCommit })}
                   refs={selectedRefs}
                   {...(props.inputActions === undefined ? {} : { inputActions: props.inputActions })}
                   {...(phase === undefined ? {} : { phase })}
