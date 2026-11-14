@@ -348,3 +348,67 @@ describe("MarkdownView diagram fence", () => {
     expect(summary?.textContent).toBe("T:preview.mermaid.source");
   });
 });
+
+/**
+ * GFM tables in the reading mode.
+ *
+ * The reader is what a commit version now falls back to, and the document that
+ * prompted the fix was a README whose index tables rendered as one paragraph of
+ * pipes and dashes. The shape below is that table: two columns, a body of links,
+ * and emphasis that has to survive inside a cell.
+ */
+describe("MarkdownView GFM tables", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  });
+
+  const TABLE = [
+    "| 文档 | 职责 |",
+    "| --- | --- |",
+    "| [根 SPEC](../SPEC.md) | 跨项目工程约束与完成标准 |",
+    "| [工程架构](architecture/monorepo-foundation.md) | 工作区、生成、数据库与部署 |",
+    "| 门禁规范 | **固定**阶段、`结果协议`与证据 |",
+  ].join("\n");
+
+  async function mount(text: string): Promise<void> {
+    await act(async () => {
+      root.render(createElement(MarkdownView, { text }));
+    });
+  }
+
+  it("renders a table instead of a paragraph", async () => {
+    await mount(TABLE);
+
+    expect(host.querySelectorAll("table")).toHaveLength(1);
+    expect(host.querySelector("p")?.textContent ?? "").not.toContain("| 文档");
+  });
+
+  it("keeps the header, the rows and the inline markup inside cells", async () => {
+    await mount(TABLE);
+
+    expect([...host.querySelectorAll("thead th")].map(cell => cell.textContent)).toEqual(["文档", "职责"]);
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(3);
+    expect(host.querySelector("tbody a")?.getAttribute("href")).toBe("../SPEC.md");
+    expect(host.querySelector("tbody strong")?.textContent).toBe("固定");
+    expect(host.querySelector("tbody code")?.textContent).toBe("结果协议");
+  });
+
+  it("leaves a header and delimiter with different cell counts as text", async () => {
+    await mount(["| 文档 | 职责 |", "| --- | --- | --- |", "| 甲 | 乙 |"].join("\n"));
+
+    expect(host.querySelectorAll("table")).toHaveLength(0);
+    expect(host.querySelector("p")?.textContent).toContain("| 文档 |");
+  });
+});

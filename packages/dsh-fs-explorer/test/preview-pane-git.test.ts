@@ -112,7 +112,9 @@ describe("PreviewPane commit versions", () => {
       await Promise.resolve();
     });
     expect(host.querySelector('[data-testid="fs-preview-deleted"]')?.textContent).toBe("preview.deletedCommit");
-    expect(host.querySelector('[data-testid="fs-preview-plain"]')?.textContent).toBe("kept text");
+    // The page-only plaintext reader draws a commit version too, so the text
+    // arrives with its gutter rather than as the bare fallback block.
+    expect(host.querySelector('[data-testid="fs-preview-plaintext"]')?.textContent).toContain("kept text");
   });
 
   it("names the submodule refusal instead of a generic failure", async () => {

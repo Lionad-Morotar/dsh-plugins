@@ -633,6 +633,9 @@ export function createBuiltinRenderers(): readonly RendererContribution[] {
       label: "Markdown",
       match: { extensions: [...MARKDOWN_EXTENSIONS] },
       priority: 0,
+      // Reads the page the pane holds, so a commit version gets the same GFM
+      // reader the working tree does.
+      pageOnly: true,
       load: () => loadPreviewChunk().then(createMarkdownRenderer),
     },
     {
@@ -640,6 +643,7 @@ export function createBuiltinRenderers(): readonly RendererContribution[] {
       label: "纯文本",
       match: { extensions: [...PLAINTEXT_EXTENSIONS], names: [...PLAINTEXT_NAMES] },
       priority: PLAINTEXT_RENDERER_PRIORITY,
+      pageOnly: true,
       // Synchronous on purpose: this renderer draws text and needs no chunk, so
       // it must not touch a loader even to resolve an already-cached module.
       load: () => Promise.resolve(createPlaintextRenderer()),
@@ -649,6 +653,7 @@ export function createBuiltinRenderers(): readonly RendererContribution[] {
       label: "源码",
       match: {},
       priority: SOURCE_RENDERER_PRIORITY,
+      pageOnly: true,
       load: () => loadPreviewChunk().then(createSourceRenderer),
     },
     ...(Object.keys(FAMILY_CHUNKS) as PreviewFamily[]).map(family => ({
@@ -838,12 +843,16 @@ export function PreviewPane({ sessionId, files, path, revision, git, t, visible 
   const pageSettled = snapshot.path === path && (snapshot.status === "ready" || snapshot.status === "failed");
 
   useEffect(() => {
-    // A commit version has no byte reader. Loading its family renderer would
-    // ask the working tree for the file and paint the wrong revision.
-    if (path === undefined || revision !== undefined) {
+    if (path === undefined) {
       setRendererState(IDLE_RENDERER);
       return;
     }
+    // A commit version arrives through the Git `show` route: the pane holds its
+    // text, but no renderer may reach a draft session or read working-tree bytes
+    // for it. The query restricts the answer to renderers that draw that page,
+    // so the shipped Markdown reader renders the commit's tables while a plugin
+    // that owns an editable document stays out of the revision panel.
+    const pageOnly = revision !== undefined;
     // A file with no suffix can only be routed by its first line, and that
     // evidence arrives with the page. Loading the preview chunk before then would
     // download it for a file that turns out to have a block of its own, so the
@@ -855,7 +864,7 @@ export function PreviewPane({ sessionId, files, path, revision, git, t, visible 
     // would never end.
     const suffixless = !/[^/]\.[^/]+$/u.test(path);
     if (suffixless && !pageSettled) return;
-    const winner = registry.resolve({ path });
+    const winner = registry.resolve({ path, pageOnly });
     // A text file whose language ships its own chunk is drawn by that chunk, and
     // that chunk carries its own editor. Fetching the preview chunk as well
     // would download a second CodeMirror core whose extensions the language
@@ -881,7 +890,7 @@ export function PreviewPane({ sessionId, files, path, revision, git, t, visible 
       setRendererState({ status: "ready", contribution: winner, module: MONOCHROME_MODULE });
       return;
     }
-    const selection = loadRenderer(registry, { path });
+    const selection = loadRenderer(registry, { path, pageOnly });
     if (selection === undefined) {
       setRendererState(IDLE_RENDERER);
       return;

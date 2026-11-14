@@ -1127,3 +1127,138 @@ describe("preview pane renderer resolution evidence", () => {
     expect(calls.slice(afterFirst.length)).not.toContain("./client.lang-python.js");
   });
 });
+
+/**
+ * The commit-version panel.
+ *
+ * A revision arrives as text through the Git `show` route: the pane holds the
+ * page, and every renderer that would read the working tree — a plugin's draft
+ * session, a byte family — must stay out of it. The shipped Markdown reader is
+ * the case that motivated the split: a README opened from a commit rendered as
+ * a paragraph of pipes because the only page-safe fallback had no tables.
+ */
+describe("preview pane commit version", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  let Pane: typeof PreviewPane;
+  let createBuiltinRenderers: (typeof import("../src/client/preview-pane.tsx"))["createBuiltinRenderers"];
+  let calls: string[];
+  let rendered: string[];
+  let pluginLoaded: boolean;
+
+  const COMMIT_TEXT = "# 标题\n\n| 内容 | 状态 |\n| --- | --- |\n| 甲 | 已整理 |\n";
+
+  beforeEach(async () => {
+    vi.resetModules();
+    const module = await import("../src/client/preview-pane.tsx");
+    Pane = module.PreviewPane;
+    createBuiltinRenderers = module.createBuiltinRenderers;
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    calls = [];
+    rendered = [];
+    pluginLoaded = false;
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  });
+
+  /** Hand the preview chunk a recording fake through the loader's boot seam. */
+  async function bootChunk(): Promise<void> {
+    const previewChunk = await import("../src/client/preview-chunk.ts");
+    const require = ((specifier: string): unknown => {
+      throw new Error(`unexpected platform require: ${specifier}`);
+    }) as { (specifier: string): unknown; async(specifier: string): Promise<unknown> };
+    require.async = async (specifier: string): Promise<unknown> => {
+      calls.push(specifier);
+      if (specifier === "./client.preview.js") {
+        return {
+          renderer: "codemirror",
+          mountCodePreview: (element: HTMLElement, options: { text: string }) => {
+            element.textContent = options.text;
+            return { update() {}, revealRange() {}, clearSelection() {}, destroy() {} };
+          },
+          MarkdownView: (props: { text: string }) => {
+            rendered.push(props.text);
+            return null;
+          },
+        };
+      }
+      throw new Error(`unexpected chunk ${specifier}`);
+    };
+    previewChunk.boot(require);
+  }
+
+  /** A registry with the shipped renderers plus a plugin that owns the document. */
+  async function registryWithPlugin() {
+    const { createRendererRegistry } = await import("../src/client/renderer-registry.ts");
+    const registry = createRendererRegistry();
+    for (const contribution of createBuiltinRenderers()) registry.register(contribution);
+    registry.register({
+      id: "plugin.markdown",
+      label: "Markdown",
+      match: { extensions: [".md"] },
+      priority: 10,
+      load: async () => {
+        pluginLoaded = true;
+        return { renderer: "plugin", Body: () => null };
+      },
+    });
+    return registry;
+  }
+
+  /** The Git face that answers one page of a commit version. */
+  function gitFace() {
+    return {
+      show: async () => ({ ok: true, value: { ok: true, page: { text: COMMIT_TEXT, lines: 5, eof: true } } }),
+    };
+  }
+
+  async function show(revision: string | undefined, files?: Parameters<typeof PreviewPane>[0]["files"]): Promise<void> {
+    await bootChunk();
+    const registry = await registryWithPlugin();
+    await act(async () => {
+      root.render(
+        createElement(Pane, {
+          sessionId: "s1",
+          path: "docs/README.md",
+          t,
+          renderers: registry,
+          ...(revision === undefined ? {} : { revision, git: gitFace() }),
+          ...(files === undefined ? {} : { files }),
+        }),
+      );
+    });
+    await act(async () => {
+      for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+    });
+  }
+
+  it("draws a commit version with the page-only GFM reader", async () => {
+    await show("abc123");
+
+    // The plugin that owns the working-tree document must not even be loaded:
+    // its source of truth is the workspace, not the commit.
+    expect(pluginLoaded).toBe(false);
+    expect(calls).toContain("./client.preview.js");
+    expect(rendered.length).toBeGreaterThan(0);
+    expect(rendered.every(text => text === COMMIT_TEXT)).toBe(true);
+    expect(host.querySelector('[data-testid="fs-preview"]')?.getAttribute("data-renderer")).toBe("codemirror");
+  });
+
+  it("still lets the plugin own the same file in the working tree", async () => {
+    const files = {
+      list: async () => ({ entries: [] }),
+      read: async () => ({ ok: true, value: { text: COMMIT_TEXT, offset: 1, lines: 5, eof: true } }),
+    };
+    await show(undefined, files);
+
+    expect(pluginLoaded).toBe(true);
+    expect(calls).not.toContain("./client.preview.js");
+  });
+});

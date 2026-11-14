@@ -115,6 +115,17 @@ export interface RendererContribution {
   readonly match: RendererMatch;
   /** Larger wins; ties break on id. Defaults to 0. */
   readonly priority?: number;
+  /**
+   * Whether this renderer draws only the page the pane already holds.
+   *
+   * A renderer that reads the file itself — a draft session over the workspace,
+   * a byte reader over the working tree — has nothing to draw for a commit
+   * version: its source is the object store, not those services. Declaring this
+   * is what keeps such a renderer out of a revision panel instead of letting it
+   * paint the working tree under a commit's name. The shipped Markdown reader,
+   * plaintext view and source editor qualify because they receive `page.text`.
+   */
+  readonly pageOnly?: boolean;
   /** Fetch this renderer's module; only ever called for the winner. */
   load(): Promise<RendererModule>;
 }
@@ -122,6 +133,13 @@ export interface RendererContribution {
 /** What the pane asks the registry about one file. */
 export interface RendererQuery {
   readonly path: string;
+  /**
+   * Restrict the answer to renderers that draw the held page.
+   *
+   * The pane sets this for a commit version, whose text arrives through the Git
+   * `show` route rather than the file services a renderer would read.
+   */
+  readonly pageOnly?: boolean;
 }
 
 /** The registry the client service exposes. */
@@ -291,6 +309,7 @@ export function createRendererRegistry(options: RendererRegistryOptions = {}): R
       const baseName = baseNameOf(query.path);
       let winner: Entry | undefined;
       for (const entry of entries.values()) {
+        if (query.pageOnly === true && entry.contribution.pageOnly !== true) continue;
         if (!claims(entry, suffix, family, baseName)) continue;
         if (winner === undefined || outranks(entry.contribution, winner.contribution)) winner = entry;
       }

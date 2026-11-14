@@ -33,6 +33,7 @@ function contributionOf(id: string, overrides: Partial<RendererContribution> = {
     label: overrides.label ?? id,
     match: overrides.match ?? { extensions: [".md"] },
     ...(overrides.priority === undefined ? {} : { priority: overrides.priority }),
+    ...(overrides.pageOnly === undefined ? {} : { pageOnly: overrides.pageOnly }),
     load: overrides.load ?? (async () => moduleOf()),
   };
 }
@@ -378,5 +379,42 @@ describe("client service", () => {
 
     dispose();
     expect(provided.has("fsExplorer")).toBe(false);
+  });
+});
+
+describe("renderer registry page-only answers", () => {
+  it("skips a higher-priority renderer that reads the file itself", () => {
+    const registry = createRendererRegistry();
+    registry.register(contributionOf("plugin.document", { priority: 100 }));
+    registry.register(contributionOf("plugin.page", { priority: 0, pageOnly: true }));
+
+    expect(registry.resolve({ path: "docs/README.md", pageOnly: true })?.id).toBe("plugin.page");
+    expect(registry.resolve({ path: "docs/README.md" })?.id).toBe("plugin.document");
+  });
+
+  it("never loads the renderer it skipped", () => {
+    const registry = createRendererRegistry();
+    const load = vi.fn(async () => moduleOf());
+    registry.register(contributionOf("plugin.document", { priority: 100, load }));
+    registry.register(contributionOf("plugin.page", { priority: 0, pageOnly: true }));
+
+    loadRenderer(registry, { path: "docs/README.md", pageOnly: true });
+
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("keeps the page-only filter from changing ordinary working-tree answers", () => {
+    const registry = createRendererRegistry();
+    registry.register(contributionOf("plugin.document", { priority: 100 }));
+
+    expect(registry.resolve({ path: "docs/README.md", pageOnly: false })?.id).toBe("plugin.document");
+    expect(registry.resolve({ path: "docs/README.md" })?.id).toBe("plugin.document");
+  });
+
+  it("answers undefined when only a file-reading renderer claims the path", () => {
+    const registry = createRendererRegistry();
+    registry.register(contributionOf("plugin.document", { priority: 100 }));
+
+    expect(registry.resolve({ path: "docs/README.md", pageOnly: true })).toBeUndefined();
   });
 });
