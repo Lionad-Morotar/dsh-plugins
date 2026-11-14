@@ -59,6 +59,20 @@ async function requestJson(fetchImpl: typeof fetch, url: string): Promise<unknow
 }
 
 /**
+ * Serialize the comparison once for all three routes.
+ *
+ * A commit's identity is part of the scope, not a separate detail or index
+ * option. Keeping that rule here prevents one route from silently falling back
+ * to the host's default scope when a new scope kind is added.
+ */
+function reviewQuery(sessionId: string, scope: ReviewScope): URLSearchParams {
+  const query = new URLSearchParams({ sessionId, scope: scope.kind });
+  if (scope.kind === "branch" && scope.baseRef !== undefined) query.set("base", scope.baseRef);
+  if (scope.kind === "commit") query.set("commit", scope.hash);
+  return query;
+}
+
+/**
  * Build the runtime that talks to the host's routes.
  *
  * @param fetchImpl - the fetch to use; injectable so the contract is testable.
@@ -67,11 +81,7 @@ async function requestJson(fetchImpl: typeof fetch, url: string): Promise<unknow
 export function createHttpRuntime(fetchImpl: typeof fetch = fetch): ReviewRuntime {
   return {
     async loadSnapshot(sessionId, scope) {
-      const query = new URLSearchParams({ sessionId, scope: scope.kind });
-      // The base is only sent when the caller named one: an empty `base=` would
-      // read as "resolve it yourself" on the host, which is a different request
-      // than the one this caller made.
-      if (scope.kind === "branch" && scope.baseRef !== undefined) query.set("base", scope.baseRef);
+      const query = reviewQuery(sessionId, scope);
       const body = await requestJson(fetchImpl, `${ROUTE_PREFIX}/state?${query.toString()}`);
       // A domain failure (200 + ok:false) is passed through untouched: the view
       // maps the code to its own copy, and translating here would put the
@@ -80,8 +90,8 @@ export function createHttpRuntime(fetchImpl: typeof fetch = fetch): ReviewRuntim
     },
 
     async loadDiff(sessionId, scope, path) {
-      const query = new URLSearchParams({ sessionId, path, scope: scope.kind });
-      if (scope.kind === "branch" && scope.baseRef !== undefined) query.set("base", scope.baseRef);
+      const query = reviewQuery(sessionId, scope);
+      query.set("path", path);
       // The path goes through URLSearchParams rather than string concatenation:
       // a repository-relative path can hold `&`, `#` and non-ASCII names, and a
       // hand-built query would cut it in half at the first of those.
@@ -92,8 +102,7 @@ export function createHttpRuntime(fetchImpl: typeof fetch = fetch): ReviewRuntim
     async loadIndex(sessionId, scope) {
       // Same query shape as the change list, because it is the same question
       // about the same two revisions; only the answer is bigger.
-      const query = new URLSearchParams({ sessionId, scope: scope.kind });
-      if (scope.kind === "branch" && scope.baseRef !== undefined) query.set("base", scope.baseRef);
+      const query = reviewQuery(sessionId, scope);
       const body = await requestJson(fetchImpl, `${ROUTE_PREFIX}/index?${query.toString()}`);
       return body as ReviewIndexResult;
     },

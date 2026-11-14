@@ -34,6 +34,7 @@ const STRINGS: ReviewMapViewStrings = {
   repoFallback: "未知仓库",
   scopeWorktree: "未提交",
   scopeBranch: "分支对比",
+  scopeCommit: "提交 {hash}",
   refresh: "重新读取",
   statLines: "源码行",
   statFiles: "改动文件",

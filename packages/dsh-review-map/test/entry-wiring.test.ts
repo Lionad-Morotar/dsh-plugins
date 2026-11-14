@@ -14,9 +14,10 @@
  * second spelling of any of them is a tab that silently never appears.
  */
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 
 import { EN, ZH } from "../src/client/copy.ts";
-import clientPlugin, { apply } from "../src/client/entry.ts";
+import clientPlugin, { apply, inject } from "../src/client/entry.ts";
 import { LOCALE_NAMESPACE, PACKAGE_NAME, ROUTE_PREFIX, VIEW_ID, VIEW_ORDER, VIEW_SLOT } from "../src/shared.ts";
 
 interface SlotRegistration {
@@ -79,6 +80,8 @@ describe("review map contract", () => {
     expect(EN["review-map.tabTitle"]).toBe("Review");
     expect(ZH["review-map.empty"]).toBeTruthy();
     expect(EN["review-map.empty"]).toBeTruthy();
+    expect(ZH["review-map.scopeCommit"]).toBe("提交 {hash}");
+    expect(EN["review-map.scopeCommit"]).toBe("Commit {hash}");
     // A key present in one dictionary and missing from the other renders as a
     // blank label on the other language, which no type check catches.
     expect(Object.keys(ZH).sort()).toEqual(Object.keys(EN).sort());
@@ -86,9 +89,14 @@ describe("review map contract", () => {
 });
 
 describe("review map client entry", () => {
-  it("waits for exactly the slots and locale services", () => {
+  it("declares the same workbench-capable Cordis injection in source and the manifest", () => {
     expect(clientPlugin.name).toBe("dsh-review-map");
-    expect(clientPlugin.inject).toEqual(["slots", "locale"]);
+    expect(clientPlugin.inject).toEqual(["slots", "locale", "workbench"]);
+    expect(clientPlugin.inject).toBe(inject);
+    const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+      readonly dsh?: { readonly client?: { readonly inject?: unknown } };
+    };
+    expect(manifest.dsh?.client?.inject).toEqual(["workbench"]);
   });
 
   it("registers the conversation view tab after files, Git and the board", () => {

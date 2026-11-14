@@ -29,7 +29,7 @@
   "dsh": {
     "client": {
       "platform": "web",
-      "inject": []
+      "inject": ["workbench"]
     },
     "bundle": {
       "patch": "./cordis.patch.yml"

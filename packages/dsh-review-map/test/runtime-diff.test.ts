@@ -101,6 +101,21 @@ describe("the diff request", () => {
     expect(queryOf(calls[0]?.url ?? "")).toEqual({ sessionId: "session-1", path: "src/a.ts", scope: "branch" });
   });
 
+  it("sends the full selected commit hash with the file path", async () => {
+    const { impl, calls } = fakeFetch(DIFF);
+    const runtime = createHttpRuntime(impl);
+    const hash = "ce39fc40496405dde7d61d9617c5190362505f70";
+
+    await runtime.loadDiff("session-1", { kind: "commit", hash }, "src/a.ts");
+
+    expect(queryOf(calls[0]?.url ?? "")).toEqual({
+      sessionId: "session-1",
+      path: "src/a.ts",
+      scope: "commit",
+      commit: hash,
+    });
+  });
+
   it("encodes a path that needs it", async () => {
     const { impl, calls } = fakeFetch(DIFF);
     const runtime = createHttpRuntime(impl);

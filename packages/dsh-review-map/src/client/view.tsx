@@ -38,6 +38,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 
 import { createHttpRuntime, type ReviewRuntime } from "./runtime.ts";
+import { parseCommitFocus, type WorkbenchFace } from "./interop.ts";
 import { loadMapChunk, type MapChunkModule } from "./chunk-loader.ts";
 import { createReviewMapMemoryRegistry, type ReviewScopeKind } from "./view-memory.ts";
 import type { MapData, MapHandle, MapHandlers, MapOptions } from "./map/contract.ts";
@@ -56,6 +57,7 @@ import {
   statusMark,
   summaryOf,
 } from "./model.ts";
+import { VIEW_ID } from "../shared.ts";
 import type {
   ChangedFile,
   ChangedFileStatus,
@@ -66,9 +68,17 @@ import type {
   ReviewSnapshot,
 } from "../shared.ts";
 
+/** The request the conversation shell carries when it switches to this tab. */
+export interface ReviewMapViewRequestLike {
+  readonly view: string;
+  readonly focus: string;
+}
+
 /** Owner props the host passes to a `conversation.view` entry. */
 export interface ConversationViewProps {
   readonly sessionId?: string;
+  readonly viewRequest?: ReviewMapViewRequestLike | null;
+  readonly completeViewRequest?: () => void;
 }
 
 /** Strings the view renders, bound through the locale seat by the entry. */
@@ -77,6 +87,8 @@ export interface ReviewMapViewStrings {
   readonly repoFallback: string;
   readonly scopeWorktree: string;
   readonly scopeBranch: string;
+  /** A selected commit badge; `{hash}` receives its short, lowercase hash. */
+  readonly scopeCommit: string;
   readonly refresh: string;
   readonly statLines: string;
   readonly statFiles: string;
@@ -156,10 +168,25 @@ export interface ReviewMapViewOptions {
    * testing the loader rather than the view.
    */
   readonly mapLoader?: () => Promise<MapChunkModule>;
+  /** The focus queue, when the workbench core is present. */
+  readonly workbench?: WorkbenchFace;
 }
 
-/** The two ranges a review can be about. */
+/** The two ranges a reader can choose manually. */
 type ScopeKind = ReviewScopeKind;
+
+const WORKTREE_SCOPE: ReviewScope = { kind: "worktree" };
+
+function manualScope(kind: ScopeKind): ReviewScope {
+  return kind === "branch" ? { kind: "branch" } : WORKTREE_SCOPE;
+}
+
+/** A primitive effect key: object identity must never trigger another read. */
+function reviewScopeKey(scope: ReviewScope): string {
+  if (scope.kind === "commit") return `commit:${scope.hash}`;
+  if (scope.kind === "branch") return `branch:${scope.baseRef ?? ""}`;
+  return "worktree";
+}
 
 /** What the list is showing right now. */
 type Phase =
@@ -444,16 +471,20 @@ export function createReviewMapView({
   strings,
   runtime = createHttpRuntime(),
   mapLoader = loadMapChunk,
+  workbench,
 }: ReviewMapViewOptions): (props: ConversationViewProps) => ReactElement {
   // The browsing state per session: the host unmounts this view on every tab
   // switch, so the range and the two selected paths live in this factory
   // closure instead of the component.
   const memoryRegistry = createReviewMapMemoryRegistry();
-  return function ReviewMapView({ sessionId }: ConversationViewProps): ReactElement {
+  return function ReviewMapView({ sessionId, viewRequest, completeViewRequest }: ConversationViewProps): ReactElement {
     // What this conversation remembers from its last mount. Mutated in place,
     // so the next mount of the same session reads exactly what this one left.
     const memory = useMemo(() => memoryRegistry.forSession(sessionId), [memoryRegistry, sessionId]);
-    const [scopeKind, setScopeKind] = useState<ScopeKind>(() => memory.scopeKind ?? "worktree");
+    const [scope, setScope] = useState<ReviewScope>(() => memory.scope ?? manualScope(memory.scopeKind ?? "worktree"));
+    const scopeRef = useRef(scope);
+    scopeRef.current = scope;
+    const selectedScopeKey = reviewScopeKey(scope);
     const [phase, setPhase] = useState<Phase>({ kind: "idle" });
     const [selectedPath, setSelectedPath] = useState<string | undefined>(() => memory.selectedPath);
     const [openPath, setOpenPath] = useState<string | undefined>(() => memory.openPath);
@@ -479,13 +510,14 @@ export function createReviewMapView({
     // one effect: two effects would let the first load run against the old range.
     const lastSession = useRef<string | undefined>(sessionId);
     const detailBody = useRef<HTMLDivElement | null>(null);
+    const restoredDetail = useRef<string | undefined>(memory.openPath);
+    const handledRequest = useRef<string | undefined>(undefined);
 
     const load = useCallback(
-      (session: string, kind: ScopeKind): void => {
+      (session: string, scope: ReviewScope): void => {
         listRequest.current += 1;
         const mine = listRequest.current;
         setPhase({ kind: "loading" });
-        const scope: ReviewScope = kind === "branch" ? { kind: "branch" } : { kind: "worktree" };
         runtime.loadSnapshot(session, scope).then(
           result => {
             if (listRequest.current !== mine) return;
@@ -503,12 +535,11 @@ export function createReviewMapView({
     );
 
     const openDetail = useCallback(
-      (session: string, kind: ScopeKind, path: string): void => {
+      (session: string, scope: ReviewScope, path: string): void => {
         detailRequest.current += 1;
         const mine = detailRequest.current;
         setOpenPath(path);
         setDetailPhase({ kind: "loading", path });
-        const scope: ReviewScope = kind === "branch" ? { kind: "branch" } : { kind: "worktree" };
         runtime.loadDiff(session, scope, path).then(
           result => {
             if (detailRequest.current !== mine) return;
@@ -530,10 +561,10 @@ export function createReviewMapView({
      * allowed to fail on its own: a review whose map cannot be drawn is still a
      * usable review, so an index failure never touches the list's phase.
      * @param session - the session whose workspace to index.
-     * @param kind - which comparison to index.
+     * @param scope - the complete comparison to index.
      */
     const loadIndex = useCallback(
-      (session: string, kind: ScopeKind): void => {
+      (session: string, scope: ReviewScope): void => {
         const ask = runtime.loadIndex;
         if (ask === undefined) {
           // A runtime without an index route serves the list and nothing else.
@@ -543,7 +574,6 @@ export function createReviewMapView({
         indexRequest.current += 1;
         const mine = indexRequest.current;
         setIndexPhase({ kind: "loading" });
-        const scope: ReviewScope = kind === "branch" ? { kind: "branch" } : { kind: "worktree" };
         ask.call(runtime, session, scope).then(
           result => {
             // The generational check: an answer for a range the reader has left
@@ -560,6 +590,28 @@ export function createReviewMapView({
       [runtime],
     );
 
+    const applyScope = useCallback((next: ReviewScope): void => {
+      if (reviewScopeKey(scopeRef.current) === reviewScopeKey(next)) return;
+      // Every answer and remembered selection belongs to the old comparison.
+      // Invalidate all three channels together; bumping only the detail would
+      // let a late list or index repaint the commit the reader already left.
+      listRequest.current += 1;
+      detailRequest.current += 1;
+      indexRequest.current += 1;
+      restoredDetail.current = undefined;
+      delete memory.selectedPath;
+      delete memory.openPath;
+      delete memory.mapPath;
+      setSelectedPath(undefined);
+      setOpenPath(undefined);
+      setDetailPhase(undefined);
+      setHoveredPath(null);
+      setPhase({ kind: "loading" });
+      setIndexPhase({ kind: "loading" });
+      scopeRef.current = next;
+      setScope(next);
+    }, [memory]);
+
     useEffect(() => {
       if (sessionId === undefined || sessionId === "") {
         // Nothing to ask about. Bumping the counters drops any answer still in
@@ -568,6 +620,7 @@ export function createReviewMapView({
         detailRequest.current += 1;
         indexRequest.current += 1;
         lastSession.current = sessionId;
+        restoredDetail.current = undefined;
         setPhase({ kind: "idle" });
         setIndexPhase({ kind: "idle" });
         setSelectedPath(undefined);
@@ -577,20 +630,54 @@ export function createReviewMapView({
       }
       if (lastSession.current !== sessionId) {
         lastSession.current = sessionId;
-        setScopeKind("worktree");
+        restoredDetail.current = undefined;
+        delete memory.selectedPath;
+        delete memory.openPath;
+        delete memory.mapPath;
+        scopeRef.current = WORKTREE_SCOPE;
+        setScope(WORKTREE_SCOPE);
         // The panel is about a file in the previous list; keeping it open would
         // show a path the new session may not have.
         detailRequest.current += 1;
         setOpenPath(undefined);
         setDetailPhase(undefined);
         setSelectedPath(undefined);
-        load(sessionId, "worktree");
-        loadIndex(sessionId, "worktree");
+        load(sessionId, WORKTREE_SCOPE);
+        loadIndex(sessionId, WORKTREE_SCOPE);
         return;
       }
-      load(sessionId, scopeKind);
-      loadIndex(sessionId, scopeKind);
-    }, [sessionId, scopeKind, load, loadIndex]);
+      load(sessionId, scope);
+      loadIndex(sessionId, scope);
+    }, [sessionId, selectedScopeKey, load, loadIndex]);
+
+    // Delivery path one: the shell's owner props. Non-review requests are not
+    // ours to acknowledge; valid and invalid review requests are both completed
+    // exactly once so the shell never waits forever on a malformed payload.
+    useEffect(() => {
+      const request = viewRequest;
+      if (request === null || request === undefined || request.view !== VIEW_ID) return;
+      const key = `${request.view}:${request.focus}`;
+      if (handledRequest.current === key) return;
+      handledRequest.current = key;
+      const focused = parseCommitFocus(request.focus);
+      if (focused !== undefined) applyScope(focused);
+      completeViewRequest?.();
+    }, [viewRequest, completeViewRequest, applyScope]);
+
+    // Delivery path two: take a waiting focus once, then subscribe for jumps
+    // that arrive while this view remains mounted.
+    useEffect(() => {
+      const queue = workbench?.viewFocus;
+      if (queue === undefined) return undefined;
+      const consume = (): void => {
+        const focus = queue.take(VIEW_ID);
+        if (focus === undefined) return;
+        const focused = parseCommitFocus(focus);
+        if (focused !== undefined) applyScope(focused);
+      };
+      consume();
+      return queue.subscribe?.(consume);
+    }, [workbench, applyScope]);
 
     // A new file starts at its first line. Doing it in an effect rather than in
     // the click handler keeps it tied to the render that actually changed the
@@ -648,9 +735,9 @@ export function createReviewMapView({
       (path: string): void => {
         if (sessionId === undefined || sessionId === "") return;
         setSelectedPath(path);
-        openDetail(sessionId, scopeKind, path);
+        openDetail(sessionId, scope, path);
       },
-      [sessionId, scopeKind, openDetail],
+      [sessionId, selectedScopeKey, openDetail],
     );
 
     /**
@@ -751,25 +838,13 @@ export function createReviewMapView({
     }, [hoveredPath]);
 
     const selectScope = (kind: ScopeKind): void => {
-      if (kind === scopeKind) return;
-      // The panel is about a file in the previous comparison; the two ranges can
-      // disagree about which files exist at all.
-      detailRequest.current += 1;
-      // The index is about the same two revisions, so a range switch makes the
-      // answer in flight stale for exactly the same reason the list's does.
-      indexRequest.current += 1;
-      setIndexPhase({ kind: "loading" });
-      setOpenPath(undefined);
-      setDetailPhase(undefined);
-      setSelectedPath(undefined);
-      delete memory.mapPath;
-      setScopeKind(kind);
+      applyScope(manualScope(kind));
     };
 
     const refresh = (): void => {
       if (sessionId === undefined || sessionId === "") return;
-      load(sessionId, scopeKind);
-      loadIndex(sessionId, scopeKind);
+      load(sessionId, scope);
+      loadIndex(sessionId, scope);
     };
 
     const hasSession = sessionId !== undefined && sessionId !== "";
@@ -780,9 +855,11 @@ export function createReviewMapView({
     const meta =
       snapshot === undefined
         ? undefined
-        : snapshot.scope === "branch" && snapshot.baseRef !== null
-          ? fill(strings.listMetaBranch, { base: shortRef(snapshot.baseRef) })
-          : strings.listMetaWorktree;
+        : scope.kind === "commit"
+          ? fill(strings.scopeCommit, { hash: scope.hash.slice(0, 7) })
+          : snapshot.scope === "branch" && snapshot.baseRef !== null
+            ? fill(strings.listMetaBranch, { base: shortRef(snapshot.baseRef) })
+            : strings.listMetaWorktree;
 
     // The selection follows the list: a path that is no longer in it (a refresh
     // that dropped the file) falls back to the first row rather than leaving the
@@ -798,23 +875,24 @@ export function createReviewMapView({
     const panelPath = openFile === undefined ? undefined : openPath;
 
     // The detail of a remembered panel is loaded once the list that proves the
-    // file still exists has arrived. The range came back with the same record,
-    // so the request is made against the comparison the panel is about.
-    const restoredDetail = useRef<string | undefined>(memory.openPath);
+    // file still exists has arrived. The complete remembered scope pins that
+    // request to the same commit, rather than merely the same scope kind.
     useEffect(() => {
       const path = restoredDetail.current;
       if (path === undefined || snapshot === undefined) return;
       restoredDetail.current = undefined;
       if (sessionId === undefined || sessionId === "" || !files.some(file => file.path === path)) return;
-      openDetail(sessionId, scopeKind, path);
-    }, [snapshot, files, sessionId, scopeKind, openDetail]);
+      openDetail(sessionId, scope, path);
+    }, [snapshot, files, sessionId, selectedScopeKey, openDetail]);
 
     // Every change writes straight into the session record. The writes wait for
     // the first snapshot because before it the list is empty, and persisting
     // that empty derivation would erase what the previous mount left.
     useEffect(() => {
-      memory.scopeKind = scopeKind;
-    }, [memory, scopeKind]);
+      memory.scope = scope;
+      if (scope.kind === "commit") delete memory.scopeKind;
+      else memory.scopeKind = scope.kind;
+    }, [memory, selectedScopeKey]);
 
     useEffect(() => {
       if (snapshot === undefined) return;
@@ -833,7 +911,7 @@ export function createReviewMapView({
       // A second click on the open row is a no-op: the panel already shows that
       // file, and re-fetching would flash the loading state for nothing.
       if (path === openPath) return;
-      openDetail(sessionId, scopeKind, path);
+      openDetail(sessionId, scope, path);
     };
 
     const move = (delta: number): void => {
@@ -900,7 +978,7 @@ export function createReviewMapView({
             <button
               type="button"
               data-rm="scope-worktree"
-              aria-pressed={scopeKind === "worktree"}
+              aria-pressed={scope.kind === "worktree"}
               onClick={() => selectScope("worktree")}
             >
               {strings.scopeWorktree}
@@ -908,11 +986,23 @@ export function createReviewMapView({
             <button
               type="button"
               data-rm="scope-branch"
-              aria-pressed={scopeKind === "branch"}
+              aria-pressed={scope.kind === "branch"}
               onClick={() => selectScope("branch")}
             >
               {strings.scopeBranch}
             </button>
+            {scope.kind === "commit" ? (
+              <button
+                type="button"
+                data-rm="scope-commit"
+                data-hash={scope.hash}
+                title={scope.hash}
+                aria-pressed="true"
+                disabled
+              >
+                {fill(strings.scopeCommit, { hash: scope.hash.slice(0, 7) })}
+              </button>
+            ) : null}
           </span>
           <button type="button" data-rm="refresh" onClick={refresh} disabled={!hasSession}>
             {strings.refresh}

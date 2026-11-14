@@ -15,12 +15,16 @@
  * moved while the panel was closed.
  */
 
-/** The two comparison ranges the panel offers. */
+import type { ReviewScope } from "../shared.ts";
+
+/** The two comparison ranges the reader can choose manually. */
 export type ReviewScopeKind = "worktree" | "branch";
 
 /** Everything one session remembers about its review. */
 export interface ReviewMapMemory {
-  /** The comparison range last shown, or absent before the first choice. */
+  /** The complete comparison, including the selected commit's full hash. */
+  scope?: ReviewScope;
+  /** Legacy range record, still written for the two manual scopes. */
   scopeKind?: ReviewScopeKind;
   /** The row the reader last selected. */
   selectedPath?: string;

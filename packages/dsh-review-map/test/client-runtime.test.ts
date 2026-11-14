@@ -102,6 +102,16 @@ describe("the state request", () => {
     expect(queryOf(calls[0]?.url ?? "")).toEqual({ sessionId: "session-1", scope: "branch" });
   });
 
+  it("sends the full selected commit hash", async () => {
+    const { impl, calls } = fakeFetch(SNAPSHOT);
+    const runtime = createHttpRuntime(impl);
+    const hash = "ce39fc40496405dde7d61d9617c5190362505f70";
+
+    await runtime.loadSnapshot("session-1", { kind: "commit", hash });
+
+    expect(queryOf(calls[0]?.url ?? "")).toEqual({ sessionId: "session-1", scope: "commit", commit: hash });
+  });
+
   it("escapes a session id that needs it", async () => {
     const { impl, calls } = fakeFetch(SNAPSHOT);
     const runtime = createHttpRuntime(impl);
@@ -226,6 +236,16 @@ describe("the index request", () => {
     // An empty `base=` would read as "resolve it yourself" on the host, which is
     // a different request than the one this caller made.
     expect(queryOf(calls[0]?.url ?? "")).toEqual({ sessionId: "session-1", scope: "branch" });
+  });
+
+  it("sends the same full selected commit hash as the change list", async () => {
+    const { impl, calls } = fakeFetch(INDEX);
+    const runtime = createHttpRuntime(impl);
+    const hash = "ce39fc40496405dde7d61d9617c5190362505f70";
+
+    await runtime.loadIndex?.("session-1", { kind: "commit", hash });
+
+    expect(queryOf(calls[0]?.url ?? "")).toEqual({ sessionId: "session-1", scope: "commit", commit: hash });
   });
 
   it("passes a domain failure through instead of throwing", async () => {
