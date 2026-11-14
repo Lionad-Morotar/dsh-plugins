@@ -52,8 +52,10 @@ import {
 import { triggerLabel } from "./trigger-label.ts";
 import {
   buildPackageTree,
+  filterLocalScripts,
   nodeLabel,
   readCollapsed,
+  splitLocalPackage,
   writeCollapsed,
   type FlatPackage,
   type PackageNode,
@@ -88,6 +90,13 @@ const NO_TASKS: readonly RepoTask[] = [];
 
 /** Stable empty list so the tree memo does not re-run before scripts land. */
 const NO_PACKAGES: readonly FlatPackage[] = [];
+
+/**
+ * The synthetic package path the host uses for local tasks. Rows in the local
+ * section start through this coordinate, but it is never rendered as a badge:
+ * the section header already says where they come from.
+ */
+const LOCAL_PKG_PATH = ".dsh";
 
 /** One expanded task's accumulated output and its byte cursor. */
 interface OutputBuffer {
@@ -426,6 +435,14 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
 
   const workspaceKnown = workspace !== undefined;
   const scriptPackages = scripts !== undefined && scripts.ok ? scripts.packages : NO_PACKAGES;
+  // The synthetic local package is rendered as its own section, not as a tree
+  // branch: it belongs to no directory, and its `.dsh` path would show up as a
+  // package the user never created.
+  const { local: localPackage, packages: treePackages } = useMemo(
+    () => splitLocalPackage(scriptPackages),
+    [scriptPackages],
+  );
+  const localTasks = scripts !== undefined && scripts.ok ? scripts.localTasks : undefined;
   const liveByScript = useMemo(() => {
     const map = new Map<string, RepoTask>();
     for (const task of liveRows) map.set(`${task.pkgPath}\n${task.script}`, task);
@@ -436,10 +453,18 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
     for (const task of liveRows) map.set(task.pkgPath, (map.get(task.pkgPath) ?? 0) + 1);
     return map;
   }, [liveRows]);
-  const packageTree = useMemo(() => buildPackageTree(scriptPackages), [scriptPackages]);
+  const packageTree = useMemo(() => buildPackageTree(treePackages), [treePackages]);
   const searching = normalizeQuery(query) !== "";
   const filteredTree = useMemo(() => filterTree(packageTree, query), [packageTree, query]);
-  const matchCount = useMemo(() => countScripts(filteredTree), [filteredTree]);
+  const visibleLocalScripts = useMemo(() => filterLocalScripts(localPackage, query), [localPackage, query]);
+  const matchCount = useMemo(
+    () => countScripts(filteredTree) + visibleLocalScripts.length,
+    [filteredTree, visibleLocalScripts],
+  );
+  // A local section exists whenever the file has usable tasks or a reason it
+  // could not be used. Both cases own a header, so the empty state below must
+  // not also claim the workspace has nothing to run.
+  const hasLocalSection = localTasks?.state === "invalid" || visibleLocalScripts.length > 0;
   const scriptByPath = useMemo(() => {
     const map = new Map<string, FlatPackage>();
     for (const pkg of scriptPackages) map.set(pkg.pkgPath, pkg);
@@ -674,6 +699,16 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
                   </li>
                 ) : null}
                 {settledExpanded ? settledRows.map(taskItem) : null}
+                {hasLocalSection ? (
+                  <li className={css.sectionHeader} aria-hidden="true">{t("local.section")}</li>
+                ) : null}
+                {localTasks?.state === "invalid" ? (
+                  <li className={css.localError}>
+                    <span>{t("local.errorHint")}</span>
+                    {localTasks.message !== undefined ? `: ${localTasks.message}` : null}
+                  </li>
+                ) : null}
+                {visibleLocalScripts.map((entry) => scriptItem(LOCAL_PKG_PATH, entry, undefined))}
                 {pinnedRows.length > 0 ? (
                   <li className={css.sectionHeader} aria-hidden="true">{t("pin.section")}</li>
                 ) : null}
@@ -701,10 +736,10 @@ export function RepoTasksAction({ sessionId, api, t }: RepoTasksActionProps): Re
                   <li className={css.sectionHeader} aria-hidden="true">{t("section.available")}</li>
                 ) : null}
                 {filteredTree !== undefined ? renderPackageNode(filteredTree) : null}
-                {searching && filteredTree === undefined && pinnedRows.length === 0 && liveRows.length === 0 && settledRows.length === 0 ? (
+                {searching && filteredTree === undefined && pinnedRows.length === 0 && liveRows.length === 0 && settledRows.length === 0 && !hasLocalSection ? (
                   <li className={css.empty}>{t("search.empty")}</li>
                 ) : null}
-                {!searching && scriptPackages.length === 0 && pinned.length === 0 && liveRows.length === 0 && settledRows.length === 0 ? (
+                {!searching && scriptPackages.length === 0 && pinned.length === 0 && liveRows.length === 0 && settledRows.length === 0 && !hasLocalSection ? (
                   <li className={css.empty}>{t("empty.noScripts")}</li>
                 ) : null}
                 </ul>

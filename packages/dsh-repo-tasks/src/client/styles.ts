@@ -49,6 +49,7 @@ export const classes = {
   menu: "menu",
   menuBody: "menuBody",
   sectionHeader: "sectionHeader",
+  localError: "localError",
   sectionToggle: "sectionToggle",
   sectionClear: "sectionClear",
   sectionChevron: "sectionChevron",

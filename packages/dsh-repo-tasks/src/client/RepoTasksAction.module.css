@@ -682,6 +682,22 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
+/*
+ * Local task file rejected: one non-startable line carrying the reason. It sits
+ * under the local section header, so it needs the row's own left inset to line
+ * up with the task rows it stands in for.
+ */
+[data-repo-tasks] .localError {
+  margin: 0 4px;
+  padding: 6px 8px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-fill-l1);
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 11px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
 /* Empty state: no workspace bound, or the scripts answer never arrived. */
 [data-repo-tasks] .empty {
   padding: 18px 12px;

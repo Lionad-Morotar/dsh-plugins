@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { buildPackageTree, nodeLabel, readCollapsed, writeCollapsed } from "./tree.ts";
+import { buildPackageTree, filterLocalScripts, nodeLabel, readCollapsed, splitLocalPackage, writeCollapsed } from "./tree.ts";
 
-function pkg(pkgPath: string, scripts: string[] = ["build"], kind: "root" | "workspace" | "submodule" = "workspace") {
+function pkg(pkgPath: string, scripts: string[] = ["build"], kind: "root" | "workspace" | "submodule" | "local" = "workspace") {
   return {
     pkgPath,
     kind,
-    pm: "pnpm" as const,
+    pm: kind === "local" ? ("shell" as const) : ("pnpm" as const),
     scripts: scripts.map((script) => ({ script, command: `run ${script}` })),
   };
 }
@@ -119,5 +119,84 @@ describe("collapsed persistence", () => {
     vi.stubGlobal("localStorage", undefined);
     expect(readCollapsed("/ws/a")).toEqual(new Set());
     expect(() => { writeCollapsed("/ws/a", new Set(["x"])); }).not.toThrow();
+  });
+});
+
+describe("splitLocalPackage", () => {
+  it("returns no local package and the input order unchanged when none is local", () => {
+    const input = [pkg(".", ["dev"], "root"), pkg("packages/a")];
+
+    const result = splitLocalPackage(input);
+
+    expect(result.local).toBeUndefined();
+    expect(result.packages.map((item) => item.pkgPath)).toEqual([".", "packages/a"]);
+  });
+
+  it("lifts the local package out of the list", () => {
+    const input = [pkg(".", ["dev"], "root"), pkg(".dsh", ["migrate"], "local")];
+
+    const result = splitLocalPackage(input);
+
+    expect(result.local?.pkgPath).toBe(".dsh");
+    expect(result.local?.kind).toBe("local");
+    expect(result.packages.map((item) => item.pkgPath)).toEqual(["."]);
+  });
+
+  it("keeps only the first local package and leaves the rest in the list", () => {
+    const input = [
+      pkg(".", ["dev"], "root"),
+      pkg(".dsh", ["migrate"], "local"),
+      pkg(".dsh-extra", ["seed"], "local"),
+    ];
+
+    const result = splitLocalPackage(input);
+
+    expect(result.local?.pkgPath).toBe(".dsh");
+    expect(result.packages.map((item) => item.pkgPath)).toEqual([".", ".dsh-extra"]);
+  });
+
+  it("does not mutate or reorder the input array", () => {
+    const input = [pkg(".dsh", ["migrate"], "local"), pkg(".", ["dev"], "root")];
+    const snapshot = input.map((item) => item.pkgPath);
+
+    const result = splitLocalPackage(input);
+
+    expect(input.map((item) => item.pkgPath)).toEqual(snapshot);
+    expect(result.packages).not.toBe(input);
+    expect(result.packages.map((item) => item.pkgPath)).toEqual(["."]);
+  });
+
+  it("returns an empty list for an empty input", () => {
+    const result = splitLocalPackage([]);
+    expect(result.local).toBeUndefined();
+    expect(result.packages).toEqual([]);
+  });
+});
+
+describe("filterLocalScripts", () => {
+  const local = pkg(".dsh", ["migrate", "seed"], "local");
+
+  it("returns every entry for an empty query", () => {
+    expect(filterLocalScripts(local, "")).toEqual(local.scripts);
+    expect(filterLocalScripts(local, "   ")).toEqual(local.scripts);
+  });
+
+  it("matches the task name case-insensitively", () => {
+    expect(filterLocalScripts(local, "MIG").map((entry) => entry.script)).toEqual(["migrate"]);
+  });
+
+  it("matches the command text", () => {
+    expect(filterLocalScripts(local, "run seed").map((entry) => entry.script)).toEqual(["seed"]);
+  });
+
+  it("does not match on the synthetic package path", () => {
+    // The local section renders no path badge, so a query for ".dsh" must not
+    // keep every row: the user cannot see what they matched.
+    expect(filterLocalScripts(local, ".dsh")).toEqual([]);
+  });
+
+  it("returns nothing for an undefined package", () => {
+    expect(filterLocalScripts(undefined, "mig")).toEqual([]);
+    expect(filterLocalScripts(undefined, "")).toEqual([]);
   });
 });
