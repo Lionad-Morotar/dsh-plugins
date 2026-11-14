@@ -243,6 +243,23 @@ describe("board text equivalents and keyboard reach", () => {
     expect(document.activeElement).toBe(list());
   });
 
+  it.each([
+    ["copy path", "copy.path"],
+    ["run this file", "run.file"],
+  ])("gives focus back to the list after choosing %s from a keyboard-opened menu", async (_label, action) => {
+    await mount();
+    list().focus();
+    await key(list(), { key: "ArrowDown" });
+    await key(list(), { key: "F10", shiftKey: true });
+    const item = host.querySelector<HTMLButtonElement>(`[data-testid="tb-menu-item"][data-action="${action}"]`);
+    if (item === null) throw new Error(`no ${action} item`);
+    item.focus();
+    // Enter on a focused button is a click.
+    await act(async () => item.click());
+    expect(host.querySelector('[data-testid="tb-menu"]')).toBeNull();
+    expect(document.activeElement).toBe(list());
+  });
+
   it("opens the menu with the ContextMenu key too", async () => {
     await mount();
     list().focus();

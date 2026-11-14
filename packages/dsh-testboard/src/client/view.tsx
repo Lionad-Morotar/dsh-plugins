@@ -1090,11 +1090,17 @@ export function createTestboardView(options: TestboardViewOptions): (props: Conv
       [openRowMenu],
     );
 
-    /** Run one row of the menu; the menu closes before the action lands. */
+    /**
+     * Run one row of the menu; the menu closes before the action lands.
+     *
+     * Closing hands the focus back to the list first, so a reference that
+     * lands can still move it on to the composer, and every other outcome
+     * leaves the reader where the arrow keys work.
+     */
     const onMenuSelect = useCallback(
       (id: string): void => {
         const open = menu;
-        setMenu(undefined);
+        closeMenu();
         if (open === undefined) return;
         if (id === TESTBOARD_MENU_ACTION.reference) {
           insertReferenceFor(open.target);
@@ -1106,7 +1112,7 @@ export function createTestboardView(options: TestboardViewOptions): (props: Conv
         }
         if (id === TESTBOARD_MENU_ACTION.copyPath) copyRowText(menuCopyText(open.target));
       },
-      [copyRowText, insertReferenceFor, menu, startRun],
+      [closeMenu, copyRowText, insertReferenceFor, menu, startRun],
     );
 
     const running = run?.phase === "running";
