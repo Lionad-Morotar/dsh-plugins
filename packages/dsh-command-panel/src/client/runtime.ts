@@ -1332,12 +1332,14 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
         prefixEntry = true;
         return;
       }
-      store.set({ model: withQuery(snapshot.model, query), notice: null, noticeTone: undefined });
+      store.set({ model: withQuery(snapshot.model, query), status: "loading", notice: null, noticeTone: undefined });
       rankLocal();
       scheduleLoad(90);
       return;
     }
-    store.set({ model: withQuery(snapshot.model, reading.query), notice: null, noticeTone: undefined });
+    // The local rank only knows the cached rows; until the host answers this
+    // query an empty list means "not read yet", not "no match".
+    store.set({ model: withQuery(snapshot.model, reading.query), status: "loading", notice: null, noticeTone: undefined });
     rankLocal();
     scheduleLoad(90);
   }
