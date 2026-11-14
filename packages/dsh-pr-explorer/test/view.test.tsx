@@ -935,6 +935,32 @@ describe("the PR view", () => {
     expect(commitRows()[1]?.getAttribute("data-selected")).toBe("true");
   });
 
+  it("exposes the rows as a listbox named after the active tab, with the tabs outside it", async () => {
+    const { runtime } = fakeRuntime({
+      compare: () =>
+        ({
+          ok: true,
+          compare: snapshot({
+            commits: { commits: [commit({ hash: "b".repeat(40) })], truncated: false },
+            files: { files: [file({ path: "add.ts" })], summary: { files: 1, additions: 1, deletions: 0 } },
+          }),
+        }) satisfies CompareSnapshotResult,
+    });
+    await mount(runtime);
+
+    // A listbox may only own options: tabs nested inside one are not exposed as
+    // tabs, and a list named after the whole view does not say which list it is.
+    const listbox = (): HTMLElement | null => host.querySelector<HTMLElement>('[data-testid="pr-explorer"] [role="listbox"]');
+    expect(host.querySelector('[role="listbox"] [role="tablist"]')).toBeNull();
+    expect(listbox()?.getAttribute("aria-label")).toBe("提交");
+    expect([...(listbox()?.children ?? [])].map(child => child.getAttribute("role"))).toEqual(["option"]);
+
+    await click(part("tab-files"));
+
+    expect(listbox()?.getAttribute("aria-label")).toBe("文件");
+    expect([...(listbox()?.children ?? [])].map(child => child.getAttribute("role"))).toEqual(["option"]);
+  });
+
   it("declares the list as the owner of the page keys", async () => {
     const { runtime } = fakeRuntime({});
     await mount(runtime);
