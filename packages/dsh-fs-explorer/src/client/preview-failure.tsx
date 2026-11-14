@@ -92,7 +92,7 @@ export function PreviewFailureView({ failure, t, onRetry }: PreviewFailureViewPr
 /** The loading block both paths paint while their read is in flight. */
 export function PreviewLoadingView({ t }: { readonly t: Translate }): ReactElement {
   return (
-    <div className="fx-loading" data-testid="fs-preview-loading">
+    <div className="fx-loading" role="status" aria-live="polite" data-testid="fs-preview-loading">
       <span className="fx-spinner" aria-hidden="true" />
       {t("preview.loading")}
     </div>

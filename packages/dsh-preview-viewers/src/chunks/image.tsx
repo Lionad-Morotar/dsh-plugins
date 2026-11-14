@@ -25,6 +25,7 @@ import type { NativeBodyProps, SidebarViewerProps } from "../contracts.ts";
 import { mimeFor } from "../image.ts";
 import type { ReportMark } from "../mount.ts";
 import { UNREPORTED, failureMessage, shouldSettle } from "../mount.ts";
+import { StatusLine } from "../status-line.tsx";
 
 /** How one image's decode is going. */
 type ImageState =
@@ -95,7 +96,7 @@ function ImageSurface(props: {
   }
 
   if (blobUrl === null) {
-    return <p className="preview-more-status">{t("state.loading")}</p>;
+    return <StatusLine>{t("state.loading")}</StatusLine>;
   }
 
   return (
@@ -188,7 +189,7 @@ export function Body(props: NativeBodyProps): React.ReactElement {
     );
   }
   if (bytes === null || absolutePath === undefined) {
-    return <p className="preview-more-status">{t("state.loading")}</p>;
+    return <StatusLine>{t("state.loading")}</StatusLine>;
   }
   // The bytes are already in hand by the time this renders, so a hidden panel
   // costs one image element and no read: the read above is keyed on the file,
@@ -208,7 +209,7 @@ export function Viewer(props: SidebarViewerProps): React.ReactElement {
   const bytes = customData?.bytes;
   const filePath = customData?.path ?? path;
   if (bytes === undefined) {
-    return <p className="preview-more-status">{t("state.loading")}</p>;
+    return <StatusLine>{t("state.loading")}</StatusLine>;
   }
   return <ImageSurface bytes={bytes} path={filePath} t={t} />;
 }

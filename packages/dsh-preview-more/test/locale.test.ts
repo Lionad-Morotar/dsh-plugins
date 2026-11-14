@@ -27,6 +27,7 @@ const SURFACE_KEYS = [
   "scene3d.reset",
   "scene3d.wireframe",
   "scene3d.facts",
+  "scene3d.label",
   "raster.page",
   "raster.previous",
   "raster.next",

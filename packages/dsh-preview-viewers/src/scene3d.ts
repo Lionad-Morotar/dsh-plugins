@@ -38,6 +38,8 @@ import {
   WebGLRenderer,
 } from "three";
 
+import { attachSceneKeyboard } from "./scene3d-keyboard.ts";
+
 /**
  * Draco decoder sources, inlined at build time by the consuming package.
  *
@@ -78,6 +80,8 @@ export interface SceneHandle {
    * that draws an invisible scene every frame for as long as the panel exists.
    */
   setVisible(on: boolean): void;
+  /** Name the canvas, which is also the keyboard stop for orbit and zoom. */
+  setLabel(label: string): void;
   /** Release GPU resources, listeners and the WebGL context. */
   dispose(): void;
 }
@@ -485,6 +489,7 @@ export async function mountScene(
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
+    const keyboard = attachSceneKeyboard(renderer.domElement, controls);
 
     /** Frame the content so the whole model is visible at any aspect ratio. */
     const resetView = (): void => {
@@ -545,8 +550,10 @@ export async function mountScene(
       setVisible(on: boolean): void {
         visible = on;
       },
+      setLabel: keyboard.describe,
       dispose(): void {
         cancelAnimationFrame(frame);
+        keyboard.dispose();
         observer.disconnect();
         controls.dispose();
         draco.dispose();

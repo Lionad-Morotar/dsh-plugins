@@ -8,6 +8,7 @@ export default defineConfig({
       // no build, so it resolves to a stub. See test/support/pdf-worker-stub.ts
       // for why the stub is empty rather than the real payload.
       "virtual:pdf-worker": fileURLToPath(new URL("./test/support/pdf-worker-stub.ts", import.meta.url)),
+      "virtual:draco-assets": fileURLToPath(new URL("./test/support/draco-assets-stub.ts", import.meta.url)),
     },
   },
   test: {

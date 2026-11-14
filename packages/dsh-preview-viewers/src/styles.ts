@@ -52,6 +52,12 @@ const CSS = `
   touch-action: none;
 }
 
+/* The 3D canvas is a keyboard stop; inset so the ring survives overflow: hidden. */
+.preview-more-canvas > canvas:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, currentColor);
+  outline-offset: -2px;
+}
+
 /* A raster page keeps its aspect ratio inside the panel.
    object-fit does apply to a canvas, but only when both width and height are
    set: with max-width alone the computed value falls back to fill and the
