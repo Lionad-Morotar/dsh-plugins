@@ -1,8 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { LOCAL_TASKS_RELATIVE_PATH, ROUTE_PREFIX, type RepoTask } from "../shared.ts";
 import type { EnumeratedPackage } from "./scripts.ts";
 import {
@@ -36,6 +33,14 @@ const PACKAGES: EnumeratedPackage[] = [
     scripts: [{ script: "test", command: "vitest run" }],
   },
 ];
+
+/** The synthetic package a non-empty local task file contributes. */
+const LOCAL_PACKAGE: EnumeratedPackage = {
+  pkgPath: ".dsh",
+  kind: "local",
+  pm: "shell",
+  scripts: [{ script: "migrate", command: "docker compose run --rm app migrate" }],
+};
 
 function makeTask(overrides: Partial<RepoTask> = {}): RepoTask {
   return {
@@ -102,7 +107,10 @@ function makeHarness(overrides: Partial<RouteDeps> = {}): Harness {
   };
   const deps: RouteDeps = {
     registry,
-    enumerateScripts: async () => PACKAGES,
+    collectPackages: async () => ({
+      packages: PACKAGES,
+      localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "absent" },
+    }),
     resolveWorkspace: async (sessionId) =>
       sessionId === "s1" ? { workspace: WORKSPACE, workspaceHash: HASH } : undefined,
     reconcile: async () => {
@@ -198,58 +206,50 @@ describe("handleScriptsRequest", () => {
 });
 
 describe("handleScriptsRequest localTasks", () => {
-  let root: string;
-
-  beforeEach(async () => {
-    root = await mkdtemp(path.join(tmpdir(), "repo-tasks-routes-"));
-  });
-
-  afterEach(async () => {
-    await rm(root, { recursive: true, force: true });
-  });
-
-  /** A harness whose session resolves to a real temp workspace. */
-  function harnessAt(workspace: string): RouteDeps {
-    return makeHarness({ resolveWorkspace: async () => ({ workspace, workspaceHash: HASH }) }).deps;
-  }
-
-  async function writeLocalTasks(value: unknown): Promise<void> {
-    const abs = path.join(root, LOCAL_TASKS_RELATIVE_PATH);
-    await mkdir(path.dirname(abs), { recursive: true });
-    await writeFile(abs, JSON.stringify(value), "utf8");
-  }
-
-  it("报出 loaded 状态，且不把本地任务混进 packages", async () => {
-    await writeLocalTasks({ tasks: [{ name: "dev", command: "vite" }] });
-    const result = await handleScriptsRequest(harnessAt(root), {
+  it("forwards the injected local status and the packages it came with", async () => {
+    const { deps } = makeHarness({
+      collectPackages: async () => ({
+        packages: [...PACKAGES, LOCAL_PACKAGE],
+        localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "loaded" },
+      }),
+    });
+    const result = await handleScriptsRequest(deps, {
       method: "GET",
       url: "/repo-tasks/api/scripts?sessionId=s1",
     });
     expect(result.status).toBe(200);
-    expect(result.body).toMatchObject({ ok: true, packages: PACKAGES });
+    expect(result.body).toMatchObject({ ok: true, packages: [...PACKAGES, LOCAL_PACKAGE] });
     expect(result.body).toMatchObject({ localTasks: { state: "loaded" } });
   });
 
-  it("报出 invalid 状态与原因，脚本清单照常返回", async () => {
-    await writeLocalTasks({ tasks: [{ name: "   ", command: "vite" }] });
-    const result = await handleScriptsRequest(harnessAt(root), {
+  it("forwards an invalid status with its reason, keeping the script list", async () => {
+    const { deps } = makeHarness({
+      collectPackages: async () => ({
+        packages: PACKAGES,
+        localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "invalid", message: "第 1 条的 name 不能为空" },
+      }),
+    });
+    const result = await handleScriptsRequest(deps, {
       method: "GET",
       url: "/repo-tasks/api/scripts?sessionId=s1",
     });
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({ ok: true, packages: PACKAGES });
-    expect(result.body).toMatchObject({ localTasks: { state: "invalid" } });
-    const body = result.body as { localTasks: { message?: string } };
+    const body = result.body as { localTasks: { state: string; message?: string } };
+    expect(body.localTasks.state).toBe("invalid");
     expect(body.localTasks.message).toContain("name");
   });
 
-  it("工作区不存在时仍报 absent 而不是 500", async () => {
-    const result = await handleScriptsRequest(harnessAt(path.join(root, "missing")), {
-      method: "GET",
-      url: "/repo-tasks/api/scripts?sessionId=s1",
+  it("asks the seam about the resolved workspace, not the session id", async () => {
+    const seen: string[] = [];
+    const { deps } = makeHarness({
+      collectPackages: async (root) => {
+        seen.push(root);
+        return { packages: PACKAGES, localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "absent" } };
+      },
     });
-    expect(result.status).toBe(200);
-    expect(result.body).toMatchObject({ localTasks: { state: "absent" } });
+    await handleScriptsRequest(deps, { method: "GET", url: "/repo-tasks/api/scripts?sessionId=s1" });
+    expect(seen).toEqual([WORKSPACE]);
   });
 });
 
@@ -352,6 +352,67 @@ describe("handleStartRequest", () => {
     });
     expect(result.status).toBe(400);
     expect(result.body).toMatchObject({ ok: false, code: "bad-request" });
+  });
+
+  it("starts a local task by its .dsh coordinate, taking the command from the file", async () => {
+    const { deps, startCalls } = makeHarness({
+      collectPackages: async () => ({
+        packages: [...PACKAGES, LOCAL_PACKAGE],
+        localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "loaded" },
+      }),
+    });
+    const result = await handleStartRequest(deps, {
+      method: "POST",
+      url: "/repo-tasks/api/start",
+      body: JSON.stringify({ workspace: "/ws/demo", pkgPath: ".dsh", script: "migrate" }),
+    });
+    expect(result.status).toBe(200);
+    expect(startCalls).toEqual([
+      {
+        workspace: "/ws/demo",
+        pkgPath: ".dsh",
+        script: "migrate",
+        command: "docker compose run --rm app migrate",
+        pm: "shell",
+      },
+    ]);
+    expect(result.body).toMatchObject({ ok: true, task: { pkgPath: ".dsh", script: "migrate" } });
+  });
+
+  it("answers unknown-script for a .dsh coordinate once the file stops declaring it", async () => {
+    // The seam is re-read on every start, so a deleted or edited file is
+    // observed at click time rather than from a stale scripts snapshot.
+    const { deps, startCalls } = makeHarness({
+      collectPackages: async () => ({
+        packages: PACKAGES,
+        localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "absent" },
+      }),
+    });
+    const result = await handleStartRequest(deps, {
+      method: "POST",
+      url: "/repo-tasks/api/start",
+      body: JSON.stringify({ workspace: "/ws/demo", pkgPath: ".dsh", script: "migrate" }),
+    });
+    expect(result.status).toBe(400);
+    expect(result.body).toMatchObject({ ok: false, code: "unknown-script" });
+    expect(startCalls).toEqual([]);
+  });
+
+  it("answers unknown-script when the local file is invalid, so a broken file cannot start anything", async () => {
+    const { deps, startCalls } = makeHarness({
+      collectPackages: async () => ({
+        packages: PACKAGES,
+        localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "invalid", message: "第 1 条的 name 不能为空" },
+      }),
+    });
+    const result = await handleStartRequest(deps, {
+      method: "POST",
+      url: "/repo-tasks/api/start",
+      body: JSON.stringify({ workspace: "/ws/demo", pkgPath: ".dsh", script: "migrate" }),
+    });
+    expect(result.status).toBe(400);
+    expect(result.body).toMatchObject({ ok: false, code: "unknown-script" });
+    expect(startCalls).toEqual([]);
   });
 });
 

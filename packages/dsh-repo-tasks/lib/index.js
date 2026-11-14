@@ -83,6 +83,10 @@ function defaultKillFn(pid, sig) {
     return false;
   }
 }
+function spawnDir(workspace, pkgPath, pm) {
+  if (pm === "shell") return path2.resolve(workspace);
+  return path2.resolve(workspace, pkgPath);
+}
 function isAlive(pid) {
   try {
     process.kill(pid, 0);
@@ -176,7 +180,7 @@ async function createRegistry(deps) {
     try {
       spawned = await deps.spawnFn({
         pm: args.pm,
-        dir: path2.resolve(args.workspace, args.pkgPath),
+        dir: spawnDir(args.workspace, args.pkgPath, args.pm),
         script: args.script,
         command: args.command,
         logPath
@@ -336,16 +340,267 @@ function emptyResult(note) {
 
 // src/host/routes.ts
 import { createHash as createHash2 } from "node:crypto";
-import path5 from "node:path";
+import path4 from "node:path";
 
 // src/shared.ts
 var PACKAGE_NAME = "dsh-repo-tasks";
 var ROUTE_PREFIX = "/repo-tasks/api";
 var LOCAL_TASKS_RELATIVE_PATH = ".dsh/repo-tasks/repo-tasks.local.json";
 
+// src/host/routes.ts
+function fail(status, code, message) {
+  return { status, body: { ok: false, code, message } };
+}
+async function guard(run) {
+  try {
+    return await run();
+  } catch (err) {
+    return fail(500, "internal", String(err));
+  }
+}
+function suffixOf(pathname) {
+  if (pathname !== ROUTE_PREFIX && !pathname.startsWith(`${ROUTE_PREFIX}/`)) return void 0;
+  return pathname.slice(ROUTE_PREFIX.length).replace(/^\/+/u, "").replace(/\/+$/u, "");
+}
+function workspaceHashOf2(workspace) {
+  return createHash2("sha256").update(path4.resolve(workspace)).digest("hex").slice(0, 16);
+}
+function parseUrl(request) {
+  return new URL(request.url, "http://repo-tasks.local");
+}
+function readStringField(record, field, maxLength) {
+  const raw = record[field];
+  if (typeof raw !== "string" || raw.trim() === "") {
+    return { error: `body field ${field} must be a non-empty string` };
+  }
+  if (raw.length > maxLength) {
+    return { error: `body field ${field} is too long` };
+  }
+  return { value: raw.trim() };
+}
+function readBodyObject(body) {
+  let parsed;
+  try {
+    parsed = JSON.parse(body ?? "");
+  } catch {
+    return { error: "body is not valid JSON" };
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { error: "body must be a JSON object" };
+  }
+  return { record: parsed };
+}
+async function handleScriptsRequest(deps, request) {
+  return guard(async () => {
+    if (request.method.toUpperCase() !== "GET") {
+      return fail(405, "bad-request", `method ${request.method} is not allowed on scripts`);
+    }
+    const url = parseUrl(request);
+    const sessionId = url.searchParams.get("sessionId");
+    if (sessionId === null || sessionId.trim() === "") {
+      return fail(400, "bad-request", "sessionId query parameter is required");
+    }
+    if (sessionId.length > 256) {
+      return fail(400, "bad-request", "sessionId is too long");
+    }
+    const resolved = await deps.resolveWorkspace(sessionId);
+    if (resolved === void 0) {
+      return fail(404, "no-cwd", `session ${sessionId} has no working directory`);
+    }
+    const collected = await deps.collectPackages(resolved.workspace);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        workspace: resolved.workspace,
+        packages: collected.packages,
+        localTasks: collected.localTasks
+      }
+    };
+  });
+}
+async function handleRosterRequest(deps, request) {
+  return guard(async () => {
+    if (request.method.toUpperCase() !== "GET") {
+      return fail(405, "bad-request", `method ${request.method} is not allowed on roster`);
+    }
+    const url = parseUrl(request);
+    const workspaceParam = url.searchParams.get("workspace");
+    if (workspaceParam === null || workspaceParam.trim() === "") {
+      return fail(400, "bad-request", "workspace query parameter is required");
+    }
+    if (workspaceParam.length > 512) {
+      return fail(400, "bad-request", "workspace is too long");
+    }
+    const workspace = path4.resolve(workspaceParam.trim());
+    await deps.reconcile(workspaceHashOf2(workspace));
+    return { status: 200, body: { ok: true, workspace, tasks: await deps.registry.list(workspace) } };
+  });
+}
+async function handleStartRequest(deps, request) {
+  return guard(async () => {
+    if (request.method.toUpperCase() !== "POST") {
+      return fail(405, "bad-request", `method ${request.method} is not allowed on start`);
+    }
+    const body = readBodyObject(request.body);
+    if ("error" in body) return fail(400, "bad-request", body.error);
+    const workspace = readStringField(body.record, "workspace", 512);
+    if ("error" in workspace) return fail(400, "bad-request", workspace.error);
+    const pkgPath = readStringField(body.record, "pkgPath", 512);
+    if ("error" in pkgPath) return fail(400, "bad-request", pkgPath.error);
+    const script = readStringField(body.record, "script", 128);
+    if ("error" in script) return fail(400, "bad-request", script.error);
+    if (pkgPath.value.split("/").includes("..")) {
+      return fail(400, "bad-request", "pkgPath must not contain .. segments");
+    }
+    const resolvedWorkspace = path4.resolve(workspace.value);
+    const { packages } = await deps.collectPackages(resolvedWorkspace);
+    const pkg = packages.find((candidate) => candidate.pkgPath === pkgPath.value);
+    const entry = pkg?.scripts.find((candidate) => candidate.script === script.value);
+    if (pkg === void 0 || entry === void 0) {
+      return fail(
+        400,
+        "unknown-script",
+        `${pkgPath.value}/${script.value} is not a runnable workspace script`
+      );
+    }
+    const started = await deps.registry.start({
+      workspace: resolvedWorkspace,
+      pkgPath: pkgPath.value,
+      script: script.value,
+      command: entry.command,
+      pm: pkg.pm
+    });
+    if (!started.ok) {
+      if (started.code === "already-running") {
+        return fail(409, "already-running", started.message);
+      }
+      return fail(500, started.code, started.message);
+    }
+    return { status: 200, body: started };
+  });
+}
+async function handleStopRequest(deps, request) {
+  return guard(async () => {
+    if (request.method.toUpperCase() !== "POST") {
+      return fail(405, "bad-request", `method ${request.method} is not allowed on stop`);
+    }
+    const body = readBodyObject(request.body);
+    if ("error" in body) return fail(400, "bad-request", body.error);
+    const workspace = readStringField(body.record, "workspace", 512);
+    if ("error" in workspace) return fail(400, "bad-request", workspace.error);
+    const taskId = readStringField(body.record, "taskId", 256);
+    if ("error" in taskId) return fail(400, "bad-request", taskId.error);
+    const stopped = await deps.registry.stop({
+      workspace: path4.resolve(workspace.value),
+      taskId: taskId.value
+    });
+    if (!stopped.ok) {
+      if (stopped.code === "not-found") return fail(404, "not-found", stopped.message);
+      if (stopped.code === "not-running") return fail(409, "not-running", stopped.message);
+      return fail(500, stopped.code, stopped.message);
+    }
+    return { status: 200, body: stopped };
+  });
+}
+async function handleOutputRequest(deps, request) {
+  return guard(async () => {
+    if (request.method.toUpperCase() !== "GET") {
+      return fail(405, "bad-request", `method ${request.method} is not allowed on output`);
+    }
+    const url = parseUrl(request);
+    const taskId = url.searchParams.get("taskId");
+    if (taskId === null || taskId.trim() === "") {
+      return fail(400, "bad-request", "taskId query parameter is required");
+    }
+    if (taskId.length > 256) {
+      return fail(400, "bad-request", "taskId is too long");
+    }
+    const workspaceParam = url.searchParams.get("workspace");
+    if (workspaceParam === null || workspaceParam.trim() === "") {
+      return fail(400, "bad-request", "workspace query parameter is required");
+    }
+    if (workspaceParam.length > 512) {
+      return fail(400, "bad-request", "workspace is too long");
+    }
+    const afterParam = url.searchParams.get("after");
+    let after = 0;
+    if (afterParam !== null) {
+      if (!/^\d+$/u.test(afterParam)) {
+        return fail(400, "bad-request", "after must be a non-negative integer");
+      }
+      after = Number(afterParam);
+      if (!Number.isSafeInteger(after)) {
+        return fail(400, "bad-request", "after is out of range");
+      }
+    }
+    const workspace = path4.resolve(workspaceParam.trim());
+    const task = await deps.registry.get(workspace, taskId);
+    if (task === void 0) {
+      return fail(404, "not-found", `no task ${taskId} in ${workspace}`);
+    }
+    const log = await deps.readLog(workspaceHashOf2(workspace), taskId, after);
+    if (log === void 0) {
+      return { status: 200, body: { ok: true, taskId, after, chunk: "", logBytes: 0, status: task.status } };
+    }
+    return { status: 200, body: { ok: true, taskId, after, chunk: log.chunk, logBytes: log.logBytes, status: task.status } };
+  });
+}
+var ROUTES = {
+  scripts: { method: "GET", handler: handleScriptsRequest },
+  roster: { method: "GET", handler: handleRosterRequest },
+  start: { method: "POST", handler: handleStartRequest },
+  stop: { method: "POST", handler: handleStopRequest },
+  output: { method: "GET", handler: handleOutputRequest }
+};
+async function readBody(req) {
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+function registerRepoTasksRoutes(webServer, deps) {
+  return webServer.register({
+    kind: "prefix",
+    path: ROUTE_PREFIX,
+    handler: async (req, res) => {
+      const method = (req.method ?? "GET").toUpperCase();
+      const url = new URL(req.url ?? "/", "http://repo-tasks.local");
+      const suffix = suffixOf(url.pathname);
+      const route = suffix === void 0 ? void 0 : ROUTES[suffix];
+      let status;
+      let body;
+      if (route === void 0) {
+        status = 404;
+        body = { ok: false, code: "bad-request", message: `no repo-tasks route for ${url.pathname}` };
+      } else if (method !== route.method) {
+        status = 405;
+        body = { ok: false, code: "bad-request", message: `method ${method} is not allowed on ${suffix}` };
+      } else {
+        const request = { method, url: req.url ?? "/", body: await readBody(req) };
+        const result = await route.handler(deps, request);
+        status = result.status;
+        body = result.body;
+      }
+      const text = JSON.stringify(body);
+      res.writeHead(status, {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": Buffer.byteLength(text),
+        "cache-control": "no-store"
+      });
+      res.end(text);
+    }
+  });
+}
+
+// src/host/scripts.ts
+import { access, readFile as readFile4, readdir } from "node:fs/promises";
+import path6 from "node:path";
+
 // src/host/local-tasks.ts
 import { readFile as readFile3 } from "node:fs/promises";
-import path4 from "node:path";
+import path5 from "node:path";
 var MAX_NAME_LENGTH = 80;
 var MAX_COMMAND_LENGTH = 4e3;
 var MAX_DESCRIPTION_LENGTH = 200;
@@ -416,7 +671,7 @@ async function readLocalTasks(root) {
   });
   let text;
   try {
-    text = await readFile3(path4.join(root, LOCAL_TASKS_RELATIVE_PATH), "utf8");
+    text = await readFile3(path5.join(root, LOCAL_TASKS_RELATIVE_PATH), "utf8");
   } catch (err) {
     if (err.code === "ENOENT") return { status: absent, tasks: [] };
     return invalid(`\u65E0\u6CD5\u8BFB\u53D6 ${LOCAL_TASKS_RELATIVE_PATH}\uFF1A${String(err)}`);
@@ -432,255 +687,7 @@ async function readLocalTasks(root) {
   return { status: { path: LOCAL_TASKS_RELATIVE_PATH, state: "loaded" }, tasks: result.tasks };
 }
 
-// src/host/routes.ts
-function fail(status, code, message) {
-  return { status, body: { ok: false, code, message } };
-}
-async function guard(run) {
-  try {
-    return await run();
-  } catch (err) {
-    return fail(500, "internal", String(err));
-  }
-}
-function suffixOf(pathname) {
-  if (pathname !== ROUTE_PREFIX && !pathname.startsWith(`${ROUTE_PREFIX}/`)) return void 0;
-  return pathname.slice(ROUTE_PREFIX.length).replace(/^\/+/u, "").replace(/\/+$/u, "");
-}
-function workspaceHashOf2(workspace) {
-  return createHash2("sha256").update(path5.resolve(workspace)).digest("hex").slice(0, 16);
-}
-function parseUrl(request) {
-  return new URL(request.url, "http://repo-tasks.local");
-}
-function readStringField(record, field, maxLength) {
-  const raw = record[field];
-  if (typeof raw !== "string" || raw.trim() === "") {
-    return { error: `body field ${field} must be a non-empty string` };
-  }
-  if (raw.length > maxLength) {
-    return { error: `body field ${field} is too long` };
-  }
-  return { value: raw.trim() };
-}
-function readBodyObject(body) {
-  let parsed;
-  try {
-    parsed = JSON.parse(body ?? "");
-  } catch {
-    return { error: "body is not valid JSON" };
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return { error: "body must be a JSON object" };
-  }
-  return { record: parsed };
-}
-async function handleScriptsRequest(deps, request) {
-  return guard(async () => {
-    if (request.method.toUpperCase() !== "GET") {
-      return fail(405, "bad-request", `method ${request.method} is not allowed on scripts`);
-    }
-    const url = parseUrl(request);
-    const sessionId = url.searchParams.get("sessionId");
-    if (sessionId === null || sessionId.trim() === "") {
-      return fail(400, "bad-request", "sessionId query parameter is required");
-    }
-    if (sessionId.length > 256) {
-      return fail(400, "bad-request", "sessionId is too long");
-    }
-    const resolved = await deps.resolveWorkspace(sessionId);
-    if (resolved === void 0) {
-      return fail(404, "no-cwd", `session ${sessionId} has no working directory`);
-    }
-    return {
-      status: 200,
-      body: {
-        ok: true,
-        workspace: resolved.workspace,
-        packages: await deps.enumerateScripts(resolved.workspace),
-        localTasks: (await readLocalTasks(resolved.workspace)).status
-      }
-    };
-  });
-}
-async function handleRosterRequest(deps, request) {
-  return guard(async () => {
-    if (request.method.toUpperCase() !== "GET") {
-      return fail(405, "bad-request", `method ${request.method} is not allowed on roster`);
-    }
-    const url = parseUrl(request);
-    const workspaceParam = url.searchParams.get("workspace");
-    if (workspaceParam === null || workspaceParam.trim() === "") {
-      return fail(400, "bad-request", "workspace query parameter is required");
-    }
-    if (workspaceParam.length > 512) {
-      return fail(400, "bad-request", "workspace is too long");
-    }
-    const workspace = path5.resolve(workspaceParam.trim());
-    await deps.reconcile(workspaceHashOf2(workspace));
-    return { status: 200, body: { ok: true, workspace, tasks: await deps.registry.list(workspace) } };
-  });
-}
-async function handleStartRequest(deps, request) {
-  return guard(async () => {
-    if (request.method.toUpperCase() !== "POST") {
-      return fail(405, "bad-request", `method ${request.method} is not allowed on start`);
-    }
-    const body = readBodyObject(request.body);
-    if ("error" in body) return fail(400, "bad-request", body.error);
-    const workspace = readStringField(body.record, "workspace", 512);
-    if ("error" in workspace) return fail(400, "bad-request", workspace.error);
-    const pkgPath = readStringField(body.record, "pkgPath", 512);
-    if ("error" in pkgPath) return fail(400, "bad-request", pkgPath.error);
-    const script = readStringField(body.record, "script", 128);
-    if ("error" in script) return fail(400, "bad-request", script.error);
-    if (pkgPath.value.split("/").includes("..")) {
-      return fail(400, "bad-request", "pkgPath must not contain .. segments");
-    }
-    const resolvedWorkspace = path5.resolve(workspace.value);
-    const packages = await deps.enumerateScripts(resolvedWorkspace);
-    const pkg = packages.find((candidate) => candidate.pkgPath === pkgPath.value);
-    const entry = pkg?.scripts.find((candidate) => candidate.script === script.value);
-    if (pkg === void 0 || entry === void 0) {
-      return fail(
-        400,
-        "unknown-script",
-        `${pkgPath.value}/${script.value} is not a runnable workspace script`
-      );
-    }
-    const started = await deps.registry.start({
-      workspace: resolvedWorkspace,
-      pkgPath: pkgPath.value,
-      script: script.value,
-      command: entry.command,
-      pm: pkg.pm
-    });
-    if (!started.ok) {
-      if (started.code === "already-running") {
-        return fail(409, "already-running", started.message);
-      }
-      return fail(500, started.code, started.message);
-    }
-    return { status: 200, body: started };
-  });
-}
-async function handleStopRequest(deps, request) {
-  return guard(async () => {
-    if (request.method.toUpperCase() !== "POST") {
-      return fail(405, "bad-request", `method ${request.method} is not allowed on stop`);
-    }
-    const body = readBodyObject(request.body);
-    if ("error" in body) return fail(400, "bad-request", body.error);
-    const workspace = readStringField(body.record, "workspace", 512);
-    if ("error" in workspace) return fail(400, "bad-request", workspace.error);
-    const taskId = readStringField(body.record, "taskId", 256);
-    if ("error" in taskId) return fail(400, "bad-request", taskId.error);
-    const stopped = await deps.registry.stop({
-      workspace: path5.resolve(workspace.value),
-      taskId: taskId.value
-    });
-    if (!stopped.ok) {
-      if (stopped.code === "not-found") return fail(404, "not-found", stopped.message);
-      if (stopped.code === "not-running") return fail(409, "not-running", stopped.message);
-      return fail(500, stopped.code, stopped.message);
-    }
-    return { status: 200, body: stopped };
-  });
-}
-async function handleOutputRequest(deps, request) {
-  return guard(async () => {
-    if (request.method.toUpperCase() !== "GET") {
-      return fail(405, "bad-request", `method ${request.method} is not allowed on output`);
-    }
-    const url = parseUrl(request);
-    const taskId = url.searchParams.get("taskId");
-    if (taskId === null || taskId.trim() === "") {
-      return fail(400, "bad-request", "taskId query parameter is required");
-    }
-    if (taskId.length > 256) {
-      return fail(400, "bad-request", "taskId is too long");
-    }
-    const workspaceParam = url.searchParams.get("workspace");
-    if (workspaceParam === null || workspaceParam.trim() === "") {
-      return fail(400, "bad-request", "workspace query parameter is required");
-    }
-    if (workspaceParam.length > 512) {
-      return fail(400, "bad-request", "workspace is too long");
-    }
-    const afterParam = url.searchParams.get("after");
-    let after = 0;
-    if (afterParam !== null) {
-      if (!/^\d+$/u.test(afterParam)) {
-        return fail(400, "bad-request", "after must be a non-negative integer");
-      }
-      after = Number(afterParam);
-      if (!Number.isSafeInteger(after)) {
-        return fail(400, "bad-request", "after is out of range");
-      }
-    }
-    const workspace = path5.resolve(workspaceParam.trim());
-    const task = await deps.registry.get(workspace, taskId);
-    if (task === void 0) {
-      return fail(404, "not-found", `no task ${taskId} in ${workspace}`);
-    }
-    const log = await deps.readLog(workspaceHashOf2(workspace), taskId, after);
-    if (log === void 0) {
-      return { status: 200, body: { ok: true, taskId, after, chunk: "", logBytes: 0, status: task.status } };
-    }
-    return { status: 200, body: { ok: true, taskId, after, chunk: log.chunk, logBytes: log.logBytes, status: task.status } };
-  });
-}
-var ROUTES = {
-  scripts: { method: "GET", handler: handleScriptsRequest },
-  roster: { method: "GET", handler: handleRosterRequest },
-  start: { method: "POST", handler: handleStartRequest },
-  stop: { method: "POST", handler: handleStopRequest },
-  output: { method: "GET", handler: handleOutputRequest }
-};
-async function readBody(req) {
-  const chunks = [];
-  for await (const chunk of req) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
-function registerRepoTasksRoutes(webServer, deps) {
-  return webServer.register({
-    kind: "prefix",
-    path: ROUTE_PREFIX,
-    handler: async (req, res) => {
-      const method = (req.method ?? "GET").toUpperCase();
-      const url = new URL(req.url ?? "/", "http://repo-tasks.local");
-      const suffix = suffixOf(url.pathname);
-      const route = suffix === void 0 ? void 0 : ROUTES[suffix];
-      let status;
-      let body;
-      if (route === void 0) {
-        status = 404;
-        body = { ok: false, code: "bad-request", message: `no repo-tasks route for ${url.pathname}` };
-      } else if (method !== route.method) {
-        status = 405;
-        body = { ok: false, code: "bad-request", message: `method ${method} is not allowed on ${suffix}` };
-      } else {
-        const request = { method, url: req.url ?? "/", body: await readBody(req) };
-        const result = await route.handler(deps, request);
-        status = result.status;
-        body = result.body;
-      }
-      const text = JSON.stringify(body);
-      res.writeHead(status, {
-        "content-type": "application/json; charset=utf-8",
-        "content-length": Buffer.byteLength(text),
-        "cache-control": "no-store"
-      });
-      res.end(text);
-    }
-  });
-}
-
 // src/host/scripts.ts
-import { access, readFile as readFile4, readdir } from "node:fs/promises";
-import path6 from "node:path";
 var MAX_SUBMODULE_DEPTH = 3;
 async function enumerateScripts(root) {
   const rootPkg = await readPackageJson(path6.join(root, "package.json"));
@@ -712,6 +719,21 @@ async function enumerateScripts(root) {
   const rootEntry = byPath.get(".");
   const rest = [...byPath.values()].filter((pkg) => pkg.pkgPath !== ".").sort((left, right) => left.pkgPath < right.pkgPath ? -1 : left.pkgPath > right.pkgPath ? 1 : 0);
   return rootEntry !== void 0 ? [rootEntry, ...rest] : rest;
+}
+var LOCAL_PACKAGE_PATH = ".dsh";
+async function collectPackages(root) {
+  const packages = await enumerateScripts(root);
+  const { status, tasks } = await readLocalTasks(root);
+  if (tasks.length === 0) return { packages, localTasks: status };
+  const local = {
+    pkgPath: LOCAL_PACKAGE_PATH,
+    kind: "local",
+    pm: "shell",
+    // Declaration order is the user's own ordering; re-sorting would make the
+    // panel disagree with the file they are editing.
+    scripts: tasks.map((task) => ({ script: task.name, command: task.command }))
+  };
+  return { packages: [...packages, local], localTasks: status };
 }
 async function collectSubmodules(root, prefix, byPath, visited, depth, claimed) {
   if (depth > MAX_SUBMODULE_DEPTH) return;
@@ -1044,7 +1066,7 @@ function apply(ctx) {
   };
   const deps = {
     registry,
-    enumerateScripts,
+    collectPackages,
     resolveWorkspace,
     reconcile: (workspaceHash) => reconcileWorkspace(dataDir, workspaceHash, { isAlive: defaultIsAlive, now: Date.now }),
     readLog: (workspaceHash, taskId, after) => readLogTail(dataDir, workspaceHash, taskId, after)

@@ -19,6 +19,7 @@ import path from "node:path";
 
 import {
   ROUTE_PREFIX,
+  type LocalTasksStatus,
   type OutputResponse,
   type RosterResponse,
   type ScriptsResponse,
@@ -26,7 +27,6 @@ import {
   type StopResponse,
 } from "../shared.ts";
 import type { Registry } from "./registry.ts";
-import { readLocalTasks } from "./local-tasks.ts";
 import type { EnumeratedPackage } from "./scripts.ts";
 
 /** Structural slice of the webServer service. */
@@ -48,7 +48,14 @@ export interface WebServerFace {
  */
 export interface RouteDeps {
   registry: Pick<Registry, "start" | "stop" | "list" | "get">;
-  enumerateScripts: (root: string) => Promise<EnumeratedPackage[]>;
+  /**
+   * Everything runnable in one workspace: package scripts plus the synthetic
+   * local package. Injected rather than imported for the same reason as the
+   * other seams, and because both `/scripts` and `/start` must read the same
+   * source: start re-reads it so a click cannot run a task the file no longer
+   * declares.
+   */
+  collectPackages: (root: string) => Promise<{ packages: EnumeratedPackage[]; localTasks: LocalTasksStatus }>;
   resolveWorkspace: (
     sessionId: string,
   ) => Promise<{ workspace: string; workspaceHash: string } | undefined>;
@@ -157,8 +164,8 @@ function readBodyObject(body: string | undefined): { record: Record<string, unkn
  * unsaved workspace).
  *
  * The local task file is reported alongside the packages, not merged into
- * them: this slice surfaces the file's state so the client can explain a bad
- * file, while mounting its tasks as runnable rows is a later concern.
+ * them: the synthetic local package carries the runnable rows, while this
+ * status lets the client explain a file it had to reject.
  */
 export async function handleScriptsRequest(
   deps: RouteDeps,
@@ -180,13 +187,14 @@ export async function handleScriptsRequest(
     if (resolved === undefined) {
       return fail<ScriptsResponse>(404, "no-cwd", `session ${sessionId} has no working directory`);
     }
+    const collected = await deps.collectPackages(resolved.workspace);
     return {
       status: 200,
       body: {
         ok: true,
         workspace: resolved.workspace,
-        packages: await deps.enumerateScripts(resolved.workspace),
-        localTasks: (await readLocalTasks(resolved.workspace)).status,
+        packages: collected.packages,
+        localTasks: collected.localTasks,
       },
     };
   });
@@ -253,7 +261,7 @@ export async function handleStartRequest(
     }
 
     const resolvedWorkspace = path.resolve(workspace.value);
-    const packages = await deps.enumerateScripts(resolvedWorkspace);
+    const { packages } = await deps.collectPackages(resolvedWorkspace);
     const pkg = packages.find((candidate) => candidate.pkgPath === pkgPath.value);
     const entry = pkg?.scripts.find((candidate) => candidate.script === script.value);
     if (pkg === undefined || entry === undefined) {

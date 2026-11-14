@@ -151,6 +151,37 @@ describe("registry.start", () => {
     expect(calls[0]?.command).toBe("docker compose run --rm app migrate");
   });
 
+  it("runs a local task in the workspace root, not in its synthetic package path", async () => {
+    await boot();
+
+    const result = await registry.start({
+      workspace,
+      pkgPath: ".dsh",
+      script: "migrate",
+      command: "docker compose up -d",
+      pm: "shell",
+    });
+
+    expect(result.ok).toBe(true);
+    // `.dsh` is a coordinate for the local task file, not a directory: joining
+    // it would spawn the command in a path that may not exist.
+    expect(calls[0]?.dir).toBe(workspace);
+  });
+
+  it("still runs a package script inside its own package directory", async () => {
+    await boot();
+
+    await registry.start({
+      workspace,
+      pkgPath: "packages/app",
+      script: "dev",
+      command: "vite",
+      pm: "pnpm",
+    });
+
+    expect(calls[0]?.dir).toBe(path.join(workspace, "packages/app"));
+  });
+
   it("refuses a duplicate {workspace, pkgPath, script} while one is running, without respawning", async () => {
     await boot();
     const args = { workspace, pkgPath: "packages/app", script: "dev", command: "vite", pm: "pnpm" as const };

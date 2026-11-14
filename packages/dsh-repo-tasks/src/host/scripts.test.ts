@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { detectPm, enumerateScripts } from "./scripts.ts";
+import { LOCAL_TASKS_RELATIVE_PATH } from "../shared.ts";
+import { collectPackages, detectPm, enumerateScripts } from "./scripts.ts";
 
 let root: string;
 
@@ -275,5 +276,89 @@ describe("detectPm", () => {
     await rm(path.join(root, "package-lock.json"));
     await writeText("yarn.lock", "");
     await expect(detectPm(root)).resolves.toBe("yarn");
+  });
+});
+
+describe("collectPackages", () => {
+  async function writeLocalTasks(value: unknown): Promise<void> {
+    const abs = path.join(root, LOCAL_TASKS_RELATIVE_PATH);
+    await mkdir(path.dirname(abs), { recursive: true });
+    await writeFile(abs, JSON.stringify(value), "utf8");
+  }
+
+  it("returns the enumerated packages alone when no local task file exists", async () => {
+    await writeJson("package.json", { scripts: { build: "tsc" } });
+
+    const result = await collectPackages(root);
+
+    expect(result.packages).toEqual([
+      { pkgPath: ".", kind: "root", pm: "pnpm", scripts: [{ script: "build", command: "tsc" }] },
+    ]);
+    expect(result.localTasks).toEqual({ path: LOCAL_TASKS_RELATIVE_PATH, state: "absent" });
+  });
+
+  it("appends the synthetic local package last, keeping declaration order", async () => {
+    await writeJson("package.json", { scripts: { build: "tsc" } });
+    await writeLocalTasks({
+      tasks: [
+        { name: "migrate", command: "docker compose run --rm app migrate" },
+        { name: "seed", command: "node scripts/seed.mjs", description: "fill the dev db" },
+      ],
+    });
+
+    const result = await collectPackages(root);
+
+    expect(result.localTasks.state).toBe("loaded");
+    expect(result.packages).toHaveLength(2);
+    expect(result.packages[1]).toEqual({
+      pkgPath: ".dsh",
+      kind: "local",
+      pm: "shell",
+      scripts: [
+        { script: "migrate", command: "docker compose run --rm app migrate" },
+        { script: "seed", command: "node scripts/seed.mjs" },
+      ],
+    });
+  });
+
+  it("keeps the enumerated packages ahead of the local one", async () => {
+    await writeJson("package.json", { scripts: { dev: "vite" } });
+    await writeJson("packages/api/package.json", { scripts: { test: "vitest run" } });
+    await writeText("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
+    await writeLocalTasks({ tasks: [{ name: "migrate", command: "docker compose up" }] });
+
+    const result = await collectPackages(root);
+
+    expect(result.packages.map((pkg) => pkg.pkgPath)).toEqual([".", "packages/api", ".dsh"]);
+  });
+
+  it("appends nothing when the task list is empty but still reports loaded", async () => {
+    await writeJson("package.json", { scripts: { build: "tsc" } });
+    await writeLocalTasks({ tasks: [] });
+
+    const result = await collectPackages(root);
+
+    expect(result.packages.map((pkg) => pkg.pkgPath)).toEqual(["."]);
+    expect(result.localTasks.state).toBe("loaded");
+  });
+
+  it("appends nothing and reports invalid when the file is broken", async () => {
+    await writeJson("package.json", { scripts: { build: "tsc" } });
+    await writeLocalTasks({ tasks: [{ name: "migrate" }] });
+
+    const result = await collectPackages(root);
+
+    expect(result.packages.map((pkg) => pkg.pkgPath)).toEqual(["."]);
+    expect(result.localTasks.state).toBe("invalid");
+    expect(result.localTasks.message).toContain("command");
+  });
+
+  it("still reports the local file for a workspace with no package.json", async () => {
+    await writeLocalTasks({ tasks: [{ name: "migrate", command: "docker compose up" }] });
+
+    const result = await collectPackages(root);
+
+    expect(result.packages.map((pkg) => pkg.pkgPath)).toEqual([".dsh"]);
+    expect(result.localTasks.state).toBe("loaded");
   });
 });
