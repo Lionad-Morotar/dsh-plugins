@@ -35,7 +35,7 @@ describe("readLocalTasks", () => {
   it("loads a valid file, keeping declaration order and trimming every field", async () => {
     await writeValue({
       tasks: [
-        { name: "  dev  ", command: "  pnpm dev  ", description: "  start the dev server  " },
+        { name: "  dev  ", command: "  pnpm dev  " },
         { name: "lint", command: "eslint ." },
       ],
     });
@@ -44,7 +44,7 @@ describe("readLocalTasks", () => {
 
     expect(result.status).toEqual({ path: LOCAL_TASKS_RELATIVE_PATH, state: "loaded" });
     expect(result.tasks).toEqual([
-      { name: "dev", command: "pnpm dev", description: "start the dev server" },
+      { name: "dev", command: "pnpm dev" },
       { name: "lint", command: "eslint ." },
     ]);
   });
@@ -54,12 +54,6 @@ describe("readLocalTasks", () => {
     const result = await readLocalTasks(root);
     expect(result.status.state).toBe("loaded");
     expect(result.tasks).toEqual([]);
-  });
-
-  it("drops a description that is blank after trimming", async () => {
-    await writeValue({ tasks: [{ name: "dev", command: "vite", description: "   " }] });
-    const result = await readLocalTasks(root);
-    expect(result.tasks).toEqual([{ name: "dev", command: "vite" }]);
   });
 
   it("rejects a file that is not JSON", async () => {
@@ -178,19 +172,21 @@ describe("readLocalTasks", () => {
     expect(result.tasks).toEqual([]);
   });
 
-  it("rejects a description that is not a string", async () => {
-    await writeValue({ tasks: [{ name: "dev", command: "vite", description: 7 }] });
+  it("rejects a description key, which this version does not support", async () => {
+    await writeValue({ tasks: [{ name: "dev", command: "vite", description: "start the server" }] });
     const result = await readLocalTasks(root);
     expect(result.status.state).toBe("invalid");
     expect(result.status.message).toContain("description");
+    expect(result.status.message).toContain("只允许 name / command");
     expect(result.tasks).toEqual([]);
   });
 
-  it("rejects a description longer than 200 characters", async () => {
-    await writeValue({ tasks: [{ name: "dev", command: "vite", description: "x".repeat(201) }] });
+  it("rejects an unknown top-level key and names it", async () => {
+    await writeValue({ tasks: [{ name: "dev", command: "vite" }], taskz: [] });
     const result = await readLocalTasks(root);
     expect(result.status.state).toBe("invalid");
-    expect(result.status.message).toContain("200");
+    expect(result.status.message).toContain("taskz");
+    expect(result.status.message).toContain("顶层");
     expect(result.tasks).toEqual([]);
   });
 

@@ -302,7 +302,7 @@ describe("collectPackages", () => {
     await writeLocalTasks({
       tasks: [
         { name: "migrate", command: "docker compose run --rm app migrate" },
-        { name: "seed", command: "node scripts/seed.mjs", description: "fill the dev db" },
+        { name: "seed", command: "node scripts/seed.mjs" },
       ],
     });
 

@@ -31,11 +31,11 @@ const MAX_NAME_LENGTH = 80;
 /** Longest accepted command line. Generous, but bounded so one file cannot become a payload. */
 const MAX_COMMAND_LENGTH = 4000;
 
-/** Longest accepted description, which renders as a single secondary line. */
-const MAX_DESCRIPTION_LENGTH = 200;
-
 /** The only keys an entry may carry; anything else is a rejected typo. */
-const ENTRY_KEYS = ["name", "command", "description"] as const;
+const ENTRY_KEYS = ["name", "command"] as const;
+
+/** The only key the document itself may carry. */
+const DOCUMENT_KEYS = ["tasks"] as const;
 
 type Validation = { ok: true; tasks: LocalTaskEntry[] } | { ok: false; message: string };
 
@@ -53,7 +53,7 @@ function validateEntry(value: unknown, index: number): { ok: true; task: LocalTa
 
   for (const key of Object.keys(value)) {
     if (!(ENTRY_KEYS as readonly string[]).includes(key)) {
-      return { ok: false, message: `${where}含未知字段 ${key}，只允许 name / command / description` };
+      return { ok: false, message: `${where}含未知字段 ${key}，只允许 name / command` };
     }
   }
 
@@ -73,24 +73,20 @@ function validateEntry(value: unknown, index: number): { ok: true; task: LocalTa
     return { ok: false, message: `${where}的 command 超过 ${MAX_COMMAND_LENGTH} 个字符` };
   }
 
-  const description = value.description;
-  if (description !== undefined) {
-    if (typeof description !== "string") return { ok: false, message: `${where}的 description 必须是字符串` };
-    if (description.trim().length > MAX_DESCRIPTION_LENGTH) {
-      return { ok: false, message: `${where}的 description 超过 ${MAX_DESCRIPTION_LENGTH} 个字符` };
-    }
-  }
-
-  const task: LocalTaskEntry = { name: trimmedName, command: trimmedCommand };
-  // A blank description is dropped rather than kept as "": an empty secondary
-  // line would render as a gap the user cannot explain from the file.
-  if (description !== undefined && description.trim() !== "") task.description = description.trim();
-  return { ok: true, task };
+  return { ok: true, task: { name: trimmedName, command: trimmedCommand } };
 }
 
 /** Validate the whole parsed document, enforcing name uniqueness across entries. */
 function validateDocument(parsed: unknown): Validation {
   if (!isRecord(parsed)) return { ok: false, message: "顶层必须是一个对象" };
+  // The document is a closed shape for the same reason entries are: a key the
+  // reader would silently ignore looks supported in the file and then does
+  // nothing, which is the failure mode this reader exists to prevent.
+  for (const key of Object.keys(parsed)) {
+    if (!(DOCUMENT_KEYS as readonly string[]).includes(key)) {
+      return { ok: false, message: `顶层含未知字段 ${key}，只允许 tasks` };
+    }
+  }
   const tasks = parsed.tasks;
   if (!Array.isArray(tasks)) return { ok: false, message: "顶层 tasks 必须是数组" };
 

@@ -145,7 +145,6 @@ export const LOCAL_TASKS_RELATIVE_PATH = ".dsh/repo-tasks/repo-tasks.local.json"
 export interface LocalTaskEntry {
   name: string;
   command: string;
-  description?: string;
 }
 
 /**

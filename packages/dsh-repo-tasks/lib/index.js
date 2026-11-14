@@ -603,8 +603,8 @@ import { readFile as readFile3 } from "node:fs/promises";
 import path5 from "node:path";
 var MAX_NAME_LENGTH = 80;
 var MAX_COMMAND_LENGTH = 4e3;
-var MAX_DESCRIPTION_LENGTH = 200;
-var ENTRY_KEYS = ["name", "command", "description"];
+var ENTRY_KEYS = ["name", "command"];
+var DOCUMENT_KEYS = ["tasks"];
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -613,7 +613,7 @@ function validateEntry(value, index) {
   if (!isRecord(value)) return { ok: false, message: `${where}\u5FC5\u987B\u662F\u4E00\u4E2A\u5BF9\u8C61` };
   for (const key of Object.keys(value)) {
     if (!ENTRY_KEYS.includes(key)) {
-      return { ok: false, message: `${where}\u542B\u672A\u77E5\u5B57\u6BB5 ${key}\uFF0C\u53EA\u5141\u8BB8 name / command / description` };
+      return { ok: false, message: `${where}\u542B\u672A\u77E5\u5B57\u6BB5 ${key}\uFF0C\u53EA\u5141\u8BB8 name / command` };
     }
   }
   const name2 = value.name;
@@ -630,19 +630,15 @@ function validateEntry(value, index) {
   if (trimmedCommand.length > MAX_COMMAND_LENGTH) {
     return { ok: false, message: `${where}\u7684 command \u8D85\u8FC7 ${MAX_COMMAND_LENGTH} \u4E2A\u5B57\u7B26` };
   }
-  const description = value.description;
-  if (description !== void 0) {
-    if (typeof description !== "string") return { ok: false, message: `${where}\u7684 description \u5FC5\u987B\u662F\u5B57\u7B26\u4E32` };
-    if (description.trim().length > MAX_DESCRIPTION_LENGTH) {
-      return { ok: false, message: `${where}\u7684 description \u8D85\u8FC7 ${MAX_DESCRIPTION_LENGTH} \u4E2A\u5B57\u7B26` };
-    }
-  }
-  const task = { name: trimmedName, command: trimmedCommand };
-  if (description !== void 0 && description.trim() !== "") task.description = description.trim();
-  return { ok: true, task };
+  return { ok: true, task: { name: trimmedName, command: trimmedCommand } };
 }
 function validateDocument(parsed) {
   if (!isRecord(parsed)) return { ok: false, message: "\u9876\u5C42\u5FC5\u987B\u662F\u4E00\u4E2A\u5BF9\u8C61" };
+  for (const key of Object.keys(parsed)) {
+    if (!DOCUMENT_KEYS.includes(key)) {
+      return { ok: false, message: `\u9876\u5C42\u542B\u672A\u77E5\u5B57\u6BB5 ${key}\uFF0C\u53EA\u5141\u8BB8 tasks` };
+    }
+  }
   const tasks = parsed.tasks;
   if (!Array.isArray(tasks)) return { ok: false, message: "\u9876\u5C42 tasks \u5FC5\u987B\u662F\u6570\u7EC4" };
   const entries = [];
