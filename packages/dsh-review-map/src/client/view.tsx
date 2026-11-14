@@ -107,6 +107,10 @@ export interface ReviewMapViewStrings {
   readonly listMetaBranch: string;
   readonly listSort: string;
   readonly listEmpty: string;
+  /** Optional for the same reason the map's copy is; the English is the fallback. */
+  readonly listEmptyBranch?: string;
+  readonly listEmptyToBranch?: string;
+  readonly detailUntrackedDir?: string;
   readonly markBinary: string;
   readonly markUntracked: string;
   readonly markConflicted: string;
@@ -184,6 +188,7 @@ type IndexPhase =
 
 /** What the detail panel is showing right now. */
 type DetailPhase =
+  | { readonly kind: "dir" }
   | { readonly kind: "loading"; readonly path: string }
   | { readonly kind: "ready"; readonly diff: FileDiff }
   | { readonly kind: "error"; readonly code: ReviewErrorCode };
@@ -389,6 +394,11 @@ function DetailPanel({ path, file, phase, strings, onClose, bodyRef }: DetailPro
         </button>
       </div>
       <div data-rm="detail-body" ref={bodyRef}>
+        {phase.kind === "dir" ? (
+          <p data-rm="detail-dir">
+            {strings.detailUntrackedDir ?? "Untracked directory: git folds it into one row and does not list its files"}
+          </p>
+        ) : null}
         {phase.kind === "loading" ? <p data-rm="detail-loading">{strings.loading}</p> : null}
         {phase.kind === "error" ? <p data-rm="detail-error">{detailErrorText(phase.code, strings)}</p> : null}
         {phase.kind === "ready" ? (
@@ -507,6 +517,13 @@ export function createReviewMapView({
         detailRequest.current += 1;
         const mine = detailRequest.current;
         setOpenPath(path);
+        // `git status` folds a new directory into one `dir/` record. It has no
+        // text of its own, so asking the host for it can only come back as a
+        // read failure, which tells the reader something broke when nothing did.
+        if (path.endsWith("/")) {
+          setDetailPhase({ kind: "dir" });
+          return;
+        }
         setDetailPhase({ kind: "loading", path });
         const scope: ReviewScope = kind === "branch" ? { kind: "branch" } : { kind: "worktree" };
         runtime.loadDiff(session, scope, path).then(
@@ -1002,7 +1019,26 @@ export function createReviewMapView({
                   <span data-rm="list-sort">{strings.listSort}</span>
                 </div>
                 {files.length === 0 ? (
-                  <p data-rm="list-empty">{strings.listEmpty}</p>
+                  <>
+                    <p data-rm="list-empty">
+                      {snapshot.scope === "branch" ? (strings.listEmptyBranch ?? "No difference from the base") : strings.listEmpty}
+                    </p>
+                    {/* A clean worktree is the normal state right after a
+                        commit, and the review a reader wants then is the
+                        branch's own. The branch side has nowhere left to go,
+                        and a repository without a base answers the switch with
+                        its own no-base sentence. */}
+                    {snapshot.scope === "worktree" ? (
+                      <button
+                        type="button"
+                        data-testid="review-empty-to-branch"
+                        data-rm="list-empty-action"
+                        onClick={() => selectScope("branch")}
+                      >
+                        {strings.listEmptyToBranch ?? "Compare the branch"}
+                      </button>
+                    ) : null}
+                  </>
                 ) : (
                   files.map(file => (
                     <ReviewRow

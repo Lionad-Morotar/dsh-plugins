@@ -300,6 +300,19 @@ const STYLESHEET = `[data-testid="review-map"] {
   color: var(--dsw-alias-label-tertiary, #a39c91);
 }
 
+[data-testid="review-map"] [data-rm="list-empty-action"] {
+  display: block;
+  margin: -12px auto 0;
+  min-height: 28px;
+  padding: 3px 12px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary, inherit);
+  font: inherit;
+  cursor: pointer;
+}
+
 [data-testid="review-map"] [data-testid="review-row"] {
   display: flex;
   align-items: baseline;
@@ -440,6 +453,7 @@ const STYLESHEET = `[data-testid="review-map"] {
 [data-testid="review-map"] [data-rm="detail-loading"],
 [data-testid="review-map"] [data-rm="detail-error"],
 [data-testid="review-map"] [data-rm="detail-empty"],
+[data-testid="review-map"] [data-rm="detail-dir"],
 [data-testid="review-map"] [data-rm="detail-binary"],
 [data-testid="review-map"] [data-rm="detail-truncated"] {
   margin: 8px 10px;
