@@ -7,7 +7,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createRepoTasksApi, isOutputResponse, isRosterResponse, isScriptsResponse, isStartResponse } from "./api.ts";
-import { ROUTE_PREFIX, type RepoTask } from "../shared.ts";
+import { LOCAL_TASKS_RELATIVE_PATH, ROUTE_PREFIX, type RepoTask } from "../shared.ts";
 
 function task(overrides: Partial<RepoTask> = {}): RepoTask {
   return {
@@ -55,6 +55,7 @@ describe("createRepoTasksApi", () => {
         ok: true,
         workspace: "/repo",
         packages: [{ pkgPath: ".", kind: "root", pm: "pnpm", scripts: [{ script: "build", command: "tsc" }] }],
+        localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "absent" },
       }),
     );
     const api = createRepoTasksApi(fetchImpl);
@@ -63,8 +64,56 @@ describe("createRepoTasksApi", () => {
       ok: true,
       workspace: "/repo",
       packages: [{ pkgPath: ".", kind: "root", pm: "pnpm", scripts: [{ script: "build", command: "tsc" }] }],
+      localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "absent" },
     });
     expect(calls[0]?.url).toBe(`${ROUTE_PREFIX}/scripts?sessionId=sess-1`);
+  });
+
+  it("scripts: carries an invalid local task status with its message", async () => {
+    const localTasks = { path: LOCAL_TASKS_RELATIVE_PATH, state: "invalid", message: "第 1 条缺 name" };
+    const { fetchImpl } = fakeFetch(jsonResponse({ ok: true, workspace: "/repo", packages: [], localTasks }));
+    const api = createRepoTasksApi(fetchImpl);
+    expect(await api.scripts("sess-1")).toEqual({ ok: true, workspace: "/repo", packages: [], localTasks });
+  });
+
+  it("scripts: a missing localTasks field fails validation", async () => {
+    const { fetchImpl } = fakeFetch(jsonResponse({ ok: true, workspace: "/repo", packages: [] }));
+    const api = createRepoTasksApi(fetchImpl);
+    expect(await api.scripts("sess-1")).toBeUndefined();
+  });
+
+  it("scripts: an unknown localTasks state fails validation", async () => {
+    const { fetchImpl } = fakeFetch(
+      jsonResponse({
+        ok: true,
+        workspace: "/repo",
+        packages: [],
+        localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "broken" },
+      }),
+    );
+    const api = createRepoTasksApi(fetchImpl);
+    expect(await api.scripts("sess-1")).toBeUndefined();
+  });
+
+  it("scripts: a non-string localTasks path fails validation", async () => {
+    const { fetchImpl } = fakeFetch(
+      jsonResponse({ ok: true, workspace: "/repo", packages: [], localTasks: { path: 7, state: "loaded" } }),
+    );
+    const api = createRepoTasksApi(fetchImpl);
+    expect(await api.scripts("sess-1")).toBeUndefined();
+  });
+
+  it("scripts: a non-string localTasks message fails validation", async () => {
+    const { fetchImpl } = fakeFetch(
+      jsonResponse({
+        ok: true,
+        workspace: "/repo",
+        packages: [],
+        localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "invalid", message: 1 },
+      }),
+    );
+    const api = createRepoTasksApi(fetchImpl);
+    expect(await api.scripts("sess-1")).toBeUndefined();
   });
 
   it("scripts: a non-2xx status collapses to undefined", async () => {
@@ -100,7 +149,14 @@ describe("createRepoTasksApi", () => {
   });
 
   it("scripts: an empty session id never hits the wire", async () => {
-    const { fetchImpl, calls } = fakeFetch(jsonResponse({ ok: true, workspace: "/repo", packages: [] }));
+    const { fetchImpl, calls } = fakeFetch(
+      jsonResponse({
+        ok: true,
+        workspace: "/repo",
+        packages: [],
+        localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "absent" },
+      }),
+    );
     const api = createRepoTasksApi(fetchImpl);
     expect(await api.scripts("")).toBeUndefined();
     expect(calls).toHaveLength(0);
@@ -193,7 +249,31 @@ describe("response guards", () => {
   it("isScriptsResponse rejects non-object bodies", () => {
     expect(isScriptsResponse(null)).toBe(false);
     expect(isScriptsResponse("ok")).toBe(false);
-    expect(isScriptsResponse({ ok: true, workspace: "/r", packages: [] })).toBe(true);
+    expect(
+      isScriptsResponse({
+        ok: true,
+        workspace: "/r",
+        packages: [],
+        localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "loaded" },
+      }),
+    ).toBe(true);
+  });
+
+  it("isScriptsResponse requires a well-formed localTasks status", () => {
+    const base = { ok: true, workspace: "/r", packages: [] };
+    expect(isScriptsResponse(base)).toBe(false);
+    expect(isScriptsResponse({ ...base, localTasks: null })).toBe(false);
+    expect(isScriptsResponse({ ...base, localTasks: { path: LOCAL_TASKS_RELATIVE_PATH } })).toBe(false);
+    expect(isScriptsResponse({ ...base, localTasks: { state: "absent" } })).toBe(false);
+    expect(
+      isScriptsResponse({ ...base, localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "absent" } }),
+    ).toBe(true);
+    expect(
+      isScriptsResponse({
+        ...base,
+        localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "invalid", message: "x" },
+      }),
+    ).toBe(true);
   });
 
   it("isRosterResponse validates the error member too", () => {

@@ -26,6 +26,7 @@ import {
   type StopResponse,
 } from "../shared.ts";
 import type { Registry } from "./registry.ts";
+import { readLocalTasks } from "./local-tasks.ts";
 import type { EnumeratedPackage } from "./scripts.ts";
 
 /** Structural slice of the webServer service. */
@@ -154,6 +155,10 @@ function readBodyObject(body: string | undefined): { record: Record<string, unkn
  * injected resolver, and an unresolvable session is a normal 404, not an
  * error, because a session without a cwd is an everyday state (fresh chat,
  * unsaved workspace).
+ *
+ * The local task file is reported alongside the packages, not merged into
+ * them: this slice surfaces the file's state so the client can explain a bad
+ * file, while mounting its tasks as runnable rows is a later concern.
  */
 export async function handleScriptsRequest(
   deps: RouteDeps,
@@ -177,7 +182,12 @@ export async function handleScriptsRequest(
     }
     return {
       status: 200,
-      body: { ok: true, workspace: resolved.workspace, packages: await deps.enumerateScripts(resolved.workspace) },
+      body: {
+        ok: true,
+        workspace: resolved.workspace,
+        packages: await deps.enumerateScripts(resolved.workspace),
+        localTasks: (await readLocalTasks(resolved.workspace)).status,
+      },
     };
   });
 }

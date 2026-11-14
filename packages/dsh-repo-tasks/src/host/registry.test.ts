@@ -3,27 +3,19 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { pmRunArgs, type SpawnFn } from "./spawn.ts";
+import type { SpawnFn } from "./spawn.ts";
 import { createRegistry, type Registry } from "./registry.ts";
 
 /**
- * argv 映射是 spawn 契约里唯一不需要真实子进程就能守护的部分（pm 的
- * 目录前缀参数各不相同，写错即静默跑错目录）；真实 spawn 路径按
- * process-port 约定留给真机验收，所以本文件不 import spawnTask 本身。
- * 切片限三个新文件，这组断言随 registry 测试同文件落地。
+ * argv 映射由 spawn.test.ts 守护（那里能同时覆盖 posix 与 win32 两个分支）；
+ * 本文件只断言注册表交给 spawn 的入参，真实 spawn 路径按 process-port 约定
+ * 留给真机验收，所以不 import spawnTask 本身。
  */
-describe("pmRunArgs", () => {
-  it("routes each package manager to its own directory-prefix flag", () => {
-    expect(pmRunArgs("pnpm", "/ws", "dev")).toEqual(["-C", "/ws", "run", "dev"]);
-    expect(pmRunArgs("npm", "/ws", "dev")).toEqual(["--prefix", "/ws", "run", "dev"]);
-    expect(pmRunArgs("yarn", "/ws", "dev")).toEqual(["--cwd", "/ws", "run", "dev"]);
-  });
-});
 
 let root: string;
 let dataDir = "";
 let registry: Registry;
-let calls: Array<{ pm: string; dir: string; script: string; logPath: string }>;
+let calls: Array<{ pm: string; dir: string; script: string; command: string; logPath: string }>;
 let kills: Array<{ pid: number; sig: string }>;
 let spawnPid: number;
 let nowMs: number;
@@ -137,8 +129,26 @@ describe("registry.start", () => {
       pm: "pnpm",
       dir: workspace,
       script: "dev",
+      command: "vite",
       logPath: path.join(dir, `${task.id}.log`),
     });
+  });
+
+  it("hands the local command text to the spawn seam unchanged", async () => {
+    await boot();
+
+    const result = await registry.start({
+      workspace,
+      pkgPath: ".",
+      script: "migrate",
+      command: "docker compose run --rm app migrate",
+      pm: "shell",
+    });
+
+    expect(result.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.pm).toBe("shell");
+    expect(calls[0]?.command).toBe("docker compose run --rm app migrate");
   });
 
   it("refuses a duplicate {workspace, pkgPath, script} while one is running, without respawning", async () => {

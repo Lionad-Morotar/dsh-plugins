@@ -1,6 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { describe, expect, it } from "vitest";
-import { ROUTE_PREFIX, type RepoTask } from "../shared.ts";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { LOCAL_TASKS_RELATIVE_PATH, ROUTE_PREFIX, type RepoTask } from "../shared.ts";
 import type { EnumeratedPackage } from "./scripts.ts";
 import {
   handleOutputRequest,
@@ -149,7 +152,12 @@ describe("handleScriptsRequest", () => {
       url: "/repo-tasks/api/scripts?sessionId=s1",
     });
     expect(result.status).toBe(200);
-    expect(result.body).toEqual({ ok: true, workspace: WORKSPACE, packages: PACKAGES });
+    expect(result.body).toEqual({
+      ok: true,
+      workspace: WORKSPACE,
+      packages: PACKAGES,
+      localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "absent" },
+    });
   });
 
   it("缺 sessionId 时 400", async () => {
@@ -186,6 +194,62 @@ describe("handleScriptsRequest", () => {
       url: "/repo-tasks/api/scripts?sessionId=s1",
     });
     expect(result.status).toBe(405);
+  });
+});
+
+describe("handleScriptsRequest localTasks", () => {
+  let root: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), "repo-tasks-routes-"));
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  /** A harness whose session resolves to a real temp workspace. */
+  function harnessAt(workspace: string): RouteDeps {
+    return makeHarness({ resolveWorkspace: async () => ({ workspace, workspaceHash: HASH }) }).deps;
+  }
+
+  async function writeLocalTasks(value: unknown): Promise<void> {
+    const abs = path.join(root, LOCAL_TASKS_RELATIVE_PATH);
+    await mkdir(path.dirname(abs), { recursive: true });
+    await writeFile(abs, JSON.stringify(value), "utf8");
+  }
+
+  it("报出 loaded 状态，且不把本地任务混进 packages", async () => {
+    await writeLocalTasks({ tasks: [{ name: "dev", command: "vite" }] });
+    const result = await handleScriptsRequest(harnessAt(root), {
+      method: "GET",
+      url: "/repo-tasks/api/scripts?sessionId=s1",
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ ok: true, packages: PACKAGES });
+    expect(result.body).toMatchObject({ localTasks: { state: "loaded" } });
+  });
+
+  it("报出 invalid 状态与原因，脚本清单照常返回", async () => {
+    await writeLocalTasks({ tasks: [{ name: "   ", command: "vite" }] });
+    const result = await handleScriptsRequest(harnessAt(root), {
+      method: "GET",
+      url: "/repo-tasks/api/scripts?sessionId=s1",
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ ok: true, packages: PACKAGES });
+    expect(result.body).toMatchObject({ localTasks: { state: "invalid" } });
+    const body = result.body as { localTasks: { message?: string } };
+    expect(body.localTasks.message).toContain("name");
+  });
+
+  it("工作区不存在时仍报 absent 而不是 500", async () => {
+    const result = await handleScriptsRequest(harnessAt(path.join(root, "missing")), {
+      method: "GET",
+      url: "/repo-tasks/api/scripts?sessionId=s1",
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ localTasks: { state: "absent" } });
   });
 });
 
@@ -410,7 +474,12 @@ describe("registerRepoTasksRoutes", () => {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
     });
-    expect(JSON.parse(spy.payload())).toEqual({ ok: true, workspace: WORKSPACE, packages: PACKAGES });
+    expect(JSON.parse(spy.payload())).toEqual({
+      ok: true,
+      workspace: WORKSPACE,
+      packages: PACKAGES,
+      localTasks: { path: LOCAL_TASKS_RELATIVE_PATH, state: "absent" },
+    });
   });
 
   it("未知 suffix 时 404，method 不配对时 405", async () => {

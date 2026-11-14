@@ -1,7 +1,7 @@
 // src/host/index.ts
 import { createHash as createHash3 } from "node:crypto";
 import { homedir } from "node:os";
-import path6 from "node:path";
+import path7 from "node:path";
 
 // src/host/log-reader.ts
 import { close, open, read, stat } from "node:fs";
@@ -178,6 +178,7 @@ async function createRegistry(deps) {
         pm: args.pm,
         dir: path2.resolve(args.workspace, args.pkgPath),
         script: args.script,
+        command: args.command,
         logPath
       });
     } catch (err) {
@@ -335,11 +336,101 @@ function emptyResult(note) {
 
 // src/host/routes.ts
 import { createHash as createHash2 } from "node:crypto";
-import path4 from "node:path";
+import path5 from "node:path";
 
 // src/shared.ts
 var PACKAGE_NAME = "dsh-repo-tasks";
 var ROUTE_PREFIX = "/repo-tasks/api";
+var LOCAL_TASKS_RELATIVE_PATH = ".dsh/repo-tasks/repo-tasks.local.json";
+
+// src/host/local-tasks.ts
+import { readFile as readFile3 } from "node:fs/promises";
+import path4 from "node:path";
+var MAX_NAME_LENGTH = 80;
+var MAX_COMMAND_LENGTH = 4e3;
+var MAX_DESCRIPTION_LENGTH = 200;
+var ENTRY_KEYS = ["name", "command", "description"];
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function validateEntry(value, index) {
+  const where = `\u7B2C ${index} \u6761`;
+  if (!isRecord(value)) return { ok: false, message: `${where}\u5FC5\u987B\u662F\u4E00\u4E2A\u5BF9\u8C61` };
+  for (const key of Object.keys(value)) {
+    if (!ENTRY_KEYS.includes(key)) {
+      return { ok: false, message: `${where}\u542B\u672A\u77E5\u5B57\u6BB5 ${key}\uFF0C\u53EA\u5141\u8BB8 name / command / description` };
+    }
+  }
+  const name2 = value.name;
+  if (typeof name2 !== "string") return { ok: false, message: `${where}\u7684 name \u5FC5\u987B\u662F\u5B57\u7B26\u4E32` };
+  const trimmedName = name2.trim();
+  if (trimmedName === "") return { ok: false, message: `${where}\u7684 name \u4E0D\u80FD\u4E3A\u7A7A` };
+  if (trimmedName.length > MAX_NAME_LENGTH) {
+    return { ok: false, message: `${where}\u7684 name \u8D85\u8FC7 ${MAX_NAME_LENGTH} \u4E2A\u5B57\u7B26` };
+  }
+  const command = value.command;
+  if (typeof command !== "string") return { ok: false, message: `${where}\u7684 command \u5FC5\u987B\u662F\u5B57\u7B26\u4E32` };
+  const trimmedCommand = command.trim();
+  if (trimmedCommand === "") return { ok: false, message: `${where}\u7684 command \u4E0D\u80FD\u4E3A\u7A7A` };
+  if (trimmedCommand.length > MAX_COMMAND_LENGTH) {
+    return { ok: false, message: `${where}\u7684 command \u8D85\u8FC7 ${MAX_COMMAND_LENGTH} \u4E2A\u5B57\u7B26` };
+  }
+  const description = value.description;
+  if (description !== void 0) {
+    if (typeof description !== "string") return { ok: false, message: `${where}\u7684 description \u5FC5\u987B\u662F\u5B57\u7B26\u4E32` };
+    if (description.trim().length > MAX_DESCRIPTION_LENGTH) {
+      return { ok: false, message: `${where}\u7684 description \u8D85\u8FC7 ${MAX_DESCRIPTION_LENGTH} \u4E2A\u5B57\u7B26` };
+    }
+  }
+  const task = { name: trimmedName, command: trimmedCommand };
+  if (description !== void 0 && description.trim() !== "") task.description = description.trim();
+  return { ok: true, task };
+}
+function validateDocument(parsed) {
+  if (!isRecord(parsed)) return { ok: false, message: "\u9876\u5C42\u5FC5\u987B\u662F\u4E00\u4E2A\u5BF9\u8C61" };
+  const tasks = parsed.tasks;
+  if (!Array.isArray(tasks)) return { ok: false, message: "\u9876\u5C42 tasks \u5FC5\u987B\u662F\u6570\u7EC4" };
+  const entries = [];
+  const seen = /* @__PURE__ */ new Map();
+  for (const [offset, raw] of tasks.entries()) {
+    const index = offset + 1;
+    const result = validateEntry(raw, index);
+    if (!result.ok) return result;
+    const firstIndex = seen.get(result.task.name);
+    if (firstIndex !== void 0) {
+      return {
+        ok: false,
+        message: `\u7B2C ${index} \u6761\u7684 name ${result.task.name} \u4E0E\u7B2C ${firstIndex} \u6761\u91CD\u540D`
+      };
+    }
+    seen.set(result.task.name, index);
+    entries.push(result.task);
+  }
+  return { ok: true, tasks: entries };
+}
+async function readLocalTasks(root) {
+  const absent = { path: LOCAL_TASKS_RELATIVE_PATH, state: "absent" };
+  const invalid = (message) => ({
+    status: { path: LOCAL_TASKS_RELATIVE_PATH, state: "invalid", message },
+    tasks: []
+  });
+  let text;
+  try {
+    text = await readFile3(path4.join(root, LOCAL_TASKS_RELATIVE_PATH), "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return { status: absent, tasks: [] };
+    return invalid(`\u65E0\u6CD5\u8BFB\u53D6 ${LOCAL_TASKS_RELATIVE_PATH}\uFF1A${String(err)}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return invalid(`${LOCAL_TASKS_RELATIVE_PATH} \u4E0D\u662F\u5408\u6CD5\u7684 JSON\uFF1A${String(err)}`);
+  }
+  const result = validateDocument(parsed);
+  if (!result.ok) return invalid(result.message);
+  return { status: { path: LOCAL_TASKS_RELATIVE_PATH, state: "loaded" }, tasks: result.tasks };
+}
 
 // src/host/routes.ts
 function fail(status, code, message) {
@@ -357,7 +448,7 @@ function suffixOf(pathname) {
   return pathname.slice(ROUTE_PREFIX.length).replace(/^\/+/u, "").replace(/\/+$/u, "");
 }
 function workspaceHashOf2(workspace) {
-  return createHash2("sha256").update(path4.resolve(workspace)).digest("hex").slice(0, 16);
+  return createHash2("sha256").update(path5.resolve(workspace)).digest("hex").slice(0, 16);
 }
 function parseUrl(request) {
   return new URL(request.url, "http://repo-tasks.local");
@@ -403,7 +494,12 @@ async function handleScriptsRequest(deps, request) {
     }
     return {
       status: 200,
-      body: { ok: true, workspace: resolved.workspace, packages: await deps.enumerateScripts(resolved.workspace) }
+      body: {
+        ok: true,
+        workspace: resolved.workspace,
+        packages: await deps.enumerateScripts(resolved.workspace),
+        localTasks: (await readLocalTasks(resolved.workspace)).status
+      }
     };
   });
 }
@@ -420,7 +516,7 @@ async function handleRosterRequest(deps, request) {
     if (workspaceParam.length > 512) {
       return fail(400, "bad-request", "workspace is too long");
     }
-    const workspace = path4.resolve(workspaceParam.trim());
+    const workspace = path5.resolve(workspaceParam.trim());
     await deps.reconcile(workspaceHashOf2(workspace));
     return { status: 200, body: { ok: true, workspace, tasks: await deps.registry.list(workspace) } };
   });
@@ -441,7 +537,7 @@ async function handleStartRequest(deps, request) {
     if (pkgPath.value.split("/").includes("..")) {
       return fail(400, "bad-request", "pkgPath must not contain .. segments");
     }
-    const resolvedWorkspace = path4.resolve(workspace.value);
+    const resolvedWorkspace = path5.resolve(workspace.value);
     const packages = await deps.enumerateScripts(resolvedWorkspace);
     const pkg = packages.find((candidate) => candidate.pkgPath === pkgPath.value);
     const entry = pkg?.scripts.find((candidate) => candidate.script === script.value);
@@ -480,7 +576,7 @@ async function handleStopRequest(deps, request) {
     const taskId = readStringField(body.record, "taskId", 256);
     if ("error" in taskId) return fail(400, "bad-request", taskId.error);
     const stopped = await deps.registry.stop({
-      workspace: path4.resolve(workspace.value),
+      workspace: path5.resolve(workspace.value),
       taskId: taskId.value
     });
     if (!stopped.ok) {
@@ -522,7 +618,7 @@ async function handleOutputRequest(deps, request) {
         return fail(400, "bad-request", "after is out of range");
       }
     }
-    const workspace = path4.resolve(workspaceParam.trim());
+    const workspace = path5.resolve(workspaceParam.trim());
     const task = await deps.registry.get(workspace, taskId);
     if (task === void 0) {
       return fail(404, "not-found", `no task ${taskId} in ${workspace}`);
@@ -583,18 +679,18 @@ function registerRepoTasksRoutes(webServer, deps) {
 }
 
 // src/host/scripts.ts
-import { access, readFile as readFile3, readdir } from "node:fs/promises";
-import path5 from "node:path";
+import { access, readFile as readFile4, readdir } from "node:fs/promises";
+import path6 from "node:path";
 var MAX_SUBMODULE_DEPTH = 3;
 async function enumerateScripts(root) {
-  const rootPkg = await readPackageJson(path5.join(root, "package.json"));
+  const rootPkg = await readPackageJson(path6.join(root, "package.json"));
   if (rootPkg === null) return [];
   const byPath = /* @__PURE__ */ new Map();
   const rootScripts = extractScripts(rootPkg);
   if (rootScripts !== null) {
     byPath.set(".", { pkgPath: ".", kind: "root", pm: await detectPm(root), scripts: rootScripts });
   }
-  const { include, exclude } = await readWorkspaceGlobs(path5.join(root, "pnpm-workspace.yaml"));
+  const { include, exclude } = await readWorkspaceGlobs(path6.join(root, "pnpm-workspace.yaml"));
   const excluded = /* @__PURE__ */ new Set();
   for (const pattern of exclude) {
     for (const dir of await expandGlob(root, pattern)) excluded.add(dir);
@@ -605,34 +701,34 @@ async function enumerateScripts(root) {
   }
   const sorted = [...memberDirs].filter((dir) => dir !== "" && !excluded.has(dir)).sort();
   for (const dir of sorted) {
-    const abs = path5.join(root, dir);
-    const pkg = await readPackageJson(path5.join(abs, "package.json"));
+    const abs = path6.join(root, dir);
+    const pkg = await readPackageJson(path6.join(abs, "package.json"));
     if (pkg === null) continue;
     const scripts = extractScripts(pkg);
     if (scripts === null) continue;
     byPath.set(dir, { pkgPath: dir, kind: "workspace", pm: await detectPm(abs), scripts });
   }
-  await collectSubmodules(root, "", byPath, /* @__PURE__ */ new Set([path5.resolve(root)]), 0, new Set(sorted));
+  await collectSubmodules(root, "", byPath, /* @__PURE__ */ new Set([path6.resolve(root)]), 0, new Set(sorted));
   const rootEntry = byPath.get(".");
   const rest = [...byPath.values()].filter((pkg) => pkg.pkgPath !== ".").sort((left, right) => left.pkgPath < right.pkgPath ? -1 : left.pkgPath > right.pkgPath ? 1 : 0);
   return rootEntry !== void 0 ? [rootEntry, ...rest] : rest;
 }
 async function collectSubmodules(root, prefix, byPath, visited, depth, claimed) {
   if (depth > MAX_SUBMODULE_DEPTH) return;
-  const dirAbs = prefix === "" ? root : path5.join(root, prefix);
-  for (const rel of await readSubmodulePaths(path5.join(dirAbs, ".gitmodules"))) {
+  const dirAbs = prefix === "" ? root : path6.join(root, prefix);
+  for (const rel of await readSubmodulePaths(path6.join(dirAbs, ".gitmodules"))) {
     if (!claimed.has(rel)) continue;
     const subRel = prefix === "" ? rel : `${prefix}/${rel}`;
-    const abs = path5.join(root, subRel);
-    const resolved = path5.resolve(abs);
+    const abs = path6.join(root, subRel);
+    const resolved = path6.resolve(abs);
     if (visited.has(resolved)) continue;
     visited.add(resolved);
-    const globs = await readWorkspaceGlobs(path5.join(abs, "pnpm-workspace.yaml"));
+    const globs = await readWorkspaceGlobs(path6.join(abs, "pnpm-workspace.yaml"));
     const existing = byPath.get(subRel);
     if (existing !== void 0) {
       existing.kind = "submodule";
     } else {
-      const pkg = await readPackageJson(path5.join(abs, "package.json"));
+      const pkg = await readPackageJson(path6.join(abs, "package.json"));
       if (pkg !== null || globs.include.length > 0) {
         byPath.set(subRel, {
           pkgPath: subRel,
@@ -654,8 +750,8 @@ async function collectSubmodules(root, prefix, byPath, visited, depth, claimed) 
     for (const member of memberSorted) {
       const memberRel = `${subRel}/${member}`;
       if (byPath.has(memberRel)) continue;
-      const memberAbs = path5.join(abs, member);
-      const pkg = await readPackageJson(path5.join(memberAbs, "package.json"));
+      const memberAbs = path6.join(abs, member);
+      const pkg = await readPackageJson(path6.join(memberAbs, "package.json"));
       if (pkg === null) continue;
       const scripts = extractScripts(pkg);
       if (scripts === null) continue;
@@ -667,7 +763,7 @@ async function collectSubmodules(root, prefix, byPath, visited, depth, claimed) 
 async function readSubmodulePaths(file) {
   let text;
   try {
-    text = await readFile3(file, "utf8");
+    text = await readFile4(file, "utf8");
   } catch {
     return [];
   }
@@ -689,14 +785,14 @@ async function readSubmodulePaths(file) {
   return paths;
 }
 async function detectPm(dir) {
-  if (await fileExists(path5.join(dir, "pnpm-lock.yaml"))) return "pnpm";
-  if (await fileExists(path5.join(dir, "package-lock.json"))) return "npm";
-  if (await fileExists(path5.join(dir, "yarn.lock"))) return "yarn";
+  if (await fileExists(path6.join(dir, "pnpm-lock.yaml"))) return "pnpm";
+  if (await fileExists(path6.join(dir, "package-lock.json"))) return "npm";
+  if (await fileExists(path6.join(dir, "yarn.lock"))) return "yarn";
   return "pnpm";
 }
 async function readPackageJson(file) {
   try {
-    return JSON.parse(await readFile3(file, "utf8"));
+    return JSON.parse(await readFile4(file, "utf8"));
   } catch {
     return null;
   }
@@ -715,7 +811,7 @@ function extractScripts(pkg) {
 async function readWorkspaceGlobs(file) {
   let text;
   try {
-    text = await readFile3(file, "utf8");
+    text = await readFile4(file, "utf8");
   } catch {
     return { include: [], exclude: [] };
   }
@@ -793,14 +889,14 @@ async function listDescendantDirs(root, rel) {
 }
 async function listEntryNames(root, rel) {
   try {
-    return await readdir(path5.join(root, rel));
+    return await readdir(path6.join(root, rel));
   } catch {
     return [];
   }
 }
 async function listSubdirNames(root, rel) {
   try {
-    const entries = await readdir(path5.join(root, rel), { withFileTypes: true });
+    const entries = await readdir(path6.join(root, rel), { withFileTypes: true });
     return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
   } catch {
     return [];
@@ -818,7 +914,12 @@ async function fileExists(file) {
 // src/host/spawn.ts
 import { spawn } from "node:child_process";
 import { close as close3, open as open2 } from "node:fs";
-function pmRunArgs(pm, dir, script) {
+var IS_WINDOWS = process.platform === "win32";
+function spawnBin(pm, isWindows) {
+  if (pm !== "shell") return pm;
+  return isWindows ? "cmd.exe" : "/bin/sh";
+}
+function pmRunArgs(pm, dir, script, command, isWindows) {
   switch (pm) {
     case "pnpm":
       return ["-C", dir, "run", script];
@@ -826,6 +927,8 @@ function pmRunArgs(pm, dir, script) {
       return ["--prefix", dir, "run", script];
     case "yarn":
       return ["--cwd", dir, "run", script];
+    case "shell":
+      return isWindows ? ["/d", "/s", "/c", command] : ["-c", command];
   }
 }
 function openAppend(file) {
@@ -838,10 +941,11 @@ function closeQuietly(fd) {
     close3(fd, () => resolve());
   });
 }
-var spawnTask = async ({ pm, dir, script, logPath }) => {
+var spawnTask = async ({ pm, dir, script, command, logPath }) => {
   const logFd = await openAppend(logPath);
   try {
-    const child = spawn(pm, pmRunArgs(pm, dir, script), {
+    const bin = spawnBin(pm, IS_WINDOWS);
+    const child = spawn(bin, pmRunArgs(pm, dir, script, command, IS_WINDOWS), {
       cwd: dir,
       env: process.env,
       detached: true,
@@ -849,7 +953,7 @@ var spawnTask = async ({ pm, dir, script, logPath }) => {
     });
     child.on("error", () => void 0);
     child.unref();
-    if (child.pid === void 0) throw new Error(`spawned ${pm} without a pid`);
+    if (child.pid === void 0) throw new Error(`spawned ${bin} without a pid`);
     return { pid: child.pid, logFd };
   } catch (err) {
     await closeQuietly(logFd);
@@ -873,8 +977,8 @@ function asHomePaths(value) {
 }
 function resolveDataDir(ctx) {
   const fromService = asHomePaths(readService(ctx, "homePaths"))?.dshHomePath();
-  const dshHome = typeof fromService === "string" && fromService !== "" ? fromService : process.env.DSH_HOME ?? path6.join(homedir(), ".dsh");
-  return path6.join(dshHome, "repo-tasks");
+  const dshHome = typeof fromService === "string" && fromService !== "" ? fromService : process.env.DSH_HOME ?? path7.join(homedir(), ".dsh");
+  return path7.join(dshHome, "repo-tasks");
 }
 function whenWebServer(ctx, register) {
   const found = () => {
@@ -934,7 +1038,7 @@ function apply(ctx) {
       }
     }
     if (cwd === void 0) return void 0;
-    const workspace = path6.resolve(cwd);
+    const workspace = path7.resolve(cwd);
     const workspaceHash = createHash3("sha256").update(workspace).digest("hex").slice(0, 16);
     return { workspace, workspaceHash };
   };

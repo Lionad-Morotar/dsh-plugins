@@ -243,6 +243,7 @@ export async function createRegistry(deps: RegistryDeps): Promise<Registry> {
         pm: args.pm,
         dir: path.resolve(args.workspace, args.pkgPath),
         script: args.script,
+        command: args.command,
         logPath,
       });
     } catch (err) {

@@ -12,6 +12,7 @@
 import {
   ROUTE_PREFIX,
   isPackageKind,
+  isPmName,
   isTaskStatus,
   type OutputResponse,
   type RosterResponse,
@@ -46,8 +47,13 @@ function isErrorMember(value: unknown): boolean {
   return record.ok === false && typeof record.code === "string" && typeof record.message === "string";
 }
 
-function isPmName(value: unknown): boolean {
-  return value === "pnpm" || value === "npm" || value === "yarn";
+/** Whether a value is the local task file's reported status. */
+function isLocalTasksStatus(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  if (typeof record.path !== "string") return false;
+  if (record.state !== "absent" && record.state !== "loaded" && record.state !== "invalid") return false;
+  return record.message === undefined || typeof record.message === "string";
 }
 
 /** Whether a parsed body is a ScriptsResponse; the wire is not trusted. */
@@ -57,6 +63,7 @@ export function isScriptsResponse(value: unknown): value is ScriptsResponse {
   const record = value as Record<string, unknown>;
   if (record.ok !== true) return false;
   if (typeof record.workspace !== "string") return false;
+  if (!isLocalTasksStatus(record.localTasks)) return false;
   if (!Array.isArray(record.packages)) return false;
   return record.packages.every((pkg) => {
     if (pkg === null || typeof pkg !== "object") return false;
