@@ -91,8 +91,12 @@ function createGitRunner(options) {
 }
 
 // src/host/diff.ts
-import { readFile as readFile2, realpath, stat } from "node:fs/promises";
+import { readFile as readFile3, realpath, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
+
+// src/host/contract.ts
+import { readFile as readFile2 } from "node:fs/promises";
+import { resolve as resolvePath } from "node:path";
 
 // src/shared.ts
 var PACKAGE_NAME = "dsh-review-map";
@@ -172,6 +176,21 @@ async function emptyTreeHash(runner, cwd, signal) {
   const hash = result.stdout.trim();
   return hash === "" ? null : hash;
 }
+async function selectedShallowBoundary(runner, cwd, hash, signal) {
+  const located = await runReadOnly(runner, ["rev-parse", "--git-path", "shallow"], { cwd, signal });
+  if (isRefused(located)) return { error: { code: "bad-request", message: "a read-only command was refused" } };
+  if (located.exitCode !== 0 || located.stdout.trim() === "") {
+    return { error: { code: "unreadable", message: located.stderr.trim() || "could not locate Git's shallow boundary data" } };
+  }
+  let shallow;
+  try {
+    shallow = await readFile2(resolvePath(cwd, located.stdout.trim()), "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return { boundary: false };
+    return { error: { code: "unreadable", message: "could not read Git's shallow boundary data" } };
+  }
+  return { boundary: shallow.split("\n").some((line) => line.trim() === hash) };
+}
 async function mergeBaseWithHead(runner, cwd, ref, signal) {
   const result = await runReadOnly(runner, ["merge-base", ref, "HEAD"], { cwd, signal });
   if (isRefused(result)) return ref;
@@ -202,6 +221,11 @@ async function resolveScope(runner, cwd, scope, signal) {
     const firstParent = revisions[1];
     if (firstParent !== void 0) {
       return { ok: true, resolved: { kind: "commit", baseRef: firstParent, headRef: selected.hash } };
+    }
+    const shallow = await selectedShallowBoundary(runner, cwd, selected.hash, signal);
+    if ("error" in shallow) return { ok: false, error: shallow.error };
+    if (shallow.boundary) {
+      return fail("no-base", "commit parent history is truncated by a shallow clone; deepen the history and retry");
     }
     const emptyTree = await emptyTreeHash(runner, cwd, signal);
     if (emptyTree === null) return fail("unreadable", "could not compute Git's empty tree");
@@ -553,7 +577,7 @@ async function readFromWorktree(root, path) {
   const target = await resolveInsideRepo(root, path);
   if (target === null) return null;
   try {
-    return await readFile2(target, "utf8");
+    return await readFile3(target, "utf8");
   } catch {
     return null;
   }
@@ -742,7 +766,7 @@ function sendJson(res, status, body) {
 
 // src/host/structure.ts
 import { createReadStream } from "node:fs";
-import { readFile as readFile3, stat as stat2 } from "node:fs/promises";
+import { readFile as readFile4, stat as stat2 } from "node:fs/promises";
 import { join as join2, posix as posix3 } from "node:path";
 
 // src/host/imports.ts
@@ -959,7 +983,7 @@ async function readWorktreeFile(root, path) {
   }
   let buffer;
   try {
-    buffer = await readFile3(absolute);
+    buffer = await readFile4(absolute);
   } catch {
     return null;
   }
@@ -1424,7 +1448,7 @@ async function collectIndex(options, scope, limits = DEFAULT_INDEX_LIMITS, signa
   const readText = async (path) => {
     if (resolved.resolved.kind === "worktree") {
       try {
-        return await readFile3(join2(root, path), "utf8");
+        return await readFile4(join2(root, path), "utf8");
       } catch {
         return null;
       }

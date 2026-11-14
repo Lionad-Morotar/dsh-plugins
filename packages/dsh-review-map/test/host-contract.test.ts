@@ -223,6 +223,19 @@ describe("the read-only whitelist", () => {
     }
   });
 
+  it("allows only the exact empty-tree hash-object read", () => {
+    expect(readOnlyViolation(["hash-object", "-t", "tree", "--stdin"])).toBeNull();
+    for (const args of [
+      ["hash-object", "-t", "tree", "--stdin", "-w"],
+      ["hash-object", "-t", "tree", "--stdin", "extra"],
+      ["hash-object", "-t", "blob", "--stdin"],
+      ["hash-object", "-t", "tree"],
+      ["hash-object", "-t"],
+    ]) {
+      expect(readOnlyViolation(args)).not.toBeNull();
+    }
+  });
+
   it("refuses a subcommand that can write", () => {
     for (const args of [["commit", "-m", "x"], ["checkout", "main"], ["stash"], ["clean", "-fd"], ["fetch"], ["update-index", "--add", "a"]]) {
       expect(readOnlyViolation(args)).not.toBeNull();

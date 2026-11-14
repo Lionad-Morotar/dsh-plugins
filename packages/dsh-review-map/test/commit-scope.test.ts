@@ -1,3 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { afterEach, describe, expect, it } from "vitest";
 
 import { resolveScope } from "../src/host/contract.ts";
@@ -7,10 +12,13 @@ import { collectIndex } from "../src/host/structure.ts";
 import { createRepoWithCommit, realRunner, type RepoHandle } from "./fixtures/repo.ts";
 
 let repo: RepoHandle | undefined;
+let shallowClone: string | undefined;
 
 afterEach(async () => {
   await repo?.dispose();
   repo = undefined;
+  if (shallowClone !== undefined) await rm(shallowClone, { recursive: true, force: true });
+  shallowClone = undefined;
 });
 
 describe("a single-commit review", () => {
@@ -96,6 +104,33 @@ describe("a single-commit review", () => {
     if (!index.ok) return;
     expect(index.index.files).toEqual([{ path: "root.txt", lines: 1, binary: false, deleted: false }]);
     expect(index.index.snapshotId).toBe(`commit:${emptyTree}..${root}`);
+  });
+
+  it("reports no-base when the selected commit's parent is truncated by a shallow clone", async () => {
+    repo = await createRepoWithCommit({ "root.txt": "root\n" }, "review-map-shallow-source");
+    await repo.write("tip.txt", "tip\n");
+    repo.git(["add", "-A"]);
+    repo.git(["commit", "-qm", "tip with a real parent"]);
+    const selected = repo.git(["rev-parse", "HEAD"]).trim();
+    expect(repo.git(["rev-parse", "HEAD^1"]).trim()).not.toBe("");
+
+    shallowClone = await realpath(await mkdtemp(join(tmpdir(), "review-map-shallow-clone-")));
+    execFileSync("git", ["clone", "--depth", "1", "--no-local", repo.root, shallowClone], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const { runner } = realRunner(shallowClone);
+    const scope = { kind: "commit", hash: selected } as const;
+
+    const [resolved, snapshot] = await Promise.all([
+      resolveScope(runner, shallowClone, scope),
+      collectSnapshot({ runner, cwd: shallowClone }, scope),
+    ]);
+
+    expect([resolved.ok, snapshot.ok]).toEqual([false, false]);
+    if (resolved.ok || snapshot.ok) return;
+    expect(resolved.error.code).toBe("no-base");
+    expect(snapshot.error.code).toBe("no-base");
+    expect(resolved.error.message).toMatch(/shallow[\s\S]*deepen/iu);
   });
 
   it("rejects malformed hashes and revisions that do not resolve to commits", async () => {

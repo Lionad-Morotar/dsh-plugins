@@ -27,6 +27,9 @@
  * A detached HEAD is a normal state here: every command below names revisions
  * explicitly, so nothing depends on there being a branch.
  */
+import { readFile } from "node:fs/promises";
+import { resolve as resolvePath } from "node:path";
+
 import type { GitRunner, GitRunResult } from "./git.ts";
 import { isCommitHash } from "../shared.ts";
 import type { ResolvedScope, ReviewError, ReviewErrorCode, ReviewScope } from "../shared.ts";
@@ -190,6 +193,37 @@ async function emptyTreeHash(runner: GitRunner, cwd: string, signal?: AbortSigna
 }
 
 /**
+ * Whether this exact commit is a boundary recorded by a shallow clone.
+ *
+ * A parentless `rev-list` result is ambiguous: a genuine root and a shallow
+ * boundary produce the same output. Only the selected hash in Git's own shallow
+ * file distinguishes them; a repository-wide shallow check would also reject a
+ * genuine root in a repository that has another, unrelated shallow boundary.
+ */
+async function selectedShallowBoundary(
+  runner: GitRunner,
+  cwd: string,
+  hash: string,
+  signal?: AbortSignal,
+): Promise<{ readonly boundary: boolean } | { readonly error: ReviewError }> {
+  const located = await runReadOnly(runner, ["rev-parse", "--git-path", "shallow"], { cwd, signal });
+  if (isRefused(located)) return { error: { code: "bad-request", message: "a read-only command was refused" } };
+  if (located.exitCode !== 0 || located.stdout.trim() === "") {
+    return { error: { code: "unreadable", message: located.stderr.trim() || "could not locate Git's shallow boundary data" } };
+  }
+
+  let shallow: string;
+  try {
+    // --git-path may be relative to the repository cwd, not this process's cwd.
+    shallow = await readFile(resolvePath(cwd, located.stdout.trim()), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { boundary: false };
+    return { error: { code: "unreadable", message: "could not read Git's shallow boundary data" } };
+  }
+  return { boundary: shallow.split("\n").some(line => line.trim() === hash) };
+}
+
+/**
  * Reduce a ref to its merge base with `HEAD`.
  *
  * @param runner - the argv-only runner.
@@ -270,6 +304,11 @@ export async function resolveScope(
     const firstParent = revisions[1];
     if (firstParent !== undefined) {
       return { ok: true, resolved: { kind: "commit", baseRef: firstParent, headRef: selected.hash } };
+    }
+    const shallow = await selectedShallowBoundary(runner, cwd, selected.hash, signal);
+    if ("error" in shallow) return { ok: false, error: shallow.error };
+    if (shallow.boundary) {
+      return fail("no-base", "commit parent history is truncated by a shallow clone; deepen the history and retry");
     }
     const emptyTree = await emptyTreeHash(runner, cwd, signal);
     if (emptyTree === null) return fail("unreadable", "could not compute Git's empty tree");
