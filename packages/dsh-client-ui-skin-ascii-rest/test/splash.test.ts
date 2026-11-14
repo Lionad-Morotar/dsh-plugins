@@ -344,4 +344,69 @@ describe("playSplash", () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onEnd).not.toHaveBeenCalled();
   });
+
+  describe("the page underneath", () => {
+    function appRoot(attrs = ""): { root: HTMLElement; field: HTMLInputElement } {
+      doc.body.innerHTML = `<div id="root"${attrs}><input data-testid="field"><div data-shell-bottom></div></div>`;
+      const root = doc.getElementById("root") as HTMLElement;
+      const field = root.querySelector("input") as HTMLInputElement;
+      return { root, field };
+    }
+
+    it("makes the app root inert while the layer covers it", () => {
+      const { root } = appRoot();
+      playSplash(splashOptions());
+
+      expect(root.hasAttribute("inert")).toBe(true);
+      expect(layer()?.getAttribute("aria-hidden")).toBe("true");
+    });
+
+    it("hands the page back when the fade starts, not only when the layer is removed", () => {
+      const { root } = appRoot();
+      playSplash(splashOptions());
+
+      vi.advanceTimersByTime(DEFAULT_SPLASH_TIMING.minVisibleMs);
+      expect(layer()?.style.opacity).toBe("0");
+      expect(root.hasAttribute("inert")).toBe(false);
+      expect(layer()?.style.pointerEvents).toBe("none");
+
+      vi.advanceTimersByTime(DEFAULT_SPLASH_TIMING.fadeMs);
+      expect(layer()).toBeNull();
+      expect(root.hasAttribute("inert")).toBe(false);
+    });
+
+    it("puts focus back where the reader left it", () => {
+      const { field } = appRoot();
+      field.focus();
+      playSplash(splashOptions());
+      // A browser blurs whatever sits inside an inert subtree.
+      field.blur();
+
+      vi.advanceTimersByTime(DEFAULT_SPLASH_TIMING.minVisibleMs);
+      expect(doc.activeElement).toBe(field);
+    });
+
+    it("leaves an app root that was already inert as it found it", () => {
+      const { root } = appRoot(" inert");
+      const splash = playSplash(splashOptions());
+      splash.dispose();
+
+      expect(root.hasAttribute("inert")).toBe(true);
+    });
+
+    it("restores the page when disposed before it ever faded", () => {
+      const { root } = appRoot();
+      const splash = playSplash(splashOptions());
+      splash.dispose();
+
+      expect(root.hasAttribute("inert")).toBe(false);
+    });
+
+    it("restores the page when the scene fails to mount", () => {
+      const { root } = appRoot();
+      playSplash(splashOptions({ module: BROKEN_MODULE as unknown as SplashOptions["module"], onError: () => {} }));
+
+      expect(root.hasAttribute("inert")).toBe(false);
+    });
+  });
 });

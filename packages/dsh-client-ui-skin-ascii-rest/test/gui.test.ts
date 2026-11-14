@@ -162,4 +162,56 @@ describe("the tuning panel", () => {
     dom.window.document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape" }));
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  /**
+   * Closing removes the panel, and the control that had focus goes with it; the
+   * browser then parks focus on body and the next Tab starts from the top of the
+   * page. Focus goes back to whatever opened the panel instead.
+   */
+  it("returns focus to the opener when the close control removes the panel", () => {
+    const doc = dom.window.document;
+    const opener = doc.createElement("button");
+    doc.body.append(opener);
+    opener.focus();
+    const { handle, host, onClose } = build();
+    onClose.mockImplementation(() => {
+      handle.destroy();
+      host.remove();
+    });
+    const close = host.querySelector<HTMLButtonElement>("button.ascii-rest-gui__close");
+    close?.focus();
+    expect(doc.activeElement).toBe(close);
+
+    close?.click();
+    expect(doc.activeElement).toBe(opener);
+  });
+
+  it("returns focus to the opener when Escape closes the panel from inside it", () => {
+    const doc = dom.window.document;
+    const opener = doc.createElement("button");
+    doc.body.append(opener);
+    opener.focus();
+    const { handle, host, onClose } = build();
+    onClose.mockImplementation(() => {
+      handle.destroy();
+      host.remove();
+    });
+    host.querySelector<HTMLElement>("input, select, button")?.focus();
+
+    doc.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape" }));
+    expect(doc.activeElement).toBe(opener);
+  });
+
+  it("leaves focus alone when the reader had already moved it out of the panel", () => {
+    const doc = dom.window.document;
+    const opener = doc.createElement("button");
+    const elsewhere = doc.createElement("input");
+    doc.body.append(opener, elsewhere);
+    opener.focus();
+    const { handle } = build();
+    elsewhere.focus();
+
+    handle.destroy();
+    expect(doc.activeElement).toBe(elsewhere);
+  });
 });

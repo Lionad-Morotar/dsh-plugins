@@ -293,6 +293,8 @@ function injectLilGuiStyles(): void {
 export function createGui(host: HTMLElement, options: GuiOptions): GuiHandle {
   const { callbacks, settings, scene, module } = options;
   injectLilGuiStyles();
+  // Read before the panel exists: this is the control the reader opened it from.
+  const opener = document.activeElement;
   const gui = new GUI({ container: host, title: "ascii.rest", width: 276, injectStyles: false });
 
   // lil-gui's title toggles the panel between open and collapsed; it has no
@@ -347,7 +349,16 @@ export function createGui(host: HTMLElement, options: GuiOptions): GuiHandle {
     capture: () => gui.save(),
     destroy: () => {
       document.removeEventListener("keydown", onKeyDown);
+      // The caller removes the host next, which drops focus to body. Only a
+      // panel that still holds focus hands it back; a reader who already moved
+      // on keeps their place.
+      const holdsFocus = host.contains(document.activeElement);
       gui.destroy();
+      // Duck-typed rather than `instanceof HTMLElement`: the global constructor
+      // belongs to whichever realm loaded the chunk, not to the document's.
+      if (holdsFocus && opener !== null && opener !== document.body && opener.isConnected && "focus" in opener) {
+        (opener as HTMLElement).focus({ preventScroll: true });
+      }
     },
   };
 }
