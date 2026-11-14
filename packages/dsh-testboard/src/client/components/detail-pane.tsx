@@ -27,6 +27,7 @@ import { splitSourceLines } from "../source.ts";
  */
 export interface DetailPaneStrings {
   readonly detailEmpty: string;
+  readonly detailFirstFailure: string;
   readonly line: string;
   readonly passed: string;
   readonly failed: string;
@@ -52,6 +53,14 @@ export interface DetailPaneProps {
   readonly editor: EditorChunkModule | undefined;
   readonly theme: "dark" | "light";
   readonly strings: DetailPaneStrings;
+  /**
+   * Select the board's first failing case, when there is one.
+   *
+   * The empty pane is where a reader lands after a red run. A hint that only
+   * says "pick a file" leaves them scanning a long list for the one red bar;
+   * the board already knows where it is.
+   */
+  readonly onFirstFailure?: () => void;
 }
 
 /**
@@ -59,7 +68,7 @@ export interface DetailPaneProps {
  * @param props - the selection, the source bundle and locale-bound strings.
  * @returns the pane element.
  */
-export function DetailPane({ row, selectedCase, source, editor, theme, strings }: DetailPaneProps): ReactElement {
+export function DetailPane({ row, selectedCase, source, editor, theme, strings, onFirstFailure }: DetailPaneProps): ReactElement {
   const highlightRef = useRef<HTMLDivElement | null>(null);
   const highlightLine = selectedCase?.line;
 
@@ -76,6 +85,11 @@ export function DetailPane({ row, selectedCase, source, editor, theme, strings }
         <p data-testid="detail-empty" data-tst="detail-empty">
           {strings.detailEmpty}
         </p>
+        {onFirstFailure === undefined ? null : (
+          <button type="button" data-testid="detail-first-failure" data-tst="detail-first-failure" onClick={onFirstFailure}>
+            {strings.detailFirstFailure}
+          </button>
+        )}
       </div>
     );
   }
@@ -116,7 +130,7 @@ export function DetailPane({ row, selectedCase, source, editor, theme, strings }
             </span>
           </div>
           {selectedCase.status === "failed" ? (
-            <div data-tst="detail-case-error">{syntheticFailure(selectedCase.name)}</div>
+            <div data-tst="detail-case-error">{selectedCase.message ?? syntheticFailure(selectedCase.name)}</div>
           ) : null}
         </div>
       )}

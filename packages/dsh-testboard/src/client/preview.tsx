@@ -51,6 +51,7 @@ const STRINGS: TestboardViewStrings = {
   empty: "没有匹配的测试文件。",
   cases: "用例",
   detailEmpty: "选择左侧测试文件查看代码与详情",
+  detailFirstFailure: "查看第一个失败",
   line: "行",
   sourceMissing: "该文件的源码不在快照里。",
   paneResize: "调整用例列表宽度",

@@ -446,7 +446,33 @@ body.tst-pane-resizing {
 }[data-testid="detail-pane"][data-empty="true"] {
   align-items: center;
   justify-content: center;
-}[data-tst="detail-empty"],
+}/* The empty pane's one action. It sits under the hint as the answer to it, in
+   the same quiet bordered treatment as the board's run control, and has a
+   pointer-sized box rather than the text's own height. */
+[data-tst="detail-first-failure"] {
+  margin-top: 12px;
+  min-height: 28px;
+  padding: 3px 12px;
+  appearance: none;
+  border: 1px solid var(--tst-rule);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--tst-fail) 8%, transparent);
+  color: var(--tst-fail);
+  font: inherit;
+  font-size: var(--tst-fs-small);
+  cursor: pointer;
+}
+
+[data-tst="detail-first-failure"]:hover {
+  background: color-mix(in srgb, var(--tst-fail) 14%, transparent);
+}
+
+[data-tst="detail-first-failure"]:focus-visible {
+  outline: 2px solid var(--tst-ink);
+  outline-offset: 2px;
+}
+
+[data-tst="detail-empty"],
 [data-tst="detail-code-missing"] {
   margin: 0;
   max-width: 30ch;

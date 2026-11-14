@@ -803,9 +803,35 @@ export function createTestboardView(options: TestboardViewOptions): (props: Conv
       [optionId],
     );
 
+    /**
+     * Open the selected row's menu without a pointer.
+     *
+     * `Shift+F10` and the ContextMenu key are the platform's own gestures for
+     * "the menu of what is focused". Without them the reference, run-file and
+     * copy actions were pointer-only, because the list owns the focus and the
+     * row's own run glyph is deliberately not a tab stop.
+     */
+    const openMenuFromKeyboard = useCallback((): boolean => {
+      if (resolved === undefined) return false;
+      const element = listRef.current?.querySelector<HTMLElement>(`#${CSS.escape(optionId(resolved))}`);
+      const box = element?.getBoundingClientRect();
+      const anchor = { x: (box?.left ?? 0) + 24, y: box?.bottom ?? 0 };
+      if (resolved.kind === "case") {
+        const name = rows.find(row => row.path === resolved.path)?.cases[resolved.index]?.name ?? "";
+        setMenu({ target: { kind: "case", path: resolved.path, index: resolved.index, name }, anchor });
+      } else {
+        setMenu({ target: { kind: "file", path: resolved.path }, anchor });
+      }
+      return true;
+    }, [optionId, resolved, rows]);
+
     const onListKeyDown = useCallback(
       (event: KeyboardEvent<HTMLDivElement>): void => {
         if (event.nativeEvent.isComposing) return;
+        if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+          if (openMenuFromKeyboard()) event.preventDefault();
+          return;
+        }
         const intent = navKeyIntent(event.key, event.altKey || event.ctrlKey || event.metaKey || event.shiftKey);
         if (intent === null) return;
         // The list is the scroll container, so every one of these keys would
@@ -831,7 +857,7 @@ export function createTestboardView(options: TestboardViewOptions): (props: Conv
         setExpanded(result.expanded);
         reveal(result.reveal);
       },
-      [expanded, resolved, reveal, rows],
+      [expanded, openMenuFromKeyboard, resolved, reveal, rows],
     );
 
     /**
@@ -871,6 +897,47 @@ export function createTestboardView(options: TestboardViewOptions): (props: Conv
       // Selecting a case never collapses its file: the reader is looking at the
       // case, and closing the list under them would hide what they chose.
       setSelection({ kind: "case", path, index });
+    }, []);
+
+    // The board's first failing case in the order the tree is drawn, which is
+    // the order a reader scanning top to bottom would meet it.
+    const firstFailure = useMemo((): { readonly path: string; readonly index: number } | undefined => {
+      for (const row of allRows) {
+        const index = row.cases.findIndex(entry => entry.status === "failed");
+        if (index >= 0) return { path: row.path, index };
+      }
+      return undefined;
+    }, [allRows]);
+
+    const onFirstFailure = useCallback((): void => {
+      if (firstFailure === undefined) return;
+      const pkg = allRows.find(row => row.path === firstFailure.path)?.packageName ?? "";
+      const ancestors = new Set(directoryKeysForFile(firstFailure.path, pkg));
+      setCollapsed(current => {
+        if (![...ancestors].some(key => current.has(key))) return current;
+        const next = new Set(current);
+        for (const key of ancestors) next.delete(key);
+        return next;
+      });
+      setExpanded(current => new Set(current).add(firstFailure.path));
+      const item: NavSelection = { kind: "case", path: firstFailure.path, index: firstFailure.index };
+      setSelection(item);
+      // The list owns the arrow keys, so the reader continues from the case
+      // they landed on rather than from the button that has just unmounted.
+      listRef.current?.focus();
+      // The case row only exists after the expansion renders.
+      setTimeout(() => reveal(item), 0);
+    }, [allRows, firstFailure, reveal]);
+
+    /**
+     * Close the row menu, and give the focus back to the list when the menu
+     * held it: a keyboard reader who pressed Escape must not be dropped on the
+     * page body, two Tabs away from where they were.
+     */
+    const closeMenu = useCallback((): void => {
+      const holding = typeof document !== "undefined" && document.activeElement?.closest('[data-testid="tb-menu"]') != null;
+      setMenu(undefined);
+      if (holding) listRef.current?.focus();
     }, []);
 
     const resetPaneWidth = useCallback((): void => {
@@ -1078,7 +1145,7 @@ export function createTestboardView(options: TestboardViewOptions): (props: Conv
             selected={isSelected}
             optionId={optionId(fileItem)}
             running={running}
-            strings={{ failed: strings.failed, runFile: strings.runFile }}
+            strings={{ passed: strings.passed, failed: strings.failed, runFile: strings.runFile }}
             showDirectory={showDirectory}
             indentPx={indentPx}
             onSelect={onFileClick}
@@ -1411,6 +1478,7 @@ export function createTestboardView(options: TestboardViewOptions): (props: Conv
               editor={editor}
               theme={theme}
               strings={strings}
+              onFirstFailure={firstFailure === undefined ? undefined : onFirstFailure}
           />
         </div>
         {menu === undefined ? null : (
@@ -1431,7 +1499,7 @@ export function createTestboardView(options: TestboardViewOptions): (props: Conv
             })}
             anchor={menu.anchor}
             onSelect={onMenuSelect}
-            onClose={() => setMenu(undefined)}
+            onClose={closeMenu}
           />
         )}
         {notice === undefined ? null : (
