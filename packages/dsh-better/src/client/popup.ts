@@ -111,6 +111,7 @@ const DIRECT_SETTLEMENTS = new WeakSet<object>();
  * single-flight and publishing `submitting` locks the picker while that work is
  * pending. Reuse the native guarded consumer after business success so a typed
  * `/model` token leaves the composer exactly as it does through native settlement.
+ * A failed submission keeps the picker open with the error, as native does.
  * @param popup - controller that opened the picker.
  * @param select - direct business submission.
  */
@@ -122,6 +123,7 @@ export async function settleDirectSelection(
   const snapshot = popup.state.getSnapshot();
   if (binding === null || snapshot.submitting || DIRECT_SETTLEMENTS.has(popup)) return;
   DIRECT_SETTLEMENTS.add(popup);
+  let failed = false;
   popup.state.set?.({ ...snapshot, submitting: true, confirming: null, acknowledged: false, error: null });
   try {
     const attempt = select();
@@ -131,9 +133,21 @@ export async function settleDirectSelection(
     if (attempt === undefined) return;
     await attempt;
     if (binding !== null && popup.binding === binding) popup.deps?.consume?.(binding.segment);
+  } catch (error) {
+    // Same contract as the native settlement: the picker stays open with the
+    // reason, so a rejected level reads as a refusal instead of a silent close.
+    console.error("[dsh-better] /model direct selection failed:", error);
+    failed = true;
+    if (popup.binding === binding) {
+      popup.state.set?.({ ...popup.state.getSnapshot(), submitting: false, error: errorText(error) });
+    }
   } finally {
     DIRECT_SETTLEMENTS.delete(popup);
     // A superseded binding owns neither the old token nor the replacement popup.
-    if (binding !== null && popup.binding === binding) popup.dismiss({ focusComposer: true });
+    if (!failed && popup.binding === binding) popup.dismiss({ focusComposer: true });
   }
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
