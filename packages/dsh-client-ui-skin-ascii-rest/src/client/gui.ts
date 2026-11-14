@@ -17,10 +17,13 @@
  * `injectStyles: false` matters. lil-gui's own stylesheet is a flat dark panel
  * with its own palette, so the skin rebinds lil-gui's custom properties to the
  * host's tokens instead, and the panel belongs to the application rather than
- * sitting on top of it as a foreign window. What the skin still needs from
- * lil-gui is its layout: without it every control is an unstyled input. So the
- * stylesheet is shipped with the skin (a string, so nothing is fetched at
- * runtime) and injected once, owned and removed like the rest of the skin's CSS.
+ * sitting on top of it as a foreign window. The rebinding has to cover every
+ * lil-gui element and not just the root, because lil-gui declares its defaults
+ * on the class its folders carry too; `styles.ts` says the rest. What the skin
+ * still needs from lil-gui is its layout: without it every control is an
+ * unstyled input. So the stylesheet is shipped with the skin (a string, so
+ * nothing is fetched at runtime) and injected once, owned and removed like the
+ * rest of the skin's CSS.
  */
 import GUI from "lil-gui";
 

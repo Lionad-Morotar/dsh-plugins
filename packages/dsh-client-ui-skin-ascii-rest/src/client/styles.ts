@@ -1,3 +1,5 @@
+import { DARK_ATTRIBUTE } from "./constants.ts";
+
 /**
  * The skin's own stylesheet.
  *
@@ -33,21 +35,55 @@ body[data-dsh-ascii-rest] [data-ascii-rest-layer] {
 /* lil-gui ships a flat dark panel. These rules bind it to the host's tokens, so
    the panel belongs to the application instead of sitting on top of it as a
    foreign window. Nothing about its layout is touched.
+
+   The palette is declared on every lil-gui element, not on the root alone.
+   lil-gui's stylesheet puts its own dark defaults on the lil-gui class, which is
+   the root "and" every folder; a root-only override is therefore replaced by
+   those defaults for everything that sits inside a folder, which is nearly every
+   control. The light theme used to paint near-white labels and #424242 widgets
+   on its own paper surface for exactly that reason.
+
    The lil- prefix is lil-gui 0.21's; before it the prefix was empty, so these
    selectors only fit that version on purpose. */
-[data-ascii-rest-gui] .lil-gui.lil-root {
+[data-ascii-rest-gui] .lil-gui {
   --background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 94%, transparent);
   --text-color: var(--dsw-alias-label-primary);
-  --title-background-color: color-mix(in srgb, var(--dsw-alias-bg-base) 70%, transparent);
+  --title-background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
   --title-text-color: var(--dsw-alias-label-primary);
-  --widget-color: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
-  --hover-color: color-mix(in srgb, var(--dsw-alias-label-primary) 20%, transparent);
-  --focus-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent);
-  --number-color: var(--dsw-alias-brand-primary);
+  /* The light theme's panel is a grey sheet, so the same wash that reads as a
+     field on an ink panel reads as a hole in paper: the light theme takes the
+     lighter alphas, and the dark theme (below) takes heavier ones. */
+  --widget-color: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+  --hover-color: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
+  --focus-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 26%, transparent);
+  /* A numeral is text, so it takes the label colour rather than the accent. The
+     accent is chosen for chroma, not for contrast, and on this panel's field a
+     scene can hand it anything from 1:1 to 14:1: a value in the label hierarchy
+     is legible on every scene in both schemes, and the accent stays where it is
+     an affordance (the knob below, the focus wash) instead of being text. */
+  --number-color: var(--dsw-alias-label-primary);
   --string-color: var(--dsw-alias-state-success-primary);
   --font-family: var(--dsw-font-family, ui-sans-serif, system-ui, sans-serif);
   --font-size: 12px;
   --input-font-size: 12px;
+}
+
+body[${DARK_ATTRIBUTE}] [data-ascii-rest-gui] .lil-gui {
+  --widget-color: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
+  --hover-color: color-mix(in srgb, var(--dsw-alias-label-primary) 16%, transparent);
+  --focus-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent);
+}
+
+/* The slider's knob is the one place the scene's accent draws a mark rather than
+   washing a surface, so it keeps the hue; it is pulled toward the label colour
+   far enough to stay a mark on the field in either theme (the raw accent is
+   about 1.7:1 on the light theme's field). */
+[data-ascii-rest-gui] .lil-gui .lil-number .lil-fill {
+  border-right-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 66%, var(--dsw-alias-label-primary));
+}
+
+/* The frame belongs to the panel itself, not to the folders nested in it. */
+[data-ascii-rest-gui] .lil-gui.lil-root {
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-md, 12px);
   overflow: hidden;
@@ -56,9 +92,12 @@ body[data-dsh-ascii-rest] [data-ascii-rest-layer] {
   color: var(--dsw-alias-label-primary);
 }
 
+/* One header band for the root's title and for every folder row: folding a
+   folder and folding the whole panel are the same gesture, so they are painted
+   the same way. */
 [data-ascii-rest-gui] .lil-gui .lil-title {
-  background: color-mix(in srgb, var(--dsw-alias-bg-base) 70%, transparent);
-  color: var(--dsw-alias-label-primary);
+  background: var(--title-background-color);
+  color: var(--title-text-color);
 }
 
 [data-ascii-rest-gui] .lil-gui button {

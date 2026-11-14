@@ -17,6 +17,7 @@ import type { Anchor, FitMode, LightMode, RegionKey, SceneEntry, SceneModule, Se
 import { ANCHORS, FIT_MODES, LIGHT_MODES, NEW_CHAT_SPLASH_RANGE, REGION_KEYS, fitCover, sceneColors } from "ascii-rest-scenes";
 
 import { mount } from "../mount.ts";
+import { DARK_ATTRIBUTE } from "./constants.ts";
 
 /** The copy the page renders, one dictionary per language. */
 export interface PageCopy {
@@ -119,9 +120,6 @@ function Swatch({ palette, React }: { palette: readonly string[]; React: PageRea
     ...steps.map((colour, index) => React.createElement("span", { key: index, style: { backgroundColor: colour } })),
   );
 }
-
-/** The attribute the shell flips to say the dark theme is live. */
-const DARK_ATTRIBUTE = "data-ds-dark-theme";
 
 /**
  * Whether the dark theme is live, kept current while the page is open.

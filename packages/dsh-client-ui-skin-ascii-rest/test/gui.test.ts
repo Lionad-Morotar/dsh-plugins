@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SceneEntry, SceneModule } from "ascii-rest-scenes";
 import { createGui } from "../src/client/gui.ts";
+import { SKIN_CSS } from "../src/client/styles.ts";
 
 const scene: SceneEntry = {
   id: "salt-flat",
@@ -113,6 +114,40 @@ describe("the tuning panel", () => {
     const { host } = build();
     const names = [...host.querySelectorAll(".lil-controller .lil-name")].map((el) => el.textContent ?? "");
     expect(names).toContain("亮色主题");
+  });
+
+  /**
+   * The panel is painted by the skin, folders included.
+   *
+   * lil-gui declares its own dark palette on the lil-gui class, and that class
+   * is on the root *and* on every folder. A palette bound to the root alone is
+   * therefore replaced by those defaults for every control nested in a folder,
+   * which is nearly all of them: the light theme then paints lil-gui's
+   * near-white labels on its own paper surface.
+   *
+   * jsdom does not resolve the cascade, so what is pinned here is the selector
+   * match that decides it: every element lil-gui paints must match a skin rule
+   * that sets the palette, or it falls back to lil-gui's defaults.
+   */
+  it("binds the palette to every lil-gui element, folders included", () => {
+    const { host } = build();
+    host.setAttribute("data-ascii-rest-gui", "");
+
+    const withoutComments = SKIN_CSS.replace(/\/\*[\s\S]*?\*\//g, "");
+    const paletteSelectors = [...withoutComments.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter((match) => match[2]?.includes("--text-color") ?? false)
+      .map((match) => match[1]?.trim() ?? "");
+
+    expect(paletteSelectors.length).toBeGreaterThan(0);
+    const painted = host.querySelectorAll<HTMLElement>(".lil-gui");
+    // The root plus the folders nested in it: a single element would prove nothing.
+    expect(painted.length).toBeGreaterThan(1);
+    for (const element of painted) {
+      expect(
+        paletteSelectors.some((selector) => element.matches(selector)),
+        `${element.className} escapes the skin's palette`,
+      ).toBe(true);
+    }
   });
 
   it("closes on Escape", () => {

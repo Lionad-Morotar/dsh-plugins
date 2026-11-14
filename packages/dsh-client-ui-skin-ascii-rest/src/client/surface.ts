@@ -20,7 +20,10 @@
 import { fitCover, sceneColors } from "ascii-rest-scenes";
 import type { Anchor, FitMode, LightMode, SceneEntry, SceneModule } from "ascii-rest-scenes";
 
+import { DARK_ATTRIBUTE } from "./constants.ts";
 import { mount, type MountHandle, type Piece } from "../mount.ts";
+
+export { DARK_ATTRIBUTE };
 
 /** The same colour at zero alpha, spelled as `#rrggbb00` so a gradient fades to it. */
 function withAlphaf(hex: string, alpha: number): string {
@@ -28,9 +31,6 @@ function withAlphaf(hex: string, alpha: number): string {
     .toString(16)
     .padStart(2, "0")}`;
 }
-
-/** The attribute the host shell sets on `body` for the dark palette. */
-export const DARK_ATTRIBUTE = "data-ds-dark-theme";
 
 /** Marks the layer this plugin owns, so a second instance leaves it alone. */
 export const LAYER_ATTRIBUTE = "data-ascii-rest-layer";

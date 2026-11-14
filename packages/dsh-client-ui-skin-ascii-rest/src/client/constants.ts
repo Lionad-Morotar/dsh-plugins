@@ -13,6 +13,16 @@ export const PACKAGE_ID = "@lionad/dsh-client-ui-skin-ascii-rest";
 /** The body attribute this skin sets; the manager reads it to tell which skin is live. */
 export const BODY_ATTRIBUTE = "data-dsh-ascii-rest";
 
+/**
+ * The body attribute the host shell sets for its dark palette.
+ *
+ * It is the host's own contract, not this skin's: the surface reads it to pick a
+ * scheme, the settings page watches it to repaint the preview, and the panel's
+ * stylesheet keys on it for the one colour the two schemes cannot share. Naming
+ * it once keeps those three from drifting apart.
+ */
+export const DARK_ATTRIBUTE = "data-ds-dark-theme";
+
 /** The settings page's slot id, distinct from the manager's own `dsh-skins`. */
 export const SETTINGS_ID = "ascii-rest";
 
