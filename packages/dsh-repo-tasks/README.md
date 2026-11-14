@@ -35,6 +35,34 @@
 - 输出面板与名册分区：展开一条任务，行内嵌 TerminalBlock 显示累积输出，2 秒一轮带 `?after=` 字节游标增量拉取；游标只认响应里的 logBytes 权威总量，空片也推进游标，不重读、不跳字，单片上限制 64KiB，解码避开多字节字符边界，半个字由下一片补齐。复制按钮复制的是命令行本身，不是输出文本，读者贴给模型或同事时拿到的是可执行的那串。活任务按开始时间排在最前，已 settled 的任务折进带计数的折叠区，没有活任务时默认展开。
 - 数据面：宿主五条路由 `/repo-tasks/api/{scripts,roster,start,stop,output}`，处理函数全是从请求描述到响应体的纯函数，方法门控、白名单校验、re-adopt 顺序、每个错误分支都注入假依赖单测，transport 适配层只读 body、调一个 handler、序列化结果。客户端只发坐标不发命令行：start 时宿主重新从磁盘读 scripts 白名单，拿着过期快照的客户端跑不了包已经不声明的脚本，pkgPath 拒绝 `..` 段；整条链路 argv-only，不拼 shell 字符串。依赖抛错被守卫折成带 code 的 500 信封，客户端轮询拿到的是可解释的错误态，而不是无响应把轮询钉死。
 
+## 本地任务（.dsh/repo-tasks/repo-tasks.local.json）
+
+有些命令不属于任何 package.json：一次性的数据迁移、`docker compose up`、某个还没建 manifest 的目录里的脚本。这类命令写进工作区根的 `.dsh/repo-tasks/repo-tasks.local.json`，面板会把它们挂成一组「本地任务」。这是每人自用的文件，建议把 `.dsh/repo-tasks/` 加进 `.gitignore` 不入库；工作区里没有这个文件时，面板行为与没有这节功能时完全一样。
+
+最小的一份长这样：
+
+```json
+{
+  "tasks": [
+    {
+      "name": "migrate",
+      "command": "docker compose run --rm app migrate",
+      "description": "跑一遍开发库迁移"
+    }
+  ]
+}
+```
+
+顶层只认 `tasks` 数组，每条只认 `name`、`command`、`description` 三个键。`name` 是面板上的行名，也是启动时定位任务的坐标，trim 后不能为空、不超过 80 字、且整份文件内不能重名；`command` 是交给 shell 的整条命令行，trim 后不能为空、不超过 4000 字；`description` 可省，trim 后不超过 200 字，trim 成空串就当没写。校验是原子且 fail-closed 的：多写一个键（比如 `cwd`、`env`）、少写 `command`、重名、超长、JSON 语法错，任何一条不过整份文件都不生效，面板只显示一条原因行并指出是第几条的哪个字段。宁可整份不挂载也不半挂载，因为半份列表会让人分不清「我写错了」和「这条我本来就没写」。
+
+执行走平台 shell：posix 上是 `/bin/sh -c <command>`，Windows 上是 `cmd /d /s /c <command>`，所以管道、`&&`、引号都按 shell 的规矩来。cwd 固定是工作区根，不是 `.dsh`，因为 `.dsh` 只是这份文件的坐标而不是一个目录。启动仍按 `{pkgPath, script}` 幂等，本地任务的 pkgPath 恒为 `.dsh`、script 就是 `name`，所以同一个本地任务连点两次也只起一个进程；日志落盘、字节游标增量拉取、two-press 停止与 SIGTERM 到 SIGKILL 的升级，全部与 npm scripts 走同一套台账，没有第二条执行路径。
+
+位置是固定的：本地任务独立成段，排在用户置顶区之前，段内顺序就是文件里的声明顺序，不重排也不排序，改完文件看到的第一行就是文件里的第一行。搜索同样过滤这一段，按 `name` 与 `command` 匹配，不按 `.dsh` 路径匹配，因为这一段不显示包路径徽标，按路径命中会让人看不出自己匹配到了什么。
+
+文件无效时整段不挂载，只留一条原因行，其它包的脚本照常列出照常能启动。改完文件不需要重启宿主：面板每次轮询都会重读它，保存即生效。只有改宿主半代码才需要重启。
+
+一处边界值得写明白：整条链路 argv-only 的约束针对的是客户端请求，客户端永远发不出被 shell 解释的字符串；shell 分支只服务这份本地配置文件，而它是用户自己手写、自己机器上的文件，不是任意请求能注入的输入。
+
 ## 已知边界
 
 - yarn 按 classic 语法起（`yarn --cwd dir run script`），因为 lockfile 探测认的就是 classic 的 yarn.lock；yarn berry 不在范围。普通目录里嵌套的 workspace 不递归，嵌套 workspace 只沿认领的 submodule 链跟随（深度上限 3）；workspace 外的 vendored 子模块不显示，需要时把挂载点写进 workspace globs 即纳入。非 git 工作区照常工作，workspaceHash 基于路径而非仓库。
