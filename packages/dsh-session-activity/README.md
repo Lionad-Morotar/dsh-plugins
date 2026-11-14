@@ -48,11 +48,14 @@ DSH 侧栏上唯一的新鲜度事实是每个会话的 `updatedAt`，它等于 
 
 阈值是闭区间，与「一小时内」「两小时内」「五小时内」的产品表述一致：整一小时仍算第一档。超过五小时整片规则不产出，宿主的原色接管，所以一周前的侧栏读起来是安静的，而不是被逐行改过一遍。
 
-「更蓝」直接用 `var(--dsw-alias-state-business-primary)`；「微蓝」是把强调色混进正文色：
+两档蓝都是把强调色混进正文色，「更蓝」留 80%，「微蓝」留 55%：
 
 ```css
+color:color-mix(in srgb, var(--dsw-alias-state-business-primary) 80%, var(--dsw-alias-label-primary))
 color:color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, var(--dsw-alias-label-primary))
 ```
+
+「更蓝」不用原色：亮色强调色 `#4176e6` 在侧栏底色上只有 4.05:1，悬停 / 选中底上 3.64:1，14px 标题需要 4.5:1；留 80% 后是 5.54:1 与 4.98:1。暗色的正文色是浅端，同一比例反而把它提亮（8.24 → 9.77）。80% 由对比度定，不随 `faintMixPercent` 变；`test/contrast.test.ts` 按宿主主题令牌验算三档在三种底色上的对比度。
 
 朝正文色混合而不是朝背景色：朝背景会掉对比度，朝正文只降饱和、保住可读性。比例可经 Loader row 的 `faintMixPercent` 覆盖，默认 55。中档与微档同色，只差字重——第五小时的台阶是字重而不是色相，所以整条阶梯是三档、两种蓝。
 
