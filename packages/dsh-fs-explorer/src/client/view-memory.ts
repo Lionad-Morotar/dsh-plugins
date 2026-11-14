@@ -5,16 +5,19 @@
  * or chat tab unmounts the file tree and the panel stack's memory of where the
  * reader was in it; the open panels already survive through the panel-stack
  * registry, but the tree cursor, the expanded directories and the scroll
- * offset did not. The view factory lives for the life of the apply, so this
- * record lives there, keyed by session id: two conversations never share a
- * tree position, and returning to a session puts the cursor back on the row it
- * left.
+ * offset did not. The preview panes lost their place the same way, one per open
+ * panel, so each panel key also remembers its page and its pixel offset. The
+ * view factory lives for the life of the apply, so this record lives there,
+ * keyed by session id: two conversations never share a tree position or a
+ * reading place, and returning to a session puts both back where they were.
  *
  * The record is deliberately in-memory: it restores across view switches, not
  * across a page reload. A fresh page starts from the workspace root, which is
  * the honest answer after the workspace may have changed while the tab was
  * closed.
  */
+
+import type { PreviewScrollMemory } from "./preview-scroll.ts";
 
 /** Everything one session remembers about its tree. */
 export interface FsViewMemory {
@@ -24,6 +27,14 @@ export interface FsViewMemory {
   cursor?: string;
   /** The tree scroller's offset, in pixels. */
   scrollTop?: number;
+  /**
+   * Each open panel's reading place, by {@link PanelEntry.key}.
+   *
+   * A panel is not the tree: it has its own page and its own body scroller, and
+   * a conversation may leave six of them open. The keys are the stack's own, so
+   * a commit version and a working-tree file of the same path stay apart.
+   */
+  previews?: Record<string, PreviewScrollMemory>;
 }
 
 /** The session-keyed registry the view factory owns. */

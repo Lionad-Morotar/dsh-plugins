@@ -85,6 +85,7 @@ import {
 import { CloseConfirm, PanelEmpty, PanelTabs } from "./panel-tabs.tsx";
 import { closeBatch, consumeViewRequest, createPanelStackRegistry, panelTitle } from "./panels.ts";
 import { createFsViewMemoryRegistry } from "./view-memory.ts";
+import type { PreviewScrollMemory } from "./preview-scroll.ts";
 import { headLabel, joinChangeStats, parseStatusZ, type FsGitHead, type StatusMap } from "./status.ts";
 import { PreviewPane, saveFailureReason } from "./preview-pane.tsx";
 import type { RendererRegistry } from "./renderer-registry.ts";
@@ -524,6 +525,15 @@ export function createFsExplorerView({
     // What this conversation remembers from its last mount. Mutated in place,
     // so the next mount of the same session reads exactly what this one left.
     const memory = useMemo(() => memories.forSession(sessionId), [memories, sessionId]);
+    // The reading place of one open panel, created on first use. The key is the
+    // stack's own, so two commit versions of one path do not share a page.
+    const previewMemory = useCallback(
+      (key: string): PreviewScrollMemory => {
+        const previews = (memory.previews ??= {});
+        return (previews[key] ??= {});
+      },
+      [memory],
+    );
 
     // Resolve once per mount: the host service is stable, and a fresh face
     // identity on every render would restart the root listing.
@@ -2459,6 +2469,10 @@ export function createFsExplorerView({
                             documents={documents}
                             locate={sessionLocator}
                             onOpenPeer={openPeer}
+                            initialScroll={previewMemory(panel.key)}
+                            onScrollChange={next => {
+                              (memory.previews ??= {})[panel.key] = next;
+                            }}
                           />
                         </div>
                       );

@@ -61,6 +61,10 @@ import { PreviewFindBar } from "./preview-find.tsx";
 import { PREVIEW_CRUMBS_COPY, PreviewCrumbs } from "./preview-crumbs.tsx";
 import { isAbsolutePath } from "./model.ts";
 import {
+  usePreviewScrollMemory,
+  type PreviewScrollMemory,
+} from "./preview-scroll.ts";
+import {
   createRendererRegistry,
   loadRenderer,
   type RendererBodyProps,
@@ -120,6 +124,17 @@ export interface PreviewPaneProps {
    * breadcrumb stays a label.
    */
   readonly onOpenPeer?: (path: string, kind: "file" | "directory") => void;
+  /**
+   * Where this panel's reader stopped last time.
+   *
+   * The host unmounts the view on a conversation switch, so the panel stack
+   * survives but the DOM does not. The session's memory carries the page and the
+   * pixel offset in, and {@link PreviewPaneProps.onScrollChange} carries them
+   * back out. Read once at mount: the pane tracks its own place afterwards.
+   */
+  readonly initialScroll?: PreviewScrollMemory;
+  /** Reports a changed place so the next mount of this panel can hand it back. */
+  readonly onScrollChange?: (memory: PreviewScrollMemory) => void;
 }
 
 /** Copy this pane owns; the entry merges it into the package namespace. */
@@ -688,7 +703,21 @@ function fallbackRegistry(): RendererRegistry {
  * @param props - session, file face, selected path, translator and registry.
  * @returns the preview column.
  */
-export function PreviewPane({ sessionId, files, path, revision, git, t, visible = true, renderers, documents, locate, onOpenPeer }: PreviewPaneProps) {
+export function PreviewPane({
+  sessionId,
+  files,
+  path,
+  revision,
+  git,
+  t,
+  visible = true,
+  renderers,
+  documents,
+  locate,
+  onOpenPeer,
+  initialScroll,
+  onScrollChange,
+}: PreviewPaneProps) {
   const reader = useMemo(() => {
     const base =
       revision === undefined
@@ -753,6 +782,29 @@ export function PreviewPane({ sessionId, files, path, revision, git, t, visible 
       ? undefined
       : documents.find(sessionId, path);
 
+  // A panel keeps one reading place across mounts. The body that scrolls is a
+  // different box per renderer (the column itself, CodeMirror, a `<pre>`), so
+  // the hook owns finding it and the pane only says which surface is on screen.
+  const scrollReading = path !== undefined && !binary && isMarkdownFile(path) && mode === "reading";
+  const scrollReady = binary
+    ? rendererState.status === "ready"
+    : snapshot.status === "ready" && (rendererState.status === "ready" || rendererState.status === "failed");
+  const scrollStamp = [path ?? "", String(scrollReading), rendererState.status, snapshot.status].join("|");
+  const scroll = usePreviewScrollMemory({
+    hostRef: bodyHost,
+    reading: scrollReading,
+    ready: scrollReady,
+    visible,
+    stamp: scrollStamp,
+    ...(initialScroll === undefined ? {} : { initial: initialScroll }),
+    ...(onScrollChange === undefined ? {} : { onChange: onScrollChange }),
+  });
+  // Read once: a later parent render must not yank the loader to another page.
+  const requestedOffset = useRef(initialScroll?.offset);
+  // The page this mount has settled on. A change after mount is a page turn,
+  // not a restore, and starts a fresh scroll offset at the top.
+  const pageRef = useRef(initialScroll?.offset ?? 1);
+
   useEffect(() => {
     if (reader === undefined) {
       setLoader(null);
@@ -776,8 +828,21 @@ export function PreviewPane({ sessionId, files, path, revision, git, t, visible 
     // A family file is read as bytes by its own renderer; asking the pager for
     // pages of it would spend a read to reach the host's binary refusal.
     if (loader === null || path === undefined || family !== null) return;
-    void loader.open(path);
+    void loader.open(path, requestedOffset.current);
   }, [loader, path, family]);
+
+  useEffect(() => {
+    // The page the pane holds is part of the panel's place, not just its pixel
+    // offset: a conversation switch re-mounts the pane, and page one with the
+    // old scrollTop would be a different place in the file.
+    if (binary || snapshot.path !== path || snapshot.status !== "ready") return;
+    if (pageRef.current === snapshot.offset) return;
+    pageRef.current = snapshot.offset;
+    scroll.rememberOffset(snapshot.offset);
+    // A page turn paints a different slice of the file; the old pixel offset
+    // would point at unrelated words, so the new page starts at the top.
+    scroll.resetSurface();
+  }, [binary, path, snapshot.status, snapshot.offset, snapshot.path, scroll]);
 
   useEffect(() => {
     if (!binary || path === undefined || locate === undefined) {

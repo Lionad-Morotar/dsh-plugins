@@ -254,7 +254,12 @@ export interface PreviewLoader {
   readonly maxLines: number;
   getSnapshot(): PreviewSnapshot;
   subscribe(listener: () => void): () => void;
-  open(path: string): Promise<void>;
+  /**
+   * Read one file from the start, or from a page the panel remembered.
+   * @param path - the file the pane selected.
+   * @param offset - first line to read, 1-based; omitted reads the first page.
+   */
+  open(path: string, offset?: number): Promise<void>;
   next(): Promise<void>;
   prev(): Promise<void>;
   retry(): Promise<void>;
@@ -343,9 +348,21 @@ export function createPreviewLoader({ files, maxLines = PREVIEW_MAX_LINES }: Pre
         listeners.delete(listener);
       };
     },
-    async open(path) {
-      stack = [1];
-      await read(path, 1);
+    async open(path, offset = 1) {
+      const start = Number.isFinite(offset) && offset > 1 ? Math.trunc(offset) : 1;
+      // A restored page keeps a previous step in the history. The pane enables
+      // its Previous button for any offset past one, and a stack seeded with the
+      // restored page alone would make that button a no-op. The step below is
+      // where this loader's own pages start at the same page size.
+      stack = start > 1 ? [Math.max(1, start - pageSize), start] : [1];
+      await read(path, start);
+      // A remembered page can be past the end after a save or a reload. The
+      // first page is the only honest answer then, and it is better than an
+      // empty pane over a file that still has text.
+      if (start > 1 && snapshot.status === "ready" && snapshot.lines === 0) {
+        stack = [1];
+        await read(path, 1);
+      }
     },
     async next() {
       if (snapshot.status !== "ready" || snapshot.path === undefined || snapshot.eof) return;

@@ -193,6 +193,9 @@ function rendererRegistry(): RendererRegistry {
  * dictionary above is replaced rather than re-registered. */
 let registeredBridge: (() => void) | undefined;
 
+/** Disposer of the conversation view registered by the latest apply. */
+let registeredView: (() => void) | undefined;
+
 /**
  * Build the per-session reference writer.
  *
@@ -324,8 +327,13 @@ export function apply(ctx: ClientContextLike): () => void {
   const offBridge = registerAddressBridge(ctx, workbench);
   registeredBridge = offBridge;
 
-  ctx.slots.inject(VIEW_SLOT, () =>
-    ctx.slots.register(
+  // The slot's factory may run after apply returns, so this application keeps
+  // its own handle: the next application moves registeredView on, and this
+  // cleanup must not follow it there.
+  let ownView: (() => void) | undefined;
+  ctx.slots.inject(VIEW_SLOT, () => {
+    registeredView?.();
+    const offView = ctx.slots.register(
       {
         name: VIEW_SLOT,
         id: VIEW_ID,
@@ -334,10 +342,24 @@ export function apply(ctx: ClientContextLike): () => void {
         locale: LOCALE_NAMESPACE,
       },
       View,
-    ),
-  );
+    );
+    registeredView = offView;
+    ownView = offView;
+    return () => {
+      offView();
+      if (registeredView === offView) registeredView = undefined;
+    };
+  });
 
   return () => {
+    // The desktop applies the client half twice and may tear down the first
+    // application after the second one took over. Only tear down what this
+    // application still owns, so the live tab survives.
+    if (ownView !== undefined && registeredView === ownView) {
+      registeredView();
+      registeredView = undefined;
+    }
+    ownView = undefined;
     offService?.();
     if (providedService === offService) providedService = undefined;
     offBridge();

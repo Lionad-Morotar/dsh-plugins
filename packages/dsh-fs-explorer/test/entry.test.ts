@@ -85,6 +85,43 @@ describe("fs explorer client entry", () => {
     first();
     expect(table.size).toBe(0);
   });
+  it("keeps one live view when the desktop applies twice", () => {
+    // The desktop applies the client half on the sync pass and again on the
+    // mount pass. The host refuses a second registration with the same view id,
+    // and a superseded application's teardown must not take the tab that the
+    // second one registered with it.
+    const { ctx } = createContext();
+    const views = new Set<string>();
+    const strict = {
+      ...ctx,
+      slots: {
+        inject(_name: string, factory: () => () => void) {
+          return factory();
+        },
+        register(spec: Record<string, unknown>) {
+          const id = spec.id as string;
+          if (views.has(id)) throw new Error(`view ${id} is already registered`);
+          views.add(id);
+          return () => {
+            views.delete(id);
+          };
+        },
+      },
+    };
+
+    const first = apply(strict as never);
+    const second = apply(strict as never);
+    expect([...views]).toEqual(["fs-explorer"]);
+
+    // The desktop may tear down the first application after the second one
+    // took over; that teardown must leave the live tab alone.
+    first();
+    expect([...views]).toEqual(["fs-explorer"]);
+
+    second();
+    expect([...views]).toEqual([]);
+  });
+
   it("declares the workbench and Remote dependencies", () => {
     expect(clientPlugin.name).toBe("dsh-fs-explorer");
     expect(inject).toEqual(["slots", "locale", "workbench", "remote"]);

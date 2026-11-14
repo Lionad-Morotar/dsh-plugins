@@ -193,6 +193,33 @@ describe("createPreviewLoader", () => {  it("reads one page, advances the offset
     expect(loader.getSnapshot().status).toBe("ready");
   });
 
+  it("opens at the page the panel remembered", async () => {
+    const files = reader([{ text: "l3\nl4", lines: 2, totalLines: 6, eof: false }]);
+    const loader = createPreviewLoader({ files, maxLines: 2 });
+    await loader.open("a.ts", 3);
+
+    expect(files.calls[0]).toEqual({ path: "a.ts", offset: 3, limit: 2 });
+    expect(loader.getSnapshot()).toMatchObject({ status: "ready", offset: 3 });
+
+    // The toolbar offers Previous on a restored page, so the loader must have
+    // a step to take rather than answering with nothing.
+    await loader.prev();
+    expect(files.calls[1]?.offset).toBe(0);
+    expect(loader.getSnapshot().offset).toBe(1);
+  });
+
+  it("falls back to the first page when the remembered page is gone", async () => {
+    const files = reader([
+      { text: "", lines: 0, eof: true },
+      { text: "l1", lines: 1, totalLines: 1, eof: true },
+    ]);
+    const loader = createPreviewLoader({ files, maxLines: 2 });
+    await loader.open("a.ts", 401);
+
+    expect(files.calls.map(call => call.offset)).toEqual([401, 0]);
+    expect(loader.getSnapshot()).toMatchObject({ status: "ready", offset: 1, text: "l1" });
+  });
+
   it("abandons a page that settles after a newer selection", async () => {
     let release: (() => void) | undefined;
     const loader = createPreviewLoader({
