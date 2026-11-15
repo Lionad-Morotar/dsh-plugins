@@ -17,15 +17,10 @@
 
 import type { ReviewScope } from "../shared.ts";
 
-/** The two comparison ranges the reader can choose manually. */
-export type ReviewScopeKind = "worktree" | "branch";
-
 /** Everything one session remembers about its review. */
 export interface ReviewMapMemory {
   /** The complete comparison, including the selected commit's full hash. */
   scope?: ReviewScope;
-  /** Legacy range record, still written for the two manual scopes. */
-  scopeKind?: ReviewScopeKind;
   /** The row the reader last selected. */
   selectedPath?: string;
   /** The file whose detail panel was open. */

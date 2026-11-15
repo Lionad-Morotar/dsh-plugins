@@ -40,7 +40,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import { createHttpRuntime, type ReviewRuntime } from "./runtime.ts";
 import { parseCommitFocus, type WorkbenchFace } from "./interop.ts";
 import { loadMapChunk, type MapChunkModule } from "./chunk-loader.ts";
-import { createReviewMapMemoryRegistry, type ReviewScopeKind } from "./view-memory.ts";
+import { createReviewMapMemoryRegistry } from "./view-memory.ts";
 import type { MapData, MapHandle, MapHandlers, MapOptions } from "./map/contract.ts";
 import {
   buildMapData,
@@ -173,7 +173,7 @@ export interface ReviewMapViewOptions {
 }
 
 /** The two ranges a reader can choose manually. */
-type ScopeKind = ReviewScopeKind;
+type ScopeKind = "worktree" | "branch";
 
 const WORKTREE_SCOPE: ReviewScope = { kind: "worktree" };
 
@@ -481,7 +481,7 @@ export function createReviewMapView({
     // What this conversation remembers from its last mount. Mutated in place,
     // so the next mount of the same session reads exactly what this one left.
     const memory = useMemo(() => memoryRegistry.forSession(sessionId), [memoryRegistry, sessionId]);
-    const [scope, setScope] = useState<ReviewScope>(() => memory.scope ?? manualScope(memory.scopeKind ?? "worktree"));
+    const [scope, setScope] = useState<ReviewScope>(() => memory.scope ?? WORKTREE_SCOPE);
     const scopeRef = useRef(scope);
     scopeRef.current = scope;
     const selectedScopeKey = reviewScopeKey(scope);
@@ -852,11 +852,13 @@ export function createReviewMapView({
     const snapshot = phase.kind === "ready" ? phase.snapshot : undefined;
     const summary = snapshot === undefined ? undefined : summaryOf(snapshot);
     const files = snapshot === undefined ? [] : sortFiles(snapshot.files);
+    const commitLabel =
+      scope.kind === "commit" ? fill(strings.scopeCommit, { hash: scope.hash.slice(0, 7) }) : undefined;
     const meta =
       snapshot === undefined
         ? undefined
-        : scope.kind === "commit"
-          ? fill(strings.scopeCommit, { hash: scope.hash.slice(0, 7) })
+        : commitLabel !== undefined
+          ? commitLabel
           : snapshot.scope === "branch" && snapshot.baseRef !== null
             ? fill(strings.listMetaBranch, { base: shortRef(snapshot.baseRef) })
             : strings.listMetaWorktree;
@@ -890,8 +892,6 @@ export function createReviewMapView({
     // that empty derivation would erase what the previous mount left.
     useEffect(() => {
       memory.scope = scope;
-      if (scope.kind === "commit") delete memory.scopeKind;
-      else memory.scopeKind = scope.kind;
     }, [memory, selectedScopeKey]);
 
     useEffect(() => {
@@ -1000,7 +1000,7 @@ export function createReviewMapView({
                 aria-pressed="true"
                 disabled
               >
-                {fill(strings.scopeCommit, { hash: scope.hash.slice(0, 7) })}
+                {commitLabel}
               </button>
             ) : null}
           </span>
