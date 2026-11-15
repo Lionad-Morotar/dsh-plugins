@@ -26,6 +26,10 @@ import { homedir } from "node:os";
 
 import { sessionCompactionProjection } from "./compaction.ts";
 import { createSetEffortTool, type EffortLlmFace } from "./host/reasoning-effort.ts";
+import {
+  registerImagePathRoute,
+  type AttachmentHostFace,
+} from "./host/image-path-route.ts";
 import { registerSkillProfileRoutes, type WebServerFace } from "./host/skill-profile-routes.ts";
 import { readFrontmatterArgumentHint, readFrontmatterFields } from "./skill-profile.ts";
 import type { SkillFrontmatter } from "./skill-profile.ts";
@@ -136,6 +140,7 @@ export function apply(ctx: HostContextLike): void {
     }
   }
   registerSkillProfile(ctx);
+  registerImagePath(ctx);
   registerReasoningEffortTool(ctx);
 }
 
@@ -428,5 +433,32 @@ function registerSkillProfile(ctx: HostContextLike): void {
   ctx.effect(
     () => whenWebServer(() => readService(ctx, "webServer") as WebServerProbeRead, mount),
     "dsh-better: webServer wait",
+  );
+}
+
+/**
+ * Mount the image-path route once the host has a web server.
+ *
+ * The browser half needs it for one decision: a message image has bytes and a
+ * digest, never a path, so right-click → 引用路径 has to ask the host which
+ * stored object those bytes are. It uses the same bounded `webServer` wait as
+ * the skill route and for the same composition reason; a headless host simply
+ * never grows the route and loses only that row.
+ * @param ctx - host context.
+ */
+function registerImagePath(ctx: HostContextLike): void {
+  const mount = (webServer: WebServerFace): void => {
+    ctx.effect(
+      () =>
+        registerImagePathRoute(webServer, {
+          attachments: () => readService(ctx, "attachments") as AttachmentHostFace | undefined,
+        }),
+      "dsh-better: image path route",
+    );
+  };
+
+  ctx.effect(
+    () => whenWebServer(() => readService(ctx, "webServer") as WebServerProbeRead, mount),
+    "dsh-better: webServer wait for image path",
   );
 }

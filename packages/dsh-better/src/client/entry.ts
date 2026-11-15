@@ -66,6 +66,8 @@ import { ContinueButton } from "./continue-button.tsx";
 import { CONTINUE_ID, CONTINUE_ORDER, CONTINUE_SLOT } from "./continue-turn.ts";
 import { installContinueStyles } from "./continue-styles.ts";
 import { installSettingsSurfaceStyles } from "./settings-surface.ts";
+import { absoluteFileAddress, installImageReference } from "./image-reference.ts";
+import { insertImageAttachmentStyles } from "./image-attachment-styles.ts";
 import { installLinkHover } from "./link-hover.ts";
 import { installSessionRepos } from "./session-repo-wire.ts";
 import { submitContinue } from "./continue-submit.ts";
@@ -524,6 +526,21 @@ export const clientPlugin = {
       () => (doc === undefined ? () => undefined : installLinkHover(doc, { translate: aliasTranslator(ctx) })),
       "dsh-better: link address panel",
     );
+    // Image references. A right-click on any image the host draws — a message
+    // attachment, a Markdown image, a file-preview image — gains one row that
+    // writes the image's path into the composer as an `@` reference. A message
+    // image is identified by the digest of its bytes, so the host half answers
+    // the canonical path instead of this half guessing at the attachment layout.
+    ctx.effect(() => insertImageAttachmentStyles(doc), "dsh-better: image attachment stylesheet");
+    ctx.effect(
+      () => installImageReference(ctx, {
+        translate: aliasTranslator(ctx),
+        currentSessionId: () => readCurrentSessionId(ctx),
+        openPath: path => openImageInPanel(ctx, path),
+      }),
+      "dsh-better: image reference",
+    );
+
     // The settings dialog's opaque surface. A sheet alone is enough: the dialog
     // mounts long after this effect returns, and a stylesheet applies whenever
     // it does. See settings-surface.ts for why the token keeps the hue and only
@@ -1425,6 +1442,29 @@ function viewLedger(slots: SlotsLike): ViewLedger {
     entriesOfSlot: key => (slots.entriesOfSlot ?? slots.entries).call(slots, key),
     subscribe: (key, listener) => slots.subscribe?.(key, listener) ?? (() => {}),
   };
+}
+
+/**
+ * Open one absolute image path in the right panel.
+ *
+ * The address is the sidebar's own absolute-file grammar, so the panel can show
+ * a file outside the workspace as readily as one inside it. A host without the
+ * sidebar service simply leaves the chip click to the editor.
+ * @param ctx - client context.
+ * @param path - absolute path of an image file.
+ * @returns whether the panel accepted the address.
+ */
+function openImageInPanel(ctx: ClientContextLike, path: string): boolean {
+  const right = readHostService(ctx, "sidebarRight") as
+    | { openResource?(address: string): void }
+    | undefined;
+  if (right === undefined || typeof right.openResource !== "function") return false;
+  try {
+    right.openResource(absoluteFileAddress(path));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Device storage. Absent under a runtime without `localStorage`, which its consumers treat as memory only. */

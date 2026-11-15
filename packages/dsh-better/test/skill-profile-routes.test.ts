@@ -461,7 +461,9 @@ describe("host wiring", () => {
     let handler: ((req: IncomingMessage, res: ServerResponse) => void | Promise<void>) | undefined;
     const webServer: WebServerFace = {
       register(route) {
-        handler = route.handler;
+        // The host half now mounts more than one route; this helper drives the
+        // skill route, so the image route's handler must not replace it.
+        if (route.path === SKILL_PROFILE_ROUTE_PREFIX) handler = route.handler;
         return () => undefined;
       },
     };

@@ -30,6 +30,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
+import { mentionOf } from "./mention.ts";
+
 import {
   COMPOSER_CLIPBOARD_MIME,
   baseName,
@@ -164,9 +166,6 @@ const SELECTION_KEYS = new Set(["a", "c", "x", "insert"]);
  * reaches the handler that uses it.
  */
 const MODIFIER_KEYS = new Set(["meta", "control", "shift", "alt", "altgraph", "capslock", "os"]);
-
-/** The mention grammar's quoted form, used when a path cannot be a bare mention. */
-const MENTION_NEEDS_QUOTE = /\s/u;
 
 /** A translator, with the namespace fallback already resolved. */
 type Translate = (key: string, params?: Record<string, unknown>) => string;
@@ -649,11 +648,3 @@ function ringTargetOf(item: HTMLElement): HTMLElement | null {
   return first instanceof HTMLElement ? first : null;
 }
 
-/**
- * Format one path in the composer's mention grammar.
- * @param path - absolute path.
- * @returns the mention, quoted when the path contains whitespace.
- */
-function mentionOf(path: string): string {
-  return MENTION_NEEDS_QUOTE.test(path) ? `@"${path}"` : `@${path}`;
-}

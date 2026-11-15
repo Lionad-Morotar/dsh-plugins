@@ -92,6 +92,13 @@ export const DICTIONARIES: Readonly<Record<string, Readonly<Record<string, strin
     "link.copied": "已复制",
     "link.copyFailed": "复制失败",
     "link.copyAria": "复制链接地址",
+    // The image reference row in the shared context menu. It names the path
+    // rather than the image because the draft receives a reference, never bytes.
+    "image.reference": "引用路径",
+    "image.label": "图片",
+    "image.noPath": "这张图片没有可引用的本地路径",
+    "image.noSession": "当前没有可写入的输入框",
+    "image.failed": "引用图片路径失败",
     // The layout section. The nav entry shares the page heading because the
     // page holds one switch; the hint is the only place the conditions for the
     // growth are written down.
@@ -160,6 +167,11 @@ export const DICTIONARIES: Readonly<Record<string, Readonly<Record<string, strin
     "link.copied": "Copied",
     "link.copyFailed": "Copy failed",
     "link.copyAria": "Copy link address",
+    "image.reference": "Reference image path",
+    "image.label": "Image",
+    "image.noPath": "This image has no local path to reference",
+    "image.noSession": "No composer is available to receive the path",
+    "image.failed": "Could not reference the image path",
     "layout.nav": "Layout",
     "layout.heading": "Layout",
     "layout.expandWindow": "Expand the window when the right panel opens",

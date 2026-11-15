@@ -224,6 +224,9 @@ function mount(options: HostOptions = {}): {
         };
       }
       if (name === "remote.workspaceFiles") scope["remote.workspaceFiles"] = undefined;
+      if (name === "contextMenus") {
+        scope.contextMenus = { register: () => () => {}, notify: () => {} };
+      }
     }
     return scope;
   };
