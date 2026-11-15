@@ -14,7 +14,7 @@
  * Action ids are literal and stable because the view dispatches on them: a
  * rename here without the view turns the click into a no-op.
  */
-import { isFullCommitHash, type CommitActionKind } from "./commit-action.ts";
+import { isFullCommitHash, type CommitActionKind, type CommitActionRef, type RefActionKind } from "./commit-action.ts";
 import type { Translate } from "./copy.ts";
 import type { GitRef, GitRefKind } from "../host/types.ts";
 
@@ -306,26 +306,47 @@ export function refMenuTarget(ref: Pick<GitRef, "kind" | "name" | "head"> | unde
 }
 
 /**
+ * What the caller knows about the host when a ref menu is built.
+ *
+ * The three edits are only offered once the host answers that it exposes the
+ * action endpoint. `false` is that answer; absent means nobody has asked yet,
+ * which the rows treat the same as "not yet" rather than as a promise.
+ */
+export interface RefMenuOptions {
+  readonly canRun?: boolean;
+}
+
+/**
  * Build the rows for one right-click on a ref chip.
  *
- * The write rows are present but disabled: this slice only ships the copy, and
- * a row that silently disappeared until the next slice would move the copy row
- * under the reader's pointer between two builds. Their ids are final.
+ * The three edits on an existing ref open as soon as the host can run them;
+ * until the checkout slice lands, the two checkout rows stay parked in place so
+ * the copy row does not move under the reader's pointer between two builds.
  * @param target - the ref the menu opened on; undefined produces no menu.
  * @param t - translator bound to this package's namespace.
+ * @param options - whether the host exposes the action endpoint.
  * @returns the rows to render, in display order.
  */
-export function buildRefMenu(target: RefMenuTarget | undefined, t: Translate): readonly CommitMenuEntry[] {
+export function buildRefMenu(
+  target: RefMenuTarget | undefined,
+  t: Translate,
+  options: RefMenuOptions = {},
+): readonly CommitMenuEntry[] {
   if (target === undefined) return [];
-  const later = (): Pick<CommitMenuEntry, "disabled" | "reason"> => ({
+  const parked = (): Pick<CommitMenuEntry, "disabled" | "reason"> => ({
     disabled: true,
     reason: t("ref.menu.disabled.nextSlice"),
   });
+  const edit = (): Pick<CommitMenuEntry, "disabled" | "reason"> => {
+    if (options.canRun === true) return {};
+    const reason = options.canRun === false ? t("ref.menu.disabled.noHost") : t("ref.menu.disabled.nextSlice");
+    return { disabled: true, reason };
+  };
   switch (target.kind) {
     case "tag":
       return [
-        { id: REF_MENU_ACTION.checkoutTag, label: t("ref.menu.checkoutTag"), group: "ref", ...later() },
-        { id: REF_MENU_ACTION.deleteTag, label: t("ref.menu.deleteTag"), group: "ref", ...later() },
+        { id: REF_MENU_ACTION.checkoutTag, label: t("ref.menu.checkoutTag"), group: "ref", ...parked() },
+        { id: REF_MENU_ACTION.deleteTag, label: t("ref.menu.deleteTag"), group: "ref", ...edit() },
         { id: REF_MENU_ACTION.copyTag, label: t("ref.menu.copyTag"), group: "copy" },
       ];
     case "branch":
@@ -336,15 +357,61 @@ export function buildRefMenu(target: RefMenuTarget | undefined, t: Translate): r
           group: "ref",
           ...(target.current === true
             ? { disabled: true, reason: t("ref.menu.disabled.currentBranch") }
-            : later()),
+            : parked()),
         },
-        { id: REF_MENU_ACTION.renameBranch, label: t("ref.menu.renameBranch"), group: "ref", ...later() },
-        { id: REF_MENU_ACTION.deleteBranch, label: t("ref.menu.deleteBranch"), group: "ref", ...later() },
+        { id: REF_MENU_ACTION.renameBranch, label: t("ref.menu.renameBranch"), group: "ref", ...edit() },
+        {
+          id: REF_MENU_ACTION.deleteBranch,
+          label: t("ref.menu.deleteBranch"),
+          group: "ref",
+          // A checked-out branch can never be deleted, on any host: saying so
+          // on the row is more useful than opening a form that cannot submit.
+          ...(target.current === true
+            ? { disabled: true, reason: t("ref.menu.disabled.deleteCurrent") }
+            : edit()),
+        },
         { id: REF_MENU_ACTION.copyBranch, label: t("ref.menu.copyBranch"), group: "copy" },
       ];
     case "remote":
       return [{ id: REF_MENU_ACTION.copyRemote, label: t("ref.menu.copyRemote"), group: "copy" }];
   }
+}
+
+/**
+ * Map one ref menu write id onto the edit it opens.
+ * @param id - the id of the row that was chosen.
+ * @returns the edit kind, or undefined when the row is not one of the three.
+ */
+export function refMenuActionKind(id: string): RefActionKind | undefined {
+  if (id === REF_MENU_ACTION.deleteTag) return "delete-tag";
+  if (id === REF_MENU_ACTION.renameBranch) return "rename-branch";
+  if (id === REF_MENU_ACTION.deleteBranch) return "delete-branch";
+  return undefined;
+}
+
+/** The edit one ref menu row stands for, and the ref it acts on. */
+export interface RefMenuEdit {
+  readonly kind: RefActionKind;
+  readonly ref: CommitActionRef;
+}
+
+/**
+ * Pair one ref menu row with the chip it was painted on.
+ *
+ * The pairing is checked rather than assumed: a stale menu, or an id from
+ * another kind's rows, addresses a ref that does not exist under this chip's
+ * namespace, so it becomes a no-op instead of a request.
+ * @param id - the id of the row that was chosen.
+ * @param target - the chip the menu opened on.
+ * @returns the edit, or undefined when the row and the chip do not belong together.
+ */
+export function refMenuEdit(id: string, target: RefMenuTarget): RefMenuEdit | undefined {
+  const kind = refMenuActionKind(id);
+  if (kind === undefined) return undefined;
+  if (target.kind === "remote") return undefined;
+  // A tag row deletes a tag; every other row below it renames or deletes a branch.
+  if ((kind === "delete-tag") !== (target.kind === "tag")) return undefined;
+  return { kind, ref: { kind: target.kind, name: target.name } };
 }
 
 /**

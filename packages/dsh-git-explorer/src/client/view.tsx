@@ -30,6 +30,7 @@ import {
   commitActionConflict,
   commitActionFailure,
   createCommitAction,
+  createRefAction,
   editCommitAction,
   failCommitAction,
   noticeCommitAction,
@@ -43,6 +44,7 @@ import {
   commitMenuActionKind,
   commitMenuCopyText,
   refMenuCopyText,
+  refMenuEdit,
   type CommitMenuAnchor,
   type CommitMenuTarget,
   type RefMenuTarget,
@@ -502,6 +504,8 @@ export function createGitExplorerView(wiring: ViewWiring) {
       readonly target: RefMenuTarget;
       readonly anchor: CommitMenuAnchor;
       readonly trigger: HTMLElement;
+      /** The session the chip was opened in; a write must still match it. */
+      readonly sessionId: string | undefined;
     } | null>(null);
     // The action form, opened from one of the menu's write rows. It keeps the
     // row it came from so closing can hand the keyboard back to that commit.
@@ -631,14 +635,17 @@ export function createGitExplorerView(wiring: ViewWiring) {
      * Open the ref chip's menu.
      *
      * The selection is deliberately untouched: the gesture named a tag or a
-     * branch on the row, not "show me this commit", and the only row this slice
-     * can run is a copy that must not read as navigation either.
+     * branch on the row, not "show me this commit", and neither a copy nor a
+     * ref edit that opens its own form may read as navigation.
      */
-    const openRefMenu = useCallback((target: RefMenuTarget, anchor: CommitMenuAnchor, trigger: HTMLElement): void => {
-      setCommitMenu(null);
-      setCommitAction(null);
-      setRefMenu({ target, anchor, trigger });
-    }, []);
+    const openRefMenu = useCallback(
+      (target: RefMenuTarget, anchor: CommitMenuAnchor, trigger: HTMLElement): void => {
+        setCommitMenu(null);
+        setCommitAction(null);
+        setRefMenu({ target, anchor, trigger, sessionId });
+      },
+      [sessionId],
+    );
 
     const closeRefMenu = useCallback((): void => setRefMenu(null), []);
 
@@ -651,10 +658,12 @@ export function createGitExplorerView(wiring: ViewWiring) {
     /**
      * Run one row of the ref menu.
      *
-     * Copying is the only row that can run in this slice, and it is not a
-     * refresh: the repository did not change, so re-reading the snapshot would
-     * only replace the list under the reader's pointer. Both gestures close the
-     * menu before they run, so focus is handed back in the same interaction.
+     * Copying is not a refresh: the repository did not change, so re-reading the
+     * snapshot would only replace the list under the reader's pointer. A write
+     * row opens the same confirm form the commit actions use, anchored where the
+     * menu was. The commit the chip sat on is looked up in the loaded page
+     * because the request still carries it, and a menu whose row left the page
+     * has nothing left to act on: it closes and does nothing.
      */
     const runRefMenuAction = useCallback(
       (id: string): void => {
@@ -662,9 +671,24 @@ export function createGitExplorerView(wiring: ViewWiring) {
         setRefMenu(null);
         if (opened === null) return;
         const text = refMenuCopyText(opened.target, id);
-        if (text !== undefined) void writeClipboard(text);
+        if (text !== undefined) {
+          void writeClipboard(text);
+          return;
+        }
+        const edit = refMenuEdit(id, opened.target);
+        if (edit === undefined) return;
+        const row = commits.find(commit =>
+          commit.refs.some(candidate => candidate.kind === edit.ref.kind && candidate.name === edit.ref.name),
+        );
+        if (row === undefined) return;
+        setCommitAction({
+          state: createRefAction(edit.kind, edit.ref, { hash: row.hash, subject: row.subject }),
+          anchor: opened.anchor,
+          trigger: opened.trigger,
+          sessionId: opened.sessionId,
+        });
       },
-      [refMenu],
+      [refMenu, commits],
     );
 
     /**
@@ -1509,9 +1533,13 @@ export function createGitExplorerView(wiring: ViewWiring) {
       [commitMenu, t, writeActions],
     );
 
-    // The ref menu's rows, rebuilt from the chip it opened on. Nothing here
-    // depends on the host's write probe: every row either copies or is parked.
-    const refMenuEntries = useMemo(() => buildRefMenu(refMenu?.target, t), [refMenu, t]);
+    // The ref menu's rows, rebuilt from the chip it opened on. The three edits
+    // follow the same host probe the commit menu's write rows do; the copy row
+    // never depends on it.
+    const refMenuEntries = useMemo(
+      () => buildRefMenu(refMenu?.target, t, { canRun: writeActions.canRun }),
+      [refMenu, t, writeActions],
+    );
 
     return (
       <section

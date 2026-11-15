@@ -4,8 +4,8 @@
  * The wire can carry anything, so the union in `types.ts` is checked at runtime
  * too. Five boundaries are enforced here before a command is built:
  *
- * - the operation is one of the eight names, and every one of them is
- *   implemented (two ref writes, two HEAD moves, the two history replays and
+ * - the operation is one of the eleven names, and every one of them is
+ *   implemented (five ref writes, two HEAD moves, the two history replays and
  *   the two integrations), so an unknown name is the only refusal this boundary
  *   can produce;
  * - the hash is a complete object id, never a revision expression;
@@ -26,7 +26,7 @@ import type { GitFailure, GitFailureCode, GitRunOperation, GitRunRequest, GitRun
 import { replayCommit } from "./history.ts";
 import { integrateBranch, type IntegrateRequest } from "./integrate.ts";
 import { enqueueGitAction, readWorktreeRoot } from "./queue.ts";
-import { addTag, createBranch } from "./refs.ts";
+import { addTag, createBranch, deleteBranch, deleteTag, renameBranch } from "./refs.ts";
 import { resetBranch, type ResetMode } from "./reset.ts";
 import { readActionState } from "./state.ts";
 
@@ -44,6 +44,9 @@ const OPERATIONS: readonly GitRunOperation[] = [
   "merge",
   "rebase",
   "reset",
+  "delete-tag",
+  "rename-branch",
+  "delete-branch",
 ];
 
 /**
@@ -97,6 +100,18 @@ function createBranchProblem(record: Record<string, unknown>): string | null {
   if (typeof record.name !== "string" || record.name === "") return "name must be a non-empty string";
   if (typeof record.checkout !== "boolean") return "checkout must be a boolean";
   return null;
+}
+
+/** A ref edit names one ref, so the name is the only field it adds. */
+function refEditProblem(record: Record<string, unknown>): string | null {
+  if (typeof record.name !== "string" || record.name === "") return "name must be a non-empty string";
+  return null;
+}
+
+/** A rename carries both ends: the branch as it is, and the name it should take. */
+function renameBranchProblem(record: Record<string, unknown>): string | null {
+  if (typeof record.from !== "string" || record.from === "") return "from must be a non-empty string";
+  return refEditProblem(record);
 }
 
 /**
@@ -154,6 +169,12 @@ export async function runGitAction(
     if (problem !== null) return refusal("invalid-request", problem);
   } else if (operation === "create-branch") {
     const problem = createBranchProblem(record);
+    if (problem !== null) return refusal("invalid-request", problem);
+  } else if (operation === "delete-tag" || operation === "delete-branch") {
+    const problem = refEditProblem(record);
+    if (problem !== null) return refusal("invalid-request", problem);
+  } else if (operation === "rename-branch") {
+    const problem = renameBranchProblem(record);
     if (problem !== null) return refusal("invalid-request", problem);
   } else if (operation === "cherry-pick" || operation === "revert") {
     const problem = replayProblem(record);
@@ -224,6 +245,29 @@ export async function runGitAction(
       return createBranch(
         { runner: options.runner, cwd: root, head: state.head },
         { hash, name: record.name as string },
+        signal,
+      );
+    }
+    // The three ref edits name a ref rather than a commit; the hash they carry
+    // is only the commit their chip sat on, already proven to exist above.
+    if (operation === "delete-tag") {
+      return deleteTag(
+        { runner: options.runner, cwd: root, head: state.head },
+        { name: record.name as string },
+        signal,
+      );
+    }
+    if (operation === "delete-branch") {
+      return deleteBranch(
+        { runner: options.runner, cwd: root, head: state.head, branch: state.branch },
+        { name: record.name as string },
+        signal,
+      );
+    }
+    if (operation === "rename-branch") {
+      return renameBranch(
+        { runner: options.runner, cwd: root, head: state.head },
+        { from: record.from as string, name: record.name as string },
         signal,
       );
     }

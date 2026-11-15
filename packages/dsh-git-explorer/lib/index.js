@@ -1189,15 +1189,34 @@ async function integrateBranch(options, request, signal) {
 function success(operation, head) {
   return { ok: true, outcome: "success", operation, headBefore: head, headAfter: head, conflictedPaths: [] };
 }
-function writeFailure(result, kind, name2) {
+function refuse(code, message) {
+  return { ok: false, error: { code, message }, repository: "unchanged" };
+}
+function commandFailure2(result, fallback) {
   if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
   if (result.cancelled) return { code: "git-failed", message: "cancelled" };
   if (result.exitCode === 0) return null;
   const detail = result.stderr.split("\n").map((line) => line.trim()).filter((line) => line !== "").slice(0, 3).join("; ");
-  if (/already exists/iu.test(detail)) return { code: "invalid-request", message: `${kind} already exists: ${name2}` };
+  return { code: "git-failed", message: detail === "" ? fallback : detail };
+}
+function writeFailure(result, kind, name2) {
+  const failure2 = commandFailure2(result, `git could not create the ${kind}`);
+  if (failure2 === null || failure2.code !== "git-failed") return failure2;
+  if (/already exists/iu.test(failure2.message)) return { code: "invalid-request", message: `${kind} already exists: ${name2}` };
+  return failure2;
+}
+function lostWrite(result) {
+  return result.timedOut || result.cancelled;
+}
+async function refExists(options, ref, signal) {
+  const shown = await options.runner.run(["show-ref", "--verify", "--quiet", ref], { cwd: options.cwd, signal });
+  if (shown.timedOut) return { failure: { code: "timeout", message: "the command exceeded its deadline" } };
+  if (shown.cancelled) return { failure: { code: "git-failed", message: "cancelled" } };
+  if (shown.exitCode === 0) return { exists: true };
+  if (shown.exitCode === 1) return { exists: false };
+  const detail = shown.stderr.split("\n").map((line) => line.trim()).find((line) => line !== "");
   return {
-    code: "git-failed",
-    message: detail === "" ? `git could not create the ${kind}` : detail
+    failure: { code: "git-failed", message: detail === void 0 ? "the ref could not be checked" : detail }
   };
 }
 async function addTag(options, request, signal) {
@@ -1219,6 +1238,53 @@ async function createBranch(options, request, signal) {
   const failure2 = writeFailure(written, "branch", request.name);
   if (failure2 !== null) return { ok: false, error: failure2, repository: "unchanged" };
   return success("create-branch", options.head);
+}
+async function deleteTag(options, request, signal) {
+  const shape = refNameShapeProblem(request.name);
+  if (shape !== null) return refuse("invalid-request", shape);
+  const probe = await refExists(options, `refs/tags/${request.name}`, signal);
+  if ("failure" in probe) return refuse(probe.failure.code, probe.failure.message);
+  if (!probe.exists) return refuse("invalid-request", `tag not found: ${request.name}`);
+  const written = await options.runner.run(["tag", "-d", "--", request.name], { cwd: options.cwd, signal });
+  const failure2 = commandFailure2(written, `git could not delete the tag: ${request.name}`);
+  if (failure2 !== null) {
+    return { ok: false, error: failure2, repository: lostWrite(written) ? "unknown" : "unchanged" };
+  }
+  return success("delete-tag", options.head);
+}
+async function deleteBranch(options, request, signal) {
+  const shape = refNameShapeProblem(request.name);
+  if (shape !== null) return refuse("invalid-request", shape);
+  if (options.branch !== null && options.branch === request.name) {
+    return refuse("invalid-request", `cannot delete the branch that is checked out: ${request.name}`);
+  }
+  const probe = await refExists(options, `refs/heads/${request.name}`, signal);
+  if ("failure" in probe) return refuse(probe.failure.code, probe.failure.message);
+  if (!probe.exists) return refuse("invalid-request", `branch not found: ${request.name}`);
+  const written = await options.runner.run(["branch", "-d", "--", request.name], { cwd: options.cwd, signal });
+  const failure2 = commandFailure2(written, `git could not delete the branch: ${request.name}`);
+  if (failure2 !== null) {
+    return { ok: false, error: failure2, repository: lostWrite(written) ? "unknown" : "unchanged" };
+  }
+  return success("delete-branch", options.head);
+}
+async function renameBranch(options, request, signal) {
+  const fromShape = refNameShapeProblem(request.from);
+  if (fromShape !== null) return refuse("invalid-request", fromShape);
+  const source = await refExists(options, `refs/heads/${request.from}`, signal);
+  if ("failure" in source) return refuse(source.failure.code, source.failure.message);
+  if (!source.exists) return refuse("invalid-request", `branch not found: ${request.from}`);
+  const nameProblem2 = await checkNewRefName(options, "branch", request.name, signal);
+  if (nameProblem2 !== null) return { ok: false, error: nameProblem2, repository: "unchanged" };
+  const written = await options.runner.run(["branch", "-m", "--", request.from, request.name], {
+    cwd: options.cwd,
+    signal
+  });
+  const failure2 = commandFailure2(written, `git could not rename the branch: ${request.from}`);
+  if (failure2 !== null) {
+    return { ok: false, error: failure2, repository: lostWrite(written) ? "unknown" : "unchanged" };
+  }
+  return success("rename-branch", options.head);
 }
 
 // packages/dsh-git-explorer/src/host/actions/reset.ts
@@ -1283,7 +1349,10 @@ var OPERATIONS = [
   "revert",
   "merge",
   "rebase",
-  "reset"
+  "reset",
+  "delete-tag",
+  "rename-branch",
+  "delete-branch"
 ];
 var FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
 function refusal4(code, message, repository = "unchanged") {
@@ -1323,6 +1392,14 @@ function createBranchProblem(record) {
   if (typeof record.checkout !== "boolean") return "checkout must be a boolean";
   return null;
 }
+function refEditProblem(record) {
+  if (typeof record.name !== "string" || record.name === "") return "name must be a non-empty string";
+  return null;
+}
+function renameBranchProblem(record) {
+  if (typeof record.from !== "string" || record.from === "") return "from must be a non-empty string";
+  return refEditProblem(record);
+}
 function resetProblem(record) {
   if (record.mode !== "soft" && record.mode !== "mixed" && record.mode !== "hard") {
     return 'mode must be "soft", "mixed" or "hard"';
@@ -1336,7 +1413,7 @@ function replayProblem(record) {
   }
   return null;
 }
-function commandFailure2(result) {
+function commandFailure3(result) {
   if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
   if (result.cancelled) return { code: "git-failed", message: "cancelled" };
   return null;
@@ -1352,6 +1429,12 @@ async function runGitAction(options, request, signal) {
     if (problem !== null) return refusal4("invalid-request", problem);
   } else if (operation === "create-branch") {
     const problem = createBranchProblem(record);
+    if (problem !== null) return refusal4("invalid-request", problem);
+  } else if (operation === "delete-tag" || operation === "delete-branch") {
+    const problem = refEditProblem(record);
+    if (problem !== null) return refusal4("invalid-request", problem);
+  } else if (operation === "rename-branch") {
+    const problem = renameBranchProblem(record);
     if (problem !== null) return refusal4("invalid-request", problem);
   } else if (operation === "cherry-pick" || operation === "revert") {
     const problem = replayProblem(record);
@@ -1383,7 +1466,7 @@ async function runGitAction(options, request, signal) {
       );
     }
     const kind = await options.runner.run(["cat-file", "-t", hash], { cwd: root, signal });
-    const kindFailure = commandFailure2(kind);
+    const kindFailure = commandFailure3(kind);
     if (kindFailure !== null) return refusal4(kindFailure.code, kindFailure.message, "unknown");
     if (kind.exitCode !== 0) return refusal4("invalid-request", `commit not found: ${hash}`);
     const objectType = kind.stdout.trim();
@@ -1413,6 +1496,27 @@ async function runGitAction(options, request, signal) {
       return createBranch(
         { runner: options.runner, cwd: root, head: state.head },
         { hash, name: record.name },
+        signal
+      );
+    }
+    if (operation === "delete-tag") {
+      return deleteTag(
+        { runner: options.runner, cwd: root, head: state.head },
+        { name: record.name },
+        signal
+      );
+    }
+    if (operation === "delete-branch") {
+      return deleteBranch(
+        { runner: options.runner, cwd: root, head: state.head, branch: state.branch },
+        { name: record.name },
+        signal
+      );
+    }
+    if (operation === "rename-branch") {
+      return renameBranch(
+        { runner: options.runner, cwd: root, head: state.head },
+        { from: record.from, name: record.name },
         signal
       );
     }

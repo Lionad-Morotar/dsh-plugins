@@ -4,7 +4,9 @@
  * The form is a small state machine: open on a commit, collect the choices that
  * action needs (a ref name, a tag message, a merge mainline, or whether a merge
  * must not fast-forward), validate them the way the host will, and carry exactly
- * one request while it is in flight. Keeping this out of the component means the
+ * one request while it is in flight. The same form confirms the three edits on
+ * an existing ref: a deletion carries its name from the chip, and a rename types
+ * the new one next to the old name it was opened on. Keeping this out of the component means the
  * rules can be read and tested as rules: an invalid form never becomes a
  * request, and a second submit while one is running is a no-op rather than a
  * duplicate write.
@@ -25,7 +27,29 @@ export type CommitActionKind =
   | "revert"
   | "merge"
   | "rebase"
-  | "reset";
+  | "reset"
+  | "delete-tag"
+  | "rename-branch"
+  | "delete-branch";
+
+/**
+ * The three writes that act on a ref that already exists.
+ *
+ * They are opened from a ref chip rather than from a commit row, so they carry
+ * a `ref` and no name of their own except the one a rename types.
+ */
+export type RefActionKind = "delete-tag" | "rename-branch" | "delete-branch";
+
+/** Whether one form kind edits an existing ref instead of writing a new one. */
+export function isRefActionKind(kind: CommitActionKind): kind is RefActionKind {
+  return kind === "delete-tag" || kind === "rename-branch" || kind === "delete-branch";
+}
+
+/** The ref a ref edit was opened on, exactly as the chip listed it. */
+export interface CommitActionRef {
+  readonly kind: "tag" | "branch";
+  readonly name: string;
+}
 
 /** How a reset treats HEAD, the index and the worktree. */
 export type CommitResetMode = "soft" | "mixed" | "hard";
@@ -51,12 +75,22 @@ export type CommitActionIssue =
   | "mainlineRequired"
   | "mainlineRange"
   | "branchConfirm"
-  | "branchMismatch";
+  | "branchMismatch"
+  | "branchCurrent"
+  | "refMissing";
 
 /** One open form, including the phase that blocks a duplicate submit. */
 export interface CommitActionState {
   readonly kind: CommitActionKind;
   readonly target: CommitActionTarget;
+  /**
+   * The ref a ref edit acts on; absent on every form that writes a new ref.
+   *
+   * A deletion names nothing new, so the name it deletes rides here and stays
+   * out of the editable field; a rename reads its old name from here and its
+   * new one from `name`.
+   */
+  readonly ref?: CommitActionRef;
   readonly name: string;
   readonly tagKind: CommitTagKind;
   readonly message: string;
@@ -176,6 +210,25 @@ export function createCommitAction(kind: CommitActionKind, target: CommitActionT
 }
 
 /**
+ * Open a form for one ref that already exists.
+ *
+ * The commit the chip sat on still rides in `target`: the host proves it exists
+ * before it touches a ref, and the form paints it so the reader can tell which
+ * history the ref they are about to remove belongs to.
+ * @param kind - which edit the reader picked.
+ * @param ref - the tag or branch the chip named.
+ * @param target - the commit row the chip was painted on.
+ * @returns the initial editing state.
+ */
+export function createRefAction(
+  kind: RefActionKind,
+  ref: CommitActionRef,
+  target: CommitActionTarget,
+): CommitActionState {
+  return { kind, target, ref, name: "", tagKind: "lightweight", message: "", phase: "editing" };
+}
+
+/**
  * Apply one edit and clear the last refusal.
  *
  * While a request is in flight the form is frozen: the request was built from
@@ -221,6 +274,7 @@ export function validateCommitAction(
   if (state.kind === "cherry-pick") return replayValidation(state, "cherry-pick", sessionId);
   if (state.kind === "revert") return replayValidation(state, "revert", sessionId);
   if (state.kind === "reset") return resetValidation(state, sessionId, expectedHead, branch);
+  if (isRefActionKind(state.kind)) return refActionValidation(state, sessionId, expectedHead, branch);
   const issue = nameIssue(state.name);
   if (issue !== null) return { ok: false, issue };
   if (state.kind === "add-tag") {
@@ -306,6 +360,72 @@ export function resetConfirmIssue(state: CommitActionState, branch?: string | nu
   if (state.name === "") return "branchConfirm";
   if (state.name !== branch) return "branchMismatch";
   return null;
+}
+
+/**
+ * Build a request for one of the three ref edits.
+ *
+ * The name to delete is not editable, so it comes straight from the chip and
+ * only has to be present; a rename's new name goes through the same shape check
+ * every other name field does. Deleting the branch the view last saw checked
+ * out never becomes a request: the host refuses it too, but the reader deserves
+ * to learn that from the prompt they are looking at rather than from a round
+ * trip that fails after they confirmed.
+ */
+function refActionValidation(
+  state: CommitActionState,
+  sessionId: string,
+  expectedHead?: string,
+  branch?: string | null,
+): CommitActionValidation {
+  const ref = state.ref;
+  if (ref === undefined) return { ok: false, issue: "refMissing" };
+  const blocking = refActionIssue(state, branch);
+  if (blocking !== null) return { ok: false, issue: blocking };
+  const precondition = expectedHead !== undefined && isFullCommitHash(expectedHead) ? { expectedHead } : {};
+  if (state.kind === "delete-tag") {
+    return {
+      ok: true,
+      request: { sessionId, operation: "delete-tag", hash: state.target.hash, name: ref.name, ...precondition },
+    };
+  }
+  if (state.kind === "delete-branch") {
+    return {
+      ok: true,
+      request: { sessionId, operation: "delete-branch", hash: state.target.hash, name: ref.name, ...precondition },
+    };
+  }
+  const issue = nameIssue(state.name);
+  if (issue !== null) return { ok: false, issue };
+  return {
+    ok: true,
+    request: {
+      sessionId,
+      operation: "rename-branch",
+      hash: state.target.hash,
+      from: ref.name,
+      name: state.name,
+      ...precondition,
+    },
+  };
+}
+
+/**
+ * Whether a ref edit is still waiting on something the reader has to see.
+ *
+ * The view asks this on every render so its confirm button is disabled by the
+ * same rule the validator uses. A detached HEAD has no current branch, so no
+ * branch can be the current one and the question does not arise.
+ * @param state - the open form.
+ * @param branch - the checked-out branch the view last saw.
+ * @returns the blocking issue, or null when the form may be submitted.
+ */
+export function refActionIssue(state: CommitActionState, branch?: string | null): CommitActionIssue | null {
+  if (state.kind !== "delete-branch") return null;
+  const ref = state.ref;
+  if (ref === undefined) return "refMissing";
+  if (branch === undefined || branch === null || branch === "") return null;
+  return ref.name === branch ? "branchCurrent" : null;
 }
 
 /**
