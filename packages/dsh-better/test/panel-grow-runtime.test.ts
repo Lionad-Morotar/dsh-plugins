@@ -44,6 +44,8 @@ function fakeLayout() {
 interface FakeFrame extends PanelGrowWindowFace {
   outerWidth: number;
   outerHeight: number;
+  screenX: number;
+  screenY: number;
 }
 
 /**
@@ -54,18 +56,24 @@ interface FakeFrame extends PanelGrowWindowFace {
  */
 function fakeWindow(
   width: number,
-  options: { height?: number; screenX?: number; availWidth?: number } = {},
-): { view: FakeFrame; resizes: Array<{ width: number; height: number }> } {
-  const resizes: Array<{ width: number; height: number }> = [];
+  options: { height?: number; screenX?: number; screenY?: number; availWidth?: number } = {},
+): { view: FakeFrame; resizes: Array<{ width: number; height: number; x?: number }> } {
+  const resizes: Array<{ width: number; height: number; x?: number }> = [];
   const view: FakeFrame = {
     outerWidth: width,
     outerHeight: options.height ?? 800,
     screenX: options.screenX ?? 0,
+    screenY: options.screenY ?? 40,
     screen: { availWidth: options.availWidth ?? 1800 },
     resizeTo(next: number, height: number): void {
       resizes.push({ width: next, height });
       view.outerWidth = next;
       view.outerHeight = height;
+    },
+    moveTo(x: number): void {
+      const last = resizes[resizes.length - 1];
+      if (last !== undefined) last.x = x;
+      view.screenX = x;
     },
   };
   return { view, resizes };
@@ -334,6 +342,21 @@ describe("installPanelGrow", () => {
     expect(() => layout.openRightbar(true, false)).not.toThrow();
     expect(() => layout.closeRightbar()).not.toThrow();
     expect(attempts).toEqual([{ width: 1500, height: 800 }]);
+  });
+
+  it("slides the frame left when the right edge cannot cover the panel", () => {
+    const { layout } = fakeLayout();
+    const { view, resizes } = fakeWindow(1200, { screenX: 200, availWidth: 1550 });
+    const { document } = fakeDocument({ panelWidth: 300 });
+    install({ layout, view, document });
+
+    layout.openRightbar(true, false);
+    expect(resizes).toEqual([{ width: 1500, height: 800, x: 50 }]);
+    expect(view.screenX).toBe(50);
+
+    layout.closeRightbar();
+    expect(resizes.at(-1)).toEqual({ width: 1200, height: 800, x: 200 });
+    expect(view.screenX).toBe(200);
   });
 
   it("reads the preference on every decision rather than at install", () => {

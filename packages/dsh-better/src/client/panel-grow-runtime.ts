@@ -87,8 +87,10 @@ export interface PanelGrowWindowFace {
   readonly outerWidth: number;
   readonly outerHeight: number;
   readonly screenX: number;
+  readonly screenY: number;
   readonly screen: { readonly availWidth: number };
   resizeTo(width: number, height: number): void;
+  moveTo(x: number, y: number): void;
 }
 
 /** The document surface: the panel to measure and the frame's own fullscreen flag. */
@@ -155,12 +157,13 @@ export function installPanelGrow(deps: PanelGrowDeps): () => void {
     lastPresentationFullscreen = fullscreenPresentation;
     try {
       const windowFullscreen = doc.documentElement.dataset.fullscreen === "true";
+      const panelWidth = panelWidthOf(doc);
       const decision = planOpen({
         enabled: readPanelGrow(deps.storage).expandWindow,
         desktop: deps.desktop,
         track,
         fullscreen: windowFullscreen || fullscreenPresentation,
-        panelWidth: panelWidthOf(doc),
+        panelWidth,
         geometry: geometryOf(view),
         growth,
       });
@@ -235,6 +238,7 @@ function geometryOf(view: PanelGrowWindowFace): WindowGeometry {
     outerWidth: view.outerWidth,
     outerHeight: view.outerHeight,
     screenX: view.screenX,
+    screenY: view.screenY,
     availWidth: view.screen.availWidth,
   };
 }
@@ -244,6 +248,7 @@ function resize(view: PanelGrowWindowFace, action: WindowResize | null): void {
   if (action === null) return;
   try {
     view.resizeTo(action.width, action.height);
+    if (action.x !== undefined) view.moveTo(action.x, view.screenY);
   } catch {
     // The window manager said no. The ledger still follows the decision; the
     // tolerance on close then finds the width unchanged and clears it.

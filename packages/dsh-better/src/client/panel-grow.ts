@@ -63,6 +63,7 @@ export interface WindowGeometry {
   readonly outerHeight: number;
   /** Frame's left edge in the screen's coordinate space; negative on screens left of the primary. */
   readonly screenX: number;
+  readonly screenY: number;
   /** Usable width of the screen the frame is on. */
   readonly availWidth: number;
 }
@@ -71,12 +72,22 @@ export interface WindowGeometry {
 export interface PanelGrowth {
   /** Frame width before the grow. */
   readonly base: number;
-  /** The panel width the window was widened by. */
+  /** The width the frame was widened by, which may be less than the panel's. */
   readonly added: number;
+  /** How far the frame was pushed left to buy width the right edge did not have. */
+  readonly movedLeft: number;
+  /** Where the frame stood before that move, so a close can put it back. */
+  readonly baseX: number;
 }
 
 /** The one host call this module can ask for. */
-export type WindowResize = { readonly kind: "resize"; readonly width: number; readonly height: number };
+export type WindowResize = {
+  readonly kind: "resize";
+  readonly width: number;
+  readonly height: number;
+  /** New left edge, present only when the frame also has to move. */
+  readonly x?: number;
+};
 
 /** What the wiring knows when the panel opens. */
 export interface OpenReport {
@@ -103,10 +114,33 @@ export interface CloseReport {
   readonly growth: PanelGrowth | null;
 }
 
+/**
+ * Why an open did or did not touch the window.
+ *
+ * `no-room` is the only refusal that can still be answered by something other
+ * than the host's own squeeze: the panel fits nowhere on this screen, so the
+ * caller may float it over the conversation instead.
+ */
+export type OpenReason =
+  | "grown"
+  | "no-room"
+  | "disabled"
+  | "web"
+  | "presentation"
+  | "no-panel"
+  | "already-grown";
+
+/** What closing does to the window; there is nothing to explain when it does nothing. */
+export interface CloseDecision {
+  readonly action: WindowResize | null;
+  readonly growth: PanelGrowth | null;
+}
+
 /** The planned call and the ledger after it. */
 export interface GrowDecision {
   readonly action: WindowResize | null;
   readonly growth: PanelGrowth | null;
+  readonly reason: OpenReason;
 }
 
 /** How far the frame may drift from the grown width and still count as ours. */
@@ -159,24 +193,40 @@ export function writePanelGrow(storage: PanelGrowStorage | undefined, preference
  */
 export function planOpen(report: OpenReport): GrowDecision {
   const { growth, geometry, panelWidth } = report;
-  if (
-    !report.enabled ||
-    !report.desktop ||
-    !report.track ||
-    report.fullscreen ||
-    growth !== null ||
-    panelWidth <= 0
-  ) {
-    return { action: null, growth };
+  if (!report.enabled) return { action: null, growth, reason: "disabled" };
+  if (!report.desktop) return { action: null, growth, reason: "web" };
+  if (!report.track || report.fullscreen) return { action: null, growth, reason: "presentation" };
+  if (growth !== null) return { action: null, growth, reason: "already-grown" };
+  if (panelWidth <= 0) return { action: null, growth, reason: "no-panel" };
+  const right = roomRightOfWindow(geometry);
+  if (right >= panelWidth) {
+    return {
+      action: {
+        kind: "resize",
+        width: Math.round(geometry.outerWidth + panelWidth),
+        height: geometry.outerHeight,
+      },
+      growth: { base: geometry.outerWidth, added: panelWidth, movedLeft: 0, baseX: geometry.screenX },
+      reason: "grown",
+    };
   }
-  if (roomRightOfWindow(geometry) < panelWidth) return { action: null, growth: null };
+  // The right edge cannot cover the panel. The frame still owns the screen to
+  // its left, so the same width can be bought by sliding the frame left and
+  // widening on both sides. A sliver is not worth the move: below half the panel
+  // the host's own squeeze stays the cheaper answer.
+  const left = geometry.screenX > 0 ? geometry.screenX : 0;
+  const wanted = Math.min(panelWidth, Math.max(0, right) + left);
+  if (wanted < panelWidth / 2) return { action: null, growth: null, reason: "no-room" };
+  const movedLeft = Math.max(0, wanted - Math.max(0, right));
   return {
     action: {
       kind: "resize",
-      width: Math.round(geometry.outerWidth + panelWidth),
+      width: Math.round(geometry.outerWidth + wanted),
       height: geometry.outerHeight,
+      ...(movedLeft > 0 ? { x: Math.round(geometry.screenX - movedLeft) } : {}),
     },
-    growth: { base: geometry.outerWidth, added: panelWidth },
+    growth: { base: geometry.outerWidth, added: wanted, movedLeft, baseX: geometry.screenX },
+    reason: "grown",
   };
 }
 
@@ -188,14 +238,19 @@ export function planOpen(report: OpenReport): GrowDecision {
  * the meantime — clears the ledger without a call, because the ledger describes
  * a window that no longer exists.
  */
-export function planClose(report: CloseReport): GrowDecision {
+export function planClose(report: CloseReport): CloseDecision {
   const { growth, geometry } = report;
   if (growth === null || report.fullscreen || !report.desktop) return { action: null, growth: null };
   if (Math.abs(geometry.outerWidth - (growth.base + growth.added)) > WIDTH_DRIFT_TOLERANCE) {
     return { action: null, growth: null };
   }
   return {
-    action: { kind: "resize", width: Math.round(growth.base), height: geometry.outerHeight },
+    action: {
+      kind: "resize",
+      width: Math.round(growth.base),
+      height: geometry.outerHeight,
+      ...(growth.movedLeft > 0 ? { x: growth.baseX } : {}),
+    },
     growth: null,
   };
 }

@@ -43,10 +43,10 @@ function memoryStorage(initial?: string): PanelGrowStorage & { readonly document
 }
 
 /** The window a grow is planned on: 1200px wide with 500px of room to its right. */
-const GEOMETRY: WindowGeometry = { outerWidth: 1200, outerHeight: 800, screenX: 0, availWidth: 1700 };
+const GEOMETRY: WindowGeometry = { outerWidth: 1200, outerHeight: 800, screenX: 0, screenY: 40, availWidth: 1700 };
 
 /** The ledger entry an already-grown window carries. */
-const GROWN: PanelGrowth = { base: 1200, added: 300 };
+const GROWN: PanelGrowth = { base: 1200, added: 300, movedLeft: 0, baseX: 0 };
 
 /** An open report that permits growing; each case overrides what it is about. */
 function openReport(patch: Partial<OpenReport> = {}): OpenReport {
@@ -112,17 +112,18 @@ describe("planOpen", () => {
   it("grows the window by the panel's rendered width", () => {
     expect(planOpen(openReport())).toEqual({
       action: { kind: "resize", width: 1500, height: 800 },
-      growth: { base: 1200, added: 300 },
+      growth: { base: 1200, added: 300, movedLeft: 0, baseX: 0 },
+      reason: "grown",
     });
   });
 
-  it("does nothing when the preference, the surface, or the presentation rules it out", () => {
-    expect(planOpen(openReport({ enabled: false }))).toEqual({ action: null, growth: null });
-    expect(planOpen(openReport({ desktop: false }))).toEqual({ action: null, growth: null });
-    expect(planOpen(openReport({ track: false }))).toEqual({ action: null, growth: null });
-    expect(planOpen(openReport({ fullscreen: true }))).toEqual({ action: null, growth: null });
-    expect(planOpen(openReport({ panelWidth: 0 }))).toEqual({ action: null, growth: null });
-    expect(planOpen(openReport({ panelWidth: -5 }))).toEqual({ action: null, growth: null });
+  it("does nothing when the preference, the surface, or the presentation rules it out, and says why", () => {
+    expect(planOpen(openReport({ enabled: false }))).toEqual({ action: null, growth: null, reason: "disabled" });
+    expect(planOpen(openReport({ desktop: false }))).toEqual({ action: null, growth: null, reason: "web" });
+    expect(planOpen(openReport({ track: false }))).toEqual({ action: null, growth: null, reason: "presentation" });
+    expect(planOpen(openReport({ fullscreen: true }))).toEqual({ action: null, growth: null, reason: "presentation" });
+    expect(planOpen(openReport({ panelWidth: 0 }))).toEqual({ action: null, growth: null, reason: "no-panel" });
+    expect(planOpen(openReport({ panelWidth: -5 }))).toEqual({ action: null, growth: null, reason: "no-panel" });
   });
 
   it("leaves an already grown window and its ledger untouched", () => {
@@ -131,21 +132,38 @@ describe("planOpen", () => {
     expect(decision.growth).toBe(GROWN);
   });
 
-  it("refuses to grow into a screen edge or off to the left of a screen", () => {
-    expect(planOpen(openReport({ geometry: { ...GEOMETRY, availWidth: 1499 } }))).toEqual({
+  it("buys the missing width from the screen left of the frame", () => {
+    // 300px panel, 150px to the right, 200px to the left: 150 of the growth moves the frame.
+    const decision = planOpen(openReport({ geometry: { ...GEOMETRY, screenX: 200, availWidth: 1550 } }));
+    expect(decision.action).toEqual({ kind: "resize", width: 1500, height: 800, x: 50 });
+    expect(decision.growth).toEqual({ base: 1200, added: 300, movedLeft: 150, baseX: 200 });
+  });
+
+  it("refuses when neither side can buy half the panel", () => {
+    expect(planOpen(openReport({ geometry: { ...GEOMETRY, availWidth: 1200 } }))).toEqual({
       action: null,
       growth: null,
+      reason: "no-room",
     });
-    expect(planOpen(openReport({ geometry: { ...GEOMETRY, screenX: -120 } }))).toEqual({
+    expect(planOpen(openReport({ geometry: { ...GEOMETRY, screenX: -120, availWidth: 1100 } }))).toEqual({
       action: null,
       growth: null,
+      reason: "no-room",
     });
+  });
+
+  it("takes a partial grow when the screen offers most of the panel", () => {
+    // 300px panel, 40 right + 260 left: 300 fits, all of it moving the frame.
+    const decision = planOpen(openReport({ geometry: { ...GEOMETRY, screenX: 260, availWidth: 1500 } }));
+    expect(decision.action).toEqual({ kind: "resize", width: 1500, height: 800, x: 0 });
+    expect(decision.growth).toEqual({ base: 1200, added: 300, movedLeft: 260, baseX: 260 });
   });
 
   it("accepts the exact room the panel needs", () => {
     expect(planOpen(openReport({ geometry: { ...GEOMETRY, availWidth: 1500 } }))).toEqual({
       action: { kind: "resize", width: 1500, height: 800 },
-      growth: { base: 1200, added: 300 },
+      growth: { base: 1200, added: 300, movedLeft: 0, baseX: 0 },
+      reason: "grown",
     });
   });
 });
@@ -183,12 +201,13 @@ describe("fractional geometry", () => {
   it("rounds the resize request to whole pixels", () => {
     expect(planOpen(openReport({ geometry: { ...GEOMETRY, outerWidth: 1200.5 } }))).toEqual({
       action: { kind: "resize", width: 1501, height: 800 },
-      growth: { base: 1200.5, added: 300 },
+      growth: { base: 1200.5, added: 300, movedLeft: 0, baseX: 0 },
+      reason: "grown",
     });
     expect(
       planClose(
         closeReport({
-          growth: { base: 1200.6, added: 300 },
+          growth: { base: 1200.6, added: 300, movedLeft: 0, baseX: 0 },
           geometry: { ...GEOMETRY, outerWidth: 1500.6 },
         }),
       ),
