@@ -1,0 +1,191 @@
+/**
+ * The action endpoint's front door: validate, serialize, verify, dispatch.
+ *
+ * The wire can carry anything, so the union in `types.ts` is checked at runtime
+ * too. Four boundaries are enforced here before a command is built:
+ *
+ * - the operation is one of the eight names, and only the implemented two get
+ *   past the dispatch;
+ * - the hash is a complete object id, never a revision expression;
+ * - the target object really is a commit (`git cat-file -t`), so a tree or blob
+ *   cannot become a tag target;
+ * - `expectedHead` / `expectedBranch`, when present, still match the repository.
+ *
+ * The worktree root is resolved once and used as the queue key, so two actions
+ * in one checkout cannot interleave even though they arrive on separate
+ * requests. Nothing here trusts a client-supplied directory: the protocol has
+ * no `cwd` field at all.
+ */
+import { fail } from "../failure.ts";
+import type { GitRunner, GitRunResult as GitCommandResult } from "../git.ts";
+import type { GitFailure, GitFailureCode, GitRunOperation, GitRunRequest, GitRunResult } from "../types.ts";
+import { enqueueGitAction } from "./queue.ts";
+import { addTag, createBranch } from "./refs.ts";
+import { readActionState } from "./state.ts";
+
+export interface GitActionOptions {
+  readonly runner: GitRunner;
+  readonly cwd: string;
+}
+
+const OPERATIONS: readonly GitRunOperation[] = [
+  "add-tag",
+  "create-branch",
+  "checkout",
+  "cherry-pick",
+  "revert",
+  "merge",
+  "rebase",
+  "reset",
+];
+
+/**
+ * A complete object id, lower or upper case.
+ *
+ * SHA-1 and SHA-256 repositories both exist, so both lengths are accepted; an
+ * abbreviation is not. Anything shorter would let a client address an object
+ * that a concurrent write could later turn into a different one.
+ */
+const FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
+
+/** The one-line refusal shape, with the repository left exactly as it was. */
+function refusal(code: GitFailureCode, message: string, repository: "unchanged" | "unknown" = "unchanged"): GitRunResult {
+  return { ...fail(code, message), repository };
+}
+
+function recordOf(request: unknown): Record<string, unknown> | null {
+  return request !== null && typeof request === "object" ? (request as Record<string, unknown>) : null;
+}
+
+/** Fields every operation shares, checked before anything touches a repository. */
+function baseProblem(record: Record<string, unknown>): string | null {
+  const { sessionId, hash, operation } = record;
+  if (typeof sessionId !== "string" || sessionId === "") return "sessionId must be a non-empty string";
+  if (typeof hash !== "string" || !FULL_HASH.test(hash)) return "hash must be a full hexadecimal commit id";
+  if (typeof operation !== "string" || !(OPERATIONS as readonly string[]).includes(operation)) {
+    return "unknown operation";
+  }
+  if (record.expectedHead !== undefined && typeof record.expectedHead !== "string") {
+    return "expectedHead must be a string";
+  }
+  if (record.expectedBranch !== undefined && typeof record.expectedBranch !== "string") {
+    return "expectedBranch must be a string";
+  }
+  return null;
+}
+
+function addTagProblem(record: Record<string, unknown>): string | null {
+  if (typeof record.name !== "string" || record.name === "") return "name must be a non-empty string";
+  if (record.kind !== "lightweight" && record.kind !== "annotated") {
+    return 'kind must be "lightweight" or "annotated"';
+  }
+  if (record.message !== undefined && typeof record.message !== "string") return "message must be a string";
+  if (record.kind === "annotated" && (typeof record.message !== "string" || record.message.trim() === "")) {
+    return "an annotated tag needs a non-empty message";
+  }
+  return null;
+}
+
+function createBranchProblem(record: Record<string, unknown>): string | null {
+  if (typeof record.name !== "string" || record.name === "") return "name must be a non-empty string";
+  if (typeof record.checkout !== "boolean") return "checkout must be a boolean";
+  return null;
+}
+
+/** Turn a lost probe into the failure vocabulary instead of a thrown error. */
+function commandFailure(result: GitCommandResult): GitFailure | null {
+  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
+  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
+  return null;
+}
+
+/**
+ * Run one action.
+ *
+ * The failure union carries `repository: "unknown"` whenever the action may
+ * have stopped after starting to write; a refusal decided before the write says
+ * `unchanged`, which is what lets the client keep the reader's context.
+ */
+export async function runGitAction(
+  options: GitActionOptions,
+  request: GitRunRequest,
+  signal?: AbortSignal,
+): Promise<GitRunResult> {
+  const record = recordOf(request);
+  if (record === null) return refusal("invalid-request", "request must be an object");
+  const base = baseProblem(record);
+  if (base !== null) return refusal("invalid-request", base);
+
+  const operation = record.operation as GitRunOperation;
+  if (operation === "add-tag") {
+    const problem = addTagProblem(record);
+    if (problem !== null) return refusal("invalid-request", problem);
+  } else if (operation === "create-branch") {
+    const problem = createBranchProblem(record);
+    if (problem !== null) return refusal("invalid-request", problem);
+    // Creating and checking out in one gesture is a later slice; the protocol
+    // already carries the flag so the client does not have to change shape.
+    if (record.checkout === true) {
+      return refusal("not-implemented", "create-branch with checkout arrives in a later slice");
+    }
+  } else {
+    return refusal("not-implemented", `${operation} is not implemented yet`);
+  }
+
+  const hash = (record.hash as string).toLowerCase();
+  const probe = await options.runner.run(["rev-parse", "--show-toplevel"], { cwd: options.cwd, signal });
+  const probeFailure = commandFailure(probe);
+  if (probeFailure !== null) return refusal(probeFailure.code, probeFailure.message, "unknown");
+  if (probe.exitCode !== 0) {
+    const detail = probe.stderr.trim();
+    return refusal("git-failed", detail === "" ? "the worktree root could not be resolved" : detail, "unknown");
+  }
+  const root = probe.stdout.trim();
+  if (root === "") return refusal("git-failed", "the worktree root could not be resolved", "unknown");
+
+  return enqueueGitAction(root, async (): Promise<GitRunResult> => {
+    const read = await readActionState({ runner: options.runner, cwd: root }, signal);
+    if (!read.ok) return refusal(read.error.code, read.error.message, "unknown");
+    const state = read.state;
+
+    if (record.expectedHead !== undefined && state.head !== (record.expectedHead as string).toLowerCase()) {
+      return refusal(
+        "invalid-request",
+        `HEAD moved: expected ${String(record.expectedHead)}, found ${state.head ?? "none"}`,
+      );
+    }
+    if (record.expectedBranch !== undefined && state.branch !== record.expectedBranch) {
+      return refusal(
+        "invalid-request",
+        `branch moved: expected ${String(record.expectedBranch)}, found ${state.branch ?? "none"}`,
+      );
+    }
+
+    const kind = await options.runner.run(["cat-file", "-t", hash], { cwd: root, signal });
+    const kindFailure = commandFailure(kind);
+    if (kindFailure !== null) return refusal(kindFailure.code, kindFailure.message, "unknown");
+    if (kind.exitCode !== 0) return refusal("invalid-request", `commit not found: ${hash}`);
+    const objectType = kind.stdout.trim();
+    if (objectType !== "commit") {
+      return refusal("invalid-request", `object is not a commit: ${objectType === "" ? "unknown" : objectType}`);
+    }
+
+    if (operation === "add-tag") {
+      return addTag(
+        { runner: options.runner, cwd: root, head: state.head },
+        {
+          hash,
+          name: record.name as string,
+          kind: record.kind as "lightweight" | "annotated",
+          ...(typeof record.message === "string" ? { message: record.message } : {}),
+        },
+        signal,
+      );
+    }
+    return createBranch(
+      { runner: options.runner, cwd: root, head: state.head },
+      { hash, name: record.name as string },
+      signal,
+    );
+  });
+}

@@ -24,8 +24,23 @@ import { DetailPane, type ReferenceInputActions } from "./detail-pane.tsx";
 import { insertCommitReference, type CommitReferencePayload, type ReferenceInsert, type ReferenceInsertionResult, type ReferenceSpan } from "./reference.ts";
 import { WorkingTreePane } from "./working-tree-pane.tsx";
 import { HistoryPane, UNCOMMITTED } from "./history-pane.tsx";
+import { CommitActionView } from "./commit-action-view.tsx";
+import {
+  beginCommitAction,
+  commitActionFailure,
+  createCommitAction,
+  editCommitAction,
+  failCommitAction,
+  type CommitActionState,
+} from "./commit-action.ts";
 import { CommitMenu } from "./commit-menu-view.tsx";
-import { buildCommitMenu, commitMenuCopyText, type CommitMenuAnchor, type CommitMenuTarget } from "./commit-menu.ts";
+import {
+  buildCommitMenu,
+  commitMenuActionKind,
+  commitMenuCopyText,
+  type CommitMenuAnchor,
+  type CommitMenuTarget,
+} from "./commit-menu.ts";
 import { pageQuery } from "./history-query.ts";
 import type { Translate } from "./copy.ts";
 import { createViewMemoryRegistry } from "./view-memory.ts";
@@ -67,10 +82,10 @@ import {
   resetDetailHeight,
   saveDetailHeight,
 } from "./detail-height.ts";
-import { describeFailure, unwrapTransport, type GitRemoteFace, type RemoteResolver } from "./wire.ts";
+import { describeFailure, probeRunEndpoint, unwrapTransport, type GitRemoteFace, type RemoteResolver } from "./wire.ts";
 import { createWorkspaceMenu } from "./workspace-menu.tsx";
 import { repoLabel, type WorkspaceSwitchWiring } from "./workspace-switch.ts";
-import type { GitCommitNode, GitQueryResult, GitSnapshot, GitSnapshotResult } from "../host/types.ts";
+import type { GitCommitNode, GitQueryResult, GitRunResult, GitSnapshot, GitSnapshotResult } from "../host/types.ts";
 import { VIEW_ID } from "../shared.ts";
 
 /**
@@ -393,6 +408,16 @@ export function createGitExplorerView(wiring: ViewWiring) {
       readonly anchor: CommitMenuAnchor;
       readonly trigger: HTMLElement;
     } | null>(null);
+    // The action form, opened from one of the menu's write rows. It keeps the
+    // row it came from so closing can hand the keyboard back to that commit.
+    const [commitAction, setCommitAction] = useState<{
+      readonly state: CommitActionState;
+      readonly anchor: CommitMenuAnchor;
+      readonly trigger: HTMLElement;
+    } | null>(null);
+    // Whether this host answered the action endpoint. False until the probe
+    // resolves, so an old host can never be shown a write row even for one frame.
+    const [runActions, setRunActions] = useState(false);
     // The section, for looking the history list up again when the row that
     // opened the menu has left the page.
     const rootRef = useRef<HTMLElement | null>(null);
@@ -494,6 +519,9 @@ export function createGitExplorerView(wiring: ViewWiring) {
     const openCommitMenu = useCallback(
       (target: CommitMenuTarget, anchor: CommitMenuAnchor, trigger: HTMLElement): void => {
         selectRow(target.hash);
+        // One gesture owns one overlay: a right-click elsewhere while a form is
+        // open replaces the form rather than stacking a menu on top of it.
+        setCommitAction(null);
         setCommitMenu({ target, anchor, trigger });
       },
       [selectRow],
@@ -529,11 +557,30 @@ export function createGitExplorerView(wiring: ViewWiring) {
         setCommitMenu(null);
         if (opened === null) return;
         const text = commitMenuCopyText(opened.target, id);
-        if (text === undefined) return;
-        void writeClipboard(text);
+        if (text !== undefined) {
+          void writeClipboard(text);
+          return;
+        }
+        const kind = commitMenuActionKind(id);
+        if (kind === undefined) return;
+        setCommitAction({ state: createCommitAction(kind, opened.target), anchor: opened.anchor, trigger: opened.trigger });
       },
       [commitMenu],
     );
+
+    /** The element the keyboard goes back to when the form closes. */
+    const focusAfterCommitAction = useCallback((): HTMLElement | null => {
+      if (commitAction !== null && commitAction.trigger.isConnected) return commitAction.trigger;
+      return rootRef.current?.querySelector<HTMLElement>('[data-testid="git-history-scroll"]') ?? null;
+    }, [commitAction]);
+
+    const editCommitActionForm = useCallback((edit: { readonly name?: string; readonly tagKind?: "lightweight" | "annotated"; readonly message?: string }): void => {
+      setCommitAction(current =>
+        current === null ? null : { ...current, state: editCommitAction(current.state, edit) },
+      );
+    }, []);
+
+    const closeCommitActionForm = useCallback((): void => setCommitAction(null), []);
 
     // The left column's divider. The pane left of the handle is the baseline:
     // the fluid default has no number in state, so a drag measures the
@@ -1128,6 +1175,70 @@ export function createGitExplorerView(wiring: ViewWiring) {
     const refresh = useCallback((): void => setReloadToken(token => token + 1), []);
     const retry = (): void => setReloadToken(token => token + 1);
 
+    // The host probe behind the write rows. A typed face without `run` answers
+    // false without a round trip; a raw RPC face has to ask. Either way a host
+    // below the action slice ends up with a copy-only menu and no error.
+    useEffect(() => {
+      if (sessionId === undefined || remote === undefined) {
+        setRunActions(false);
+        return;
+      }
+      let alive = true;
+      void probeRunEndpoint(remote, sessionId).then(available => {
+        if (alive) setRunActions(available);
+      });
+      return () => {
+        alive = false;
+      };
+    }, [sessionId, remote]);
+
+    /**
+     * Submit the open form.
+     *
+     * A successful write reloads the panel through the same two channels a
+     * branch switch uses: the snapshot token (history and page) and the shared
+     * branch store (the header inventory). The selection is not touched: the
+     * snapshot effect keeps a hash that still exists, and a tag or a branch does
+     * not rewrite history, so the reader stays on the commit they acted on.
+     */
+    const submitCommitActionForm = useCallback((): void => {
+      const mounted = commitAction;
+      if (mounted === null || sessionId === undefined) return;
+      const begun = beginCommitAction(mounted.state, sessionId);
+      setCommitAction({ ...mounted, state: begun.state });
+      const request = begun.request;
+      if (request === undefined) return;
+      const face = remote;
+      if (face === undefined || typeof face.run !== "function") {
+        setCommitAction(current =>
+          current === null
+            ? null
+            : { ...current, state: failCommitAction(current.state, t("commit.action.error.noService")) },
+        );
+        return;
+      }
+      const run = face.run;
+      const settle = (message: string | undefined): void => {
+        if (message !== undefined) {
+          setCommitAction(current =>
+            current === null ? null : { ...current, state: failCommitAction(current.state, message) },
+          );
+          return;
+        }
+        setCommitAction(null);
+        refresh();
+        branchStore?.bump();
+        void branchStore?.load(sessionId);
+      };
+      void Promise.resolve()
+        .then(() => run.call(face, request))
+        .then(transport => {
+          const unwrapped = unwrapTransport<GitRunResult>(transport);
+          settle(unwrapped.ok ? commitActionFailure(unwrapped.result) : unwrapped.message);
+        })
+        .catch((error: unknown) => settle(describeFailure(error)));
+    }, [commitAction, sessionId, remote, t, refresh, branchStore]);
+
     // A switch made in the header moves HEAD, the refs on the first history row
     // and the working tree; bumping the token is enough because the snapshot
     // effect above already owns the request and would otherwise double-fetch.
@@ -1154,8 +1265,12 @@ export function createGitExplorerView(wiring: ViewWiring) {
     }, [commits, selected]);
 
     // The menu's rows are rebuilt from the state it opened with, so a commit
-    // that left the page cannot be acted on through a menu still on screen.
-    const commitMenuEntries = useMemo(() => buildCommitMenu(commitMenu?.target, t), [commitMenu, t]);
+    // that left the page cannot be acted on through a menu still on screen. The
+    // write rows follow the host probe; the copy rows never depend on it.
+    const commitMenuEntries = useMemo(
+      () => buildCommitMenu(commitMenu?.target, t, { canRun: runActions }),
+      [commitMenu, t, runActions],
+    );
 
     return (
       <section
@@ -1357,6 +1472,17 @@ export function createGitExplorerView(wiring: ViewWiring) {
             onSelect={runCommitMenuAction}
             onClose={closeCommitMenu}
             returnFocus={focusAfterCommitMenu}
+          />
+        )}
+        {commitAction === null ? null : (
+          <CommitActionView
+            state={commitAction.state}
+            anchor={commitAction.anchor}
+            t={t}
+            onEdit={editCommitActionForm}
+            onSubmit={submitCommitActionForm}
+            onClose={closeCommitActionForm}
+            returnFocus={focusAfterCommitAction}
           />
         )}
       </section>

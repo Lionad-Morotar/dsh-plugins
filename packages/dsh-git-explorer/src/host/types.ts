@@ -253,14 +253,78 @@ export type GitShowResult =
   | { readonly ok: true; readonly page: GitBlobPage }
   | { readonly ok: false; readonly error: GitFailure };
 
-/** Actions are a later slice; the data layer only acknowledges the shape. */
-export interface GitRunRequest {
-  readonly action?: string;
+/**
+ * The fields every action request carries.
+ *
+ * There is deliberately no `cwd` and no free-form argv: the host resolves the
+ * worktree from the session, the hash must be a complete object id, and the
+ * operation is what selects the one command this endpoint is allowed to build.
+ * `expectedHead` and `expectedBranch` are optional preconditions: when present
+ * the host refuses the action unless the repository still looks the way the
+ * client last saw it.
+ */
+export interface GitRunBase {
+  readonly sessionId: string;
+  readonly hash: string;
+  readonly expectedHead?: string;
+  readonly expectedBranch?: string;
 }
 
+/** Every operation the action endpoint speaks, implemented or not. */
+export type GitRunOperation =
+  | "add-tag"
+  | "create-branch"
+  | "checkout"
+  | "cherry-pick"
+  | "revert"
+  | "merge"
+  | "rebase"
+  | "reset";
+
+/**
+ * One closed action request.
+ *
+ * The union is the whole contract: a client can choose an operation and fill
+ * its fields, but cannot smuggle a revision expression in place of an object id
+ * or a ref name, and cannot name a directory to run in.
+ */
+export type GitRunRequest =
+  | (GitRunBase & {
+      readonly operation: "add-tag";
+      readonly name: string;
+      readonly kind: "lightweight" | "annotated";
+      readonly message?: string;
+    })
+  | (GitRunBase & { readonly operation: "create-branch"; readonly name: string; readonly checkout: boolean })
+  | (GitRunBase & { readonly operation: "checkout" })
+  | (GitRunBase & { readonly operation: "cherry-pick"; readonly mainline?: number })
+  | (GitRunBase & { readonly operation: "revert"; readonly mainline?: number })
+  | (GitRunBase & { readonly operation: "merge"; readonly noFastForward: boolean })
+  | (GitRunBase & { readonly operation: "rebase" })
+  | (GitRunBase & { readonly operation: "reset"; readonly mode: "soft" | "mixed" | "hard" });
+
+/** How far an action got; `partial` means it moved but needs the reader's help. */
+export type GitRunOutcome = "success" | "noop" | "conflict" | "empty" | "partial";
+
+/**
+ * What one action produced.
+ *
+ * A business failure still says whether the repository was touched:
+ * `unchanged` is a refusal the client can retry or re-enter, `unknown` means the
+ * action may have stopped mid-way and the panel should reload before offering
+ * anything else.
+ */
 export type GitRunResult =
-  | { readonly ok: true; readonly value: unknown }
-  | { readonly ok: false; readonly error: GitFailure };
+  | {
+      readonly ok: true;
+      readonly outcome: GitRunOutcome;
+      readonly operation: GitRunOperation;
+      readonly headBefore: string | null;
+      readonly headAfter: string | null;
+      readonly conflictedPaths: readonly string[];
+      readonly message?: string;
+    }
+  | { readonly ok: false; readonly error: GitFailure; readonly repository: "unchanged" | "unknown" };
 
 /** One local branch as the branch switcher lists it. */
 export interface GitBranch {

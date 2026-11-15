@@ -17,7 +17,7 @@ var __runInitializers = (array, flags, self, value) => {
   return value;
 };
 var __decorateElement = (array, flags, name2, decorators, target, extra) => {
-  var fn, it, done, ctx, access, k = flags & 7, s = !!(flags & 8), p = !!(flags & 16);
+  var fn, it, done, ctx, access2, k = flags & 7, s = !!(flags & 8), p = !!(flags & 16);
   var j = k > 3 ? array.length + 1 : k ? s ? 1 : 2 : 0, key = __decoratorStrings[k + 5];
   var initializers = k > 3 && (array[j - 1] = []), extraInitializers = array[j] || (array[j] = []);
   var desc = k && (!p && !s && (target = target.prototype), k < 5 && (k > 3 || !p) && __getOwnPropDesc(k < 4 ? target : { get [name2]() {
@@ -29,9 +29,9 @@ var __decorateElement = (array, flags, name2, decorators, target, extra) => {
   for (var i = decorators.length - 1; i >= 0; i--) {
     ctx = __decoratorContext(k, name2, done = {}, array[3], extraInitializers);
     if (k) {
-      ctx.static = s, ctx.private = p, access = ctx.access = { has: p ? (x) => __privateIn(target, x) : (x) => name2 in x };
-      if (k ^ 3) access.get = p ? (x) => (k ^ 1 ? __privateGet : __privateMethod)(x, target, k ^ 4 ? extra : desc.get) : (x) => x[name2];
-      if (k > 2) access.set = p ? (x, y) => __privateSet(x, target, y, k ^ 4 ? extra : desc.set) : (x, y) => x[name2] = y;
+      ctx.static = s, ctx.private = p, access2 = ctx.access = { has: p ? (x) => __privateIn(target, x) : (x) => name2 in x };
+      if (k ^ 3) access2.get = p ? (x) => (k ^ 1 ? __privateGet : __privateMethod)(x, target, k ^ 4 ? extra : desc.get) : (x) => x[name2];
+      if (k > 2) access2.set = p ? (x, y) => __privateSet(x, target, y, k ^ 4 ? extra : desc.set) : (x, y) => x[name2] = y;
     }
     it = (0, decorators[i])(k ? k < 4 ? p ? extra : desc[key] : k > 4 ? void 0 : { get: desc.get, set: desc.set } : target, ctx), done._ = 1;
     if (k ^ 4 || it === void 0) __expectFn(it) && (k > 4 ? initializers.unshift(it) : k ? p ? extra = it : desc[key] = it : target = it);
@@ -48,7 +48,7 @@ var __privateSet = (obj, member, value, setter) => (__accessCheck(obj, member, "
 var __privateMethod = (obj, member, method) => (__accessCheck(obj, member, "access private method"), method);
 
 // src/index.ts
-import { isAbsolute } from "node:path";
+import { isAbsolute as isAbsolute2 } from "node:path";
 import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import Schema from "@deepseek-ai/schemastery";
 
@@ -67,6 +67,114 @@ function runFailure(result) {
   }
   return null;
 }
+
+// src/host/actions/queue.ts
+var tails = /* @__PURE__ */ new Map();
+function enqueueGitAction(key, task) {
+  const previous = tails.get(key) ?? Promise.resolve();
+  const result = previous.then(task, task);
+  const tail = result.then(
+    () => void 0,
+    () => void 0
+  );
+  tails.set(key, tail);
+  void tail.then(() => {
+    if (tails.get(key) === tail) tails.delete(key);
+  });
+  return result;
+}
+
+// src/host/actions/names.ts
+var REF_PREFIX = {
+  branch: "refs/heads/",
+  tag: "refs/tags/"
+};
+var MAX_NAME_LENGTH = 255;
+function refNameShapeProblem(name2) {
+  if (typeof name2 !== "string" || name2 === "") return "name must be a non-empty string";
+  if (name2.length > MAX_NAME_LENGTH) return `name must be at most ${String(MAX_NAME_LENGTH)} characters`;
+  if (name2 === "HEAD") return "name must not be HEAD";
+  if (name2.startsWith("-")) return "name must not start with a dash";
+  if (name2.startsWith("refs/")) return 'name must not carry a "refs/" prefix';
+  if (/\s/u.test(name2)) return "name must not contain whitespace";
+  if (name2.includes("..")) return 'name must not contain ".."';
+  if (name2.includes("@{")) return 'name must not contain "@{"';
+  return null;
+}
+function detailOf(stderr) {
+  const first = stderr.split("\n").map((line) => line.trim()).find((line) => line !== "");
+  return first ?? "";
+}
+function formatArgv(kind, name2) {
+  return kind === "branch" ? ["check-ref-format", "--branch", name2] : ["check-ref-format", "--allow-onelevel", name2];
+}
+async function checkNewRefName(options, kind, name2, signal) {
+  const shape = refNameShapeProblem(name2);
+  if (shape !== null) return { code: "invalid-request", message: shape };
+  const format = await options.runner.run([...formatArgv(kind, name2)], { cwd: options.cwd, signal });
+  if (format.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
+  if (format.cancelled) return { code: "git-failed", message: "cancelled" };
+  if (format.exitCode !== 0) {
+    const detail2 = detailOf(format.stderr);
+    return {
+      code: "invalid-request",
+      message: detail2 === "" ? `invalid ${kind} name: ${name2}` : `invalid ${kind} name: ${name2} (${detail2})`
+    };
+  }
+  const exists = await options.runner.run(["show-ref", "--verify", "--quiet", `${REF_PREFIX[kind]}${name2}`], {
+    cwd: options.cwd,
+    signal
+  });
+  if (exists.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
+  if (exists.cancelled) return { code: "git-failed", message: "cancelled" };
+  if (exists.exitCode === 0) return { code: "invalid-request", message: `${kind} already exists: ${name2}` };
+  if (exists.exitCode === 1) return null;
+  const detail = detailOf(exists.stderr);
+  return {
+    code: "git-failed",
+    message: detail === "" ? `the ${kind} namespace could not be checked` : detail
+  };
+}
+
+// src/host/actions/refs.ts
+function success(operation, head) {
+  return { ok: true, outcome: "success", operation, headBefore: head, headAfter: head, conflictedPaths: [] };
+}
+function writeFailure(result, kind, name2) {
+  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
+  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
+  if (result.exitCode === 0) return null;
+  const detail = result.stderr.split("\n").map((line) => line.trim()).filter((line) => line !== "").slice(0, 3).join("; ");
+  if (/already exists/iu.test(detail)) return { code: "invalid-request", message: `${kind} already exists: ${name2}` };
+  return {
+    code: "git-failed",
+    message: detail === "" ? `git could not create the ${kind}` : detail
+  };
+}
+async function addTag(options, request, signal) {
+  const nameProblem2 = await checkNewRefName(options, "tag", request.name, signal);
+  if (nameProblem2 !== null) return { ok: false, error: nameProblem2, repository: "unchanged" };
+  const argv = request.kind === "annotated" ? ["tag", "-a", request.name, "-m", request.message ?? "", request.hash] : ["tag", request.name, request.hash];
+  const written = await options.runner.run(argv, { cwd: options.cwd, signal });
+  const failure2 = writeFailure(written, "tag", request.name);
+  if (failure2 !== null) return { ok: false, error: failure2, repository: "unchanged" };
+  return success("add-tag", options.head);
+}
+async function createBranch(options, request, signal) {
+  const nameProblem2 = await checkNewRefName(options, "branch", request.name, signal);
+  if (nameProblem2 !== null) return { ok: false, error: nameProblem2, repository: "unchanged" };
+  const written = await options.runner.run(["branch", request.name, request.hash], {
+    cwd: options.cwd,
+    signal
+  });
+  const failure2 = writeFailure(written, "branch", request.name);
+  if (failure2 !== null) return { ok: false, error: failure2, repository: "unchanged" };
+  return success("create-branch", options.head);
+}
+
+// src/host/actions/state.ts
+import { access } from "node:fs/promises";
+import { isAbsolute, resolve } from "node:path";
 
 // src/host/branches.ts
 var HEADS_PREFIX = "refs/heads/";
@@ -225,8 +333,8 @@ async function collectBranches(options, request = {}, signal) {
     options.runner.run([...WORKTREE_NUMSTAT_ARGS], { cwd: root, signal })
   ]);
   for (const result of [refsRun, worktreesRun, statusRun]) {
-    const failure = runFailure(result);
-    if (failure !== null) return { ok: false, error: failure };
+    const failure2 = runFailure(result);
+    if (failure2 !== null) return { ok: false, error: failure2 };
     if (result.stdoutLossy) return fail("git-failed", "command output exceeded the collection budget");
   }
   const refs = parseBranchRefs(refsRun.stdout);
@@ -270,6 +378,210 @@ async function collectBranches(options, request = {}, signal) {
       worktree
     }
   };
+}
+
+// src/host/actions/state.ts
+var HEAD_ARGS = ["rev-parse", "--verify", "--quiet", "HEAD"];
+var BRANCH_ARGS = ["symbolic-ref", "--quiet", "--short", "HEAD"];
+var SEQUENCE_ARGS = [
+  "rev-parse",
+  "--git-path",
+  "MERGE_HEAD",
+  "--git-path",
+  "rebase-merge",
+  "--git-path",
+  "rebase-apply",
+  "--git-path",
+  "CHERRY_PICK_HEAD",
+  "--git-path",
+  "REVERT_HEAD"
+];
+var SEQUENCE_FILES = ["merge", "rebase", "rebase", "cherry-pick", "revert"];
+function failure(code, message) {
+  return { ok: false, error: { code, message } };
+}
+function commandFailure(result) {
+  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
+  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
+  return null;
+}
+async function readActionState(options, signal) {
+  const { runner, cwd } = options;
+  const headRun = await runner.run([...HEAD_ARGS], { cwd, signal });
+  const headFailure = commandFailure(headRun);
+  if (headFailure !== null) return { ok: false, error: headFailure };
+  if (headRun.exitCode !== 0 && headRun.stderr.trim() !== "") {
+    return failure("git-failed", headRun.stderr.trim());
+  }
+  const head = headRun.exitCode === 0 && headRun.stdout.trim() !== "" ? headRun.stdout.trim() : null;
+  const branchRun = await runner.run([...BRANCH_ARGS], { cwd, signal });
+  const branchFailure = commandFailure(branchRun);
+  if (branchFailure !== null) return { ok: false, error: branchFailure };
+  if (branchRun.exitCode !== 0 && branchRun.exitCode !== 1) {
+    return failure("git-failed", branchRun.stderr.trim() === "" ? "the current branch could not be read" : branchRun.stderr.trim());
+  }
+  const branch = branchRun.exitCode === 0 && branchRun.stdout.trim() !== "" ? branchRun.stdout.trim() : null;
+  const statusRun = await runner.run([...WORKTREE_STATUS_ARGS], { cwd, signal });
+  const statusFailure = commandFailure(statusRun);
+  if (statusFailure !== null) return { ok: false, error: statusFailure };
+  if (statusRun.exitCode !== 0) {
+    return failure("git-failed", statusRun.stderr.trim() === "" ? "the worktree state could not be read" : statusRun.stderr.trim());
+  }
+  const sequenceRun = await runner.run([...SEQUENCE_ARGS], { cwd, signal });
+  const sequenceFailure = commandFailure(sequenceRun);
+  if (sequenceFailure !== null) return { ok: false, error: sequenceFailure };
+  if (sequenceRun.exitCode !== 0) {
+    return failure("git-failed", sequenceRun.stderr.trim() === "" ? "the sequence state could not be read" : sequenceRun.stderr.trim());
+  }
+  const paths = sequenceRun.stdout.split("\n").map((line) => line.trim());
+  const sequence = [];
+  for (let index = 0; index < SEQUENCE_FILES.length; index += 1) {
+    const name2 = SEQUENCE_FILES[index];
+    const path = paths[index];
+    if (name2 === void 0 || path === void 0 || path === "") continue;
+    try {
+      await access(isAbsolute(path) ? path : resolve(cwd, path));
+    } catch {
+      continue;
+    }
+    if (!sequence.includes(name2)) sequence.push(name2);
+  }
+  return {
+    ok: true,
+    state: {
+      head,
+      branch,
+      detached: head !== null && branch === null,
+      dirty: statusRun.stdout !== "",
+      sequence
+    }
+  };
+}
+
+// src/host/actions/run.ts
+var OPERATIONS = [
+  "add-tag",
+  "create-branch",
+  "checkout",
+  "cherry-pick",
+  "revert",
+  "merge",
+  "rebase",
+  "reset"
+];
+var FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
+function refusal(code, message, repository = "unchanged") {
+  return { ...fail(code, message), repository };
+}
+function recordOf(request) {
+  return request !== null && typeof request === "object" ? request : null;
+}
+function baseProblem(record) {
+  const { sessionId, hash, operation } = record;
+  if (typeof sessionId !== "string" || sessionId === "") return "sessionId must be a non-empty string";
+  if (typeof hash !== "string" || !FULL_HASH.test(hash)) return "hash must be a full hexadecimal commit id";
+  if (typeof operation !== "string" || !OPERATIONS.includes(operation)) {
+    return "unknown operation";
+  }
+  if (record.expectedHead !== void 0 && typeof record.expectedHead !== "string") {
+    return "expectedHead must be a string";
+  }
+  if (record.expectedBranch !== void 0 && typeof record.expectedBranch !== "string") {
+    return "expectedBranch must be a string";
+  }
+  return null;
+}
+function addTagProblem(record) {
+  if (typeof record.name !== "string" || record.name === "") return "name must be a non-empty string";
+  if (record.kind !== "lightweight" && record.kind !== "annotated") {
+    return 'kind must be "lightweight" or "annotated"';
+  }
+  if (record.message !== void 0 && typeof record.message !== "string") return "message must be a string";
+  if (record.kind === "annotated" && (typeof record.message !== "string" || record.message.trim() === "")) {
+    return "an annotated tag needs a non-empty message";
+  }
+  return null;
+}
+function createBranchProblem(record) {
+  if (typeof record.name !== "string" || record.name === "") return "name must be a non-empty string";
+  if (typeof record.checkout !== "boolean") return "checkout must be a boolean";
+  return null;
+}
+function commandFailure2(result) {
+  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
+  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
+  return null;
+}
+async function runGitAction(options, request, signal) {
+  const record = recordOf(request);
+  if (record === null) return refusal("invalid-request", "request must be an object");
+  const base = baseProblem(record);
+  if (base !== null) return refusal("invalid-request", base);
+  const operation = record.operation;
+  if (operation === "add-tag") {
+    const problem = addTagProblem(record);
+    if (problem !== null) return refusal("invalid-request", problem);
+  } else if (operation === "create-branch") {
+    const problem = createBranchProblem(record);
+    if (problem !== null) return refusal("invalid-request", problem);
+    if (record.checkout === true) {
+      return refusal("not-implemented", "create-branch with checkout arrives in a later slice");
+    }
+  } else {
+    return refusal("not-implemented", `${operation} is not implemented yet`);
+  }
+  const hash = record.hash.toLowerCase();
+  const probe = await options.runner.run(["rev-parse", "--show-toplevel"], { cwd: options.cwd, signal });
+  const probeFailure = commandFailure2(probe);
+  if (probeFailure !== null) return refusal(probeFailure.code, probeFailure.message, "unknown");
+  if (probe.exitCode !== 0) {
+    const detail = probe.stderr.trim();
+    return refusal("git-failed", detail === "" ? "the worktree root could not be resolved" : detail, "unknown");
+  }
+  const root = probe.stdout.trim();
+  if (root === "") return refusal("git-failed", "the worktree root could not be resolved", "unknown");
+  return enqueueGitAction(root, async () => {
+    const read = await readActionState({ runner: options.runner, cwd: root }, signal);
+    if (!read.ok) return refusal(read.error.code, read.error.message, "unknown");
+    const state = read.state;
+    if (record.expectedHead !== void 0 && state.head !== record.expectedHead.toLowerCase()) {
+      return refusal(
+        "invalid-request",
+        `HEAD moved: expected ${String(record.expectedHead)}, found ${state.head ?? "none"}`
+      );
+    }
+    if (record.expectedBranch !== void 0 && state.branch !== record.expectedBranch) {
+      return refusal(
+        "invalid-request",
+        `branch moved: expected ${String(record.expectedBranch)}, found ${state.branch ?? "none"}`
+      );
+    }
+    const kind = await options.runner.run(["cat-file", "-t", hash], { cwd: root, signal });
+    const kindFailure = commandFailure2(kind);
+    if (kindFailure !== null) return refusal(kindFailure.code, kindFailure.message, "unknown");
+    if (kind.exitCode !== 0) return refusal("invalid-request", `commit not found: ${hash}`);
+    const objectType = kind.stdout.trim();
+    if (objectType !== "commit") {
+      return refusal("invalid-request", `object is not a commit: ${objectType === "" ? "unknown" : objectType}`);
+    }
+    if (operation === "add-tag") {
+      return addTag(
+        { runner: options.runner, cwd: root, head: state.head },
+        {
+          hash,
+          name: record.name,
+          kind: record.kind,
+          ...typeof record.message === "string" ? { message: record.message } : {}
+        },
+        signal
+      );
+    }
+    return createBranch(
+      { runner: options.runner, cwd: root, head: state.head },
+      { hash, name: record.name },
+      signal
+    );
+  });
 }
 
 // src/host/parse.ts
@@ -619,8 +931,8 @@ async function collectCommit(options, request, signal) {
   );
   const [metaResult, statusResult, statResult] = await Promise.all([metaRun, statusRun, statRun]);
   for (const result of [metaResult, statusResult, statResult]) {
-    const failure = runFailure(result);
-    if (failure !== null) return { ok: false, error: failure };
+    const failure2 = runFailure(result);
+    if (failure2 !== null) return { ok: false, error: failure2 };
     if (result.stdoutLossy) return fail("git-failed", "command output exceeded the collection budget");
   }
   const meta = parseCommitMeta(metaResult.stdout);
@@ -884,8 +1196,8 @@ async function collectQuery(options, request = {}, signal) {
   if (ref === void 0) argv.push("--all");
   else argv.push("--end-of-options", ref);
   const result = await options.runner.run(argv, { cwd, signal });
-  const failure = runFailure(result);
-  if (failure !== null) return { ok: false, error: failure };
+  const failure2 = runFailure(result);
+  if (failure2 !== null) return { ok: false, error: failure2 };
   if (result.stdoutLossy) return fail("git-failed", "command output exceeded the collection budget");
   const parsed = parseLog(result.stdout);
   const hasMore = parsed.length > limit;
@@ -923,8 +1235,8 @@ function transportFailure(result) {
 }
 async function objectKind(options, cwd, spec, signal) {
   const result = await options.runner.run(["cat-file", "-t", "--end-of-options", spec], { cwd, signal });
-  const failure = transportFailure(result);
-  if (failure !== null) return { failure };
+  const failure2 = transportFailure(result);
+  if (failure2 !== null) return { failure: failure2 };
   if (result.exitCode !== 0) return { kind: "other" };
   const type = result.stdout.trim();
   if (type === "blob") return { kind: "blob" };
@@ -933,8 +1245,8 @@ async function objectKind(options, cwd, spec, signal) {
 }
 async function resolveRevision(options, cwd, spec, signal) {
   const result = await options.runner.run(["rev-parse", "--verify", "--end-of-options", spec], { cwd, signal });
-  const failure = transportFailure(result);
-  if (failure !== null) return { failure };
+  const failure2 = transportFailure(result);
+  if (failure2 !== null) return { failure: failure2 };
   const revision = result.stdout.trim();
   if (result.exitCode !== 0 || revision === "") {
     return { failure: { code: "git-failed", message: result.stderr.trim() === "" ? "could not resolve the object id" : result.stderr.trim() } };
@@ -1147,8 +1459,8 @@ async function collectSnapshot(options, request = {}, signal) {
   const log = history?.[0];
   const count = history?.[1];
   for (const result of [status, refs, worktreeStats, stagedStats, remotes, ...history ?? []]) {
-    const failure = runFailure(result);
-    if (failure !== null) return { ok: false, error: failure };
+    const failure2 = runFailure(result);
+    if (failure2 !== null) return { ok: false, error: failure2 };
     if (result.stdoutLossy) return fail("git-failed", "command output exceeded the collection budget");
   }
   const branch = parseStatusBranch(status.stdout);
@@ -1189,7 +1501,7 @@ var REF_FORMAT2 = "--format=%(refname)";
 var HEADS_PREFIX2 = "refs/heads/";
 var STASH_TOP_ARGS = ["stash", "list", "--format=%H", "-1"];
 var STASH_POP_ARGS = ["stash", "pop", "stash@{0}"];
-var MAX_NAME_LENGTH = 255;
+var MAX_NAME_LENGTH2 = 255;
 var MAX_DETAIL_LINES = 3;
 var NAME_RULES = [
   ["must not contain a NUL byte", (name2) => name2.includes("\0")],
@@ -1203,7 +1515,7 @@ var NAME_RULES = [
 ];
 function nameProblem(value) {
   if (typeof value !== "string" || value === "") return "name must be a non-empty string";
-  if (value.length > MAX_NAME_LENGTH) return `name must be at most ${String(MAX_NAME_LENGTH)} characters`;
+  if (value.length > MAX_NAME_LENGTH2) return `name must be at most ${String(MAX_NAME_LENGTH2)} characters`;
   for (const [reason, invalid] of NAME_RULES) {
     if (invalid(value)) return `name ${reason}`;
   }
@@ -1217,7 +1529,7 @@ function localBranchNames(text) {
   }
   return names;
 }
-function detailOf(result) {
+function detailOf2(result) {
   const lines = result.stderr.split("\n").map((line) => line.trim()).filter((line) => line !== "").slice(0, MAX_DETAIL_LINES);
   if (lines.length > 0) return lines.join("; ");
   return result.exitCode === null ? "the command was terminated by a signal" : `the command exited with code ${String(result.exitCode)}`;
@@ -1225,14 +1537,14 @@ function detailOf(result) {
 function readFailure(result) {
   if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
   if (result.cancelled) return { code: "git-failed", message: "cancelled" };
-  if (result.exitCode !== 0) return { code: "git-failed", message: detailOf(result) };
+  if (result.exitCode !== 0) return { code: "git-failed", message: detailOf2(result) };
   if (result.stdoutLossy) return { code: "git-failed", message: "command output exceeded the collection budget" };
   return null;
 }
 async function readStashTop(runner, cwd, signal) {
   const listed = await runner.run([...STASH_TOP_ARGS], { cwd, signal });
-  const failure = readFailure(listed);
-  if (failure !== null) return { failure };
+  const failure2 = readFailure(listed);
+  if (failure2 !== null) return { failure: failure2 };
   const [first = ""] = listed.stdout.split("\n");
   const top = first.trim();
   return { top: top === "" ? null : top };
@@ -1244,9 +1556,9 @@ function switchFailure(result) {
   if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
   if (result.cancelled) return { code: "git-failed", message: "cancelled" };
   if (result.stderr.includes("did not match any file(s) known to git") || result.stderr.includes("invalid reference")) {
-    return { code: "invalid-request", message: `git rejected the branch name: ${detailOf(result)}` };
+    return { code: "invalid-request", message: `git rejected the branch name: ${detailOf2(result)}` };
   }
-  return { code: "git-failed", message: detailOf(result) };
+  return { code: "git-failed", message: detailOf2(result) };
 }
 async function switchToBranch(options, request, signal) {
   const cwd = request.cwd ?? options.cwd;
@@ -1278,12 +1590,12 @@ async function switchToBranch(options, request, signal) {
   }
   const switched = await options.runner.run(["switch", "--no-guess", request.name], { cwd, signal });
   if (switched.timedOut || switched.cancelled || switched.exitCode !== 0) {
-    const failure = switchFailure(switched);
-    if (stashEntry === null) return { ok: false, error: failure };
+    const failure2 = switchFailure(switched);
+    if (stashEntry === null) return { ok: false, error: failure2 };
     const rollback = await options.runner.run([...STASH_POP_ARGS], { cwd });
     const rollbackError = readFailure(rollback);
     const note = rollbackError === null ? "auto-stash restored" : `auto-stash rollback failed: ${rollbackError.message}`;
-    return fail(failure.code, `${failure.message}; ${note}`);
+    return fail(failure2.code, `${failure2.message}; ${note}`);
   }
   if (stashEntry === null) return { ok: true, branch: request.name, stash: { stashed: false, restored: false } };
   const popped = await options.runner.run([...STASH_POP_ARGS], { cwd });
@@ -1291,7 +1603,7 @@ async function switchToBranch(options, request, signal) {
   if (restoreError === null) {
     return { ok: true, branch: request.name, stash: { stashed: true, restored: true } };
   }
-  const message = popped.timedOut ? "the command exceeded its deadline" : detailOf(popped);
+  const message = popped.timedOut ? "the command exceeded its deadline" : detailOf2(popped);
   return {
     ok: true,
     branch: request.name,
@@ -1324,6 +1636,10 @@ function normalizeConfig(config) {
 }
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
+}
+function requestSessionId(request) {
+  const value = request?.sessionId;
+  return typeof value === "string" && value !== "" ? value : null;
 }
 var _switchBranch_dec, _branches_dec, _run_dec, _show_dec, _commit_dec, _query_dec, _snapshot_dec, _a, _init;
 var GitExplorerService = class extends (_a = TypertRemoteService, _snapshot_dec = [Remote("snapshot")], _query_dec = [Remote("query")], _commit_dec = [Remote("commit")], _show_dec = [Remote("show")], _run_dec = [Remote("run")], _branches_dec = [Remote("branches")], _switchBranch_dec = [Remote("switchBranch")], _a) {
@@ -1363,7 +1679,7 @@ var GitExplorerService = class extends (_a = TypertRemoteService, _snapshot_dec 
    * instead of failing the request.
    */
   async baseDirectory(sessionId, override) {
-    if (override !== void 0 && isAbsolute(override)) return override;
+    if (override !== void 0 && isAbsolute2(override)) return override;
     const live = this.sessions?.get(sessionId)?.header?.cwd;
     if (typeof live === "string" && live !== "") return live;
     try {
@@ -1417,12 +1733,17 @@ var GitExplorerService = class extends (_a = TypertRemoteService, _snapshot_dec 
       return fail("internal", messageOf(error));
     }
   }
-  async run(request = {}) {
-    void request;
-    return {
-      ok: false,
-      error: { code: "not-implemented", message: "actions arrive in a later slice; the data layer is read-only" }
-    };
+  async run(request, signal) {
+    const sessionId = requestSessionId(request);
+    if (sessionId === null) {
+      return { ok: false, error: { code: "invalid-request", message: "sessionId must be a non-empty string" }, repository: "unchanged" };
+    }
+    const cwd = await this.baseDirectory(sessionId);
+    try {
+      return await runGitAction({ runner: this.runnerFor(cwd), cwd }, request, signal);
+    } catch (error) {
+      return { ok: false, error: { code: "internal", message: messageOf(error) }, repository: "unknown" };
+    }
   }
   async branches(request, signal) {
     const cwd = await this.baseDirectory(request.sessionId, request.cwd);

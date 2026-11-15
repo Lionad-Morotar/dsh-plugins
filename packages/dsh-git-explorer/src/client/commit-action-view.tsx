@@ -1,0 +1,289 @@
+/**
+ * The small form a commit action opens in.
+ *
+ * It is a sibling of the context menu, not a modal: the repository panel stays
+ * readable behind it, and the form only owns the two fields the host needs.
+ * Escape and an outside press close it, the first field takes focus on open, and
+ * closing hands the keyboard back to the row that started the gesture.
+ *
+ * Styling is local because the package stylesheet is shared with the rest of the
+ * panel; a floating form has to paint an opaque surface even when a skin
+ * publishes a translucent layer token, so the surface is restated at alpha 1
+ * instead of trusting the token.
+ */
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+
+import type { CommitActionIssue, CommitActionState, CommitTagKind } from "./commit-action.ts";
+import type { CommitMenuAnchor } from "./commit-menu.ts";
+import type { Translate } from "./copy.ts";
+import { resolveBranchKit } from "./platform.ts";
+
+/** Props for one open action form. */
+export interface CommitActionViewProps {
+  readonly state: CommitActionState;
+  readonly anchor: CommitMenuAnchor;
+  readonly t: Translate;
+  readonly onEdit: (edit: { readonly name?: string; readonly tagKind?: CommitTagKind; readonly message?: string }) => void;
+  readonly onSubmit: () => void;
+  readonly onClose: () => void;
+  /** The control the keyboard goes back to when the form closes. */
+  readonly returnFocus: () => HTMLElement | null;
+}
+
+const FORM_SKIN = {
+  "--gx-font": '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
+  "--gx-fs": "var(--dsh-content-font-size, 14px)",
+  "--gx-text": "var(--dsw-alias-label-primary, inherit)",
+  "--gx-border": "var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 18%, transparent))",
+  "--gx-panel-2": "var(--dsw-alias-bg-layer-2, Canvas)",
+  "--gx-hover": "var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 8%, transparent))",
+} as CSSProperties;
+
+const CARD: CSSProperties = {
+  position: "fixed",
+  zIndex: 61,
+  width: "min(320px, calc(100vw - 16px))",
+  padding: 12,
+  border: "1px solid var(--gx-border)",
+  borderRadius: 8,
+  background: "rgb(from var(--gx-panel-2) r g b / 1)",
+  color: "var(--gx-text)",
+  boxShadow: "0 12px 32px color-mix(in srgb, var(--gx-text) 22%, transparent)",
+  fontFamily: "var(--gx-font)",
+  fontSize: "calc(var(--gx-fs) * 0.8571)",
+  lineHeight: 1.45,
+};
+
+const LABEL: CSSProperties = { display: "flex", flexDirection: "column", gap: 4, marginTop: 10 };
+
+const FIELD: CSSProperties = {
+  width: "100%",
+  boxSizing: "border-box",
+  padding: "5px 8px",
+  border: "1px solid var(--gx-border)",
+  borderRadius: 5,
+  background: "transparent",
+  color: "inherit",
+  font: "inherit",
+};
+
+const ROW: CSSProperties = { display: "flex", gap: 8, marginTop: 12, justifyContent: "flex-end" };
+
+const BUTTON: CSSProperties = {
+  padding: "4px 12px",
+  border: "1px solid var(--gx-border)",
+  borderRadius: 5,
+  background: "transparent",
+  color: "inherit",
+  font: "inherit",
+  cursor: "pointer",
+};
+
+/** Short display form of a commit id; the row already paints seven characters. */
+function shortHash(hash: string): string {
+  return hash.slice(0, 7);
+}
+
+/** Localize one validation issue. */
+function issueText(issue: CommitActionIssue, t: Translate): string {
+  return t(`commit.action.error.${issue}`);
+}
+
+/** One radio row for the tag kind. */
+function TagKindChoice({
+  value,
+  checked,
+  label,
+  onPick,
+}: {
+  readonly value: CommitTagKind;
+  readonly checked: boolean;
+  readonly label: string;
+  readonly onPick: (value: CommitTagKind) => void;
+}): ReactNode {
+  return (
+    <label style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+      <input
+        type="radio"
+        name="gx-commit-action-tag-kind"
+        value={value}
+        checked={checked}
+        onChange={() => onPick(value)}
+        data-testid={`gx-commit-action-tag-kind-${value}`}
+      />
+      {label}
+    </label>
+  );
+}
+
+/**
+ * Render one action form.
+ * @param props - the form state, its anchor and the gestures it reports.
+ * @returns the portalled card.
+ */
+export function CommitActionView({ state, anchor, t, onEdit, onSubmit, onClose, returnFocus }: CommitActionViewProps) {
+  const card = useRef<HTMLDivElement>(null);
+  const returnFocusRef = useRef(returnFocus);
+  returnFocusRef.current = returnFocus;
+  const [position, setPosition] = useState<CSSProperties>({ left: anchor.x, top: anchor.y });
+  const submitting = state.phase === "submitting";
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  // Keep the card inside the viewport once it has a size. The pointer position
+  // is the only thing known before layout, and a form opened near the bottom
+  // edge would otherwise offer its buttons off screen.
+  useEffect(() => {
+    const element = card.current;
+    if (element === null) return;
+    const margin = 8;
+    const left = Math.min(Math.max(anchor.x, margin), Math.max(margin, window.innerWidth - element.offsetWidth - margin));
+    const top = Math.min(Math.max(anchor.y, margin), Math.max(margin, window.innerHeight - element.offsetHeight - margin));
+    setPosition({ left, top });
+  }, [anchor.x, anchor.y]);
+
+  // Escape and an outside press both dismiss. A submit in flight is the one
+  // exception: the request owns the form, and closing it would leave the reader
+  // without the refusal or the success that is about to arrive.
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent): void => {
+      if (submitting) return;
+      if (!(event.target instanceof Node)) return;
+      if (card.current?.contains(event.target) === true) return;
+      closeRef.current();
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.isComposing || submitting) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeRef.current();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [submitting]);
+
+  useEffect(
+    () => () => {
+      returnFocusRef.current()?.focus({ preventScroll: true });
+    },
+    [],
+  );
+
+  const title = state.kind === "add-tag" ? t("commit.action.addTag.title") : t("commit.action.createBranch.title");
+  const message = state.error ?? (state.issue === undefined ? undefined : issueText(state.issue, t));
+
+  const submit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    if (!submitting) onSubmit();
+  };
+
+  const cardElement = (
+    <div
+      ref={card}
+      className="gx-commit-action"
+      role="dialog"
+      aria-label={title}
+      data-testid="gx-commit-action"
+      style={{ ...FORM_SKIN, ...CARD, ...position }}
+    >
+      <form onSubmit={submit} noValidate>
+        <strong style={{ display: "block" }}>{title}</strong>
+        <span
+          style={{
+            display: "block",
+            marginTop: 2,
+            opacity: 0.7,
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+          }}
+          title={`${state.target.hash} ${state.target.subject}`}
+        >
+          {`${shortHash(state.target.hash)} ${state.target.subject}`}
+        </span>
+
+        <label style={LABEL}>
+          <span>{t("commit.action.name")}</span>
+          <input
+            data-testid="gx-commit-action-name"
+            style={FIELD}
+            value={state.name}
+            placeholder={state.kind === "add-tag" ? t("commit.action.namePlaceholder.tag") : t("commit.action.namePlaceholder.branch")}
+            spellCheck={false}
+            autoComplete="off"
+            disabled={submitting}
+            onChange={event => onEdit({ name: event.currentTarget.value })}
+            onFocus={event => event.currentTarget.select()}
+            autoFocus
+          />
+        </label>
+
+        {state.kind === "create-branch" ? (
+          <p style={{ margin: "8px 0 0", opacity: 0.7 }}>{t("commit.action.createBranch.hint")}</p>
+        ) : null}
+
+        {state.kind === "add-tag" ? (
+          <fieldset style={{ ...LABEL, border: 0, padding: 0 }}>
+            <legend style={{ padding: 0 }}>{t("commit.action.tagKind")}</legend>
+            <div style={{ display: "flex", gap: 16 }}>
+              <TagKindChoice
+                value="lightweight"
+                checked={state.tagKind === "lightweight"}
+                label={t("commit.action.lightweight")}
+                onPick={tagKind => onEdit({ tagKind })}
+              />
+              <TagKindChoice
+                value="annotated"
+                checked={state.tagKind === "annotated"}
+                label={t("commit.action.annotated")}
+                onPick={tagKind => onEdit({ tagKind })}
+              />
+            </div>
+          </fieldset>
+        ) : null}
+
+        {state.kind === "add-tag" && state.tagKind === "annotated" ? (
+          <label style={LABEL}>
+            <span>{t("commit.action.message")}</span>
+            <textarea
+              data-testid="gx-commit-action-message"
+              style={{ ...FIELD, minHeight: 56, resize: "vertical" }}
+              value={state.message}
+              disabled={submitting}
+              onChange={event => onEdit({ message: event.currentTarget.value })}
+            />
+          </label>
+        ) : null}
+
+        {message === undefined ? null : (
+          <div role="alert" data-testid="gx-commit-action-error" style={{ marginTop: 10, color: "var(--dsw-alias-label-error, crimson)" }}>
+            {message}
+          </div>
+        )}
+
+        <div style={ROW}>
+          <button
+            type="button"
+            style={BUTTON}
+            data-testid="gx-commit-action-cancel"
+            disabled={submitting}
+            onClick={onClose}
+          >
+            {t("commit.action.cancel")}
+          </button>
+          <button type="submit" style={BUTTON} data-testid="gx-commit-action-submit" disabled={submitting}>
+            {submitting ? t("commit.action.submitting") : t("commit.action.submit")}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+
+  const portal = resolveBranchKit().createPortal;
+  if (portal === undefined || typeof document === "undefined") return cardElement;
+  return portal(cardElement, document.body);
+}

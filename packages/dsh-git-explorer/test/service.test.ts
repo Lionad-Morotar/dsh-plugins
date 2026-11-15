@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Context } from "@deepseek-ai/cordis";
 import { remoteMethods } from "@deepseek-ai/dsh-typert-protocol";
 
@@ -79,6 +79,41 @@ describe("GitExplorerService", () => {
       ok: false,
       error: { code: "invalid-request" },
     });
+  });
+
+  it("rejects a malformed action before it spawns anything", async () => {
+    const ctx = new Context();
+    const spawned = vi.fn();
+    ctx.provide("subprocess", { spawn: spawned });
+    const service = new GitExplorerService(ctx, {});
+    for (const hash of ["HEAD~1", "--all", "abc123"]) {
+      await expect(
+        service.run({ sessionId: "s1", operation: "add-tag", hash, name: "v1", kind: "lightweight" }),
+      ).resolves.toEqual({
+        ok: false,
+        error: { code: "invalid-request", message: "hash must be a full hexadecimal commit id" },
+        repository: "unchanged",
+      });
+    }
+    await expect(
+      service.run({ sessionId: "", operation: "checkout", hash: "a".repeat(40) }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "invalid-request" }, repository: "unchanged" });
+    expect(spawned).not.toHaveBeenCalled();
+  });
+
+  it("answers an operation outside this slice with not-implemented", async () => {
+    const ctx = new Context();
+    const spawned = vi.fn();
+    ctx.provide("subprocess", { spawn: spawned });
+    const service = new GitExplorerService(ctx, {});
+    await expect(
+      service.run({ sessionId: "s1", operation: "merge", hash: "b".repeat(40), noFastForward: false }),
+    ).resolves.toEqual({
+      ok: false,
+      error: { code: "not-implemented", message: expect.any(String) },
+      repository: "unchanged",
+    });
+    expect(spawned).not.toHaveBeenCalled();
   });
 
   it("resolves the working directory from the live session header", async () => {

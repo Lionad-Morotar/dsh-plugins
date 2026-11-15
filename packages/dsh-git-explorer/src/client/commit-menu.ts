@@ -1,14 +1,17 @@
 /**
  * What the history rows' context menu offers, decided without React or the DOM.
  *
- * The menu is a pure function of the row the reader pointed at. This slice ships
- * the two read-only copy rows; the write actions arrive with the host endpoints
- * that can validate them, so the menu never carries a placeholder for an action
- * that cannot run yet.
+ * The menu is a pure function of the row the reader pointed at and of what the
+ * host can do. Two read-only copy rows are always there; the two write rows
+ * appear only when the host answered that it exposes the action endpoint, so a
+ * host below that slice never offers a click that cannot work. Rows carry a
+ * group so the renderer can draw one separator per section, and a disabled row
+ * carries the reason the reader is owed instead of a grey mystery.
  *
  * Action ids are literal and stable because the view dispatches on them: a
  * rename here without the view turns the click into a no-op.
  */
+import { isFullCommitHash, type CommitActionKind } from "./commit-action.ts";
 import type { Translate } from "./copy.ts";
 
 /**
@@ -24,10 +27,22 @@ import type { Translate } from "./copy.ts";
  */
 export const UNCOMMITTED = "uncommitted";
 
-/** The menu's action ids. */
+/**
+ * The read-only rows' action ids.
+ *
+ * Deliberately unchanged since the copy slice: other surfaces pin this object
+ * as the menu's read half, so the write ids live beside it rather than inside
+ * it.
+ */
 export const COMMIT_MENU_ACTION = {
   copyHash: "commit.copy.hash",
   copySubject: "commit.copy.subject",
+} as const;
+
+/** The write rows' action ids, dispatched by the same view. */
+export const COMMIT_MENU_WRITE_ACTION = {
+  addTag: "commit.action.addTag",
+  createBranch: "commit.action.createBranch",
 } as const;
 
 /** Where the menu opens, in viewport coordinates. */
@@ -42,11 +57,36 @@ export interface CommitMenuTarget {
   readonly subject: string;
 }
 
+/**
+ * The sections of the menu, in display order.
+ *
+ * The list is longer than this slice fills: checkout, replay and integration
+ * rows land in later slices and slot into the same sections, so the renderer
+ * does not have to grow a second separator rule then.
+ */
+export type CommitMenuGroup = "copy" | "create" | "replay" | "integrate";
+
 /** One row of the menu, before a renderer sees it. */
 export interface CommitMenuEntry {
   readonly id: string;
   /** Already translated; the menu paints what it is given. */
   readonly label: string;
+  readonly group: CommitMenuGroup;
+  readonly disabled?: boolean;
+  /** Why the row cannot run; only meaningful when disabled. */
+  readonly reason?: string;
+}
+
+/** What the caller knows about the host when the menu is built. */
+export interface CommitMenuOptions {
+  /**
+   * Whether the host exposes the action endpoint.
+   *
+   * Absent (or false) means the menu is the copy menu and nothing more: an old
+   * host has no route to call, so drawing a write row would only teach the
+   * reader that this panel is broken.
+   */
+  readonly canRun?: boolean;
 }
 
 /**
@@ -70,14 +110,45 @@ export function commitMenuTarget(
  * Build the rows for one right-click.
  * @param target - the commit the menu opened on; undefined produces no menu.
  * @param t - translator bound to this package's namespace.
+ * @param options - what the host can do, defaulting to copy only.
  * @returns the rows to render, in display order.
  */
-export function buildCommitMenu(target: CommitMenuTarget | undefined, t: Translate): readonly CommitMenuEntry[] {
+export function buildCommitMenu(
+  target: CommitMenuTarget | undefined,
+  t: Translate,
+  options: CommitMenuOptions = {},
+): readonly CommitMenuEntry[] {
   if (target === undefined) return [];
-  return [
-    { id: COMMIT_MENU_ACTION.copyHash, label: t("commit.menu.copyHash") },
-    { id: COMMIT_MENU_ACTION.copySubject, label: t("commit.menu.copySubject") },
+  const entries: CommitMenuEntry[] = [
+    { id: COMMIT_MENU_ACTION.copyHash, label: t("commit.menu.copyHash"), group: "copy" },
+    { id: COMMIT_MENU_ACTION.copySubject, label: t("commit.menu.copySubject"), group: "copy" },
   ];
+  if (options.canRun !== true) return entries;
+  // The host addresses objects, not display strings: a row whose hash is a
+  // short form (a test fixture, a stale page) gets a disabled row with the
+  // reason, never a request the host would have to refuse.
+  const disabled = !isFullCommitHash(target.hash);
+  const reason = disabled ? t("commit.menu.disabled.hash") : undefined;
+  const write = (id: string, label: string): CommitMenuEntry => ({
+    id,
+    label,
+    group: "create",
+    ...(disabled ? { disabled: true, reason } : {}),
+  });
+  entries.push(write(COMMIT_MENU_WRITE_ACTION.addTag, t("commit.menu.addTag")));
+  entries.push(write(COMMIT_MENU_WRITE_ACTION.createBranch, t("commit.menu.createBranch")));
+  return entries;
+}
+
+/**
+ * Map one menu write id onto the action it opens.
+ * @param id - the id of the row that was chosen.
+ * @returns the action kind, or undefined when the row is not a write.
+ */
+export function commitMenuActionKind(id: string): CommitActionKind | undefined {
+  if (id === COMMIT_MENU_WRITE_ACTION.addTag) return "add-tag";
+  if (id === COMMIT_MENU_WRITE_ACTION.createBranch) return "create-branch";
+  return undefined;
 }
 
 /**

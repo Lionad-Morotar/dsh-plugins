@@ -2,12 +2,12 @@
  * Host half: the Git data service behind the workbench panel.
  *
  * `GitExplorerService` owns seven Remote endpoints. `snapshot`, `query`,
- * `commit`, `show` and `branches` are real reads; `switchBranch` is the one
- * write, and it only checks out a branch that already exists; `run` is a typed
- * placeholder until the remaining action slice lands. The heavy lifting lives
- * in `host/`: parsers, the lane layout, the branch inventory and the switch
- * are pure, the runner is the only place that touches the host subprocess
- * service.
+ * `commit`, `show` and `branches` are real reads; `switchBranch` checks out a
+ * branch that already exists; `run` is the closed action endpoint, which in
+ * this slice creates tags and branches and refuses everything else by name.
+ * The heavy lifting lives in `host/`: parsers, the lane layout, the branch
+ * inventory, the switch and the action modules are pure, and the runner is the
+ * only place that touches the host subprocess service.
  */
 import { isAbsolute } from "node:path";
 
@@ -15,6 +15,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import Schema from "@deepseek-ai/schemastery";
 
+import { runGitAction } from "./host/actions/run.ts";
 import { collectBranches, parseBranchRefs, parseWorktreeList } from "./host/branches.ts";
 import { collectCommit } from "./host/detail.ts";
 import { fail } from "./host/failure.ts";
@@ -62,6 +63,9 @@ export type {
   GitRefEntry,
   GitQueryPage,
   GitQueryRequest,
+  GitRunBase,
+  GitRunOperation,
+  GitRunOutcome,
   GitRunRequest,
   GitRunResult,
   GitShowRequest,
@@ -126,6 +130,18 @@ export function normalizeConfig(config?: Partial<GitExplorerConfig>): GitExplore
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Read the session identity off an action payload that came from the wire.
+ *
+ * The typed union is a compile-time promise; the gateway still forwards
+ * whatever the caller sent, so the field is checked before it is used to look a
+ * working directory up.
+ */
+function requestSessionId(request: unknown): string | null {
+  const value = (request as { readonly sessionId?: unknown } | null | undefined)?.sessionId;
+  return typeof value === "string" && value !== "" ? value : null;
 }
 
 /**
@@ -257,12 +273,17 @@ export class GitExplorerService extends TypertRemoteService {
   }
 
   @Remote("run")
-  async run(request: GitRunRequest = {}): Promise<GitRunResult> {
-    void request;
-    return {
-      ok: false,
-      error: { code: "not-implemented", message: "actions arrive in a later slice; the data layer is read-only" },
-    };
+  async run(request: GitRunRequest, signal?: AbortSignal): Promise<GitRunResult> {
+    const sessionId = requestSessionId(request);
+    if (sessionId === null) {
+      return { ok: false, error: { code: "invalid-request", message: "sessionId must be a non-empty string" }, repository: "unchanged" };
+    }
+    const cwd = await this.baseDirectory(sessionId);
+    try {
+      return await runGitAction({ runner: this.runnerFor(cwd), cwd }, request, signal);
+    } catch (error) {
+      return { ok: false, error: { code: "internal", message: messageOf(error) }, repository: "unknown" };
+    }
   }
 
   @Remote("branches")
