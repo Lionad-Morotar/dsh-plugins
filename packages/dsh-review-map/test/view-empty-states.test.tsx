@@ -28,6 +28,8 @@ const STRINGS = {
   listEmpty: "工作区没有变更",
   listEmptyBranch: "与基线没有差异",
   listEmptyToBranch: "查看分支对比",
+  scopeCommit: "提交 {hash}",
+  listEmptyCommit: "该提交没有改动",
   loading: "加载中",
   markBinary: "二进制",
   markUntracked: "未跟踪",
@@ -164,8 +166,30 @@ describe("review empty and folded states", () => {
     expect(host.querySelector('[data-testid="review-empty-to-branch"]')).toBeNull();
   });
 
-  it("explains a folded untracked directory instead of failing to read it", async () => {
-    const { runtime, diffs } = fakeRuntime({
+  it("names an empty commit instead of the worktree sentence and hides the uncommitted count", async () => {
+    const hash = "a".repeat(40);
+    const { runtime } = fakeRuntime({
+      worktree: { ok: true, snapshot: snapshot([file({ path: "a.ts" })]) },
+      branch: { ok: true, snapshot: snapshot([], { scope: "branch", baseRef: "abc1234" }) },
+      commit: { ok: true, snapshot: snapshot([], { scope: "commit", baseRef: "b".repeat(40) }) },
+    });
+    const View = createReviewMapView({ strings: STRINGS, runtime });
+    await act(async () => {
+      root.render(
+        createElement(View, {
+          sessionId: "session-1",
+          viewRequest: { view: "review-map", focus: `commit:${hash}` },
+          completeViewRequest: () => {},
+        }),
+      );
+    });
+    await settle();
+
+    expect(part("list-empty")?.textContent).toContain(STRINGS.listEmptyCommit);
+    expect(part("uncommitted")).toBeNull();
+  });
+
+  it("explains a folded untracked directory instead of failing to read it", async () => {    const { runtime, diffs } = fakeRuntime({
       worktree: {
         ok: true,
         snapshot: snapshot([

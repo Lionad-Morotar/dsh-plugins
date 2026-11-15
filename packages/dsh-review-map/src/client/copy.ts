@@ -21,6 +21,7 @@ export const ZH: Record<string, string> = {
   "review-map.scopeWorktree": "未提交",
   "review-map.scopeBranch": "分支对比",
   "review-map.scopeCommit": "提交 {hash}",
+  "review-map.listEmptyCommit": "该提交没有改动",
   "review-map.refresh": "重新读取",
 
   // Stats
@@ -103,6 +104,7 @@ export const EN: Record<string, string> = {
   "review-map.scopeWorktree": "Uncommitted",
   "review-map.scopeBranch": "Branch",
   "review-map.scopeCommit": "Commit {hash}",
+  "review-map.listEmptyCommit": "This commit has no changes",
   "review-map.refresh": "Refresh",
 
   // Stats

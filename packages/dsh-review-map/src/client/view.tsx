@@ -122,6 +122,8 @@ export interface ReviewMapViewStrings {
   /** Optional for the same reason the map's copy is; the English is the fallback. */
   readonly listEmptyBranch?: string;
   readonly listEmptyToBranch?: string;
+  /** Empty-state sentence for a commit with no changes; absent on older hosts. */
+  readonly listEmptyCommit?: string;
   readonly detailUntrackedDir?: string;
   readonly markBinary: string;
   readonly markUntracked: string;
@@ -1054,8 +1056,9 @@ export function createReviewMapView({
               <div data-rm="stat" data-stat="files">
                 <span data-rm="stat-label">{strings.statFiles}</span>
                 <span data-rm="stat-value">{readings?.files ?? summary.files}</span>
-                <span data-rm="uncommitted">{fill(strings.uncommitted, { count: String(snapshot.uncommitted) })}</span>
-              </div>
+                {scope.kind === "worktree" ? (
+                  <span data-rm="uncommitted">{fill(strings.uncommitted, { count: String(snapshot.uncommitted) })}</span>
+                ) : null}              </div>
               {/* The import readings come from the index, so they are absent
                   until it answers: a card showing a definite 0 before the
                   index has run would be the "unknown drawn as zero" failure. */}
@@ -1111,7 +1114,11 @@ export function createReviewMapView({
                 {files.length === 0 ? (
                   <>
                     <p data-rm="list-empty">
-                      {snapshot.scope === "branch" ? (strings.listEmptyBranch ?? "No difference from the base") : strings.listEmpty}
+                      {scope.kind === "commit"
+                        ? strings.listEmptyCommit ?? "This commit has no changes"
+                        : snapshot.scope === "branch"
+                          ? strings.listEmptyBranch ?? "No difference from the base"
+                          : strings.listEmpty}
                     </p>
                     {/* A clean worktree is the normal state right after a
                         commit, and the review a reader wants then is the

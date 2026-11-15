@@ -100,6 +100,7 @@ export function apply(ctx: ReviewMapClientContext): () => void {
       scopeWorktree: t("review-map.scopeWorktree"),
       scopeBranch: t("review-map.scopeBranch"),
       scopeCommit: t("review-map.scopeCommit"),
+      listEmptyCommit: t("review-map.listEmptyCommit"),
       refresh: t("review-map.refresh"),
       statLines: t("review-map.statLines"),
       statFiles: t("review-map.statFiles"),
