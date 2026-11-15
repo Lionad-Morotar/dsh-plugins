@@ -166,6 +166,11 @@ export class TableWidget extends WidgetType {
         span.className = CLASS_NAMES[style];
         const content = this.text.slice(range.from, range.to);
         span.textContent = style === "code" ? content : unescapeMarkdown(content);
+        // A code span and a link label each name a place. The destination of a
+        // link is the hidden `](…)` run, so the run's own source position is
+        // what the follow gesture reads back: the editor re-reads the line from
+        // there, which keeps one parser for both surfaces.
+        if (style === "code" || style === "link") span.dataset.fmdRef = String(range.from);
         host.append(span);
       }
       cursor = range.to;

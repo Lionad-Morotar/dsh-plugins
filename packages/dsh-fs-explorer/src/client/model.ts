@@ -57,7 +57,15 @@ export function isNoise(name: string): boolean {
   return NOISE_NAMES.has(name);
 }
 
-function entryKind(entry: FsEntryLike): TreeKind {
+/**
+ * Whether one listing entry is a directory.
+ *
+ * The host wire spells the field `type` and the fixtures spell it `kind`; both
+ * are read here so no caller has to know which one it is looking at.
+ * @param entry - one direct child from a listing.
+ * @returns the shape the tree and the follow gesture both act on.
+ */
+export function kindOfEntry(entry: FsEntryLike): TreeKind {
   return entry.kind === "directory" || entry.type === "directory" ? "directory" : "file";
 }
 
@@ -75,7 +83,7 @@ export function buildTree(entries: readonly FsEntryLike[]): TreeNode[] {
   for (const entry of entries) {
     const name = typeof entry?.name === "string" ? entry.name : "";
     if (name === "" || isNoise(name)) continue;
-    const kind = entryKind(entry);
+    const kind = kindOfEntry(entry);
     const size = typeof entry.size === "number" && Number.isFinite(entry.size) ? entry.size : undefined;
     nodes.push(size === undefined ? { name, kind } : { name, kind, size });
   }

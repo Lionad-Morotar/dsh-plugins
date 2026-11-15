@@ -70,6 +70,34 @@ export interface RendererBodyProps {
    * there is no find bar to answer (a probe mount, a binary family).
    */
   readonly find?: FindSourceSink;
+  /**
+   * Follow one reference the reader pointed at in this document.
+   *
+   * The body decides what the pointer is over — a link's destination, a path
+   * written in a code span — and says only that; what the target means is the
+   * pane's business, because the pane is the half holding the file service and
+   * the panel stack. A relative target is resolved against this document's own
+   * folder first, then the workspace root, which is the order a reader would
+   * expect from a link they wrote themselves.
+   *
+   * Absent when the pane was mounted outside a view: there is no stack to open
+   * a panel in, so a body that offers the gesture would promise nothing.
+   */
+  readonly follow?: (target: string) => void;
+  /**
+   * The bytes of one image the document references, and the type to send them as.
+   *
+   * The pane owns the file service and the resolution policy; the body owns the
+   * picture and its object URL. Absent when the pane has no file service: a body
+   * that respects it keeps showing the source line instead of a broken image.
+   */
+  readonly media?: (target: string) => Promise<MediaBytes | undefined>;
+}
+
+/** One image a renderer can display: its bytes and the type they are sent as. */
+export interface MediaBytes {
+  readonly data: Uint8Array;
+  readonly mime: string;
 }
 
 /** What a contribution's `load()` resolves to. */

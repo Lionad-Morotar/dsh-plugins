@@ -71,20 +71,21 @@ const EDITABLE_LANG_BUDGET = {
 /**
  * How much the editor chunk may grow.
  *
- * This slice only moves the colour table and the annotation into the shared kit,
- * so the editor chunk should be unchanged or slightly smaller. The allowance is
- * for the kit's own code being inlined into it, which is a few hundred bytes.
+ * A drift guard, not a growth budget: a change that adds a real feature moves
+ * the baseline below and says so, while a change that only *feels* small cannot
+ * quietly add a dependency's worth of bytes.
  */
 const EDITOR_GROWTH_ALLOWANCE = 4096;
 
 /**
- * The editor chunk's gzipped size when this budget was written.
+ * The editor chunk's gzipped size when this budget was measured.
  *
- * Measured from the committed `lib/client.editor.js` at the time the four
- * editable blocks landed, so the allowance above is a drift guard rather than a
- * second, unrelated number.
+ * 213,023 B after the four editable blocks landed. Raised to 217,229 B when
+ * reading mode started painting block images: the scanner, the widget and its
+ * object-URL handling cost about 4.2 KB gzipped, measured on the rebuilt
+ * artifact rather than estimated.
  */
-const EDITOR_BASELINE_GZIP = 213023;
+const EDITOR_BASELINE_GZIP = 217229;
 
 /**
  * Platform modules the host seeds for a third-party client bundle: React

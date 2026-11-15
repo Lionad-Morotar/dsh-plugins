@@ -13,6 +13,7 @@
  * unrepresentable rather than defensive at the call site.
  */
 
+import { planImages, type ImageBlock } from "./images.ts";
 import { frontmatterLast, isBlankLine, isEscaped, pairFences, splitLines, type Line } from "./lines.ts";
 import { planTables, tableIntersects, type TableBlock } from "./tables.ts";
 
@@ -52,10 +53,29 @@ interface Block {
   readonly fence: boolean;
 }
 
-/** A closing bracket `]` and the end of the destination's `)`. */
+/** A closing bracket `]`, the end of the destination's `)` and the destination itself. */
 interface LinkParts {
   readonly labelEnd: number;
   readonly end: number;
+  /** First character of the destination, after `](`. */
+  readonly destinationFrom: number;
+  /** The destination's closing `)`, exclusive. */
+  readonly destinationTo: number;
+}
+
+/**
+ * One thing in the document that names somewhere else.
+ *
+ * A reader can point at two of them: the label of a link, whose destination is
+ * hidden while the block is not being edited, and the text of a code span, which
+ * is how a document writes a path it expects the reader to open. Both are
+ * reported by the same scan that plans the decorations, so following a
+ * reference and drawing it can never disagree about where it starts or ends.
+ */
+export interface DocumentReference {
+  /** The destination of a link, or the literal text of a code span. */
+  readonly target: string;
+  readonly kind: "link" | "code";
 }
 
 const HEADING = /^(#{1,6})(\s+)/u;
@@ -77,12 +97,31 @@ class PlanBuilder {
   private readonly ranges: PlanRange[] = [];
   private readonly keys = new Set<string>();
 
+  /**
+   * @param onReference - collector for the constructs that name a target.
+   *
+   * Absent while planning decorations: the plan is about what to paint, and a
+   * reader who never holds the follow modifier pays nothing for the extra
+   * reporting. {@link referenceAt} is the one caller that wants it.
+   */
+  constructor(private readonly onReference?: (from: number, to: number, reference: DocumentReference) => void) {}
+
   hide(from: number, to: number): void {
     this.add({ from, to, kind: "hide" });
   }
 
   style(from: number, to: number, style: DecorationStyle): void {
     this.add({ from, to, kind: "style", style });
+  }
+
+  /**
+   * Report one construct the reader could follow.
+   * @param from - first character of the construct, markers included.
+   * @param to - one past its last character.
+   * @param reference - what it points at, and which shape named it.
+   */
+  reference(from: number, to: number, reference: DocumentReference): void {
+    this.onReference?.(from, to, reference);
   }
 
   private add(range: PlanRange): void {
@@ -171,7 +210,12 @@ function parseLink(text: string, open: number, to: number): LinkParts | null {
   if (text[labelEnd + 1] !== "(") return null;
   const destinationEnd = findDestinationEnd(text, labelEnd + 1, to);
   if (destinationEnd === -1) return null;
-  return { labelEnd, end: destinationEnd + 1 };
+  return {
+    labelEnd,
+    end: destinationEnd + 1,
+    destinationFrom: labelEnd + 2,
+    destinationTo: destinationEnd,
+  };
 }
 
 /**
@@ -203,6 +247,9 @@ function scanInline(text: string, from: number, to: number, active: boolean, bui
       hide(cursor, cursor + width);
       hide(close, close + width);
       builder.style(cursor + width, close, "code");
+      // A code span in a document usually is a path the reader is meant to
+      // open; the span's own text is its whole destination.
+      builder.reference(cursor, close + width, { target: text.slice(cursor + width, close), kind: "code" });
       cursor = close + width;
       continue;
     }
@@ -222,6 +269,12 @@ function scanInline(text: string, from: number, to: number, active: boolean, bui
       hide(cursor, cursor + 1);
       hide(link.labelEnd, link.end);
       builder.style(cursor + 1, link.labelEnd, "link");
+      // The destination is the part the reader cannot see in reading mode, so
+      // the whole construct is reported rather than the label alone.
+      builder.reference(cursor, link.end, {
+        target: text.slice(link.destinationFrom, link.destinationTo),
+        kind: "link",
+      });
       cursor = link.end;
       continue;
     }
@@ -317,6 +370,45 @@ function planLine(text: string, lines: readonly Line[], index: number, active: b
 }
 
 /**
+ * The bounds of the line holding one position.
+ *
+ * The planner is line-based, so a reference never crosses a line break; asking
+ * for the line is therefore the whole search space.
+ * @param text - the whole document.
+ * @param position - a document offset.
+ * @returns the line's first character and its exclusive end.
+ */
+function lineBounds(text: string, position: number): { readonly from: number; readonly to: number } {
+  const from = text.lastIndexOf("\n", Math.max(0, position - 1)) + 1;
+  const next = text.indexOf("\n", position);
+  return { from, to: next === -1 ? text.length : next };
+}
+
+/**
+ * The reference one document position sits inside, if any.
+ *
+ * Runs the same scanner that plans the decorations, over the one line the
+ * position belongs to, and keeps the construct whose source range covers it.
+ * Reading mode hides the markers, so a pointer that lands on a label or on a
+ * code span's text still answers with that construct's destination.
+ * @param text - the whole document.
+ * @param position - the offset the reader pointed at.
+ * @returns the reference and its shape, or undefined for ordinary prose.
+ */
+export function referenceAt(text: string, position: number): DocumentReference | undefined {
+  if (position < 0 || position > text.length) return undefined;
+  const { from, to } = lineBounds(text, position);
+  if (to <= from) return undefined;
+  let found: DocumentReference | undefined;
+  const builder = new PlanBuilder((start, end, reference) => {
+    if (found !== undefined) return;
+    if (position >= start && position < end) found = reference;
+  });
+  scanInline(text, from, to, false, builder);
+  return found;
+}
+
+/**
  * Plan the decorations for one document and one selection.
  * @param text - the whole document.
  * @param active - the current selection or cursor; null when nothing is focused.
@@ -342,6 +434,12 @@ export function planDecorations(
   for (const table of planTables(text)) {
     for (let cursor = table.firstLine; cursor <= table.lastLine; cursor += 1) tableByLine.set(cursor, table);
   }
+
+  // An image alone on its line is painted as a block widget too, so its line
+  // emits no ranges here. The widget and the hide-ranges below would overlap on
+  // the same offsets otherwise, and the planner's contract forbids that.
+  const imageByLine = new Map<number, ImageBlock>();
+  for (const image of planImages(text)) imageByLine.set(image.line, image);
 
   const blocks: Block[] = [];
   let index = frontmatterEnd + 1;
@@ -394,6 +492,7 @@ export function planDecorations(
         if (tableIntersects(table, active)) builder.style(line.start, line.end, "code-block");
         continue;
       }
+      if (imageByLine.has(cursor)) continue;
       planLine(text, lines, cursor, blockActive, builder);
     }
   }

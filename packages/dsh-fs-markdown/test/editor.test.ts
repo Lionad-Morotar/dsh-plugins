@@ -496,3 +496,304 @@ describe("EditorBody scope class", () => {
     expect(rootClass()).not.toContain("fmd-read");
   });
 });
+
+/**
+ * The follow gesture: the primary modifier plus a click on a reference.
+ *
+ * jsdom has no layout, so a pointer cannot be resolved by hit-testing. What the
+ * gesture needs from the environment is exactly two things: the source position
+ * a rendered run came from (the table widget tags its own runs) and, for plain
+ * prose, the caret under a point. The first is DOM, the second is stubbed here
+ * for the one test that needs it — a real browser answers both, and the
+ * acceptance run is what proves the browser half.
+ */
+describe("follow gesture", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  let followed: string[];
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    followed = [];
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    Reflect.deleteProperty(document, "caretPositionFromPoint");
+  });
+
+  async function show(overrides: Partial<EditorBodyProps> = {}): Promise<void> {
+    await act(async () => {
+      root.render(
+        createElement(
+          EditorBody,
+          props({ onChange: () => {}, follow: target => followed.push(target), ...overrides }),
+        ),
+      );
+    });
+  }
+
+  function view(): EditorView {
+    const element = host.querySelector<HTMLElement>(".cm-editor");
+    if (element === null) throw new Error("the editor did not mount");
+    const found = EditorView.findFromDOM(element);
+    if (found === null) throw new Error("the editor view was not reachable from its DOM");
+    return found;
+  }
+
+  /** One press with the follow modifier held. */
+  async function press(target: Element, init: MouseEventInit = {}): Promise<void> {
+    await act(async () => {
+      target.dispatchEvent(
+        new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, metaKey: true, ...init }),
+      );
+    });
+  }
+
+  it("follows a code span in a rendered table without revealing the source", async () => {
+    await show({ text: "# t\n\n| a | b |\n| --- | --- |\n| `docs/debug/a.png` | x |\n" });
+    const run = host.querySelector<HTMLElement>("tbody td .fmd-code");
+    expect(run).not.toBeNull();
+
+    await press(run!);
+
+    expect(followed).toEqual(["docs/debug/a.png"]);
+    // The page stayed a page: the widget is still painted and the caret did not
+    // move into the table.
+    expect(host.querySelector(".fmd-table")).not.toBeNull();
+    expect(view().state.selection.main.anchor).toBe(0);
+  });
+
+  it("follows a link's destination from a rendered table", async () => {
+    await show({ text: "# t\n\n| a | b |\n| --- | --- |\n| [shot](docs/a.png) | x |\n" });
+    const label = host.querySelector<HTMLElement>("tbody td .fmd-link");
+    expect(label).not.toBeNull();
+
+    await press(label!);
+
+    expect(followed).toEqual(["docs/a.png"]);
+  });
+
+  it("follows a code span in a paragraph", async () => {
+    await show({ text: "# t\n\nopen `docs/a.md` now\n" });
+    const run = host.querySelector<HTMLElement>(".fmd-code");
+    expect(run).not.toBeNull();
+    const node = run?.firstChild;
+    expect(node).not.toBeNull();
+    // A caret point is what a browser would answer from the pointer's coordinates.
+    Reflect.set(document, "caretPositionFromPoint", () => ({ offsetNode: node, offset: 2 }));
+
+    await press(run!, { clientX: 10, clientY: 10 });
+
+    expect(followed).toEqual(["docs/a.md"]);
+  });
+
+  it("leaves a plain click to the editor", async () => {
+    await show({ text: "# t\n\n| a | b |\n| --- | --- |\n| `docs/a.png` | x |\n" });
+    const run = host.querySelector<HTMLElement>("tbody td .fmd-code");
+
+    await press(run!, { metaKey: false });
+
+    expect(followed).toEqual([]);
+    // The editor's own gesture: the source of the clicked table comes back.
+    expect(host.querySelector(".fmd-table")).toBeNull();
+  });
+
+  it("refuses text that does not read as a name", async () => {
+    await show({ text: "# t\n\n| a | b |\n| --- | --- |\n| `npm run build` | x |\n" });
+    const run = host.querySelector<HTMLElement>("tbody td .fmd-code");
+
+    await press(run!);
+
+    expect(followed).toEqual([]);
+  });
+
+  it("claims the click that ends the gesture, ahead of the document", async () => {
+    await show({ text: "# t\n\n| a | b |\n| --- | --- |\n| `docs/a.png` | x |\n" });
+    const run = host.querySelector<HTMLElement>("tbody td .fmd-code");
+    const seen: string[] = [];
+    const spy = (): void => {
+      seen.push("document");
+    };
+    document.addEventListener("click", spy, true);
+
+    await press(run!);
+    await act(async () => {
+      run!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+    document.removeEventListener("click", spy, true);
+
+    expect(followed).toEqual(["docs/a.png"]);
+    // The chat's reference links listen here; a second resolution from the
+    // workspace root would open a different file whenever the document wrote a
+    // path relative to its own folder.
+    expect(seen).toEqual([]);
+  });
+
+  it("does nothing when the pane offered no follow", async () => {
+    await show({ text: "# t\n\n| a | b |\n| --- | --- |\n| `docs/a.png` | x |\n", follow: undefined });
+    const run = host.querySelector<HTMLElement>("tbody td .fmd-code");
+
+    await press(run!);
+
+    expect(followed).toEqual([]);
+  });
+});
+
+/**
+ * Block images in reading mode.
+ *
+ * jsdom does not decode pictures, so the assertions are about the contract the
+ * widget keeps with the pane: it asks for a URL for the destination the document
+ * wrote, it paints the alt text while that is in flight, and a destination
+ * nobody can read leaves the source line behind rather than a blank box.
+ */
+describe("block images", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  let asked: string[];
+  let revoked: string[];
+  let originalCreate: typeof URL.createObjectURL | undefined;
+  let originalRevoke: typeof URL.revokeObjectURL | undefined;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    asked = [];
+    revoked = [];
+    // jsdom has no object-URL store; the widget only needs a stable string back.
+    originalCreate = URL.createObjectURL;
+    originalRevoke = URL.revokeObjectURL;
+    Reflect.set(URL, "createObjectURL", () => "blob:fake-image");
+    Reflect.set(URL, "revokeObjectURL", (url: string) => revoked.push(url));
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    Reflect.set(URL, "createObjectURL", originalCreate);
+    Reflect.set(URL, "revokeObjectURL", originalRevoke);
+  });
+
+  async function show(overrides: Partial<EditorBodyProps> = {}): Promise<void> {
+    await act(async () => {
+      root.render(createElement(EditorBody, props({ onChange: () => {}, ...overrides })));
+    });
+  }
+
+  /** Let the widget's load promise settle inside React's act window. */
+  async function settle(): Promise<void> {
+    await act(async () => {
+      for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+    });
+  }
+
+  function view(): EditorView {
+    const element = host.querySelector<HTMLElement>(".cm-editor");
+    if (element === null) throw new Error("the editor did not mount");
+    const found = EditorView.findFromDOM(element);
+    if (found === null) throw new Error("the editor view was not reachable from its DOM");
+    return found;
+  }
+
+  const doc = "# t\n\n![shot](docs/debug/a.png)\n\nplain\n";
+
+  it("paints an image for a line that is only an image", async () => {
+    const media = (target: string) => {
+      asked.push(target);
+      return Promise.resolve({ data: new Uint8Array([1, 2, 3]), mime: "image/png" });
+    };
+    await show({ text: doc, media });
+    await settle();
+
+    const figure = host.querySelector<HTMLElement>('[data-testid="fs-md-image"]');
+    expect(figure).not.toBeNull();
+    expect(figure?.dataset.src).toBe("docs/debug/a.png");
+    expect(asked).toEqual(["docs/debug/a.png"]);
+    const image = figure?.querySelector("img");
+    expect(image?.getAttribute("src")).toBe("blob:fake-image");
+    expect(image?.getAttribute("alt")).toBe("shot");
+    // The line itself is no longer text in the page.
+    expect(host.querySelector(".cm-content")?.textContent).not.toContain("![shot]");
+  });
+
+  it("shows the source line when the destination cannot be read", async () => {
+    await show({ text: doc, media: () => Promise.resolve(undefined) });
+    await settle();
+
+    const missing = host.querySelector('[data-testid="fs-md-image-missing"]');
+    expect(missing?.textContent).toBe("![shot](docs/debug/a.png)");
+  });
+
+  it("shows the source line when the pane offered no media sink", async () => {
+    await show({ text: doc });
+    await settle();
+
+    expect(host.querySelector('[data-testid="fs-md-image-missing"]')).not.toBeNull();
+  });
+
+  it("gives the line back as source once the caret is on it", async () => {
+    await show({ text: doc, media: () => Promise.resolve({ data: new Uint8Array([1]), mime: "image/png" }) });
+    await settle();
+    expect(host.querySelector('[data-testid="fs-md-image"]')).not.toBeNull();
+
+    await act(async () => {
+      view().dispatch({ selection: { anchor: doc.indexOf("![shot]") + 2 } });
+    });
+
+    expect(host.querySelector('[data-testid="fs-md-image"]')).toBeNull();
+    expect(host.querySelector(".cm-content")?.textContent).toContain("![shot]");
+  });
+
+  it("releases the object URL when the picture leaves the page", async () => {
+    await show({ text: doc, media: () => Promise.resolve({ data: new Uint8Array([1]), mime: "image/png" }) });
+    await settle();
+    expect(revoked).toEqual([]);
+
+    await act(async () => {
+      view().dispatch({ selection: { anchor: doc.indexOf("![shot]") + 2 } });
+    });
+
+    expect(revoked).toEqual(["blob:fake-image"]);
+  });
+
+  it("follows the destination when the modifier is held", async () => {
+    const followed: string[] = [];
+    await show({
+      text: doc,
+      media: () => Promise.resolve({ data: new Uint8Array([1]), mime: "image/png" }),
+      follow: target => followed.push(target),
+    });
+    await settle();
+    const figure = host.querySelector<HTMLElement>('[data-testid="fs-md-image"]');
+
+    await act(async () => {
+      figure!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, metaKey: true }));
+    });
+
+    expect(followed).toEqual(["docs/debug/a.png"]);
+    // The picture stayed: a follow never turns the page back into source.
+    expect(host.querySelector('[data-testid="fs-md-image"]')).not.toBeNull();
+  });
+
+  it("opens the source on a plain click", async () => {
+    await show({ text: doc, media: () => Promise.resolve({ data: new Uint8Array([1]), mime: "image/png" }) });
+    await settle();
+    const figure = host.querySelector<HTMLElement>('[data-testid="fs-md-image"]');
+
+    await act(async () => {
+      figure!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    });
+
+    expect(host.querySelector('[data-testid="fs-md-image"]')).toBeNull();
+    expect(view().state.selection.main.anchor).toBe(doc.indexOf("![shot]"));
+  });
+});

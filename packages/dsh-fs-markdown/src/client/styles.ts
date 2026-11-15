@@ -185,6 +185,40 @@ export const MARKDOWN_STYLES = `
    since a cap only squeezes columns and never lets the wrapper scroll. The
    table keeps the chat renderer's table rhythm (a size below the prose size)
    so Markdown reads the same in both surfaces. */
+/* A picture is a block like a table: it scrolls on its own axis rather than
+   widening the page, and the border is the same hairline the tables use. */
+.fmd-image-block {
+  margin: 4px 0 12px;
+  padding: 2px 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+.fmd-image-block .fmd-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--fmd-border);
+  border-radius: 6px;
+  background: var(--fmd-panel);
+}
+/* What shows while the bytes are in flight, and what stays if they never land. */
+.fmd-image-alt {
+  color: var(--fmd-text-2);
+  font-size: calc(var(--fmd-fs-code) - 1px);
+}
+.fmd-image-missing {
+  display: block;
+  padding: 6px 10px;
+  border: 1px dashed var(--fmd-border);
+  border-radius: 6px;
+  background: var(--fmd-panel);
+  color: var(--fmd-text-2);
+  font-family: var(--fmd-mono);
+  font-size: var(--fmd-fs-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .fmd-table-block {
   padding: 2px 0 12px;
   overflow-x: auto;

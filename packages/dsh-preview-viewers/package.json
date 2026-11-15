@@ -9,6 +9,7 @@
   "exports": {
     "./formats.ts": "./src/formats.ts",
     "./address.ts": "./src/address.ts",
+    "./image.ts": "./src/image.ts",
     "./locale.ts": "./src/locale.ts",
     "./mount.ts": "./src/mount.ts",
     "./styles.ts": "./src/styles.ts",

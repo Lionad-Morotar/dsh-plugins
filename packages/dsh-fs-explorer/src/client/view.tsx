@@ -1152,6 +1152,29 @@ export function createFsExplorerView({
     );
 
     /**
+     * Open what one reference in a preview named.
+     *
+     * A workspace path goes through the same door as the breadcrumb, so a
+     * followed directory enters the tree and a followed file joins the stack
+     * instead of opening twice. A path outside the workspace has no tree row and
+     * no sibling listing, so only a file can be shown — as an absolute panel,
+     * which is the address the bridge already uses.
+     * @param path - workspace path, or a filesystem path when `absolute`.
+     * @param kind - whether the confirmed entry is a file or a directory.
+     * @param absolute - whether the path is a filesystem path outside the root.
+     */
+    const openReference = useCallback(
+      (path: string, kind: "file" | "directory", absolute: boolean): void => {
+        if (!absolute) {
+          openPeer(path, kind);
+          return;
+        }
+        if (kind === "file") stack.open(path, 1, true);
+      },
+      [openPeer, stack],
+    );
+
+    /**
      * Route one `enter:` request to the tree.
      *
      * The prose writes a path the way the reader saw it, which may be absolute;
@@ -2469,6 +2492,7 @@ export function createFsExplorerView({
                             documents={documents}
                             locate={sessionLocator}
                             onOpenPeer={openPeer}
+                            onOpenReference={openReference}
                             initialScroll={previewMemory(panel.key)}
                             onScrollChange={next => {
                               (memory.previews ??= {})[panel.key] = next;

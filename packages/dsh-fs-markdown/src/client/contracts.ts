@@ -51,6 +51,12 @@ export interface FindSourceSinkFace {
   invalidate?(): void;
 }
 
+/** One image a renderer can display: its bytes and the type they are sent as. */
+export interface MediaBytes {
+  readonly data: Uint8Array;
+  readonly mime: string;
+}
+
 /** What the pane hands one renderer's body. */
 export interface RendererBodyProps {
   readonly path: string;
@@ -75,6 +81,25 @@ export interface RendererBodyProps {
    * text to itself and the pane's DOM reading answers find.
    */
   readonly find?: FindSourceSinkFace;
+  /**
+   * Follow one reference written in this document.
+   *
+   * The pane owns what a target means — a workspace path, a path relative to
+   * this file, a directory, or somewhere outside the workspace — because it is
+   * the half that holds the file service and the panel stack. A body only has to
+   * say what the reader pointed at. Absent when the pane was mounted outside a
+   * view, which is when there is nothing to open into.
+   */
+  readonly follow?: (target: string) => void;
+  /**
+   * The bytes of one image this document references, and the type to send them as.
+   *
+   * The pane owns the file service and the resolution policy; this body owns the
+   * picture, including its object URL and when to release it. Absent when the
+   * pane was mounted without a file service: an image then falls back to its
+   * source line, which is what this renderer showed before images existed.
+   */
+  readonly media?: (target: string) => Promise<MediaBytes | undefined>;
 }
 
 /** What the editor chunk adds to the renderer contract: the live text. */

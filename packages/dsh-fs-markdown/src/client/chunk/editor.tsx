@@ -38,6 +38,9 @@ import type { EditableHandle } from "../contracts.ts";
 import { boot as bootChunkLoader, loadEditableLangChunk, type LoaderRequire } from "../chunk-loader.ts";
 import { ExternalChange, EDITOR_HIGHLIGHT_STYLE } from "./editor-kit.tsx";
 import { languageOf, type EditorLanguage } from "../language.ts";
+import { ImageWidget } from "../image-widget.ts";
+import { imageIntersects, planImages, type ImageBlock } from "../images.ts";
+import { caretPointAt, followTargetAt, hasFollowModifier } from "../references.ts";
 import { TableWidget } from "../table-widget.ts";
 import { planTables, tableIntersects } from "../tables.ts";
 
@@ -104,6 +107,12 @@ export function grammarFor(id: EditorLanguage): Extension {
   return factory === undefined ? [] : factory();
 }
 
+/** What one decoration pass needs from the mounted editor. */
+interface DecorationDeps {
+  /** Build the widget for one block image; absent leaves the line as source. */
+  readonly image?: (block: ImageBlock) => ImageWidget;
+}
+
 /**
  * Turn the pure plan into CodeMirror decorations.
  *
@@ -111,7 +120,7 @@ export function grammarFor(id: EditorLanguage): Extension {
  * decorations must not come from here, so every range is clamped to the
  * document by the planner before it gets this far.
  */
-function decorationExtension(enabled: boolean): Extension {
+function decorationExtension(enabled: boolean, deps: DecorationDeps = {}): Extension {
   return EditorView.decorations.compute(["doc", "selection"], state => {
     if (!enabled) return Decoration.none;
     const text = state.doc.toString();
@@ -127,6 +136,13 @@ function decorationExtension(enabled: boolean): Extension {
     for (const table of planTables(text)) {
       if (tableIntersects(table, selection)) continue;
       ranges.push(Decoration.replace({ widget: new TableWidget(table, text), block: true }).range(table.from, table.to));
+    }
+    // An image alone on its line is painted the same way. A selection that
+    // touches it keeps the source, so the picture never stands between the
+    // reader and the line that produced it.
+    for (const image of planImages(text)) {
+      if (deps.image === undefined || imageIntersects(image, selection)) continue;
+      ranges.push(Decoration.replace({ widget: deps.image(image), block: true }).range(image.from, image.to));
     }
     ranges.sort((left, right) => left.from - right.from);
     return Decoration.set(ranges, true);
@@ -211,6 +227,52 @@ function pageCaret(view: EditorView, direction: -1 | 1, extend: boolean): void {
     scrollIntoView: true,
   });
 }
+
+/**
+ * The reference the pointer is over, as a target the pane can resolve.
+ *
+ * Two ways in, in order of exactness. A rendered table cell paints its own
+ * inline runs and tags each of them with the source position it came from, so a
+ * pointer inside one answers without measuring text at all. Everything else is
+ * CodeMirror's own DOM, whose position for a node and an offset is exact by
+ * construction. The caret API in the middle is what turns a point into that
+ * node: without it (a test shim) the cell path still works and plain prose does
+ * not, which is the honest degradation.
+ * @param view - the editor holding the document.
+ * @param host - the element the listeners are attached to.
+ * @param event - the pointer down that started the gesture.
+ * @returns the target to follow, or undefined when nothing is under the pointer.
+ */
+function referenceUnderPointer(view: EditorView, host: HTMLElement, event: MouseEvent): string | undefined {
+  const text = view.state.doc.toString();
+  const fromElement = (element: Element | null): string | undefined => {
+    const run = element?.closest<HTMLElement>("[data-fmd-ref]") ?? null;
+    if (run === null) return undefined;
+    const position = Number(run.dataset.fmdRef);
+    return Number.isNaN(position) ? undefined : followTargetAt(text, position);
+  };
+
+  const direct = fromElement(event.target instanceof Element ? event.target : null);
+  if (direct !== undefined) return direct;
+
+  const point = caretPointAt(host.ownerDocument, event.clientX, event.clientY);
+  if (point === undefined) return undefined;
+  const nested = fromElement(point.node instanceof Element ? point.node : point.node.parentElement);
+  if (nested !== undefined) return nested;
+  try {
+    return followTargetAt(text, view.posAtDOM(point.node, point.offset));
+  } catch {
+    // A node the view does not own (widget internals) has no document
+    // position; the gesture simply is not a follow.
+    return undefined;
+  }
+}
+
+/** How far the pointer may travel between press and release and still be one click. */
+const CLICK_SLOP = 6;
+
+/** How long a follow gesture waits for the click that ends it. */
+const CLICK_TIMEOUT = 1200;
 
 /**
  * The body for a language whose grammar lives in one of the four batch blocks.
@@ -381,6 +443,30 @@ function ShellEditorBody(props: EditorBodyProps): ReactElement {
   const find = props.find;
   const findSink = useRef(props.find);
   findSink.current = props.find;
+  const follow = useRef(props.follow);
+  follow.current = props.follow;
+  const media = useRef(props.media);
+  media.current = props.media;
+
+  // One builder for the whole editor instance: the widget reads the live media
+  // sink through the ref, so a pane that hands a new one in does not cost a
+  // rebuild of the view (and would be picked up by the next decoration pass).
+  const decorationDeps = useRef<DecorationDeps>({
+    image: (block: ImageBlock) =>
+      new ImageWidget(block, {
+        load: async (target: string) => {
+          const sink = media.current;
+          if (sink === undefined) return undefined;
+          try {
+            return await sink(target);
+          } catch {
+            // A refused read is a picture that is not there; the widget says so
+            // by falling back to the source line.
+            return undefined;
+          }
+        },
+      }),
+  }).current;
 
   useEffect(() => {
     const element = host.current;
@@ -405,7 +491,7 @@ function ShellEditorBody(props: EditorBodyProps): ReactElement {
           EditorView.lineWrapping,
           languageCompartment.current.of(grammarFor(language)),
           syntaxHighlighting(highlightStyle),
-          decorationCompartment.current.of(decorationExtension(decorate && mode === "reading")),
+          decorationCompartment.current.of(decorationExtension(decorate && mode === "reading", decorationDeps)),
           EditorView.updateListener.of(update => {
             if (!update.docChanged) return;
             // Every document change, user or external, is a new text the find
@@ -482,7 +568,7 @@ function ShellEditorBody(props: EditorBodyProps): ReactElement {
     const current = view.current;
     if (current === null) return;
     current.dispatch({
-      effects: decorationCompartment.current.reconfigure(decorationExtension(decorate && mode === "reading")),
+      effects: decorationCompartment.current.reconfigure(decorationExtension(decorate && mode === "reading", decorationDeps)),
     });
   }, [mode, decorate]);
 
@@ -500,6 +586,77 @@ function ShellEditorBody(props: EditorBodyProps): ReactElement {
     if (visible === false) return;
     view.current?.requestMeasure();
   }, [visible]);
+
+  /**
+   * The follow gesture: the primary modifier plus a click on a reference.
+   *
+   * The listeners are DOM-level rather than keymap or `domEventHandlers` entries
+   * because the gesture has to be decided *before* the editor sees the press. A
+   * press that reaches CodeMirror moves the selection, the block under it stops
+   * being rendered and turns into source, and the element the reader pointed at
+   * is gone by the time a click arrives. Capturing at the host and stopping the
+   * press is what keeps the page a page.
+   *
+   * The click that ends the gesture is then claimed on the window, ahead of the
+   * document listeners the chat's reference links install: those would resolve
+   * the same name from the workspace root, which is a different file whenever
+   * the document wrote a path relative to its own folder.
+   */
+  useEffect(() => {
+    const element = host.current;
+    if (element === null) return undefined;
+    const win = element.ownerDocument.defaultView;
+    if (win === null) return undefined;
+
+    /** The press this gesture started with, and the timer that retires it. */
+    let pending: { readonly x: number; readonly y: number; readonly timer: ReturnType<typeof setTimeout> } | null =
+      null;
+    const clear = (): void => {
+      if (pending === null) return;
+      clearTimeout(pending.timer);
+      pending = null;
+    };
+
+    const onPointerDown = (event: MouseEvent): void => {
+      if (event.button !== 0 || !hasFollowModifier(event)) return;
+      const target = follow.current;
+      const current = view.current;
+      if (target === undefined || current === null) return;
+      const reference = referenceUnderPointer(current, element, event);
+      if (reference === undefined) return;
+      event.preventDefault();
+      event.stopPropagation();
+      clear();
+      pending = { x: event.clientX, y: event.clientY, timer: setTimeout(clear, CLICK_TIMEOUT) };
+      target(reference);
+    };
+
+    const onClick = (event: MouseEvent): void => {
+      if (pending === null) return;
+      clear();
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+
+    const onPointerUp = (event: MouseEvent): void => {
+      if (pending === null) return;
+      // A press that was dragged away is not the click this gesture claimed; the
+      // next click anywhere must reach its own handler.
+      if (Math.abs(event.clientX - pending.x) > CLICK_SLOP || Math.abs(event.clientY - pending.y) > CLICK_SLOP) {
+        clear();
+      }
+    };
+
+    element.addEventListener("mousedown", onPointerDown, true);
+    win.addEventListener("click", onClick, true);
+    win.addEventListener("mouseup", onPointerUp, true);
+    return () => {
+      clear();
+      element.removeEventListener("mousedown", onPointerDown, true);
+      win.removeEventListener("click", onClick, true);
+      win.removeEventListener("mouseup", onPointerUp, true);
+    };
+  }, []);
 
   return (
     <div

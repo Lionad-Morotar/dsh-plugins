@@ -60,6 +60,13 @@ import { PreviewFailureView, PreviewLoadingView } from "./preview-failure.tsx";
 import { PreviewFindBar } from "./preview-find.tsx";
 import { PREVIEW_CRUMBS_COPY, PreviewCrumbs } from "./preview-crumbs.tsx";
 import { isAbsolutePath } from "./model.ts";
+import { createImageLinks, type ImageLinks } from "./image-links.ts";
+import {
+  directoryOf,
+  followCandidates,
+  matchFollowCandidate,
+  parseFollowTarget,
+} from "./reference-follow.ts";
 import {
   usePreviewScrollMemory,
   type PreviewScrollMemory,
@@ -77,6 +84,7 @@ import {
   createGitPreviewReader,
   createPreviewReader,
   followSymlinkReader,
+  normalizeListing,
   type GitShowFace,
   type WorkspaceFilesFace,
 } from "./wire.ts";
@@ -124,6 +132,15 @@ export interface PreviewPaneProps {
    * breadcrumb stays a label.
    */
   readonly onOpenPeer?: (path: string, kind: "file" | "directory") => void;
+  /**
+   * Opens something a reference in the body named.
+   *
+   * A follow gesture is the reader's, not this pane's: only the view owns the
+   * panel stack and the tree, so the pane resolves the target and asks. Absent
+   * means the body is offered no follow gesture, which is what a probe mount
+   * gets.
+   */
+  readonly onOpenReference?: (path: string, kind: "file" | "directory", absolute: boolean) => void;
   /**
    * Where this panel's reader stopped last time.
    *
@@ -715,6 +732,7 @@ export function PreviewPane({
   documents,
   locate,
   onOpenPeer,
+  onOpenReference,
   initialScroll,
   onScrollChange,
 }: PreviewPaneProps) {
@@ -1073,6 +1091,64 @@ export function PreviewPane({
   // to search and no way to say so honestly.
   const findable = !binary && textReady;
 
+  /**
+   * Follow one reference written in the document on screen.
+   *
+   * The candidates are probed in the order a reader would try them, and the
+   * first one the file service confirms is opened: a file joins the panel stack,
+   * a directory enters the tree. Nothing is opened on a guess — an underline or
+   * a follow that lands on a missing path would teach the reader to distrust the
+   * gesture — so a name that is not there does nothing at all.
+   *
+   * The base is the document actually on screen — the symlink target once this
+   * pane has followed one — because a reference is written from where the file
+   * that carries it sits, not from the name the panel was opened with.
+   */
+  const follow = useMemo((): ((target: string) => void) | undefined => {
+    if (onOpenReference === undefined || files === undefined || sessionId === undefined) return undefined;
+    const documentPath = linkTarget ?? path;
+    return (raw: string): void => {
+      const parsed = parseFollowTarget(raw);
+      if (parsed === undefined) return;
+      if (parsed.kind === "external") {
+        // The host routes a window open to the system browser; the app itself
+        // must never navigate to a page it did not render.
+        try {
+          window.open(parsed.href, "_blank", "noopener,noreferrer");
+        } catch {
+          // A blocked popup is the deployment's answer, not an error to report.
+        }
+        return;
+      }
+      const candidates = followCandidates(documentPath, parsed.path);
+      const probe = async (index: number): Promise<void> => {
+        const candidate = candidates[index];
+        if (candidate === undefined) return;
+        const listing = normalizeListing(await files.list(sessionId, directoryOf(candidate.path)));
+        const hit = listing.ok ? matchFollowCandidate(listing.listing.entries, candidate) : undefined;
+        if (hit === undefined) {
+          await probe(index + 1);
+          return;
+        }
+        onOpenReference(hit.path, hit.kind, hit.absolute);
+      };
+      void probe(0).catch(() => undefined);
+    };
+  }, [onOpenReference, files, sessionId, path, linkTarget]);
+
+  /**
+   * The image sink the body asks for bytes.
+   *
+   * One resolver per mounted pane: it survives re-renders (so scrolling does not
+   * re-read the same screenshot) and is keyed by the document doing the
+   * referring, because the same relative path means different files in two
+   * folders. The body owns the object URL, so there is nothing to release here.
+   */
+  const imageLinks = useMemo((): ImageLinks | undefined => {
+    if (files === undefined || sessionId === undefined || path === undefined) return undefined;
+    return createImageLinks({ files, sessionId, documentPath: linkTarget ?? path });
+  }, [files, sessionId, path, linkTarget]);
+
   const bodyProps: RendererBodyProps = {
     path: linkTarget ?? path,
     sessionId,
@@ -1083,6 +1159,8 @@ export function PreviewPane({
     ...(binary ? {} : { page: { text: snapshot.text, offset: snapshot.offset } }),
     ...(locate === undefined ? {} : { locate }),
     ...(findable ? { find: findSourceSink } : {}),
+    ...(follow === undefined ? {} : { follow }),
+    ...(imageLinks === undefined ? {} : { media: (target: string) => imageLinks.load(target) }),
   };
 
   const copyPath = (): void => {

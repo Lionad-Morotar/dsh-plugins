@@ -57,7 +57,7 @@
 
 ## 渲染器注册
 
-客户端半边用 `ctx.provide("fsExplorer", service)` 暴露渲染器注册表，别的插件注入 `fsExplorer` 后调用 `registerRenderer(contribution)` 就能接管一类文件的正文，返回的注销函数把它摘掉。contribution 声明 `id`、`label`、`match`（`extensions` 后缀与 `families` 家族，任一命中即候选，两者都不写就是兜底）、`priority` 与懒加载的 `load()`；`load()` 解析出 `{ Body }`，正文拿到的 props 含 `path`、`sessionId`、`files`、`t`、`visible`、`mode`、`find`，文字路径还会带上当前页 `page`。
+客户端半边用 `ctx.provide("fsExplorer", service)` 暴露渲染器注册表，别的插件注入 `fsExplorer` 后调用 `registerRenderer(contribution)` 就能接管一类文件的正文，返回的注销函数把它摘掉。contribution 声明 `id`、`label`、`match`（`extensions` 后缀与 `families` 家族，任一命中即候选，两者都不写就是兜底）、`priority` 与懒加载的 `load()`；`load()` 解析出 `{ Body }`，正文拿到的 props 含 `path`、`sessionId`、`files`、`t`、`visible`、`mode`、`find`、`follow`、`media`，文字路径还会带上当前页 `page`。
 
 ```ts
 const off = ctx.fsExplorer.registerRenderer({
@@ -72,6 +72,10 @@ const off = ctx.fsExplorer.registerRenderer({
 `find` 是预览查找的反向通道。正文拥有自己的文本与选区时（`dsh-fs-markdown` 的编辑器面），调 `find.register({ scope, text, select, clear })` 把搜索文本、覆盖范围与选中手势交给查找条，卸载时 `register(null)` 撤销；`text` 的偏移必须就是 `select` 的坐标系（编辑器面用 CM6 文档位置，CRLF 文件也不能拿 `\r\n` 拼字符串），查找条只负责匹配与序号，偏移语义留在正文自己的空间里。`scope` 缺省是 `page`，`document` 让计数改说「全文」。正文在查找过程中改了文本（用户输入或外部 reload）时调 `find.invalidate?.()` 只要重新计数、不要重新定位，否则会把人正在编辑的光标拽走。不注册的正文由查找条读渲染后的文本节点，那适合非虚拟化的回退面：虚拟化编辑器只把视口附近的行放进 DOM，不注册就只搜得到屏幕上渲染过的那一段。
 
 服务同时暴露 `version`（契约版本，当前 `1`）与 `documents` 草稿存储：需要整篇文档的渲染器用 `documents.acquire(sessionId, path)` 复用同一份内存草稿，保存的版本守卫也由那份会话统一实现（`dsh-fs-markdown` 就是这么接的）。`documents` 是可选的，旧版客户端半边没有它，渲染器要按「通道不可用」降级而不是崩溃。
+
+`media(target)` 是同一套解析顺序上的字节通道，给需要画图片的正文用：它返回 `{ data, mime }`，路径按「文档所在目录优先，再工作区根」探查，后缀必须在图片家族的 MIME 表里（表来自 `dsh-preview-viewers/image.ts`），远程地址一律不读——打开文档不该对外发请求。URL 的创建与释放留在正文自己手里（它在懒 chunk 里，入口包不该沾 object-URL 的管道，build 会断言入口包不含 `createObjectURL`）。每个面板一个 resolver，同一地址读一次就缓存。
+
+`follow(target)` 是「打开正文里写着的这个东西」的反向通道。正文只负责说指针下面是哪个名字——链接的目的地、行内代码的文本——名字是什么意思由面板解释：面板持有文件服务与面板栈，正文两样都没有。解析顺序固定，也是人写链接时的想法：相对路径先按**本文档所在目录**拼，再按工作区根拼；`/` 开头先按工作区根、再按文件系统绝对路径；Windows 盘符与 UNC 直接当绝对路径；`~` 这一层展开不了，直接忽略。候选按顺序用 `files.list` 探父目录，第一个被确认的才打开——文件进面板栈（绝对路径走 `absolute` 面板），目录进文件树（展开并考虑首页），`http(s)` / `mailto` 交给 `window.open` 由宿主路由到系统浏览器。一个都没确认就什么都不做：跟着一个猜出来的路径开空面板，比不跟更糟。基准始终是**写这句话的文档**，不是面板当前显示的文件——两者只在跟过一条链接之后才分叉。`follow` 在面板挂在视图之外（探针、独立挂载）时不提供，正文据此不挂手势，免得许诺一次点不动的手势。内置的 GFM 阅读器不用它：它是本包自己的代码，链接由宿主渲染。
 
 正文若自带滚动容器，给滚动元素加 `data-preview-scroll` 属性，面板会把它当作读取位置的落点，在切会话、切标签回来时恢复；不标也可以，CodeMirror 的 `.cm-scroller` 与内置的 `.fx-pre` / `.fx-plaintext` 已在默认选择器里，只有自定义容器才需要这个属性。属性要落在真正滚动的那一层，不是它的外壳。
 
