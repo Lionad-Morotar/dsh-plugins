@@ -30,6 +30,7 @@ export interface CommitActionViewProps {
     readonly message?: string;
     readonly checkout?: boolean;
     readonly mainline?: number;
+    readonly noFastForward?: boolean;
   }) => void;
   readonly onSubmit: () => void;
   readonly onClose: () => void;
@@ -102,6 +103,8 @@ function formTitle(kind: CommitActionState["kind"], t: Translate): string {
   if (kind === "create-branch") return t("commit.action.createBranch.title");
   if (kind === "cherry-pick") return t("commit.action.cherryPick.title");
   if (kind === "revert") return t("commit.action.revert.title");
+  if (kind === "merge") return t("commit.action.merge.title");
+  if (kind === "rebase") return t("commit.action.rebase.title");
   return t("commit.action.checkout.title");
 }
 
@@ -115,6 +118,12 @@ function submitText(state: CommitActionState, submitting: boolean, t: Translate)
   }
   if (state.kind === "revert") {
     return submitting ? t("commit.action.revert.submitting") : t("commit.action.revert.submit");
+  }
+  if (state.kind === "merge") {
+    return submitting ? t("commit.action.merge.submitting") : t("commit.action.merge.submit");
+  }
+  if (state.kind === "rebase") {
+    return submitting ? t("commit.action.rebase.submitting") : t("commit.action.rebase.submit");
   }
   if (state.kind === "create-branch" && state.checkout === true) {
     return t("commit.action.createBranch.submitCheckedOut");
@@ -272,6 +281,23 @@ export function CommitActionView({ state, anchor, t, onEdit, onSubmit, onClose, 
               </label>
             ) : null}
           </>
+        ) : state.kind === "merge" ? (
+          <>
+            <p style={{ margin: "8px 0 0", opacity: 0.7 }}>{t("commit.action.merge.hint")}</p>
+            <label style={{ ...LABEL, flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <input
+                type="checkbox"
+                data-testid="gx-commit-action-no-ff"
+                checked={state.noFastForward !== false}
+                disabled={submitting}
+                onChange={event => onEdit({ noFastForward: event.currentTarget.checked })}
+                autoFocus
+              />
+              <span>{t("commit.action.merge.noFastForward")}</span>
+            </label>
+          </>
+        ) : state.kind === "rebase" ? (
+          <p style={{ margin: "8px 0 0", opacity: 0.7 }}>{t("commit.action.rebase.hint")}</p>
         ) : (
           <label style={LABEL}>
             <span>{t("commit.action.name")}</span>
@@ -370,7 +396,7 @@ export function CommitActionView({ state, anchor, t, onEdit, onSubmit, onClose, 
             style={BUTTON}
             data-testid="gx-commit-action-submit"
             disabled={submitting}
-            autoFocus={state.kind === "checkout"}
+            autoFocus={state.kind === "checkout" || state.kind === "rebase"}
           >
             {submitText(state, submitting, t)}
           </button>

@@ -1058,6 +1058,83 @@ async function replayCommit(options, request, signal) {
   };
 }
 
+// src/host/actions/integrate.ts
+function refusal2(code, message, repository = "unchanged") {
+  return { ...fail(code, message), repository };
+}
+async function currentHead2(runner, cwd) {
+  const result = await runner.run(["rev-parse", "--verify", "--quiet", "HEAD"], { cwd });
+  if (result.timedOut || result.cancelled || result.exitCode !== 0) return null;
+  const head = result.stdout.trim();
+  return head === "" ? null : head;
+}
+function argvFor2(request) {
+  if (request.operation === "rebase") {
+    return ["rebase", request.hash];
+  }
+  return request.noFastForward ? ["merge", "--no-edit", "--no-ff", request.hash] : ["merge", "--no-edit", request.hash];
+}
+function detachedRefusal(operation) {
+  return refusal2(
+    "invalid-request",
+    `${operation} needs a local branch checked out; HEAD is detached. Check out a branch first`
+  );
+}
+async function settleFailure2(options, request, command) {
+  const detail = command.timedOut ? "the command exceeded its deadline" : command.cancelled ? "cancelled" : detailOf2(command);
+  if (command.timedOut || command.cancelled) return refusal2("git-failed", detail, "unknown");
+  const state = await readActionState({ runner: options.runner, cwd: options.cwd });
+  if (!state.ok) return refusal2("git-failed", detail, "unknown");
+  const after = await currentHead2(options.runner, options.cwd);
+  const paths = await unmergedPaths({ runner: options.runner, cwd: options.cwd });
+  if (state.state.sequence.includes(request.operation) || paths.length > 0) {
+    return {
+      ok: true,
+      outcome: "conflict",
+      operation: request.operation,
+      headBefore: options.head,
+      headAfter: after,
+      conflictedPaths: paths,
+      message: detail
+    };
+  }
+  return refusal2("git-failed", detail, after === options.head && !state.state.dirty ? "unchanged" : "unknown");
+}
+async function integrateBranch(options, request, signal) {
+  if (options.branch === null) return detachedRefusal(request.operation);
+  if (options.dirty) {
+    return refusal2("invalid-request", "the worktree has uncommitted changes; commit or stash them first");
+  }
+  if (options.sequence.length > 0) {
+    const running = options.sequence[0] ?? "sequence";
+    return refusal2("invalid-request", `a ${running} is in progress; finish or abort it first`);
+  }
+  const command = await options.runner.run(argvFor2(request), { cwd: options.cwd, signal });
+  if (command.timedOut || command.cancelled || command.exitCode !== 0) {
+    return settleFailure2(options, request, command);
+  }
+  const after = await currentHead2(options.runner, options.cwd);
+  if (after === options.head) {
+    return {
+      ok: true,
+      outcome: "noop",
+      operation: request.operation,
+      headBefore: options.head,
+      headAfter: after,
+      conflictedPaths: [],
+      message: "HEAD did not move: this branch already contains the commit"
+    };
+  }
+  return {
+    ok: true,
+    outcome: "success",
+    operation: request.operation,
+    headBefore: options.head,
+    headAfter: after,
+    conflictedPaths: []
+  };
+}
+
 // src/host/actions/queue.ts
 var tails = /* @__PURE__ */ new Map();
 function enqueueGitAction(key, task) {
@@ -1122,7 +1199,7 @@ var OPERATIONS = [
   "reset"
 ];
 var FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
-function refusal2(code, message, repository = "unchanged") {
+function refusal3(code, message, repository = "unchanged") {
   return { ...fail(code, message), repository };
 }
 function recordOf(request) {
@@ -1173,55 +1250,57 @@ function commandFailure2(result) {
 }
 async function runGitAction(options, request, signal) {
   const record = recordOf(request);
-  if (record === null) return refusal2("invalid-request", "request must be an object");
+  if (record === null) return refusal3("invalid-request", "request must be an object");
   const base = baseProblem(record);
-  if (base !== null) return refusal2("invalid-request", base);
+  if (base !== null) return refusal3("invalid-request", base);
   const operation = record.operation;
   if (operation === "add-tag") {
     const problem = addTagProblem(record);
-    if (problem !== null) return refusal2("invalid-request", problem);
+    if (problem !== null) return refusal3("invalid-request", problem);
   } else if (operation === "create-branch") {
     const problem = createBranchProblem(record);
-    if (problem !== null) return refusal2("invalid-request", problem);
+    if (problem !== null) return refusal3("invalid-request", problem);
   } else if (operation === "cherry-pick" || operation === "revert") {
     const problem = replayProblem(record);
-    if (problem !== null) return refusal2("invalid-request", problem);
-  } else if (operation !== "checkout") {
-    return refusal2("not-implemented", `${operation} is not implemented yet`);
+    if (problem !== null) return refusal3("invalid-request", problem);
+  } else if (operation === "merge") {
+    if (typeof record.noFastForward !== "boolean") return refusal3("invalid-request", "noFastForward must be a boolean");
+  } else if (operation !== "checkout" && operation !== "rebase") {
+    return refusal3("not-implemented", `${operation} is not implemented yet`);
   }
   const hash = record.hash.toLowerCase();
   const probe = await options.runner.run(["rev-parse", "--show-toplevel"], { cwd: options.cwd, signal });
   const probeFailure = commandFailure2(probe);
-  if (probeFailure !== null) return refusal2(probeFailure.code, probeFailure.message, "unknown");
+  if (probeFailure !== null) return refusal3(probeFailure.code, probeFailure.message, "unknown");
   if (probe.exitCode !== 0) {
     const detail = probe.stderr.trim();
-    return refusal2("git-failed", detail === "" ? "the worktree root could not be resolved" : detail, "unknown");
+    return refusal3("git-failed", detail === "" ? "the worktree root could not be resolved" : detail, "unknown");
   }
   const root = probe.stdout.trim();
-  if (root === "") return refusal2("git-failed", "the worktree root could not be resolved", "unknown");
+  if (root === "") return refusal3("git-failed", "the worktree root could not be resolved", "unknown");
   return enqueueGitAction(root, async () => {
     const read = await readActionState({ runner: options.runner, cwd: root }, signal);
-    if (!read.ok) return refusal2(read.error.code, read.error.message, "unknown");
+    if (!read.ok) return refusal3(read.error.code, read.error.message, "unknown");
     const state = read.state;
     if (record.expectedHead !== void 0 && state.head !== record.expectedHead.toLowerCase()) {
-      return refusal2(
+      return refusal3(
         "invalid-request",
         `HEAD moved: expected ${String(record.expectedHead)}, found ${state.head ?? "none"}`
       );
     }
     if (record.expectedBranch !== void 0 && state.branch !== record.expectedBranch) {
-      return refusal2(
+      return refusal3(
         "invalid-request",
         `branch moved: expected ${String(record.expectedBranch)}, found ${state.branch ?? "none"}`
       );
     }
     const kind = await options.runner.run(["cat-file", "-t", hash], { cwd: root, signal });
     const kindFailure = commandFailure2(kind);
-    if (kindFailure !== null) return refusal2(kindFailure.code, kindFailure.message, "unknown");
-    if (kind.exitCode !== 0) return refusal2("invalid-request", `commit not found: ${hash}`);
+    if (kindFailure !== null) return refusal3(kindFailure.code, kindFailure.message, "unknown");
+    if (kind.exitCode !== 0) return refusal3("invalid-request", `commit not found: ${hash}`);
     const objectType = kind.stdout.trim();
     if (objectType !== "commit") {
-      return refusal2("invalid-request", `object is not a commit: ${objectType === "" ? "unknown" : objectType}`);
+      return refusal3("invalid-request", `object is not a commit: ${objectType === "" ? "unknown" : objectType}`);
     }
     if (operation === "add-tag") {
       return addTag(
@@ -1246,6 +1325,21 @@ async function runGitAction(options, request, signal) {
       return createBranch(
         { runner: options.runner, cwd: root, head: state.head },
         { hash, name: record.name },
+        signal
+      );
+    }
+    if (operation === "merge" || operation === "rebase") {
+      const integrate = operation === "rebase" ? { operation, hash } : { operation, hash, noFastForward: record.noFastForward === true };
+      return integrateBranch(
+        {
+          runner: options.runner,
+          cwd: root,
+          head: state.head,
+          branch: state.branch,
+          dirty: state.dirty,
+          sequence: state.sequence
+        },
+        integrate,
         signal
       );
     }

@@ -1,13 +1,13 @@
 /**
  * The client half of a commit action, decided without React or the DOM.
  *
- * The form is a small state machine: open on a commit, collect the one field
- * that action needs (a ref name, a tag message, or a merge mainline),
- * validate it the way the host will, and carry exactly one request while it is
- * in flight. Keeping this out of the component
- * means the rules can be read and tested as rules: an invalid form never
- * becomes a request, and a second submit while one is running is a no-op rather
- * than a duplicate write.
+ * The form is a small state machine: open on a commit, collect the choices that
+ * action needs (a ref name, a tag message, a merge mainline, or whether a merge
+ * must not fast-forward), validate them the way the host will, and carry exactly
+ * one request while it is in flight. Keeping this out of the component means the
+ * rules can be read and tested as rules: an invalid form never becomes a
+ * request, and a second submit while one is running is a no-op rather than a
+ * duplicate write.
  *
  * Client validation is a courtesy, not the boundary: the host re-validates the
  * name against git and the hash against the object database. The checks here
@@ -17,7 +17,14 @@
 import type { GitRunRequest, GitRunResult } from "../host/types.ts";
 
 /** The writes this form can build a request for. */
-export type CommitActionKind = "add-tag" | "create-branch" | "checkout" | "cherry-pick" | "revert";
+export type CommitActionKind =
+  | "add-tag"
+  | "create-branch"
+  | "checkout"
+  | "cherry-pick"
+  | "revert"
+  | "merge"
+  | "rebase";
 
 /** How a tag records itself: a commit ref, or a tag object with a message. */
 export type CommitTagKind = "lightweight" | "annotated";
@@ -61,6 +68,12 @@ export interface CommitActionState {
    * nothing to choose, and the other forms never carry the field.
    */
   readonly mainline?: number;
+  /**
+   * Whether the merge must create a merge commit even when a fast-forward is
+   * possible. Only the merge form carries it, and it starts on: a reader who
+   * asked to integrate a commit usually wants that history point preserved.
+   */
+  readonly noFastForward?: boolean;
   readonly phase: "editing" | "submitting";
   /** A validation problem raised by the last submit attempt. */
   readonly issue?: CommitActionIssue;
@@ -82,6 +95,7 @@ export interface CommitActionEdit {
   readonly message?: string;
   readonly checkout?: boolean;
   readonly mainline?: number;
+  readonly noFastForward?: boolean;
 }
 
 /** A validated request or the one reason it could not be built. */
@@ -135,6 +149,9 @@ export function createCommitAction(kind: CommitActionKind, target: CommitActionT
     // The first parent is the branch that was merged into, which is what a
     // reader means by "replay this merge" unless they say otherwise.
     ...(replay && merge ? { mainline: 1 } : {}),
+    // `--no-ff` is on by default: the merge row is reached to record that two
+    // histories joined, which a fast-forward would erase from the graph.
+    ...(kind === "merge" ? { noFastForward: true } : {}),
   };
 }
 
@@ -157,9 +174,15 @@ export function editCommitAction(state: CommitActionState, edit: CommitActionEdi
  * Check the form and build the request the host will receive.
  * @param state - current form state.
  * @param sessionId - session whose worktree the action runs in.
+ * @param expectedHead - HEAD the form was opened on; both integrations carry it
+ *   as a precondition so a branch that moved meanwhile cannot be rewritten.
  * @returns the request, or the first problem in reading order.
  */
-export function validateCommitAction(state: CommitActionState, sessionId: string): CommitActionValidation {
+export function validateCommitAction(
+  state: CommitActionState,
+  sessionId: string,
+  expectedHead?: string,
+): CommitActionValidation {
   if (!isFullCommitHash(state.target.hash)) return { ok: false, issue: "hashIncomplete" };
   // Checking out a commit names nothing new, so it has no name to validate.
   if (state.kind === "checkout") {
@@ -167,6 +190,9 @@ export function validateCommitAction(state: CommitActionState, sessionId: string
       ok: true,
       request: { sessionId, operation: "checkout", hash: state.target.hash },
     };
+  }
+  if (state.kind === "merge" || state.kind === "rebase") {
+    return integrateValidation(state, sessionId, expectedHead);
   }
   if (state.kind === "cherry-pick") return replayValidation(state, "cherry-pick", sessionId);
   if (state.kind === "revert") return replayValidation(state, "revert", sessionId);
@@ -203,6 +229,36 @@ export function validateCommitAction(state: CommitActionState, sessionId: string
 }
 
 /**
+ * Build a merge or rebase request.
+ *
+ * A short or missing HEAD is dropped rather than sent: the host compares strings
+ * exactly, so a display form would only produce a refusal the reader cannot act
+ * on.
+ */
+function integrateValidation(
+  state: CommitActionState,
+  sessionId: string,
+  expectedHead?: string,
+): CommitActionValidation {
+  const precondition = expectedHead !== undefined && isFullCommitHash(expectedHead) ? { expectedHead } : {};
+  if (state.kind === "rebase") {
+    return { ok: true, request: { sessionId, operation: "rebase", hash: state.target.hash, ...precondition } };
+  }
+  return {
+    ok: true,
+    request: {
+      sessionId,
+      operation: "merge",
+      hash: state.target.hash,
+      // An undefined flag means the checkbox was never touched, which is the
+      // default the form opens on.
+      noFastForward: state.noFastForward !== false,
+      ...precondition,
+    },
+  };
+}
+
+/**
  * Build a replay request from its mainline.
  *
  * The parent list came from the history row, so a merge form always has one.
@@ -233,11 +289,16 @@ function replayValidation(
  * repaint a disabled button as enabled for a moment and could read as progress.
  * @param state - current form state.
  * @param sessionId - session whose worktree the action runs in.
+ * @param expectedHead - HEAD the form was opened on, for the integrations.
  * @returns the next state and, when the form is valid, the request to send.
  */
-export function beginCommitAction(state: CommitActionState, sessionId: string): CommitActionSubmission {
+export function beginCommitAction(
+  state: CommitActionState,
+  sessionId: string,
+  expectedHead?: string,
+): CommitActionSubmission {
   if (state.phase !== "editing") return { state };
-  const validation = validateCommitAction(state, sessionId);
+  const validation = validateCommitAction(state, sessionId, expectedHead);
   if (!validation.ok) {
     return { state: { ...state, issue: validation.issue, error: undefined } };
   }

@@ -107,7 +107,7 @@ describe("GitExplorerService", () => {
     ctx.provide("subprocess", { spawn: spawned });
     const service = new GitExplorerService(ctx, {});
     await expect(
-      service.run({ sessionId: "s1", operation: "merge", hash: "b".repeat(40), noFastForward: false }),
+      service.run({ sessionId: "s1", operation: "reset", hash: "b".repeat(40), mode: "soft" }),
     ).resolves.toEqual({
       ok: false,
       error: { code: "not-implemented", message: expect.any(String) },

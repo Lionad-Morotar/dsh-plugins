@@ -87,7 +87,7 @@ import {
 import { RUN_PROBE_HASH, describeFailure, unwrapTransport, type GitRemoteFace, type RemoteResolver } from "./wire.ts";
 import { createWorkspaceMenu } from "./workspace-menu.tsx";
 import { repoLabel, type WorkspaceSwitchWiring } from "./workspace-switch.ts";
-import type { GitCommitNode, GitQueryResult, GitRunResult, GitSnapshot, GitSnapshotResult } from "../host/types.ts";
+import type { GitCommitNode, GitQueryResult, GitRunRequest, GitRunResult, GitSnapshot, GitSnapshotResult } from "../host/types.ts";
 import { VIEW_ID } from "../shared.ts";
 
 /**
@@ -105,9 +105,15 @@ interface WriteCapabilities {
   readonly canRun: boolean;
   readonly canCheckout: boolean;
   readonly canReplay: boolean;
+  readonly canIntegrate: boolean;
 }
 
-const NO_WRITES: WriteCapabilities = { canRun: false, canCheckout: false, canReplay: false };
+const NO_WRITES: WriteCapabilities = {
+  canRun: false,
+  canCheckout: false,
+  canReplay: false,
+  canIntegrate: false,
+};
 
 /**
  * Ask the host which commit actions it implements.
@@ -117,8 +123,8 @@ const NO_WRITES: WriteCapabilities = { canRun: false, canCheckout: false, canRep
  * refuses the missing commit, while one built before it answers
  * `not-implemented`; either answer proves the route exists, which is the half
  * the copy rows and the ref writes need, and the refusal code is what keeps a
- * row off a host that cannot honour it. Checkout and the replays are probed
- * separately because they landed in different slices.
+ * row off a host that cannot honour it. Checkout, the replays and the
+ * integrations are probed separately because they landed in different slices.
  * @param face - the Remote face, or undefined before the host half mounts.
  * @param sessionId - session whose worktree the probes name.
  * @returns what the write menu may offer.
@@ -129,9 +135,9 @@ async function probeWriteCapabilities(
 ): Promise<WriteCapabilities> {
   if (face === undefined || typeof face.run !== "function") return NO_WRITES;
   const run = face.run;
-  const probe = async (operation: "checkout" | "cherry-pick"): Promise<boolean | undefined> => {
+  const probe = async (request: GitRunRequest): Promise<boolean | undefined> => {
     try {
-      const transport = await run.call(face, { sessionId, operation, hash: RUN_PROBE_HASH });
+      const transport = await run.call(face, request);
       const unwrapped = unwrapTransport<GitRunResult>(transport);
       if (!unwrapped.ok) return undefined;
       return unwrapped.result.ok || unwrapped.result.error.code !== "not-implemented";
@@ -139,11 +145,23 @@ async function probeWriteCapabilities(
       return undefined;
     }
   };
-  const [checkout, replay] = await Promise.all([probe("checkout"), probe("cherry-pick")]);
-  // Both probes failing at the transport level is the absent-route answer; one
+  const [checkout, replay, integrate] = await Promise.all([
+    probe({ sessionId, operation: "checkout", hash: RUN_PROBE_HASH }),
+    probe({ sessionId, operation: "cherry-pick", hash: RUN_PROBE_HASH }),
+    // Merge stands for both integrations: they shipped in the same slice, and
+    // the probe only has to tell an endpoint that knows them from one that does
+    // not.
+    probe({ sessionId, operation: "merge", hash: RUN_PROBE_HASH, noFastForward: true }),
+  ]);
+  // Every probe failing at the transport level is the absent-route answer; one
   // business refusal is enough to prove the endpoint exists.
-  if (checkout === undefined && replay === undefined) return NO_WRITES;
-  return { canRun: true, canCheckout: checkout === true, canReplay: replay === true };
+  if (checkout === undefined && replay === undefined && integrate === undefined) return NO_WRITES;
+  return {
+    canRun: true,
+    canCheckout: checkout === true,
+    canReplay: replay === true,
+    canIntegrate: integrate === true,
+  };
 }
 
 /** The `workbench.views` seam this view binds and jumps through. */
@@ -629,6 +647,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
       readonly message?: string;
       readonly checkout?: boolean;
       readonly mainline?: number;
+      readonly noFastForward?: boolean;
     }): void => {
       setCommitAction(current =>
         current === null ? null : { ...current, state: editCommitAction(current.state, edit) },
@@ -1262,7 +1281,10 @@ export function createGitExplorerView(wiring: ViewWiring) {
     const submitCommitActionForm = useCallback((): void => {
       const mounted = commitAction;
       if (mounted === null || sessionId === undefined) return;
-      const begun = beginCommitAction(mounted.state, sessionId);
+      // The integrations rewrite the branch, so the HEAD the form was opened on
+      // is sent along: a branch that moved meanwhile must not be merged into or
+      // rebased by a form that no longer describes what the reader saw.
+      const begun = beginCommitAction(mounted.state, sessionId, snapshot?.head?.hash ?? undefined);
       setCommitAction({ ...mounted, state: begun.state });
       const request = begun.request;
       if (request === undefined) return;
@@ -1297,7 +1319,9 @@ export function createGitExplorerView(wiring: ViewWiring) {
       const movesHead =
         request.operation === "checkout" ||
         request.operation === "cherry-pick" ||
-        request.operation === "revert";
+        request.operation === "revert" ||
+        request.operation === "merge" ||
+        request.operation === "rebase";
       void Promise.resolve()
         .then(() => run.call(face, request))
         .then(transport => {
@@ -1309,6 +1333,13 @@ export function createGitExplorerView(wiring: ViewWiring) {
           const result = unwrapped.result;
           if (!result.ok) {
             refuse(commitActionFailure(result) ?? result.error.code);
+            return;
+          }
+          // "Already up to date" is not a write: nothing to reload, and the
+          // form stays open with the reason instead of closing as if a commit
+          // had been made.
+          if (result.outcome === "noop") {
+            notice(t("commit.action.noop"));
             return;
           }
           // The write happened. A replay reports the commit it actually made,
@@ -1339,7 +1370,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
           refuse(conflict === "" ? sentence : `${sentence} ${conflict}`);
         })
         .catch((error: unknown) => refuse(describeFailure(error)));
-    }, [commitAction, sessionId, remote, t, refresh, branchStore, selectRow]);
+    }, [commitAction, sessionId, remote, t, refresh, branchStore, selectRow, snapshot]);
 
     // A switch made in the header moves HEAD, the refs on the first history row
     // and the working tree; bumping the token is enough because the snapshot
@@ -1375,6 +1406,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
           canRun: writeActions.canRun,
           canCheckout: writeActions.canCheckout,
           canReplay: writeActions.canReplay,
+          canIntegrate: writeActions.canIntegrate,
         }),
       [commitMenu, t, writeActions],
     );

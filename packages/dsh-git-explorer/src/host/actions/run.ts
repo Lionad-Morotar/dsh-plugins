@@ -5,8 +5,8 @@
  * too. Four boundaries are enforced here before a command is built:
  *
  * - the operation is one of the eight names, and only the implemented ones
- *   (two ref writes, two HEAD moves and the two history replays) get past the
- *   dispatch;
+ *   (two ref writes, two HEAD moves, the two history replays and the two
+ *   integrations) get past the dispatch;
  * - the hash is a complete object id, never a revision expression;
  * - a replay's `mainline` is a positive integer, before any command sees it;
  * - the target object really is a commit (`git cat-file -t`), so a tree or blob
@@ -23,6 +23,7 @@ import type { GitRunner, GitRunResult as GitCommandResult } from "../git.ts";
 import { checkoutCommit, createBranchAndCheckout } from "../switch.ts";
 import type { GitFailure, GitFailureCode, GitRunOperation, GitRunRequest, GitRunResult } from "../types.ts";
 import { replayCommit } from "./history.ts";
+import { integrateBranch, type IntegrateRequest } from "./integrate.ts";
 import { enqueueGitAction } from "./queue.ts";
 import { addTag, createBranch } from "./refs.ts";
 import { readActionState } from "./state.ts";
@@ -143,7 +144,11 @@ export async function runGitAction(
   } else if (operation === "cherry-pick" || operation === "revert") {
     const problem = replayProblem(record);
     if (problem !== null) return refusal("invalid-request", problem);
-  } else if (operation !== "checkout") {
+  } else if (operation === "merge") {
+    // The choice is not optional: the host builds one command, and a missing
+    // flag must not be guessed from the presence or absence of a field.
+    if (typeof record.noFastForward !== "boolean") return refusal("invalid-request", "noFastForward must be a boolean");
+  } else if (operation !== "checkout" && operation !== "rebase") {
     return refusal("not-implemented", `${operation} is not implemented yet`);
   }
 
@@ -210,6 +215,24 @@ export async function runGitAction(
       return createBranch(
         { runner: options.runner, cwd: root, head: state.head },
         { hash, name: record.name as string },
+        signal,
+      );
+    }
+    if (operation === "merge" || operation === "rebase") {
+      const integrate: IntegrateRequest =
+        operation === "rebase"
+          ? { operation, hash }
+          : { operation, hash, noFastForward: record.noFastForward === true };
+      return integrateBranch(
+        {
+          runner: options.runner,
+          cwd: root,
+          head: state.head,
+          branch: state.branch,
+          dirty: state.dirty,
+          sequence: state.sequence,
+        },
+        integrate,
         signal,
       );
     }

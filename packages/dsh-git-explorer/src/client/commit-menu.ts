@@ -49,6 +49,8 @@ export const COMMIT_MENU_WRITE_ACTION = {
   createBranch: "commit.action.createBranch",
   cherryPick: "commit.action.cherryPick",
   revert: "commit.action.revert",
+  merge: "commit.action.merge",
+  rebase: "commit.action.rebase",
 } as const;
 
 /** Where the menu opens, in viewport coordinates. */
@@ -75,9 +77,9 @@ export interface CommitMenuTarget {
 /**
  * The sections of the menu, in display order.
  *
- * The list is longer than this slice fills: checkout, replay and integration
- * rows land in later slices and slot into the same sections, so the renderer
- * does not have to grow a second separator rule then.
+ * Integrations sit in their own section after the replays: a replay writes one
+ * new commit on top of HEAD, while a merge or rebase decides where the current
+ * branch's history starts.
  */
 export type CommitMenuGroup = "copy" | "create" | "replay" | "integrate";
 
@@ -118,6 +120,14 @@ export interface CommitMenuOptions {
    * the panel is broken is worse than no row.
    */
   readonly canReplay?: boolean;
+  /**
+   * Whether the host implements merge and rebase.
+   *
+   * Gated apart from the replays because they landed in their own slice: an old
+   * host answers `not-implemented` to both, and the rows would only teach the
+   * reader that the panel is broken.
+   */
+  readonly canIntegrate?: boolean;
 }
 
 /**
@@ -181,6 +191,12 @@ export function buildCommitMenu(
     entries.push(write(COMMIT_MENU_WRITE_ACTION.cherryPick, t("commit.menu.cherryPick"), "replay"));
     entries.push(write(COMMIT_MENU_WRITE_ACTION.revert, t("commit.menu.revert"), "replay"));
   }
+  // Both rewrite where the current branch's history starts, so they share a
+  // section: merge first, because it is the one that keeps every hash it saw.
+  if (options.canIntegrate === true) {
+    entries.push(write(COMMIT_MENU_WRITE_ACTION.merge, t("commit.menu.merge"), "integrate"));
+    entries.push(write(COMMIT_MENU_WRITE_ACTION.rebase, t("commit.menu.rebase"), "integrate"));
+  }
   return entries;
 }
 
@@ -195,6 +211,8 @@ export function commitMenuActionKind(id: string): CommitActionKind | undefined {
   if (id === COMMIT_MENU_WRITE_ACTION.createBranch) return "create-branch";
   if (id === COMMIT_MENU_WRITE_ACTION.cherryPick) return "cherry-pick";
   if (id === COMMIT_MENU_WRITE_ACTION.revert) return "revert";
+  if (id === COMMIT_MENU_WRITE_ACTION.merge) return "merge";
+  if (id === COMMIT_MENU_WRITE_ACTION.rebase) return "rebase";
   return undefined;
 }
 
