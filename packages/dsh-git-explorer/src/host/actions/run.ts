@@ -2,7 +2,7 @@
  * The action endpoint's front door: validate, serialize, verify, dispatch.
  *
  * The wire can carry anything, so the union in `types.ts` is checked at runtime
- * too. Six boundaries are enforced here before a command is built:
+ * too. Seven boundaries are enforced here before a command is built:
  *
  * - the operation is one of the twelve names, and every one of them is
  *   implemented (five ref writes, three HEAD moves, the two history replays and
@@ -15,6 +15,9 @@
  * - a replay's `mainline` is a positive integer, before any command sees it;
  * - the target object really is a commit (`git cat-file -t`), so a tree or blob
  *   cannot become a tag target;
+ * - a ref edit's ref still points at the commit the request carried, so a menu
+ *   opened before an external `git tag -f` or `git branch -f` cannot rewrite
+ *   the ref's new target;
  * - `expectedHead` / `expectedBranch`, when present, still match the repository.
  *
  * The worktree root is resolved once and used as the queue key, so two actions
@@ -38,28 +41,7 @@ export interface GitActionOptions {
   readonly cwd: string;
 }
 
-/**
- * The one action whose target the host resolves itself.
- *
- * Every other operation names an object id the client already had: a commit row
- * the reader pointed at. A tag checkout names a tag, because a tag can be
- * rewritten between the snapshot and the click, and a client-side peel would
- * then check out a commit the tag no longer points at. So no hash travels here.
- * `GitRunRequest` describes the wire's closed union for the operations that do
- * name one, and this interface is what the endpoint accepts on top of it.
- */
-export interface TagCheckoutRequest {
-  readonly sessionId: string;
-  readonly operation: "checkout-tag";
-  /** Tag name without the `refs/tags/` prefix. */
-  readonly name: string;
-  readonly expectedHead?: string;
-}
-
-/** Every operation the endpoint accepts, including the one above the wire union. */
-type ActionOperation = GitRunOperation | "checkout-tag";
-
-const OPERATIONS: readonly ActionOperation[] = [
+const OPERATIONS: readonly GitRunOperation[] = [
   "add-tag",
   "create-branch",
   "checkout",
@@ -184,7 +166,7 @@ function commandFailure(result: GitCommandResult): GitFailure | null {
  */
 export async function runGitAction(
   options: GitActionOptions,
-  request: GitRunRequest | TagCheckoutRequest,
+  request: GitRunRequest,
   signal?: AbortSignal,
 ): Promise<GitRunResult> {
   const record = recordOf(request);
@@ -192,7 +174,7 @@ export async function runGitAction(
   const base = baseProblem(record);
   if (base !== null) return refusal("invalid-request", base);
 
-  const operation = record.operation as ActionOperation;
+  const operation = record.operation as GitRunOperation;
   if (operation === "add-tag") {
     const problem = addTagProblem(record);
     if (problem !== null) return refusal("invalid-request", problem);
@@ -295,25 +277,27 @@ export async function runGitAction(
       );
     }
     // The three ref edits name a ref rather than a commit; the hash they carry
-    // is only the commit their chip sat on, already proven to exist above.
+    // is the commit their chip sat on. Each write re-reads the ref's own target
+    // and refuses when it no longer matches that hash: HEAD can stay put while
+    // the ref itself is moved from another terminal.
     if (operation === "delete-tag") {
       return deleteTag(
         { runner: options.runner, cwd: root, head: state.head },
-        { name: record.name as string },
+        { name: record.name as string, expectedHash: hash },
         signal,
       );
     }
     if (operation === "delete-branch") {
       return deleteBranch(
         { runner: options.runner, cwd: root, head: state.head, branch: state.branch },
-        { name: record.name as string },
+        { name: record.name as string, expectedHash: hash },
         signal,
       );
     }
     if (operation === "rename-branch") {
       return renameBranch(
         { runner: options.runner, cwd: root, head: state.head },
-        { from: record.from as string, name: record.name as string },
+        { from: record.from as string, name: record.name as string, expectedHash: hash },
         signal,
       );
     }

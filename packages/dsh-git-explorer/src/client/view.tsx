@@ -1502,11 +1502,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
       // the tag checkout, whose target only the host resolves.
       const openedOn = mounted.state.target.hash;
       void Promise.resolve()
-        // The typed face still spells `run` with the union from before the tag
-        // checkout, which is the one request that names a ref instead of an id.
-        // The wire carries a plain object and the host validates every field, so
-        // the narrowing only satisfies the generated signature.
-        .then(() => run.call(face, request as GitRunRequest))
+        .then(() => run.call(face, request))
         .then(transport => {
           const unwrapped = unwrapTransport<GitRunResult>(transport);
           if (!unwrapped.ok) {
@@ -1516,6 +1512,10 @@ export function createGitExplorerView(wiring: ViewWiring) {
           const result = unwrapped.result;
           if (!result.ok) {
             refuse(commitActionFailure(result) ?? result.error.code);
+            // `unknown` means the write may have stopped after changing refs or
+            // HEAD: the only honest thing on screen is the repository as it is
+            // now. `unchanged` refusals keep the reader's context instead.
+            if (result.repository === "unknown") reload(openedOn);
             return;
           }
           // "Already up to date" is not a write: nothing to reload, and the

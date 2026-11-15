@@ -107,6 +107,92 @@ describe("snapshot ref attachment", () => {
     });
   });
 
+  it("peels an intermediate tag object a one-layer listing stopped at", async () => {
+    const head = "1".repeat(40);
+    const innerTag = "2".repeat(40);
+    const outerTag = "3".repeat(40);
+    const blob = "4".repeat(40);
+    const calls: string[][] = [];
+    // Older git answers `%(*objectname)` with the tag object one layer down, so
+    // this runner feeds the snapshot exactly those bytes.
+    const runner: GitRunner = {
+      async run(args) {
+        calls.push([...args]);
+        const argv = ["git", ...args];
+        const ok = (stdout: string) => ({
+          argv,
+          exitCode: 0,
+          stdout,
+          stderr: "",
+          timedOut: false,
+          cancelled: false,
+          stdoutLossy: false,
+        });
+        const last = args[args.length - 1];
+        if (args[0] === "rev-parse" && args.includes("--show-toplevel")) return ok("/repo\n");
+        if (args[0] === "rev-parse" && last === "HEAD") return ok(`${head}\n`);
+        if (args[0] === "rev-parse" && last === `${innerTag}^{commit}`) return ok(`${head}\n`);
+        if (args[0] === "rev-parse" && last === `${blob}^{commit}`) {
+          return { ...ok(""), exitCode: 1, stderr: "fatal: expected commit type" };
+        }
+        if (args[0] === "status") return ok(`# branch.oid ${head}\0`);
+        if (args[0] === "for-each-ref") {
+          return ok(
+            [
+              `refs/tags/inner\0${innerTag}\0\0${head}`,
+              `refs/tags/outer\0${outerTag}\0\0${innerTag}`,
+              `refs/tags/blob-tag\0${"5".repeat(40)}\0\0${blob}`,
+            ].join("\n") + "\n",
+          );
+        }
+        if (args[0] === "diff") return ok("");
+        if (args[0] === "log") return ok(`${head}||Alice|1700000000|init`);
+        if (args[0] === "rev-list") return ok("1\n");
+        if (args[0] === "remote") return ok("");
+        throw new Error(`unexpected git command: ${args.join(" ")}`);
+      },
+    };
+
+    const result = await collectSnapshot({ runner, cwd: "/repo", maxCommits: 10 });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const row = result.snapshot.commits.find(commit => commit.hash === head);
+    expect(row?.refs).toContainEqual({ kind: "tag", name: "inner", head: false });
+    expect(row?.refs).toContainEqual({ kind: "tag", name: "outer", head: false });
+    expect(row?.refs.some(ref => ref.name === "blob-tag")).toBe(false);
+    // Only the two tags that did not land on a commit are probed; the one that
+    // already matched must not cost another process.
+    const probes = calls.filter(args => args[0] === "rev-parse" && (args[args.length - 1] ?? "").endsWith("^{commit}"));
+    expect(probes.map(args => args[args.length - 1])).toEqual([`${innerTag}^{commit}`, `${blob}^{commit}`]);
+  });
+
+  it("paints a tag of a tag on the commit the inner tag peels to", async () => {
+    await withRepository(async repo => {
+      const head = git(repo, "rev-parse", "HEAD").trim();
+      git(repo, "tag", "-a", "inner", "-m", "inner release");
+      // `%(*objectname)` peels only one layer, so the outer tag lists the inner
+      // tag object rather than the commit.
+      git(repo, "tag", "-a", "outer", "inner", "-m", "outer release");
+
+      const refs = refsOf(await snapshotOf(repo), head);
+
+      expect(refs).toContainEqual({ kind: "tag", name: "inner", head: false });
+      expect(refs).toContainEqual({ kind: "tag", name: "outer", head: false });
+    });
+  });
+
+  it("leaves a tag that names a blob off every commit row without failing the snapshot", async () => {
+    await withRepository(async repo => {
+      const blob = git(repo, "rev-parse", "HEAD:file.txt").trim();
+      git(repo, "tag", "-a", "blob-tag", "-m", "not a commit", blob);
+
+      const snapshot = await snapshotOf(repo);
+
+      expect(snapshot.commits.some(commit => commit.refs.some(ref => ref.name === "blob-tag"))).toBe(false);
+    });
+  });
+
   it("keeps a branch and a tag that point at the same commit", async () => {
     await withRepository(async repo => {
       const head = git(repo, "rev-parse", "HEAD").trim();

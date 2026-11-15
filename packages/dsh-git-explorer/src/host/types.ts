@@ -275,9 +275,40 @@ export interface GitRunBase {
   readonly expectedBranch?: string;
 }
 
-/** Every operation the action endpoint speaks, implemented or not. */
+/**
+ * The one action whose target the host resolves itself.
+ *
+ * A tag checkout names a tag because the tag can be rewritten between the
+ * snapshot and the click; a client-side peel would then check out a commit the
+ * tag no longer points at. No object id travels with it, so it cannot extend
+ * `GitRunBase`, but it is still one member of the closed union.
+ */
+export interface TagCheckoutRequest {
+  readonly sessionId: string;
+  readonly operation: "checkout-tag";
+  /** Tag name without the `refs/tags/` prefix. */
+  readonly name: string;
+  readonly expectedHead?: string;
+  /**
+   * No object id travels with this request: the host resolves the tag itself.
+   *
+   * The field is spelled optional-never rather than omitted so code that reads
+   * the closed union in one expression can still see (and prove the absence
+   * of) the field every other operation carries.
+   */
+  readonly hash?: never;
+}
+
+/**
+ * Every operation the action endpoint speaks.
+ *
+ * A tag checkout's result reports `checkout`, the operation that actually moved
+ * HEAD, rather than the name that chose it; the name is still accepted here
+ * because it is a discriminant of the request union.
+ */
 export type GitRunOperation =
   | "add-tag"
+  | "checkout-tag"
   | "create-branch"
   | "checkout"
   | "cherry-pick"
@@ -300,8 +331,13 @@ export type GitRunOperation =
  * `delete-branch` name the one ref they remove, and `rename-branch` carries the
  * old name in `from` and the new one in `name`, the same order `git branch -m`
  * takes them in.
+ *
+ * The tag checkout stands outside `GitRunBase` because it names no commit at
+ * all: the host resolves the tag at action time, after the queue and the
+ * preconditions have been read.
  */
 export type GitRunRequest =
+  | TagCheckoutRequest
   | (GitRunBase & {
       readonly operation: "add-tag";
       readonly name: string;

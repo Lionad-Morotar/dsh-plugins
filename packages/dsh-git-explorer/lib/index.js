@@ -1186,6 +1186,7 @@ async function integrateBranch(options, request, signal) {
 }
 
 // packages/dsh-git-explorer/src/host/actions/refs.ts
+var FULL_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
 function success(operation, head) {
   return { ok: true, outcome: "success", operation, headBefore: head, headAfter: head, conflictedPaths: [] };
 }
@@ -1225,20 +1226,46 @@ async function peelTag(options, request, signal) {
   const probe = await refExists(options, `refs/tags/${request.name}`, signal);
   if ("failure" in probe) return { ok: false, error: probe.failure };
   if (!probe.exists) return { ok: false, error: { code: "invalid-request", message: `tag not found: ${request.name}` } };
-  const peeled = await options.runner.run(["rev-parse", "--verify", `refs/tags/${request.name}^{commit}`], {
+  return tagCommit(options, request.name, signal);
+}
+async function tagCommit(options, name2, signal) {
+  const peeled = await options.runner.run(["rev-parse", "--verify", `refs/tags/${name2}^{commit}`], {
     cwd: options.cwd,
     signal
   });
   if (peeled.timedOut) return { ok: false, error: { code: "timeout", message: "the command exceeded its deadline" } };
   if (peeled.cancelled) return { ok: false, error: { code: "git-failed", message: "cancelled" } };
   if (peeled.exitCode !== 0) {
-    return { ok: false, error: { code: "invalid-request", message: `tag does not name a commit: ${request.name}` } };
+    return { ok: false, error: { code: "invalid-request", message: `tag does not name a commit: ${name2}` } };
   }
   const hash = peeled.stdout.trim();
-  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(hash)) {
-    return { ok: false, error: { code: "git-failed", message: `git returned no commit id for the tag: ${request.name}` } };
+  if (!FULL_OBJECT_ID.test(hash)) {
+    return { ok: false, error: { code: "git-failed", message: `git returned no commit id for the tag: ${name2}` } };
   }
   return { ok: true, hash: hash.toLowerCase() };
+}
+async function branchCommit(options, name2, signal) {
+  const resolved = await options.runner.run(["rev-parse", "--verify", "--quiet", `refs/heads/${name2}`], {
+    cwd: options.cwd,
+    signal
+  });
+  if (resolved.timedOut) return { ok: false, error: { code: "timeout", message: "the command exceeded its deadline" } };
+  if (resolved.cancelled) return { ok: false, error: { code: "git-failed", message: "cancelled" } };
+  if (resolved.exitCode !== 0) {
+    return { ok: false, error: { code: "invalid-request", message: `branch not found: ${name2}` } };
+  }
+  const hash = resolved.stdout.trim();
+  if (!FULL_OBJECT_ID.test(hash)) {
+    return { ok: false, error: { code: "git-failed", message: `git returned no commit id for the branch: ${name2}` } };
+  }
+  return { ok: true, hash: hash.toLowerCase() };
+}
+function targetProblem(kind, name2, expected, found) {
+  if (found === expected.toLowerCase()) return null;
+  return {
+    code: "invalid-request",
+    message: `${kind} ${name2} moved since the page loaded: expected ${expected}, found ${found}; refresh and try again`
+  };
 }
 async function addTag(options, request, signal) {
   const nameProblem2 = await checkNewRefName(options, "tag", request.name, signal);
@@ -1266,6 +1293,10 @@ async function deleteTag(options, request, signal) {
   const probe = await refExists(options, `refs/tags/${request.name}`, signal);
   if ("failure" in probe) return refuse(probe.failure.code, probe.failure.message);
   if (!probe.exists) return refuse("invalid-request", `tag not found: ${request.name}`);
+  const target = await tagCommit(options, request.name, signal);
+  if (!target.ok) return refuse(target.error.code, target.error.message);
+  const moved2 = targetProblem("tag", request.name, request.expectedHash, target.hash);
+  if (moved2 !== null) return refuse(moved2.code, moved2.message);
   const written = await options.runner.run(["tag", "-d", "--", request.name], { cwd: options.cwd, signal });
   const failure2 = commandFailure2(written, `git could not delete the tag: ${request.name}`);
   if (failure2 !== null) {
@@ -1282,6 +1313,10 @@ async function deleteBranch(options, request, signal) {
   const probe = await refExists(options, `refs/heads/${request.name}`, signal);
   if ("failure" in probe) return refuse(probe.failure.code, probe.failure.message);
   if (!probe.exists) return refuse("invalid-request", `branch not found: ${request.name}`);
+  const target = await branchCommit(options, request.name, signal);
+  if (!target.ok) return refuse(target.error.code, target.error.message);
+  const moved2 = targetProblem("branch", request.name, request.expectedHash, target.hash);
+  if (moved2 !== null) return refuse(moved2.code, moved2.message);
   const written = await options.runner.run(["branch", "-d", "--", request.name], { cwd: options.cwd, signal });
   const failure2 = commandFailure2(written, `git could not delete the branch: ${request.name}`);
   if (failure2 !== null) {
@@ -1295,6 +1330,10 @@ async function renameBranch(options, request, signal) {
   const source = await refExists(options, `refs/heads/${request.from}`, signal);
   if ("failure" in source) return refuse(source.failure.code, source.failure.message);
   if (!source.exists) return refuse("invalid-request", `branch not found: ${request.from}`);
+  const target = await branchCommit(options, request.from, signal);
+  if (!target.ok) return refuse(target.error.code, target.error.message);
+  const moved2 = targetProblem("branch", request.from, request.expectedHash, target.hash);
+  if (moved2 !== null) return refuse(moved2.code, moved2.message);
   const nameProblem2 = await checkNewRefName(options, "branch", request.name, signal);
   if (nameProblem2 !== null) return { ok: false, error: nameProblem2, repository: "unchanged" };
   const written = await options.runner.run(["branch", "-m", "--", request.from, request.name], {
@@ -1535,21 +1574,21 @@ async function runGitAction(options, request, signal) {
     if (operation === "delete-tag") {
       return deleteTag(
         { runner: options.runner, cwd: root, head: state.head },
-        { name: record.name },
+        { name: record.name, expectedHash: hash },
         signal
       );
     }
     if (operation === "delete-branch") {
       return deleteBranch(
         { runner: options.runner, cwd: root, head: state.head, branch: state.branch },
-        { name: record.name },
+        { name: record.name, expectedHash: hash },
         signal
       );
     }
     if (operation === "rename-branch") {
       return renameBranch(
         { runner: options.runner, cwd: root, head: state.head },
-        { from: record.from, name: record.name },
+        { from: record.from, name: record.name, expectedHash: hash },
         signal
       );
     }
@@ -2095,6 +2134,21 @@ function toHead(branch) {
     ...branch.behind === void 0 ? {} : { behind: branch.behind }
   };
 }
+async function reattachNestedTags(options, entries, commitHashes, signal) {
+  return Promise.all(
+    entries.map(async (entry) => {
+      if (entry.kind !== "tag" || commitHashes.has(entry.hash)) return entry;
+      const peeled = await options.runner.run(["rev-parse", "--verify", `${entry.hash}^{commit}`], {
+        cwd: options.cwd,
+        signal
+      });
+      if (peeled.timedOut || peeled.cancelled || peeled.exitCode !== 0) return entry;
+      const hash = peeled.stdout.trim();
+      if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(hash)) return entry;
+      return { ...entry, hash: hash.toLowerCase() };
+    })
+  );
+}
 function groupRefs(entries) {
   const grouped = /* @__PURE__ */ new Map();
   for (const entry of entries) {
@@ -2154,8 +2208,13 @@ async function collectSnapshot(options, request = {}, signal) {
   }
   const branch = parseStatusBranch(status.stdout);
   const changes = parseStatusZ(status.stdout);
-  const branches = parseRefListing(refs.stdout);
   const commits = log === void 0 ? [] : parseLog(log.stdout);
+  const branches = await reattachNestedTags(
+    { runner: options.runner, cwd: root },
+    parseRefListing(refs.stdout),
+    new Set(commits.map((commit) => commit.hash)),
+    signal
+  );
   const refsByHash = groupRefs(branches);
   const nodes = commits.map((commit) => ({
     ...commit,

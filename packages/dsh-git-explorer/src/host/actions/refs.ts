@@ -26,6 +26,8 @@ import type { GitRunner, GitRunResult as GitCommandResult } from "../git.ts";
 import type { GitFailure, GitRunOperation, GitRunResult } from "../types.ts";
 import { checkNewRefName, refNameShapeProblem } from "./names.ts";
 
+const FULL_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
+
 export interface RefActionOptions {
   readonly runner: GitRunner;
   readonly cwd: string;
@@ -53,10 +55,14 @@ export interface CreateBranchRequest {
 
 export interface DeleteTagRequest {
   readonly name: string;
+  /** Commit the chip sat on; the tag must still peel to it. */
+  readonly expectedHash: string;
 }
 
 export interface DeleteBranchRequest {
   readonly name: string;
+  /** Commit the chip sat on; the branch must still point at it. */
+  readonly expectedHash: string;
 }
 
 export interface RenameBranchRequest {
@@ -64,6 +70,8 @@ export interface RenameBranchRequest {
   readonly from: string;
   /** The name it should carry afterwards. */
   readonly name: string;
+  /** Commit the chip sat on; the branch being renamed must still point at it. */
+  readonly expectedHash: string;
 }
 
 /** One tag to resolve to the commit it names. */
@@ -164,22 +172,88 @@ export async function peelTag(
   if ("failure" in probe) return { ok: false, error: probe.failure };
   if (!probe.exists) return { ok: false, error: { code: "invalid-request", message: `tag not found: ${request.name}` } };
 
-  const peeled = await options.runner.run(["rev-parse", "--verify", `refs/tags/${request.name}^{commit}`], {
+  return tagCommit(options, request.name, signal);
+}
+
+/**
+ * The commit a tag peels to, after its existence has been proved.
+ *
+ * `^{commit}` walks every tag layer in one command, so a tag of a tag still
+ * answers the commit the outer name stands for. A tag that ends on a blob or a
+ * tree has no commit to answer, which is a refusal about this tag rather than a
+ * broken probe.
+ */
+async function tagCommit(
+  options: Pick<RefActionOptions, "runner" | "cwd">,
+  name: string,
+  signal?: AbortSignal,
+): Promise<PeelTagResult> {
+  const peeled = await options.runner.run(["rev-parse", "--verify", `refs/tags/${name}^{commit}`], {
     cwd: options.cwd,
     signal,
   });
   if (peeled.timedOut) return { ok: false, error: { code: "timeout", message: "the command exceeded its deadline" } };
   if (peeled.cancelled) return { ok: false, error: { code: "git-failed", message: "cancelled" } };
   if (peeled.exitCode !== 0) {
-    return { ok: false, error: { code: "invalid-request", message: `tag does not name a commit: ${request.name}` } };
+    return { ok: false, error: { code: "invalid-request", message: `tag does not name a commit: ${name}` } };
   }
   // The output is a printed object id, not a name: accepting anything else would
   // let a future git change put a revision expression into a switch command.
   const hash = peeled.stdout.trim();
-  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(hash)) {
-    return { ok: false, error: { code: "git-failed", message: `git returned no commit id for the tag: ${request.name}` } };
+  if (!FULL_OBJECT_ID.test(hash)) {
+    return { ok: false, error: { code: "git-failed", message: `git returned no commit id for the tag: ${name}` } };
   }
   return { ok: true, hash: hash.toLowerCase() };
+}
+
+/**
+ * The commit a local branch points at right now.
+ *
+ * A branch can be force-moved while the chip's menu is open, and that move does
+ * not touch HEAD, so `expectedHead` cannot see it. `--verify` makes the refname
+ * exact (a prefix pattern would also answer the branch's child refs), and
+ * `--quiet` turns a missing branch into a plain refusal instead of git's fatal
+ * sentence.
+ */
+async function branchCommit(
+  options: Pick<RefActionOptions, "runner" | "cwd">,
+  name: string,
+  signal?: AbortSignal,
+): Promise<PeelTagResult> {
+  const resolved = await options.runner.run(["rev-parse", "--verify", "--quiet", `refs/heads/${name}`], {
+    cwd: options.cwd,
+    signal,
+  });
+  if (resolved.timedOut) return { ok: false, error: { code: "timeout", message: "the command exceeded its deadline" } };
+  if (resolved.cancelled) return { ok: false, error: { code: "git-failed", message: "cancelled" } };
+  if (resolved.exitCode !== 0) {
+    return { ok: false, error: { code: "invalid-request", message: `branch not found: ${name}` } };
+  }
+  const hash = resolved.stdout.trim();
+  if (!FULL_OBJECT_ID.test(hash)) {
+    return { ok: false, error: { code: "git-failed", message: `git returned no commit id for the branch: ${name}` } };
+  }
+  return { ok: true, hash: hash.toLowerCase() };
+}
+
+/**
+ * Whether a ref still resolves to the commit the request named.
+ *
+ * A mismatch is the stale form the menu opened: the right answer is a refusal
+ * that tells the reader to refresh, not a deletion or a rename of the new
+ * target.
+ */
+function targetProblem(
+  kind: "tag" | "branch",
+  name: string,
+  expected: string,
+  found: string,
+): GitFailure | null {
+  if (found === expected.toLowerCase()) return null;
+  return {
+    code: "invalid-request",
+    message: `${kind} ${name} moved since the page loaded: expected ${expected}, found ${found}; refresh and try again`,
+  };
 }
 
 /**
@@ -252,6 +326,11 @@ export async function deleteTag(
   if ("failure" in probe) return refuse(probe.failure.code, probe.failure.message);
   if (!probe.exists) return refuse("invalid-request", `tag not found: ${request.name}`);
 
+  const target = await tagCommit(options, request.name, signal);
+  if (!target.ok) return refuse(target.error.code, target.error.message);
+  const moved = targetProblem("tag", request.name, request.expectedHash, target.hash);
+  if (moved !== null) return refuse(moved.code, moved.message);
+
   const written = await options.runner.run(["tag", "-d", "--", request.name], { cwd: options.cwd, signal });
   const failure = commandFailure(written, `git could not delete the tag: ${request.name}`);
   if (failure !== null) {
@@ -284,6 +363,11 @@ export async function deleteBranch(
   if ("failure" in probe) return refuse(probe.failure.code, probe.failure.message);
   if (!probe.exists) return refuse("invalid-request", `branch not found: ${request.name}`);
 
+  const target = await branchCommit(options, request.name, signal);
+  if (!target.ok) return refuse(target.error.code, target.error.message);
+  const moved = targetProblem("branch", request.name, request.expectedHash, target.hash);
+  if (moved !== null) return refuse(moved.code, moved.message);
+
   const written = await options.runner.run(["branch", "-d", "--", request.name], { cwd: options.cwd, signal });
   const failure = commandFailure(written, `git could not delete the branch: ${request.name}`);
   // `-d`'s refusal is the one this function expects most often: the branch is
@@ -314,6 +398,11 @@ export async function renameBranch(
   const source = await refExists(options, `refs/heads/${request.from}`, signal);
   if ("failure" in source) return refuse(source.failure.code, source.failure.message);
   if (!source.exists) return refuse("invalid-request", `branch not found: ${request.from}`);
+
+  const target = await branchCommit(options, request.from, signal);
+  if (!target.ok) return refuse(target.error.code, target.error.message);
+  const moved = targetProblem("branch", request.from, request.expectedHash, target.hash);
+  if (moved !== null) return refuse(moved.code, moved.message);
 
   const nameProblem = await checkNewRefName(options, "branch", request.name, signal);
   if (nameProblem !== null) return { ok: false, error: nameProblem, repository: "unchanged" };

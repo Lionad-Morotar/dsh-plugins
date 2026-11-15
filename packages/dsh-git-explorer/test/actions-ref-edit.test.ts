@@ -28,6 +28,7 @@ import {
   validateCommitAction,
   type CommitActionRef,
 } from "../src/client/commit-action.ts";
+import { initBranchStore } from "../src/client/branch-store.ts";
 import { REF_MENU_ACTION, buildRefMenu } from "../src/client/commit-menu.ts";
 import { setBranchKitForTest } from "../src/client/platform.ts";
 import { createGitExplorerView } from "../src/client/view.tsx";
@@ -297,7 +298,8 @@ describe("runGitAction delete-branch", () => {
       await writeFile(join(repo, "side.txt"), "side\n");
       commitFile(repo, "side.txt", "side work");
       git(repo, "checkout", "-q", "main");
-      const target = headOf(repo);
+      // The chip sat on the side branch's own tip, which is not main's.
+      const target = branchTip(repo, "side");
 
       const result = await run(repo, {
         sessionId: "s1",
@@ -346,6 +348,106 @@ describe("runGitAction delete-branch", () => {
 
       expect(result).toMatchObject({ ok: false, error: { code: "invalid-request" }, repository: "unchanged" });
       expect(branchNames(repo)).toEqual(["main"]);
+    });
+  });
+});
+
+describe("ref target drift", () => {
+  /**
+   * A second commit makes "the ref moved, HEAD did not" expressible: the tag or
+   * branch is force-moved onto it while the request still names the commit the
+   * chip sat on.
+   */
+  async function commitAgain(repo: string): Promise<string> {
+    await writeFile(join(repo, "later.txt"), "later\n");
+    commitFile(repo, "later.txt", "later");
+    return headOf(repo);
+  }
+
+  it("refuses to delete a tag that moved after the menu opened and leaves it in place", async () => {
+    await withRepository(async repo => {
+      const openedOn = headOf(repo);
+      git(repo, "tag", "-a", "-m", "release", "v1.0.0");
+      const movedTo = await commitAgain(repo);
+      git(repo, "tag", "-f", "v1.0.0", movedTo);
+
+      const result = await run(repo, {
+        sessionId: "s1",
+        operation: "delete-tag",
+        hash: openedOn,
+        name: "v1.0.0",
+      });
+
+      expect(result).toMatchObject({ ok: false, error: { code: "invalid-request" }, repository: "unchanged" });
+      if (result.ok) return;
+      expect(result.error.message).toMatch(/moved/u);
+      expect(result.error.message).toMatch(/refresh/u);
+      expect(git(repo, "rev-parse", "refs/tags/v1.0.0^{commit}").trim()).toBe(movedTo);
+      expect(tagNames(repo)).toEqual(["v1.0.0"]);
+    });
+  });
+
+  it("refuses to rename a branch that moved after the menu opened and leaves both names alone", async () => {
+    await withRepository(async repo => {
+      const openedOn = headOf(repo);
+      git(repo, "branch", "old-name", openedOn);
+      const movedTo = await commitAgain(repo);
+      git(repo, "branch", "-f", "old-name", movedTo);
+
+      const result = await run(repo, {
+        sessionId: "s1",
+        operation: "rename-branch",
+        hash: openedOn,
+        from: "old-name",
+        name: "new-name",
+      });
+
+      expect(result).toMatchObject({ ok: false, error: { code: "invalid-request" }, repository: "unchanged" });
+      if (result.ok) return;
+      expect(result.error.message).toMatch(/moved/u);
+      expect(result.error.message).toMatch(/refresh/u);
+      expect(branchNames(repo).sort()).toEqual(["main", "old-name"]);
+      expect(branchTip(repo, "old-name")).toBe(movedTo);
+    });
+  });
+
+  it("refuses to delete a branch that moved after the menu opened and leaves it in place", async () => {
+    await withRepository(async repo => {
+      const openedOn = headOf(repo);
+      git(repo, "branch", "side", openedOn);
+      const movedTo = await commitAgain(repo);
+      git(repo, "branch", "-f", "side", movedTo);
+
+      const result = await run(repo, {
+        sessionId: "s1",
+        operation: "delete-branch",
+        hash: openedOn,
+        name: "side",
+      });
+
+      expect(result).toMatchObject({ ok: false, error: { code: "invalid-request" }, repository: "unchanged" });
+      if (result.ok) return;
+      expect(result.error.message).toMatch(/moved/u);
+      expect(result.error.message).toMatch(/refresh/u);
+      expect(branchNames(repo).sort()).toEqual(["main", "side"]);
+      expect(branchTip(repo, "side")).toBe(movedTo);
+    });
+  });
+
+  it("refuses a ref that disappeared after the menu opened", async () => {
+    await withRepository(async repo => {
+      const openedOn = headOf(repo);
+      git(repo, "tag", "gone");
+      git(repo, "tag", "-d", "gone");
+
+      const result = await run(repo, {
+        sessionId: "s1",
+        operation: "delete-tag",
+        hash: openedOn,
+        name: "gone",
+      });
+
+      expect(result).toMatchObject({ ok: false, error: { code: "invalid-request" }, repository: "unchanged" });
     });
   });
 });
@@ -601,5 +703,138 @@ describe("the ref chip's write rows", () => {
       row => row.dataset.selected === "true",
     );
     expect(selected?.textContent).toContain("subject one");
+  });
+
+  it("reloads the snapshot and the branch inventory when a failed write leaves the repository unknown", async () => {
+    let branchReads = 0;
+    face = {
+      snapshot: vi.fn(async (): Promise<RemoteResult<GitSnapshotResult>> => {
+        snapshots += 1;
+        return { ok: true, value: { ok: true, snapshot: snapshot() } };
+      }),
+      branches: vi.fn(async () => {
+        branchReads += 1;
+        return {
+          ok: true as const,
+          value: {
+            ok: true as const,
+            list: {
+              root: "/repo",
+              isRepository: true,
+              detached: false,
+              headHash: null,
+              branches: [],
+              worktree: { dirty: false, additions: 0, deletions: 0, trackedFiles: 0, untrackedFiles: 0 },
+            },
+          },
+        };
+      }),
+      run: vi.fn(
+        async (): Promise<RemoteResult<GitRunResult>> => ({
+          ok: true,
+          value: {
+            ok: false,
+            error: { code: "timeout", message: "the command exceeded its deadline" },
+            repository: "unknown",
+          },
+        }),
+      ),
+    } as unknown as GitRemoteFace;
+    // The store has already read this session once, which is the state in which
+    // a stale inventory would otherwise be served from cache.
+    const store = initBranchStore(() => face);
+    await store.load("s1");
+    const branchReadsBefore = branchReads;
+
+    await mount();
+    const snapshotsBefore = snapshots;
+    const chip = host.querySelector<HTMLElement>('[data-ref-kind="tag"]');
+    if (chip === null) throw new Error("tag chip missing");
+    await act(async () => {
+      chip.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 20, button: 2 }));
+      await flush();
+    });
+    await act(async () => {
+      item("ref.deleteTag").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await flush();
+    });
+    const submit = host.querySelector<HTMLButtonElement>('[data-testid="gx-commit-action-submit"]');
+    if (submit === null) throw new Error("submit missing");
+    await act(async () => {
+      submit.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await flush(10);
+    });
+
+    // The write may have landed even though the answer was lost, so both reads
+    // have to happen again; the refusal itself stays on the open form.
+    expect(snapshots).toBeGreaterThan(snapshotsBefore);
+    expect(branchReads).toBeGreaterThan(branchReadsBefore);
+    expect(host.querySelector('[data-testid="gx-commit-action"]')?.textContent ?? "").toContain(
+      "the command exceeded its deadline",
+    );
+  });
+
+  it("keeps the reader's context when the refusal left the repository unchanged", async () => {
+    let branchReads = 0;
+    face = {
+      snapshot: vi.fn(async (): Promise<RemoteResult<GitSnapshotResult>> => {
+        snapshots += 1;
+        return { ok: true, value: { ok: true, snapshot: snapshot() } };
+      }),
+      branches: vi.fn(async () => {
+        branchReads += 1;
+        return {
+          ok: true as const,
+          value: {
+            ok: true as const,
+            list: {
+              root: "/repo",
+              isRepository: true,
+              detached: false,
+              headHash: null,
+              branches: [],
+              worktree: { dirty: false, additions: 0, deletions: 0, trackedFiles: 0, untrackedFiles: 0 },
+            },
+          },
+        };
+      }),
+      run: vi.fn(
+        async (): Promise<RemoteResult<GitRunResult>> => ({
+          ok: true,
+          value: {
+            ok: false,
+            error: { code: "invalid-request", message: "commit not found" },
+            repository: "unchanged",
+          },
+        }),
+      ),
+    } as unknown as GitRemoteFace;
+    const store = initBranchStore(() => face);
+    await store.load("s1");
+
+    await mount();
+    const snapshotsBefore = snapshots;
+    const branchReadsBefore = branchReads;
+    const chip = host.querySelector<HTMLElement>('[data-ref-kind="tag"]');
+    if (chip === null) throw new Error("tag chip missing");
+    await act(async () => {
+      chip.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 20, button: 2 }));
+      await flush();
+    });
+    await act(async () => {
+      item("ref.deleteTag").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await flush();
+    });
+    const submit = host.querySelector<HTMLButtonElement>('[data-testid="gx-commit-action-submit"]');
+    if (submit === null) throw new Error("submit missing");
+    await act(async () => {
+      submit.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await flush(10);
+    });
+
+    // Nothing ran, so the panel must not replace the list under the reader.
+    expect(snapshots).toBe(snapshotsBefore);
+    expect(branchReads).toBe(branchReadsBefore);
+    expect(host.querySelector('[data-testid="gx-commit-action"]')?.textContent ?? "").toContain("commit not found");
   });
 });

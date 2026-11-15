@@ -516,6 +516,14 @@ function harness(): Harness {
     // and accepts a real commit; the refusal code is what the menu reads.
     run: vi.fn(async (request: GitRunRequest): Promise<RemoteResult<ActionResult>> => {
       runs.push(request);
+      // This harness never builds a tag checkout; the branch narrows the union
+      // so the hash checks below speak about the operations that carry one.
+      if (request.operation === "checkout-tag") {
+        return {
+          ok: true,
+          value: { ok: false, error: { code: "not-implemented", message: "checkout-tag" }, repository: "unchanged" },
+        };
+      }
       if (!isFullCommitHash(request.hash) || request.hash === "0".repeat(40)) {
         return { ok: true, value: { ok: false, error: { code: "invalid-request", message: "commit not found" }, repository: "unchanged" } };
       }

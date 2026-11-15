@@ -25,7 +25,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { runGitAction, type TagCheckoutRequest } from "../src/host/actions/run.ts";
+import { runGitAction } from "../src/host/actions/run.ts";
 import type { GitRunner } from "../src/host/git.ts";
 import { switchBranch } from "../src/host/switch.ts";
 import { REF_MENU_ACTION, buildRefMenu, refMenuCommand } from "../src/client/commit-menu.ts";
@@ -42,6 +42,7 @@ import type {
   GitSnapshot,
   GitSnapshotResult,
   GitSwitchResult,
+  TagCheckoutRequest,
 } from "../src/host/types.ts";
 
 /** Local runner for the integration cases: the endpoint under test is the real one. */

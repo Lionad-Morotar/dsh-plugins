@@ -81,6 +81,38 @@ function toHead(branch: GitBranchState): GitHead {
   };
 }
 
+/**
+ * Re-attach tags that point at another tag.
+ *
+ * Older git answers `%(*objectname)` with the tag object one layer down, so a
+ * tag of a tag lists an object no commit row can match. Only the tags that did
+ * not land on
+ * a commit already are probed: `<id>^{commit}` walks the rest of the chain, and
+ * a tag that ends on a blob or a tree fails to peel and stays off the graph.
+ * The probe is best effort: a lost one leaves the tag unattached rather than
+ * failing a snapshot that is otherwise complete.
+ */
+async function reattachNestedTags(
+  options: { readonly runner: GitRunner; readonly cwd: string },
+  entries: readonly GitRefEntry[],
+  commitHashes: ReadonlySet<string>,
+  signal?: AbortSignal,
+): Promise<readonly GitRefEntry[]> {
+  return Promise.all(
+    entries.map(async (entry): Promise<GitRefEntry> => {
+      if (entry.kind !== "tag" || commitHashes.has(entry.hash)) return entry;
+      const peeled = await options.runner.run(["rev-parse", "--verify", `${entry.hash}^{commit}`], {
+        cwd: options.cwd,
+        signal,
+      });
+      if (peeled.timedOut || peeled.cancelled || peeled.exitCode !== 0) return entry;
+      const hash = peeled.stdout.trim();
+      if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(hash)) return entry;
+      return { ...entry, hash: hash.toLowerCase() };
+    }),
+  );
+}
+
 function groupRefs(entries: readonly GitRefEntry[]): Map<string, GitRef[]> {
   const grouped = new Map<string, GitRef[]>();
   for (const entry of entries) {
@@ -163,8 +195,13 @@ export async function collectSnapshot(
 
   const branch = parseStatusBranch(status.stdout);
   const changes = parseStatusZ(status.stdout);
-  const branches = parseRefListing(refs.stdout);
   const commits = log === undefined ? [] : parseLog(log.stdout);
+  const branches = await reattachNestedTags(
+    { runner: options.runner, cwd: root },
+    parseRefListing(refs.stdout),
+    new Set(commits.map(commit => commit.hash)),
+    signal,
+  );
   const refsByHash = groupRefs(branches);
   const nodes: GitCommitNode[] = commits.map(commit => ({
     ...commit,

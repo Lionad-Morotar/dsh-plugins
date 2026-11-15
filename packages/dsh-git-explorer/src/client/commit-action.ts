@@ -16,18 +16,15 @@
  * exist so the reader learns about a leading dash before a round trip, and they
  * are deliberately the same checks the menu uses to explain a disabled row.
  */
-import type { TagCheckoutRequest } from "../host/actions/run.ts";
 import type { GitRunRequest, GitRunResult } from "../host/types.ts";
 
 /**
  * One request this form can build.
  *
- * The union the wire carries knows every action whose target the client already
- * had, and the tag checkout is the one that does not: it names a tag, and the
- * host resolves the commit. Keeping the variant here rather than in the wire
- * union is what lets the request carry no hash at all.
+ * The wire union already carries the tag checkout along with every action whose
+ * target the client had: the checkout names a tag and the host resolves it.
  */
-export type CommitActionRequest = GitRunRequest | TagCheckoutRequest;
+export type CommitActionRequest = GitRunRequest;
 
 /** The writes this form can build a request for. */
 export type CommitActionKind =
