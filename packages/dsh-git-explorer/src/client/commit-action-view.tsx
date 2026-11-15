@@ -284,6 +284,9 @@ export function CommitActionView({
   // Only a merge has a parent list worth choosing from; the row carries this
   // list because the form has no commit lookup of its own.
   const mainlines = state.kind === "cherry-pick" || state.kind === "revert" ? (state.target.parents?.length ?? 0) : 0;
+  // Choosing a parent is the reader's decision, so the button stays unusable
+  // until one is picked: an untouched submit must not mean "first parent".
+  const mainlineMissing = mainlines > 1 && state.mainline === undefined;
   const resetMode = state.resetMode ?? "soft";
   // The same rule the validator applies, read on every render: the confirm
   // button has to be unusable before the request exists, not after a refusal.
@@ -338,17 +341,29 @@ export function CommitActionView({
                 <select
                   data-testid="gx-commit-action-mainline"
                   style={FIELD}
-                  value={String(state.mainline ?? 1)}
+                  value={state.mainline === undefined ? "" : String(state.mainline)}
                   disabled={submitting}
                   autoFocus
-                  onChange={event => onEdit({ mainline: Number(event.currentTarget.value) })}
+                  onChange={event => {
+                    const picked = event.currentTarget.value;
+                    if (picked === "") return;
+                    onEdit({ mainline: Number(picked) });
+                  }}
                 >
+                  <option value="" disabled>
+                    {t("commit.action.mainlinePlaceholder")}
+                  </option>
                   {Array.from({ length: mainlines }, (_, index) => index + 1).map(parent => (
                     <option key={parent} value={parent}>
                       {parent}
                     </option>
                   ))}
                 </select>
+                {mainlineMissing ? (
+                  <span data-testid="gx-commit-action-mainline-hint" style={{ opacity: 0.7 }}>
+                    {issueText("mainlineRequired", t)}
+                  </span>
+                ) : null}
               </label>
             ) : null}
           </>
@@ -529,7 +544,7 @@ export function CommitActionView({
             type="submit"
             style={BUTTON}
             data-testid="gx-commit-action-submit"
-            disabled={submitting || resetIssue !== null || resetDetached}
+            disabled={submitting || resetIssue !== null || resetDetached || mainlineMissing}
             autoFocus={state.kind === "checkout" || state.kind === "rebase"}
           >
             {submitText(state, submitting, t)}

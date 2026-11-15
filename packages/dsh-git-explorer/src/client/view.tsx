@@ -482,6 +482,15 @@ export function createGitExplorerView(wiring: ViewWiring) {
       readonly target: CommitMenuTarget;
       readonly anchor: CommitMenuAnchor;
       readonly trigger: HTMLElement;
+      /**
+       * The session the menu was opened in.
+       *
+       * A menu outlives the conversation it named: the shell re-renders this
+       * view in place when the reader switches sessions, so a write row picked
+       * afterwards would describe a commit in the old worktree. The menu
+       * carries the session forward; the form refuses to submit across it.
+       */
+      readonly sessionId: string | undefined;
     } | null>(null);
     // The action form, opened from one of the menu's write rows. It keeps the
     // row it came from so closing can hand the keyboard back to that commit.
@@ -489,6 +498,8 @@ export function createGitExplorerView(wiring: ViewWiring) {
       readonly state: CommitActionState;
       readonly anchor: CommitMenuAnchor;
       readonly trigger: HTMLElement;
+      /** The session the form was opened for; submits must still match it. */
+      readonly sessionId: string | undefined;
     } | null>(null);
     // What this host answered the action endpoint can do. False until the
     // probe resolves, so an old host can never be shown a write row even for
@@ -598,9 +609,9 @@ export function createGitExplorerView(wiring: ViewWiring) {
         // One gesture owns one overlay: a right-click elsewhere while a form is
         // open replaces the form rather than stacking a menu on top of it.
         setCommitAction(null);
-        setCommitMenu({ target, anchor, trigger });
+        setCommitMenu({ target, anchor, trigger, sessionId });
       },
-      [selectRow],
+      [selectRow, sessionId],
     );
 
     const closeCommitMenu = useCallback((): void => setCommitMenu(null), []);
@@ -639,7 +650,12 @@ export function createGitExplorerView(wiring: ViewWiring) {
         }
         const kind = commitMenuActionKind(id);
         if (kind === undefined) return;
-        setCommitAction({ state: createCommitAction(kind, opened.target), anchor: opened.anchor, trigger: opened.trigger });
+        setCommitAction({
+          state: createCommitAction(kind, opened.target),
+          anchor: opened.anchor,
+          trigger: opened.trigger,
+          sessionId: opened.sessionId,
+        });
       },
       [commitMenu],
     );
@@ -1291,6 +1307,17 @@ export function createGitExplorerView(wiring: ViewWiring) {
     const submitCommitActionForm = useCallback((): void => {
       const mounted = commitAction;
       if (mounted === null || sessionId === undefined) return;
+      // The form names a commit in the worktree it was opened on. Submitting it
+      // after the reader switched sessions would put that hash into a different
+      // repository, so the gesture is abandoned before a request exists.
+      if (mounted.sessionId !== sessionId) {
+        setCommitAction(current =>
+          current === null
+            ? null
+            : { ...current, state: failCommitAction(current.state, t("commit.action.error.sessionChanged")) },
+        );
+        return;
+      }
       // The integrations rewrite the branch, so the HEAD the form was opened on
       // is sent along: a branch that moved meanwhile must not be merged into or
       // rebased by a form that no longer describes what the reader saw.

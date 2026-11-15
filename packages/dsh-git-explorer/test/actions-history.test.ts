@@ -437,7 +437,9 @@ describe("the commit menu's replay rows", () => {
 });
 
 describe("the replay form", () => {
-  it("opens a merge commit on mainline parent 1", () => {
+  it("opens a merge commit with no mainline chosen", () => {
+    // Choosing a parent is the reader's decision: a form that opened on 1
+    // would let an untouched submit speak for them.
     expect(createCommitAction("cherry-pick", MERGE_TARGET)).toEqual({
       kind: "cherry-pick",
       target: MERGE_TARGET,
@@ -445,7 +447,17 @@ describe("the replay form", () => {
       tagKind: "lightweight",
       message: "",
       phase: "editing",
-      mainline: 1,
+    });
+  });
+
+  it("refuses to build a merge replay before a mainline is chosen", () => {
+    expect(validateCommitAction(createCommitAction("cherry-pick", MERGE_TARGET), "s1")).toEqual({
+      ok: false,
+      issue: "mainlineRequired",
+    });
+    expect(validateCommitAction(createCommitAction("revert", MERGE_TARGET), "s1")).toEqual({
+      ok: false,
+      issue: "mainlineRequired",
     });
   });
 
@@ -588,8 +600,12 @@ describe("replaying from the commit menu", () => {
 
     const select = host.querySelector<HTMLSelectElement>('[data-testid="gx-commit-action-mainline"]');
     if (select === null) throw new Error("the mainline selector is missing");
-    expect(Array.from(select.options).map(option => option.value)).toEqual(["1", "2"]);
-    expect(select.value).toBe("1");
+    expect(Array.from(select.options).map(option => option.value)).toEqual(["", "1", "2"]);
+    expect(select.value).toBe("");
+
+    const submit = host.querySelector<HTMLButtonElement>('[data-testid="gx-commit-action-submit"]');
+    if (submit === null) throw new Error("the submit button is missing");
+    expect(submit.disabled).toBe(true);
 
     const setValue = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value")?.set;
     await act(async () => {
@@ -597,8 +613,7 @@ describe("replaying from the commit menu", () => {
       select.dispatchEvent(new Event("change", { bubbles: true }));
       await flush();
     });
-    const submit = host.querySelector<HTMLButtonElement>('[data-testid="gx-commit-action-submit"]');
-    if (submit === null) throw new Error("the submit button is missing");
+    expect(submit.disabled).toBe(false);
     await act(async () => {
       submit.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       await flush();

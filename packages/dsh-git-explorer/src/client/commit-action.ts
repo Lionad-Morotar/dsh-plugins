@@ -48,6 +48,7 @@ export type CommitActionIssue =
   | "nameShape"
   | "nameRefs"
   | "messageRequired"
+  | "mainlineRequired"
   | "mainlineRange"
   | "branchConfirm"
   | "branchMismatch";
@@ -70,8 +71,10 @@ export interface CommitActionState {
   /**
    * Which parent of a merge commit the replay measures against.
    *
-   * Present only on a replay form opened on a merge: a one-parent commit has
-   * nothing to choose, and the other forms never carry the field.
+   * Present only on a replay form opened on a merge, and only after the reader
+   * picks one: a one-parent commit has nothing to choose, the other forms never
+   * carry the field, and a fresh merge form leaves it absent so an untouched
+   * submit cannot speak for the reader.
    */
   readonly mainline?: number;
   /**
@@ -147,13 +150,15 @@ function nameIssue(name: string): CommitActionIssue | null {
 
 /**
  * Open a form for one commit.
+ *
+ * A replay form opened on a merge carries no mainline: the choice between
+ * parents belongs to the reader, and a default would let an untouched submit
+ * mean "first parent" for someone who never said so.
  * @param kind - which write the reader picked.
  * @param target - the commit row the menu was opened on.
  * @returns the initial editing state.
  */
 export function createCommitAction(kind: CommitActionKind, target: CommitActionTarget): CommitActionState {
-  const merge = target.parents !== undefined && target.parents.length > 1;
-  const replay = kind === "cherry-pick" || kind === "revert";
   return {
     kind,
     target,
@@ -161,9 +166,6 @@ export function createCommitAction(kind: CommitActionKind, target: CommitActionT
     tagKind: "lightweight",
     message: "",
     phase: "editing",
-    // The first parent is the branch that was merged into, which is what a
-    // reader means by "replay this merge" unless they say otherwise.
-    ...(replay && merge ? { mainline: 1 } : {}),
     // `--no-ff` is on by default: the merge row is reached to record that two
     // histories joined, which a fast-forward would erase from the graph.
     ...(kind === "merge" ? { noFastForward: true } : {}),
@@ -353,7 +355,8 @@ function replayValidation(
     return { ok: true, request: { sessionId, operation: kind, hash: state.target.hash } };
   }
   const mainline = state.mainline;
-  if (mainline === undefined || !Number.isInteger(mainline) || mainline < 1 || mainline > parents) {
+  if (mainline === undefined) return { ok: false, issue: "mainlineRequired" };
+  if (!Number.isInteger(mainline) || mainline < 1 || mainline > parents) {
     return { ok: false, issue: "mainlineRange" };
   }
   return { ok: true, request: { sessionId, operation: kind, hash: state.target.hash, mainline } };
