@@ -68,22 +68,6 @@ function runFailure(result) {
   return null;
 }
 
-// src/host/actions/queue.ts
-var tails = /* @__PURE__ */ new Map();
-function enqueueGitAction(key, task) {
-  const previous = tails.get(key) ?? Promise.resolve();
-  const result = previous.then(task, task);
-  const tail = result.then(
-    () => void 0,
-    () => void 0
-  );
-  tails.set(key, tail);
-  void tail.then(() => {
-    if (tails.get(key) === tail) tails.delete(key);
-  });
-  return result;
-}
-
 // src/host/actions/names.ts
 var REF_PREFIX = {
   branch: "refs/heads/",
@@ -135,46 +119,6 @@ async function checkNewRefName(options, kind, name2, signal) {
     message: detail === "" ? `the ${kind} namespace could not be checked` : detail
   };
 }
-
-// src/host/actions/refs.ts
-function success(operation, head) {
-  return { ok: true, outcome: "success", operation, headBefore: head, headAfter: head, conflictedPaths: [] };
-}
-function writeFailure(result, kind, name2) {
-  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
-  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
-  if (result.exitCode === 0) return null;
-  const detail = result.stderr.split("\n").map((line) => line.trim()).filter((line) => line !== "").slice(0, 3).join("; ");
-  if (/already exists/iu.test(detail)) return { code: "invalid-request", message: `${kind} already exists: ${name2}` };
-  return {
-    code: "git-failed",
-    message: detail === "" ? `git could not create the ${kind}` : detail
-  };
-}
-async function addTag(options, request, signal) {
-  const nameProblem2 = await checkNewRefName(options, "tag", request.name, signal);
-  if (nameProblem2 !== null) return { ok: false, error: nameProblem2, repository: "unchanged" };
-  const argv = request.kind === "annotated" ? ["tag", "-a", request.name, "-m", request.message ?? "", request.hash] : ["tag", request.name, request.hash];
-  const written = await options.runner.run(argv, { cwd: options.cwd, signal });
-  const failure2 = writeFailure(written, "tag", request.name);
-  if (failure2 !== null) return { ok: false, error: failure2, repository: "unchanged" };
-  return success("add-tag", options.head);
-}
-async function createBranch(options, request, signal) {
-  const nameProblem2 = await checkNewRefName(options, "branch", request.name, signal);
-  if (nameProblem2 !== null) return { ok: false, error: nameProblem2, repository: "unchanged" };
-  const written = await options.runner.run(["branch", request.name, request.hash], {
-    cwd: options.cwd,
-    signal
-  });
-  const failure2 = writeFailure(written, "branch", request.name);
-  if (failure2 !== null) return { ok: false, error: failure2, repository: "unchanged" };
-  return success("create-branch", options.head);
-}
-
-// src/host/actions/state.ts
-import { access } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
 
 // src/host/branches.ts
 var HEADS_PREFIX = "refs/heads/";
@@ -378,210 +322,6 @@ async function collectBranches(options, request = {}, signal) {
       worktree
     }
   };
-}
-
-// src/host/actions/state.ts
-var HEAD_ARGS = ["rev-parse", "--verify", "--quiet", "HEAD"];
-var BRANCH_ARGS = ["symbolic-ref", "--quiet", "--short", "HEAD"];
-var SEQUENCE_ARGS = [
-  "rev-parse",
-  "--git-path",
-  "MERGE_HEAD",
-  "--git-path",
-  "rebase-merge",
-  "--git-path",
-  "rebase-apply",
-  "--git-path",
-  "CHERRY_PICK_HEAD",
-  "--git-path",
-  "REVERT_HEAD"
-];
-var SEQUENCE_FILES = ["merge", "rebase", "rebase", "cherry-pick", "revert"];
-function failure(code, message) {
-  return { ok: false, error: { code, message } };
-}
-function commandFailure(result) {
-  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
-  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
-  return null;
-}
-async function readActionState(options, signal) {
-  const { runner, cwd } = options;
-  const headRun = await runner.run([...HEAD_ARGS], { cwd, signal });
-  const headFailure = commandFailure(headRun);
-  if (headFailure !== null) return { ok: false, error: headFailure };
-  if (headRun.exitCode !== 0 && headRun.stderr.trim() !== "") {
-    return failure("git-failed", headRun.stderr.trim());
-  }
-  const head = headRun.exitCode === 0 && headRun.stdout.trim() !== "" ? headRun.stdout.trim() : null;
-  const branchRun = await runner.run([...BRANCH_ARGS], { cwd, signal });
-  const branchFailure = commandFailure(branchRun);
-  if (branchFailure !== null) return { ok: false, error: branchFailure };
-  if (branchRun.exitCode !== 0 && branchRun.exitCode !== 1) {
-    return failure("git-failed", branchRun.stderr.trim() === "" ? "the current branch could not be read" : branchRun.stderr.trim());
-  }
-  const branch = branchRun.exitCode === 0 && branchRun.stdout.trim() !== "" ? branchRun.stdout.trim() : null;
-  const statusRun = await runner.run([...WORKTREE_STATUS_ARGS], { cwd, signal });
-  const statusFailure = commandFailure(statusRun);
-  if (statusFailure !== null) return { ok: false, error: statusFailure };
-  if (statusRun.exitCode !== 0) {
-    return failure("git-failed", statusRun.stderr.trim() === "" ? "the worktree state could not be read" : statusRun.stderr.trim());
-  }
-  const sequenceRun = await runner.run([...SEQUENCE_ARGS], { cwd, signal });
-  const sequenceFailure = commandFailure(sequenceRun);
-  if (sequenceFailure !== null) return { ok: false, error: sequenceFailure };
-  if (sequenceRun.exitCode !== 0) {
-    return failure("git-failed", sequenceRun.stderr.trim() === "" ? "the sequence state could not be read" : sequenceRun.stderr.trim());
-  }
-  const paths = sequenceRun.stdout.split("\n").map((line) => line.trim());
-  const sequence = [];
-  for (let index = 0; index < SEQUENCE_FILES.length; index += 1) {
-    const name2 = SEQUENCE_FILES[index];
-    const path = paths[index];
-    if (name2 === void 0 || path === void 0 || path === "") continue;
-    try {
-      await access(isAbsolute(path) ? path : resolve(cwd, path));
-    } catch {
-      continue;
-    }
-    if (!sequence.includes(name2)) sequence.push(name2);
-  }
-  return {
-    ok: true,
-    state: {
-      head,
-      branch,
-      detached: head !== null && branch === null,
-      dirty: statusRun.stdout !== "",
-      sequence
-    }
-  };
-}
-
-// src/host/actions/run.ts
-var OPERATIONS = [
-  "add-tag",
-  "create-branch",
-  "checkout",
-  "cherry-pick",
-  "revert",
-  "merge",
-  "rebase",
-  "reset"
-];
-var FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
-function refusal(code, message, repository = "unchanged") {
-  return { ...fail(code, message), repository };
-}
-function recordOf(request) {
-  return request !== null && typeof request === "object" ? request : null;
-}
-function baseProblem(record) {
-  const { sessionId, hash, operation } = record;
-  if (typeof sessionId !== "string" || sessionId === "") return "sessionId must be a non-empty string";
-  if (typeof hash !== "string" || !FULL_HASH.test(hash)) return "hash must be a full hexadecimal commit id";
-  if (typeof operation !== "string" || !OPERATIONS.includes(operation)) {
-    return "unknown operation";
-  }
-  if (record.expectedHead !== void 0 && typeof record.expectedHead !== "string") {
-    return "expectedHead must be a string";
-  }
-  if (record.expectedBranch !== void 0 && typeof record.expectedBranch !== "string") {
-    return "expectedBranch must be a string";
-  }
-  return null;
-}
-function addTagProblem(record) {
-  if (typeof record.name !== "string" || record.name === "") return "name must be a non-empty string";
-  if (record.kind !== "lightweight" && record.kind !== "annotated") {
-    return 'kind must be "lightweight" or "annotated"';
-  }
-  if (record.message !== void 0 && typeof record.message !== "string") return "message must be a string";
-  if (record.kind === "annotated" && (typeof record.message !== "string" || record.message.trim() === "")) {
-    return "an annotated tag needs a non-empty message";
-  }
-  return null;
-}
-function createBranchProblem(record) {
-  if (typeof record.name !== "string" || record.name === "") return "name must be a non-empty string";
-  if (typeof record.checkout !== "boolean") return "checkout must be a boolean";
-  return null;
-}
-function commandFailure2(result) {
-  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
-  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
-  return null;
-}
-async function runGitAction(options, request, signal) {
-  const record = recordOf(request);
-  if (record === null) return refusal("invalid-request", "request must be an object");
-  const base = baseProblem(record);
-  if (base !== null) return refusal("invalid-request", base);
-  const operation = record.operation;
-  if (operation === "add-tag") {
-    const problem = addTagProblem(record);
-    if (problem !== null) return refusal("invalid-request", problem);
-  } else if (operation === "create-branch") {
-    const problem = createBranchProblem(record);
-    if (problem !== null) return refusal("invalid-request", problem);
-    if (record.checkout === true) {
-      return refusal("not-implemented", "create-branch with checkout arrives in a later slice");
-    }
-  } else {
-    return refusal("not-implemented", `${operation} is not implemented yet`);
-  }
-  const hash = record.hash.toLowerCase();
-  const probe = await options.runner.run(["rev-parse", "--show-toplevel"], { cwd: options.cwd, signal });
-  const probeFailure = commandFailure2(probe);
-  if (probeFailure !== null) return refusal(probeFailure.code, probeFailure.message, "unknown");
-  if (probe.exitCode !== 0) {
-    const detail = probe.stderr.trim();
-    return refusal("git-failed", detail === "" ? "the worktree root could not be resolved" : detail, "unknown");
-  }
-  const root = probe.stdout.trim();
-  if (root === "") return refusal("git-failed", "the worktree root could not be resolved", "unknown");
-  return enqueueGitAction(root, async () => {
-    const read = await readActionState({ runner: options.runner, cwd: root }, signal);
-    if (!read.ok) return refusal(read.error.code, read.error.message, "unknown");
-    const state = read.state;
-    if (record.expectedHead !== void 0 && state.head !== record.expectedHead.toLowerCase()) {
-      return refusal(
-        "invalid-request",
-        `HEAD moved: expected ${String(record.expectedHead)}, found ${state.head ?? "none"}`
-      );
-    }
-    if (record.expectedBranch !== void 0 && state.branch !== record.expectedBranch) {
-      return refusal(
-        "invalid-request",
-        `branch moved: expected ${String(record.expectedBranch)}, found ${state.branch ?? "none"}`
-      );
-    }
-    const kind = await options.runner.run(["cat-file", "-t", hash], { cwd: root, signal });
-    const kindFailure = commandFailure2(kind);
-    if (kindFailure !== null) return refusal(kindFailure.code, kindFailure.message, "unknown");
-    if (kind.exitCode !== 0) return refusal("invalid-request", `commit not found: ${hash}`);
-    const objectType = kind.stdout.trim();
-    if (objectType !== "commit") {
-      return refusal("invalid-request", `object is not a commit: ${objectType === "" ? "unknown" : objectType}`);
-    }
-    if (operation === "add-tag") {
-      return addTag(
-        { runner: options.runner, cwd: root, head: state.head },
-        {
-          hash,
-          name: record.name,
-          kind: record.kind,
-          ...typeof record.message === "string" ? { message: record.message } : {}
-        },
-        signal
-      );
-    }
-    return createBranch(
-      { runner: options.runner, cwd: root, head: state.head },
-      { hash, name: record.name },
-      signal
-    );
-  });
 }
 
 // src/host/parse.ts
@@ -911,6 +651,496 @@ function parseRemotes(text) {
     if (previous === void 0 || fetch && !previous.fetch) chosen.set(name2, { url, fetch });
   }
   return [...chosen.entries()].map(([name2, entry]) => ({ name: name2, url: entry.url })).sort((left, right) => left.name.localeCompare(right.name));
+}
+
+// src/host/actions/stash.ts
+var STASH_TOP_ARGS = ["stash", "list", "--format=%H", "-1"];
+var STASH_POP_ARGS = ["stash", "pop", "stash@{0}"];
+var MAX_DETAIL_LINES = 3;
+function detailOf2(result) {
+  const lines = result.stderr.split("\n").map((line) => line.trim()).filter((line) => line !== "").slice(0, MAX_DETAIL_LINES);
+  if (lines.length > 0) return lines.join("; ");
+  return result.exitCode === null ? "the command was terminated by a signal" : `the command exited with code ${String(result.exitCode)}`;
+}
+function readFailure(result) {
+  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
+  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
+  if (result.exitCode !== 0) return { code: "git-failed", message: detailOf2(result) };
+  if (result.stdoutLossy) return { code: "git-failed", message: "command output exceeded the collection budget" };
+  return null;
+}
+async function readStashTop(runner, cwd, signal) {
+  const listed = await runner.run([...STASH_TOP_ARGS], { cwd, signal });
+  const failure2 = readFailure(listed);
+  if (failure2 !== null) return { failure: failure2 };
+  const [first = ""] = listed.stdout.split("\n");
+  const top = first.trim();
+  return { top: top === "" ? null : top };
+}
+async function parkWorktree(options, message, signal) {
+  const before = await readStashTop(options.runner, options.cwd, signal);
+  if (before.failure !== void 0) return { ok: false, error: before.failure, parked: false };
+  const stash = await options.runner.run(["stash", "push", "--include-untracked", "-m", message], {
+    cwd: options.cwd,
+    signal
+  });
+  const stashError = readFailure(stash);
+  if (stashError !== null) return { ok: false, error: stashError, parked: false };
+  const after = await readStashTop(options.runner, options.cwd, signal);
+  if (after.failure !== void 0) return { ok: false, error: after.failure, parked: true };
+  if (after.top === null || after.top === before.top) return { ok: true, entry: null };
+  return { ok: true, entry: after.top };
+}
+async function restoreWorktree(options) {
+  const popped = await options.runner.run([...STASH_POP_ARGS], { cwd: options.cwd });
+  const failure2 = readFailure(popped);
+  if (failure2 === null) return { ok: true };
+  const message = popped.timedOut ? "the command exceeded its deadline" : detailOf2(popped);
+  return { ok: false, failure: failure2, message };
+}
+async function unmergedPaths(options) {
+  const status = await options.runner.run([...WORKTREE_STATUS_ARGS], { cwd: options.cwd });
+  if (readFailure(status) !== null) return [];
+  const paths = /* @__PURE__ */ new Set();
+  for (const change of parseStatusZ(status.stdout)) {
+    if (change.status === "conflicted") paths.add(change.path);
+  }
+  return [...paths];
+}
+
+// src/host/switch.ts
+var REF_FORMAT = "--format=%(refname)";
+var HEADS_PREFIX2 = "refs/heads/";
+var MAX_NAME_LENGTH2 = 255;
+var NAME_RULES = [
+  ["must not contain a NUL byte", (name2) => name2.includes("\0")],
+  ["must not contain a space", (name2) => name2.includes(" ")],
+  ['must not contain ".."', (name2) => name2.includes("..")],
+  ['must not contain "~"', (name2) => name2.includes("~")],
+  ['must not contain "^"', (name2) => name2.includes("^")],
+  ['must not contain "@{"', (name2) => name2.includes("@{")],
+  ["must not start with a dash", (name2) => name2.startsWith("-")],
+  ["must not end with a slash", (name2) => name2.endsWith("/")]
+];
+function nameProblem(value) {
+  if (typeof value !== "string" || value === "") return "name must be a non-empty string";
+  if (value.length > MAX_NAME_LENGTH2) return `name must be at most ${String(MAX_NAME_LENGTH2)} characters`;
+  for (const [reason, invalid] of NAME_RULES) {
+    if (invalid(value)) return `name ${reason}`;
+  }
+  return null;
+}
+function localBranchNames(text) {
+  const names = /* @__PURE__ */ new Set();
+  for (const raw of text.split("\n")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (line.startsWith(HEADS_PREFIX2)) names.add(line.slice(HEADS_PREFIX2.length));
+  }
+  return names;
+}
+function switchFailure(result) {
+  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
+  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
+  if (result.stderr.includes("did not match any file(s) known to git") || result.stderr.includes("invalid reference")) {
+    return { code: "invalid-request", message: `git rejected the branch name: ${detailOf2(result)}` };
+  }
+  return { code: "git-failed", message: detailOf2(result) };
+}
+function moveFailure(result, branch) {
+  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
+  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
+  const detail = detailOf2(result);
+  if (branch !== void 0 && /already exists/iu.test(detail)) {
+    return { code: "invalid-request", message: `branch already exists: ${branch}` };
+  }
+  return { code: "git-failed", message: detail };
+}
+function switchStashMessage(name2) {
+  return `git-explorer: \u5207\u6362 ${name2} \u524D\u81EA\u52A8\u6682\u5B58`;
+}
+function checkoutStashMessage(hash) {
+  return `git-explorer: \u68C0\u51FA ${hash.slice(0, 7)} \u524D\u81EA\u52A8\u6682\u5B58`;
+}
+function createBranchStashMessage(name2) {
+  return `git-explorer: \u65B0\u5EFA ${name2} \u5E76\u68C0\u51FA\u524D\u81EA\u52A8\u6682\u5B58`;
+}
+async function parkIfDirty(options, message, signal) {
+  const status = await options.runner.run([...WORKTREE_STATUS_ARGS], { cwd: options.cwd, signal });
+  const statusError = readFailure(status);
+  if (statusError !== null) return { ok: false, error: statusError, parked: false };
+  if (status.stdout === "") return { ok: true, entry: null };
+  return parkWorktree({ runner: options.runner, cwd: options.cwd }, message, signal);
+}
+function moved(operation, headBefore, hash) {
+  return {
+    ok: true,
+    outcome: "success",
+    operation,
+    headBefore,
+    headAfter: hash,
+    conflictedPaths: []
+  };
+}
+async function headStillAt(runner, cwd, head) {
+  if (head === null) return false;
+  const probe = await runner.run(["rev-parse", "--verify", "--quiet", "HEAD"], { cwd });
+  if (readFailure(probe) !== null) return false;
+  return probe.stdout.trim() === head;
+}
+async function refuseHeadMove(options, stashed, failure2, mayHaveParked) {
+  const stillThere = await headStillAt(options.runner, options.cwd, options.head);
+  if (stashed === null) {
+    return { ok: false, error: failure2, repository: stillThere && !mayHaveParked ? "unchanged" : "unknown" };
+  }
+  const rollback = await restoreWorktree({ runner: options.runner, cwd: options.cwd });
+  const note = rollback.ok ? "auto-stash restored" : `auto-stash rollback failed: ${rollback.failure.message}`;
+  return {
+    ok: false,
+    error: { code: failure2.code, message: `${failure2.message}; ${note}` },
+    repository: rollback.ok && stillThere && !mayHaveParked ? "unchanged" : "unknown"
+  };
+}
+async function finishMove(options, stashed, operation, hash) {
+  if (stashed === null) return moved(operation, options.head, hash);
+  const restored = await restoreWorktree({ runner: options.runner, cwd: options.cwd });
+  if (restored.ok) return moved(operation, options.head, hash);
+  const paths = await unmergedPaths({ runner: options.runner, cwd: options.cwd });
+  return {
+    ok: true,
+    outcome: "partial",
+    operation,
+    headBefore: options.head,
+    headAfter: hash,
+    conflictedPaths: paths,
+    message: restored.message
+  };
+}
+async function switchToBranch(options, request, signal) {
+  const cwd = request.cwd ?? options.cwd;
+  const problem = nameProblem(request.name);
+  if (problem !== null) return fail("invalid-request", problem);
+  const inventory = await options.runner.run(["for-each-ref", REF_FORMAT, "refs/heads"], { cwd, signal });
+  const inventoryError = readFailure(inventory);
+  if (inventoryError !== null) return { ok: false, error: inventoryError };
+  if (!localBranchNames(inventory.stdout).has(request.name)) {
+    return fail("invalid-request", `branch not found: ${request.name}`);
+  }
+  const parked = await parkIfDirty({ runner: options.runner, cwd }, switchStashMessage(request.name), signal);
+  if (!parked.ok) return { ok: false, error: parked.error };
+  const stashEntry = parked.entry;
+  const switched = await options.runner.run(["switch", "--no-guess", request.name], { cwd, signal });
+  if (switched.timedOut || switched.cancelled || switched.exitCode !== 0) {
+    const failure2 = switchFailure(switched);
+    if (stashEntry === null) return { ok: false, error: failure2 };
+    const rollback = await restoreWorktree({ runner: options.runner, cwd });
+    const note = rollback.ok ? "auto-stash restored" : `auto-stash rollback failed: ${rollback.failure.message}`;
+    return fail(failure2.code, `${failure2.message}; ${note}`);
+  }
+  if (stashEntry === null) return { ok: true, branch: request.name, stash: { stashed: false, restored: false } };
+  const restored = await restoreWorktree({ runner: options.runner, cwd });
+  if (restored.ok) {
+    return { ok: true, branch: request.name, stash: { stashed: true, restored: true } };
+  }
+  return {
+    ok: true,
+    branch: request.name,
+    stash: { stashed: true, restored: false, conflict: true, message: restored.message }
+  };
+}
+async function checkoutCommit(options, request, signal) {
+  const parked = await parkIfDirty(options, checkoutStashMessage(request.hash), signal);
+  if (!parked.ok) {
+    return { ok: false, error: parked.error, repository: parked.parked ? "unknown" : "unchanged" };
+  }
+  const switched = await options.runner.run(["switch", "--detach", request.hash], {
+    cwd: options.cwd,
+    signal
+  });
+  if (switched.timedOut || switched.cancelled || switched.exitCode !== 0) {
+    return refuseHeadMove(options, parked.entry, moveFailure(switched), false);
+  }
+  return finishMove(options, parked.entry, "checkout", request.hash);
+}
+async function createBranchAndCheckout(options, request, signal) {
+  const nameError = await checkNewRefName({ runner: options.runner, cwd: options.cwd }, "branch", request.name, signal);
+  if (nameError !== null) return { ok: false, error: nameError, repository: "unchanged" };
+  const parked = await parkIfDirty(options, createBranchStashMessage(request.name), signal);
+  if (!parked.ok) {
+    return { ok: false, error: parked.error, repository: parked.parked ? "unknown" : "unchanged" };
+  }
+  const switched = await options.runner.run(["switch", "-c", request.name, request.hash], {
+    cwd: options.cwd,
+    signal
+  });
+  if (switched.timedOut || switched.cancelled || switched.exitCode !== 0) {
+    return refuseHeadMove(options, parked.entry, moveFailure(switched, request.name), false);
+  }
+  return finishMove(options, parked.entry, "create-branch", request.hash);
+}
+
+// src/host/actions/queue.ts
+var tails = /* @__PURE__ */ new Map();
+function enqueueGitAction(key, task) {
+  const previous = tails.get(key) ?? Promise.resolve();
+  const result = previous.then(task, task);
+  const tail = result.then(
+    () => void 0,
+    () => void 0
+  );
+  tails.set(key, tail);
+  void tail.then(() => {
+    if (tails.get(key) === tail) tails.delete(key);
+  });
+  return result;
+}
+
+// src/host/actions/refs.ts
+function success(operation, head) {
+  return { ok: true, outcome: "success", operation, headBefore: head, headAfter: head, conflictedPaths: [] };
+}
+function writeFailure(result, kind, name2) {
+  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
+  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
+  if (result.exitCode === 0) return null;
+  const detail = result.stderr.split("\n").map((line) => line.trim()).filter((line) => line !== "").slice(0, 3).join("; ");
+  if (/already exists/iu.test(detail)) return { code: "invalid-request", message: `${kind} already exists: ${name2}` };
+  return {
+    code: "git-failed",
+    message: detail === "" ? `git could not create the ${kind}` : detail
+  };
+}
+async function addTag(options, request, signal) {
+  const nameProblem2 = await checkNewRefName(options, "tag", request.name, signal);
+  if (nameProblem2 !== null) return { ok: false, error: nameProblem2, repository: "unchanged" };
+  const argv = request.kind === "annotated" ? ["tag", "-a", request.name, "-m", request.message ?? "", request.hash] : ["tag", request.name, request.hash];
+  const written = await options.runner.run(argv, { cwd: options.cwd, signal });
+  const failure2 = writeFailure(written, "tag", request.name);
+  if (failure2 !== null) return { ok: false, error: failure2, repository: "unchanged" };
+  return success("add-tag", options.head);
+}
+async function createBranch(options, request, signal) {
+  const nameProblem2 = await checkNewRefName(options, "branch", request.name, signal);
+  if (nameProblem2 !== null) return { ok: false, error: nameProblem2, repository: "unchanged" };
+  const written = await options.runner.run(["branch", request.name, request.hash], {
+    cwd: options.cwd,
+    signal
+  });
+  const failure2 = writeFailure(written, "branch", request.name);
+  if (failure2 !== null) return { ok: false, error: failure2, repository: "unchanged" };
+  return success("create-branch", options.head);
+}
+
+// src/host/actions/state.ts
+import { access } from "node:fs/promises";
+import { isAbsolute, resolve } from "node:path";
+var HEAD_ARGS = ["rev-parse", "--verify", "--quiet", "HEAD"];
+var BRANCH_ARGS = ["symbolic-ref", "--quiet", "--short", "HEAD"];
+var SEQUENCE_ARGS = [
+  "rev-parse",
+  "--git-path",
+  "MERGE_HEAD",
+  "--git-path",
+  "rebase-merge",
+  "--git-path",
+  "rebase-apply",
+  "--git-path",
+  "CHERRY_PICK_HEAD",
+  "--git-path",
+  "REVERT_HEAD"
+];
+var SEQUENCE_FILES = ["merge", "rebase", "rebase", "cherry-pick", "revert"];
+function failure(code, message) {
+  return { ok: false, error: { code, message } };
+}
+function commandFailure(result) {
+  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
+  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
+  return null;
+}
+async function readActionState(options, signal) {
+  const { runner, cwd } = options;
+  const headRun = await runner.run([...HEAD_ARGS], { cwd, signal });
+  const headFailure = commandFailure(headRun);
+  if (headFailure !== null) return { ok: false, error: headFailure };
+  if (headRun.exitCode !== 0 && headRun.stderr.trim() !== "") {
+    return failure("git-failed", headRun.stderr.trim());
+  }
+  const head = headRun.exitCode === 0 && headRun.stdout.trim() !== "" ? headRun.stdout.trim() : null;
+  const branchRun = await runner.run([...BRANCH_ARGS], { cwd, signal });
+  const branchFailure = commandFailure(branchRun);
+  if (branchFailure !== null) return { ok: false, error: branchFailure };
+  if (branchRun.exitCode !== 0 && branchRun.exitCode !== 1) {
+    return failure("git-failed", branchRun.stderr.trim() === "" ? "the current branch could not be read" : branchRun.stderr.trim());
+  }
+  const branch = branchRun.exitCode === 0 && branchRun.stdout.trim() !== "" ? branchRun.stdout.trim() : null;
+  const statusRun = await runner.run([...WORKTREE_STATUS_ARGS], { cwd, signal });
+  const statusFailure = commandFailure(statusRun);
+  if (statusFailure !== null) return { ok: false, error: statusFailure };
+  if (statusRun.exitCode !== 0) {
+    return failure("git-failed", statusRun.stderr.trim() === "" ? "the worktree state could not be read" : statusRun.stderr.trim());
+  }
+  const sequenceRun = await runner.run([...SEQUENCE_ARGS], { cwd, signal });
+  const sequenceFailure = commandFailure(sequenceRun);
+  if (sequenceFailure !== null) return { ok: false, error: sequenceFailure };
+  if (sequenceRun.exitCode !== 0) {
+    return failure("git-failed", sequenceRun.stderr.trim() === "" ? "the sequence state could not be read" : sequenceRun.stderr.trim());
+  }
+  const paths = sequenceRun.stdout.split("\n").map((line) => line.trim());
+  const sequence = [];
+  for (let index = 0; index < SEQUENCE_FILES.length; index += 1) {
+    const name2 = SEQUENCE_FILES[index];
+    const path = paths[index];
+    if (name2 === void 0 || path === void 0 || path === "") continue;
+    try {
+      await access(isAbsolute(path) ? path : resolve(cwd, path));
+    } catch {
+      continue;
+    }
+    if (!sequence.includes(name2)) sequence.push(name2);
+  }
+  return {
+    ok: true,
+    state: {
+      head,
+      branch,
+      detached: head !== null && branch === null,
+      dirty: statusRun.stdout !== "",
+      sequence
+    }
+  };
+}
+
+// src/host/actions/run.ts
+var OPERATIONS = [
+  "add-tag",
+  "create-branch",
+  "checkout",
+  "cherry-pick",
+  "revert",
+  "merge",
+  "rebase",
+  "reset"
+];
+var FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
+function refusal(code, message, repository = "unchanged") {
+  return { ...fail(code, message), repository };
+}
+function recordOf(request) {
+  return request !== null && typeof request === "object" ? request : null;
+}
+function baseProblem(record) {
+  const { sessionId, hash, operation } = record;
+  if (typeof sessionId !== "string" || sessionId === "") return "sessionId must be a non-empty string";
+  if (typeof hash !== "string" || !FULL_HASH.test(hash)) return "hash must be a full hexadecimal commit id";
+  if (typeof operation !== "string" || !OPERATIONS.includes(operation)) {
+    return "unknown operation";
+  }
+  if (record.expectedHead !== void 0 && typeof record.expectedHead !== "string") {
+    return "expectedHead must be a string";
+  }
+  if (record.expectedBranch !== void 0 && typeof record.expectedBranch !== "string") {
+    return "expectedBranch must be a string";
+  }
+  return null;
+}
+function addTagProblem(record) {
+  if (typeof record.name !== "string" || record.name === "") return "name must be a non-empty string";
+  if (record.kind !== "lightweight" && record.kind !== "annotated") {
+    return 'kind must be "lightweight" or "annotated"';
+  }
+  if (record.message !== void 0 && typeof record.message !== "string") return "message must be a string";
+  if (record.kind === "annotated" && (typeof record.message !== "string" || record.message.trim() === "")) {
+    return "an annotated tag needs a non-empty message";
+  }
+  return null;
+}
+function createBranchProblem(record) {
+  if (typeof record.name !== "string" || record.name === "") return "name must be a non-empty string";
+  if (typeof record.checkout !== "boolean") return "checkout must be a boolean";
+  return null;
+}
+function commandFailure2(result) {
+  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
+  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
+  return null;
+}
+async function runGitAction(options, request, signal) {
+  const record = recordOf(request);
+  if (record === null) return refusal("invalid-request", "request must be an object");
+  const base = baseProblem(record);
+  if (base !== null) return refusal("invalid-request", base);
+  const operation = record.operation;
+  if (operation === "add-tag") {
+    const problem = addTagProblem(record);
+    if (problem !== null) return refusal("invalid-request", problem);
+  } else if (operation === "create-branch") {
+    const problem = createBranchProblem(record);
+    if (problem !== null) return refusal("invalid-request", problem);
+  } else if (operation !== "checkout") {
+    return refusal("not-implemented", `${operation} is not implemented yet`);
+  }
+  const hash = record.hash.toLowerCase();
+  const probe = await options.runner.run(["rev-parse", "--show-toplevel"], { cwd: options.cwd, signal });
+  const probeFailure = commandFailure2(probe);
+  if (probeFailure !== null) return refusal(probeFailure.code, probeFailure.message, "unknown");
+  if (probe.exitCode !== 0) {
+    const detail = probe.stderr.trim();
+    return refusal("git-failed", detail === "" ? "the worktree root could not be resolved" : detail, "unknown");
+  }
+  const root = probe.stdout.trim();
+  if (root === "") return refusal("git-failed", "the worktree root could not be resolved", "unknown");
+  return enqueueGitAction(root, async () => {
+    const read = await readActionState({ runner: options.runner, cwd: root }, signal);
+    if (!read.ok) return refusal(read.error.code, read.error.message, "unknown");
+    const state = read.state;
+    if (record.expectedHead !== void 0 && state.head !== record.expectedHead.toLowerCase()) {
+      return refusal(
+        "invalid-request",
+        `HEAD moved: expected ${String(record.expectedHead)}, found ${state.head ?? "none"}`
+      );
+    }
+    if (record.expectedBranch !== void 0 && state.branch !== record.expectedBranch) {
+      return refusal(
+        "invalid-request",
+        `branch moved: expected ${String(record.expectedBranch)}, found ${state.branch ?? "none"}`
+      );
+    }
+    const kind = await options.runner.run(["cat-file", "-t", hash], { cwd: root, signal });
+    const kindFailure = commandFailure2(kind);
+    if (kindFailure !== null) return refusal(kindFailure.code, kindFailure.message, "unknown");
+    if (kind.exitCode !== 0) return refusal("invalid-request", `commit not found: ${hash}`);
+    const objectType = kind.stdout.trim();
+    if (objectType !== "commit") {
+      return refusal("invalid-request", `object is not a commit: ${objectType === "" ? "unknown" : objectType}`);
+    }
+    if (operation === "add-tag") {
+      return addTag(
+        { runner: options.runner, cwd: root, head: state.head },
+        {
+          hash,
+          name: record.name,
+          kind: record.kind,
+          ...typeof record.message === "string" ? { message: record.message } : {}
+        },
+        signal
+      );
+    }
+    if (operation === "create-branch") {
+      if (record.checkout === true) {
+        return createBranchAndCheckout(
+          { runner: options.runner, cwd: root, head: state.head },
+          { hash, name: record.name },
+          signal
+        );
+      }
+      return createBranch(
+        { runner: options.runner, cwd: root, head: state.head },
+        { hash, name: record.name },
+        signal
+      );
+    }
+    return checkoutCommit({ runner: options.runner, cwd: root, head: state.head }, { hash }, signal);
+  });
 }
 
 // src/host/detail.ts
@@ -1364,7 +1594,7 @@ async function collectShow(options, request, signal) {
 
 // src/host/snapshot.ts
 var MAX_SNAPSHOT_COMMITS = 5e3;
-var REF_FORMAT = "--format=%(refname)%00%(objectname)%00%(HEAD)";
+var REF_FORMAT2 = "--format=%(refname)%00%(objectname)%00%(HEAD)";
 var LOG_FORMAT2 = "--pretty=format:%H|%P|%an|%at|%s";
 function emptySnapshot(root) {
   return {
@@ -1439,7 +1669,7 @@ async function collectSnapshot(options, request = {}, signal) {
   const maxCommits = clampCommits(request.maxCommits, options.maxCommits);
   const commands = [
     options.runner.run(["status", "--porcelain=v2", "-z", "--branch"], { cwd: root, signal }),
-    options.runner.run(["for-each-ref", REF_FORMAT, "refs/heads", "refs/remotes", "refs/tags"], { cwd: root, signal }),
+    options.runner.run(["for-each-ref", REF_FORMAT2, "refs/heads", "refs/remotes", "refs/tags"], { cwd: root, signal }),
     options.runner.run(["diff", "--numstat", "-z"], { cwd: root, signal }),
     options.runner.run(["diff", "--cached", "--numstat", "-z"], { cwd: root, signal }),
     // The remote list rides the same first-paint read: a client that wants to
@@ -1493,121 +1723,6 @@ async function collectSnapshot(options, request = {}, signal) {
       stats: mergeStats(parseNumStatZ(stagedStats.stdout), parseNumStatZ(worktreeStats.stdout)),
       remotes: parseRemotes(remotes.stdout)
     }
-  };
-}
-
-// src/host/switch.ts
-var REF_FORMAT2 = "--format=%(refname)";
-var HEADS_PREFIX2 = "refs/heads/";
-var STASH_TOP_ARGS = ["stash", "list", "--format=%H", "-1"];
-var STASH_POP_ARGS = ["stash", "pop", "stash@{0}"];
-var MAX_NAME_LENGTH2 = 255;
-var MAX_DETAIL_LINES = 3;
-var NAME_RULES = [
-  ["must not contain a NUL byte", (name2) => name2.includes("\0")],
-  ["must not contain a space", (name2) => name2.includes(" ")],
-  ['must not contain ".."', (name2) => name2.includes("..")],
-  ['must not contain "~"', (name2) => name2.includes("~")],
-  ['must not contain "^"', (name2) => name2.includes("^")],
-  ['must not contain "@{"', (name2) => name2.includes("@{")],
-  ["must not start with a dash", (name2) => name2.startsWith("-")],
-  ["must not end with a slash", (name2) => name2.endsWith("/")]
-];
-function nameProblem(value) {
-  if (typeof value !== "string" || value === "") return "name must be a non-empty string";
-  if (value.length > MAX_NAME_LENGTH2) return `name must be at most ${String(MAX_NAME_LENGTH2)} characters`;
-  for (const [reason, invalid] of NAME_RULES) {
-    if (invalid(value)) return `name ${reason}`;
-  }
-  return null;
-}
-function localBranchNames(text) {
-  const names = /* @__PURE__ */ new Set();
-  for (const raw of text.split("\n")) {
-    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-    if (line.startsWith(HEADS_PREFIX2)) names.add(line.slice(HEADS_PREFIX2.length));
-  }
-  return names;
-}
-function detailOf2(result) {
-  const lines = result.stderr.split("\n").map((line) => line.trim()).filter((line) => line !== "").slice(0, MAX_DETAIL_LINES);
-  if (lines.length > 0) return lines.join("; ");
-  return result.exitCode === null ? "the command was terminated by a signal" : `the command exited with code ${String(result.exitCode)}`;
-}
-function readFailure(result) {
-  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
-  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
-  if (result.exitCode !== 0) return { code: "git-failed", message: detailOf2(result) };
-  if (result.stdoutLossy) return { code: "git-failed", message: "command output exceeded the collection budget" };
-  return null;
-}
-async function readStashTop(runner, cwd, signal) {
-  const listed = await runner.run([...STASH_TOP_ARGS], { cwd, signal });
-  const failure2 = readFailure(listed);
-  if (failure2 !== null) return { failure: failure2 };
-  const [first = ""] = listed.stdout.split("\n");
-  const top = first.trim();
-  return { top: top === "" ? null : top };
-}
-function stashMessage(name2) {
-  return `git-explorer: \u5207\u6362 ${name2} \u524D\u81EA\u52A8\u6682\u5B58`;
-}
-function switchFailure(result) {
-  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
-  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
-  if (result.stderr.includes("did not match any file(s) known to git") || result.stderr.includes("invalid reference")) {
-    return { code: "invalid-request", message: `git rejected the branch name: ${detailOf2(result)}` };
-  }
-  return { code: "git-failed", message: detailOf2(result) };
-}
-async function switchToBranch(options, request, signal) {
-  const cwd = request.cwd ?? options.cwd;
-  const problem = nameProblem(request.name);
-  if (problem !== null) return fail("invalid-request", problem);
-  const inventory = await options.runner.run(["for-each-ref", REF_FORMAT2, "refs/heads"], { cwd, signal });
-  const inventoryError = readFailure(inventory);
-  if (inventoryError !== null) return { ok: false, error: inventoryError };
-  if (!localBranchNames(inventory.stdout).has(request.name)) {
-    return fail("invalid-request", `branch not found: ${request.name}`);
-  }
-  const status = await options.runner.run([...WORKTREE_STATUS_ARGS], { cwd, signal });
-  const statusError = readFailure(status);
-  if (statusError !== null) return { ok: false, error: statusError };
-  const dirty = status.stdout !== "";
-  let stashEntry = null;
-  if (dirty) {
-    const before = await readStashTop(options.runner, cwd, signal);
-    if (before.failure !== void 0) return { ok: false, error: before.failure };
-    const stash = await options.runner.run(
-      ["stash", "push", "--include-untracked", "-m", stashMessage(request.name)],
-      { cwd, signal }
-    );
-    const stashError = readFailure(stash);
-    if (stashError !== null) return { ok: false, error: stashError };
-    const after = await readStashTop(options.runner, cwd, signal);
-    if (after.failure !== void 0) return { ok: false, error: after.failure };
-    if (after.top !== null && after.top !== before.top) stashEntry = after.top;
-  }
-  const switched = await options.runner.run(["switch", "--no-guess", request.name], { cwd, signal });
-  if (switched.timedOut || switched.cancelled || switched.exitCode !== 0) {
-    const failure2 = switchFailure(switched);
-    if (stashEntry === null) return { ok: false, error: failure2 };
-    const rollback = await options.runner.run([...STASH_POP_ARGS], { cwd });
-    const rollbackError = readFailure(rollback);
-    const note = rollbackError === null ? "auto-stash restored" : `auto-stash rollback failed: ${rollbackError.message}`;
-    return fail(failure2.code, `${failure2.message}; ${note}`);
-  }
-  if (stashEntry === null) return { ok: true, branch: request.name, stash: { stashed: false, restored: false } };
-  const popped = await options.runner.run([...STASH_POP_ARGS], { cwd });
-  const restoreError = readFailure(popped);
-  if (restoreError === null) {
-    return { ok: true, branch: request.name, stash: { stashed: true, restored: true } };
-  }
-  const message = popped.timedOut ? "the command exceeded its deadline" : detailOf2(popped);
-  return {
-    ok: true,
-    branch: request.name,
-    stash: { stashed: true, restored: false, conflict: true, message }
   };
 }
 

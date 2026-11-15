@@ -15,8 +15,8 @@
  */
 import type { GitRunRequest, GitRunResult } from "../host/types.ts";
 
-/** The two writes this slice can build a request for. */
-export type CommitActionKind = "add-tag" | "create-branch";
+/** The writes this form can build a request for. */
+export type CommitActionKind = "add-tag" | "create-branch" | "checkout";
 
 /** How a tag records itself: a commit ref, or a tag object with a message. */
 export type CommitTagKind = "lightweight" | "annotated";
@@ -42,6 +42,14 @@ export interface CommitActionState {
   readonly name: string;
   readonly tagKind: CommitTagKind;
   readonly message: string;
+  /**
+   * Whether a new branch is switched to right after it is written.
+   *
+   * Absent means "only create the ref", which is what the menu row promises;
+   * the form's checkbox turns this on. A checkout of a commit has no branch to
+   * name, so the flag never applies there.
+   */
+  readonly checkout?: boolean;
   readonly phase: "editing" | "submitting";
   /** A validation problem raised by the last submit attempt. */
   readonly issue?: CommitActionIssue;
@@ -54,6 +62,7 @@ export interface CommitActionEdit {
   readonly name?: string;
   readonly tagKind?: CommitTagKind;
   readonly message?: string;
+  readonly checkout?: boolean;
 }
 
 /** A validated request or the one reason it could not be built. */
@@ -121,6 +130,13 @@ export function editCommitAction(state: CommitActionState, edit: CommitActionEdi
  */
 export function validateCommitAction(state: CommitActionState, sessionId: string): CommitActionValidation {
   if (!isFullCommitHash(state.target.hash)) return { ok: false, issue: "hashIncomplete" };
+  // Checking out a commit names nothing new, so it has no name to validate.
+  if (state.kind === "checkout") {
+    return {
+      ok: true,
+      request: { sessionId, operation: "checkout", hash: state.target.hash },
+    };
+  }
   const issue = nameIssue(state.name);
   if (issue !== null) return { ok: false, issue };
   if (state.kind === "add-tag") {
@@ -148,7 +164,7 @@ export function validateCommitAction(state: CommitActionState, sessionId: string
       operation: "create-branch",
       hash: state.target.hash,
       name: state.name,
-      checkout: false,
+      checkout: state.checkout === true,
     },
   };
 }
@@ -196,4 +212,21 @@ export function failCommitAction(state: CommitActionState, message: string): Com
 export function commitActionFailure(result: GitRunResult): string | undefined {
   if (result.ok) return undefined;
   return result.error.message === "" ? result.error.code : result.error.message;
+}
+
+/**
+ * What a successful action still owes the reader when its restore conflicted.
+ *
+ * `partial` is the host saying the write landed but the parked changes stayed
+ * on the stack with conflicts in the worktree. The returned detail is the
+ * paths, or the host's own summary when it listed none; undefined for every
+ * other result keeps the caller's success path a single branch.
+ * @param result - the host's answer to an action.
+ * @returns the detail of a conflicted restore, empty when the host named none.
+ */
+export function commitActionConflict(result: GitRunResult): string | undefined {
+  if (!result.ok || result.outcome !== "partial") return undefined;
+  const paths = result.conflictedPaths.join(", ");
+  if (paths !== "") return paths;
+  return result.message === undefined ? "" : result.message;
 }

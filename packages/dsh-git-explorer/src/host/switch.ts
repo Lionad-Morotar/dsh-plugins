@@ -1,54 +1,89 @@
 /**
- * Branch switching: the panel's only write action.
+ * HEAD moves: switching to a branch the repository already has, and checking
+ * out one commit (detached) or a branch that is created and checked out in the
+ * same gesture.
  *
- * The child gets exactly `git switch --no-guess <name>` as an argv array, so
- * nothing about the name is ever seen by a shell. Two boundaries remain and
- * both are enforced here:
+ * The child gets fixed argv arrays built from an already validated name and a
+ * full object id, so nothing about either is ever seen by a shell. Two
+ * boundaries remain and both are enforced here:
  *
- * - The name is checked against the real `refs/heads` inventory before the
- *   switch runs. A revision expression (`HEAD~1`, `@{1}`) is a valid argument
- *   to `git switch` but not a branch, and the enumeration is what tells them
- *   apart; a leading dash would be read as an option instead of a name.
- * - `--no-guess` keeps a name that only exists as a remote-tracking ref from
- *   silently creating a local branch. The panel switches between branches the
- *   repository already has; it never creates, renames or deletes one.
+ * - a switch target is checked against the real `refs/heads` inventory before
+ *   the switch runs. A revision expression (`HEAD~1`, `@{1}`) is a valid
+ *   argument to `git switch` but not a branch, and the enumeration is what
+ *   tells them apart; a leading dash would be read as an option instead of a
+ *   name. `--no-guess` keeps a name that only exists as a remote-tracking ref
+ *   from silently creating a local branch.
+ * - a branch created by the panel is checked against git's own name rules and
+ *   proven free before anything moves (`checkNewRefName`), because `git switch
+ *   -c` would otherwise create a second branch next to the one the reader
+ *   meant.
  *
  * The inventory is read with full ref names. `%(refname:short)` is shorter but
  * ambiguous when a tag shares a branch name: git then prints `heads/<name>`,
  * which would reject a branch that really exists.
  *
- * A dirty worktree cannot be switched in place, so its changes are parked in a
- * stash entry (`--include-untracked`) before the switch and applied back after
- * it. The ordering is what keeps the worktree recoverable: a failed switch pops
- * the entry back, and a failing restore keeps the entry and still reports the
- * switch as successful, because the branch really did change. A stashed restore
- * that conflicts writes markers into the worktree; those markers are the state
- * the user has to resolve, so nothing is aborted or dropped here.
+ * A dirty worktree cannot be moved in place, so every action here parks it in a
+ * stash entry first and puts it back afterwards (`./actions/stash.ts` owns the
+ * ordering and the two object-id probes). A failed action pops the entry back;
+ * a failing restore keeps the entry and still reports the move as having
+ * happened, because HEAD really did change. A stashed restore that conflicts
+ * writes markers into the worktree; those markers are the state the user has to
+ * resolve, so nothing is aborted or dropped here.
  *
- * `stash push` is not guaranteed to create an entry: a worktree can be dirty
- * for content the stash cannot capture (a submodule whose own files changed),
- * and git then exits 0 without touching the stack. The top object id is read on
- * both sides of the push, so an unchanged top proves nothing was parked; the
- * restore and rollback are skipped entirely in that case, because a pop would
- * silently consume an older entry that belongs to the user. Both pops name
- * `stash@{0}` explicitly rather than relying on pop's default operand.
+ * `checkout` deliberately uses `git switch --detach <hash>` and nothing else:
+ * `--no-guess` in the same argv would change which spelling git accepts, and
+ * the caller has already proven the string is a full commit id.
  */
+import { checkNewRefName } from "./actions/names.ts";
+import {
+  detailOf,
+  parkWorktree,
+  readFailure,
+  restoreWorktree,
+  unmergedPaths,
+  type StashParkResult,
+} from "./actions/stash.ts";
 import { WORKTREE_STATUS_ARGS } from "./branches.ts";
 import { fail } from "./failure.ts";
 import type { GitRunner, GitRunResult } from "./git.ts";
-import type { GitFailure, GitSwitchRequest, GitSwitchResult } from "./types.ts";
+import type {
+  GitFailure,
+  GitRunOperation,
+  GitRunResult as ActionRunResult,
+  GitSwitchRequest,
+  GitSwitchResult,
+} from "./types.ts";
 
 export interface SwitchOptions {
   readonly runner: GitRunner;
   readonly cwd: string;
 }
 
+/**
+ * Options for an action that moves HEAD.
+ *
+ * `head` is what the entry endpoint read before it let the action start; the
+ * action reports it back as `headBefore`, and uses it to tell a refused command
+ * that moved nothing from one that already landed.
+ */
+export interface HeadActionOptions extends SwitchOptions {
+  readonly head: string | null;
+}
+
+/** One commit to check out detached. */
+export interface CheckoutRequest {
+  readonly hash: string;
+}
+
+/** One branch to create at a commit and switch to. */
+export interface CreateBranchCheckoutRequest {
+  readonly hash: string;
+  readonly name: string;
+}
+
 const REF_FORMAT = "--format=%(refname)";
 const HEADS_PREFIX = "refs/heads/";
-const STASH_TOP_ARGS = ["stash", "list", "--format=%H", "-1"];
-const STASH_POP_ARGS = ["stash", "pop", "stash@{0}"];
 const MAX_NAME_LENGTH = 255;
-const MAX_DETAIL_LINES = 3;
 
 /**
  * Shapes that cannot be a local branch, checked in this order so the message
@@ -85,57 +120,7 @@ function localBranchNames(text: string): Set<string> {
   return names;
 }
 
-/**
- * One line the overlay can display: the first three non-empty stderr lines,
- * trimmed and semicolon separated. A silent failure falls back to the exit
- * status so the panel never reports an empty reason.
- */
-function detailOf(result: GitRunResult): string {
-  const lines = result.stderr
-    .split("\n")
-    .map(line => line.trim())
-    .filter(line => line !== "")
-    .slice(0, MAX_DETAIL_LINES);
-  if (lines.length > 0) return lines.join("; ");
-  return result.exitCode === null
-    ? "the command was terminated by a signal"
-    : `the command exited with code ${String(result.exitCode)}`;
-}
-
-/** Map any failed read command; null means its stdout is usable. */
-function readFailure(result: GitRunResult): GitFailure | null {
-  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
-  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
-  if (result.exitCode !== 0) return { code: "git-failed", message: detailOf(result) };
-  if (result.stdoutLossy) return { code: "git-failed", message: "command output exceeded the collection budget" };
-  return null;
-}
-
-/** Top object id of the stash stack, or null when it is empty. */
-type StashTop =
-  | { readonly top: string | null; readonly failure?: undefined }
-  | { readonly top?: undefined; readonly failure: GitFailure };
-
-/**
- * Read the top of the stash stack. The object id is the only stable identity
- * here: messages are localized and exit codes cannot tell a no-op push from one
- * that created an entry.
- */
-async function readStashTop(runner: GitRunner, cwd: string, signal?: AbortSignal): Promise<StashTop> {
-  const listed = await runner.run([...STASH_TOP_ARGS], { cwd, signal });
-  const failure = readFailure(listed);
-  if (failure !== null) return { failure };
-  const [first = ""] = listed.stdout.split("\n");
-  const top = first.trim();
-  return { top: top === "" ? null : top };
-}
-
-/** The message git shows for the entry this endpoint creates. */
-function stashMessage(name: string): string {
-  return `git-explorer: 切换 ${name} 前自动暂存`;
-}
-
-/** Map a failed `git switch` onto the shared failure vocabulary. */
+/** Map a failed `git switch <branch>` onto the shared failure vocabulary. */
 function switchFailure(result: GitRunResult): GitFailure {
   if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
   // Cancellation comes from the caller, not from git, and still has to leave
@@ -147,6 +132,135 @@ function switchFailure(result: GitRunResult): GitFailure {
     return { code: "invalid-request", message: `git rejected the branch name: ${detailOf(result)}` };
   }
   return { code: "git-failed", message: detailOf(result) };
+}
+
+/** Map a failed `git switch --detach` / `switch -c` onto that same vocabulary. */
+function moveFailure(result: GitRunResult, branch?: string): GitFailure {
+  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
+  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
+  const detail = detailOf(result);
+  // The existence check should have caught this; a name created between the
+  // check and the write is still the same refusal, not an unknown git error.
+  if (branch !== undefined && /already exists/iu.test(detail)) {
+    return { code: "invalid-request", message: `branch already exists: ${branch}` };
+  }
+  return { code: "git-failed", message: detail };
+}
+
+/** The message git shows for the entry the branch switch creates. */
+function switchStashMessage(name: string): string {
+  return `git-explorer: 切换 ${name} 前自动暂存`;
+}
+
+function checkoutStashMessage(hash: string): string {
+  return `git-explorer: 检出 ${hash.slice(0, 7)} 前自动暂存`;
+}
+
+function createBranchStashMessage(name: string): string {
+  return `git-explorer: 新建 ${name} 并检出前自动暂存`;
+}
+
+/**
+ * Read the worktree and park it when it is dirty.
+ *
+ * A failed dirty probe has to stop the action rather than move with an unknown
+ * worktree state: the whole point of the stash step is not to lose changes.
+ */
+async function parkIfDirty(
+  options: SwitchOptions,
+  message: string,
+  signal?: AbortSignal,
+): Promise<StashParkResult> {
+  const status = await options.runner.run([...WORKTREE_STATUS_ARGS], { cwd: options.cwd, signal });
+  const statusError = readFailure(status);
+  if (statusError !== null) return { ok: false, error: statusError, parked: false };
+  if (status.stdout === "") return { ok: true, entry: null };
+  return parkWorktree({ runner: options.runner, cwd: options.cwd }, message, signal);
+}
+
+/** The shape every HEAD move that landed reports. */
+function moved(operation: GitRunOperation, headBefore: string | null, hash: string): ActionRunResult {
+  return {
+    ok: true,
+    outcome: "success",
+    operation,
+    headBefore,
+    headAfter: hash,
+    conflictedPaths: [],
+  };
+}
+
+/**
+ * Whether HEAD still names the commit the action started from.
+ *
+ * `git switch` refuses atomically for the failures git itself decides, but a
+ * hook or an interrupted checkout can leave the command refused while the
+ * worktree already moved. The answer decides only whether the repository may be
+ * called unchanged; a failed probe has to answer "may have moved".
+ */
+async function headStillAt(runner: GitRunner, cwd: string, head: string | null): Promise<boolean> {
+  if (head === null) return false;
+  const probe = await runner.run(["rev-parse", "--verify", "--quiet", "HEAD"], { cwd });
+  if (readFailure(probe) !== null) return false;
+  return probe.stdout.trim() === head;
+}
+
+/**
+ * Report a refused move, after putting a parked worktree back.
+ *
+ * The restore is deliberately not tied to the caller's signal: a cancelled
+ * request still owns a stash entry, and the entry has to go back on the
+ * worktree even though nobody is waiting for the answer anymore.
+ * @param mayHaveParked - true when a push may have landed without a verifiable
+ * entry id, which rules out calling the repository unchanged.
+ * @returns the failure, with `repository: "unknown"` when the worktree may not
+ * be the one the caller last saw.
+ */
+async function refuseHeadMove(
+  options: HeadActionOptions,
+  stashed: string | null,
+  failure: GitFailure,
+  mayHaveParked: boolean,
+): Promise<ActionRunResult> {
+  const stillThere = await headStillAt(options.runner, options.cwd, options.head);
+  if (stashed === null) {
+    return { ok: false, error: failure, repository: stillThere && !mayHaveParked ? "unchanged" : "unknown" };
+  }
+  const rollback = await restoreWorktree({ runner: options.runner, cwd: options.cwd });
+  const note = rollback.ok ? "auto-stash restored" : `auto-stash rollback failed: ${rollback.failure.message}`;
+  return {
+    ok: false,
+    error: { code: failure.code, message: `${failure.message}; ${note}` },
+    repository: rollback.ok && stillThere && !mayHaveParked ? "unchanged" : "unknown",
+  };
+}
+
+/**
+ * Finish a move that landed, restoring the parked worktree.
+ *
+ * The move is already a success when the restore fails: HEAD really changed. A
+ * conflicting pop is reported as `partial`, because the action happened but the
+ * reader has markers to resolve and an entry that is still theirs.
+ */
+async function finishMove(
+  options: HeadActionOptions,
+  stashed: string | null,
+  operation: GitRunOperation,
+  hash: string,
+): Promise<ActionRunResult> {
+  if (stashed === null) return moved(operation, options.head, hash);
+  const restored = await restoreWorktree({ runner: options.runner, cwd: options.cwd });
+  if (restored.ok) return moved(operation, options.head, hash);
+  const paths = await unmergedPaths({ runner: options.runner, cwd: options.cwd });
+  return {
+    ok: true,
+    outcome: "partial",
+    operation,
+    headBefore: options.head,
+    headAfter: hash,
+    conflictedPaths: paths,
+    message: restored.message,
+  };
 }
 
 /**
@@ -171,62 +285,98 @@ export async function switchToBranch(
     return fail("invalid-request", `branch not found: ${request.name}`);
   }
 
-  // A failed dirty probe must stop here rather than switch with an unknown
-  // worktree state: the whole point of the stash step is not to lose changes.
-  const status = await options.runner.run([...WORKTREE_STATUS_ARGS], { cwd, signal });
-  const statusError = readFailure(status);
-  if (statusError !== null) return { ok: false, error: statusError };
-
-  const dirty = status.stdout !== "";
-  // Only a confirmed new entry may be popped later. null means the worktree was
-  // clean, or the push created nothing and there is nothing of ours to restore.
-  let stashEntry: string | null = null;
-  if (dirty) {
-    const before = await readStashTop(options.runner, cwd, signal);
-    // Nothing has moved yet, so the worktree is still exactly as it was.
-    if (before.failure !== undefined) return { ok: false, error: before.failure };
-    const stash = await options.runner.run(
-      ["stash", "push", "--include-untracked", "-m", stashMessage(request.name)],
-      { cwd, signal },
-    );
-    const stashError = readFailure(stash);
-    if (stashError !== null) return { ok: false, error: stashError };
-    const after = await readStashTop(options.runner, cwd, signal);
-    // The push ran but its result cannot be verified. The branch stays put and
-    // no pop is attempted: without the entry id a pop would be a guess, and if
-    // the push did create an entry the changes are safe in the stash.
-    if (after.failure !== undefined) return { ok: false, error: after.failure };
-    if (after.top !== null && after.top !== before.top) stashEntry = after.top;
-  }
+  const parked = await parkIfDirty({ runner: options.runner, cwd }, switchStashMessage(request.name), signal);
+  // Nothing has moved yet, so the worktree is still exactly as it was.
+  if (!parked.ok) return { ok: false, error: parked.error };
+  const stashEntry = parked.entry;
 
   const switched = await options.runner.run(["switch", "--no-guess", request.name], { cwd, signal });
   if (switched.timedOut || switched.cancelled || switched.exitCode !== 0) {
     const failure = switchFailure(switched);
     if (stashEntry === null) return { ok: false, error: failure };
-    // The restore is deliberately not tied to the caller's signal: a cancelled
-    // request still owns a stash entry, and the entry has to go back on the
-    // worktree even though nobody is waiting for the answer anymore.
-    const rollback = await options.runner.run([...STASH_POP_ARGS], { cwd });
-    const rollbackError = readFailure(rollback);
-    const note =
-      rollbackError === null ? "auto-stash restored" : `auto-stash rollback failed: ${rollbackError.message}`;
+    const rollback = await restoreWorktree({ runner: options.runner, cwd });
+    const note = rollback.ok ? "auto-stash restored" : `auto-stash rollback failed: ${rollback.failure.message}`;
     return fail(failure.code, `${failure.message}; ${note}`);
   }
 
   if (stashEntry === null) return { ok: true, branch: request.name, stash: { stashed: false, restored: false } };
 
-  const popped = await options.runner.run([...STASH_POP_ARGS], { cwd });
-  const restoreError = readFailure(popped);
-  if (restoreError === null) {
+  const restored = await restoreWorktree({ runner: options.runner, cwd });
+  if (restored.ok) {
     return { ok: true, branch: request.name, stash: { stashed: true, restored: true } };
   }
   // The checkout already happened, so the switch itself is a success. A
   // conflicting pop writes markers into the worktree and keeps the entry; that
   // is reported, never repaired or dropped behind the user's back.
-  const message = popped.timedOut ? "the command exceeded its deadline" : detailOf(popped);
   return {
     ok: true,
     branch: request.name,
-    stash: { stashed: true, restored: false, conflict: true, message },
+    stash: { stashed: true, restored: false, conflict: true, message: restored.message },
   };
+}
+
+/**
+ * Check out one commit in detached HEAD, leaving every branch where it is.
+ *
+ * The target is a complete commit id by the time this runs: the entry endpoint
+ * refuses anything that is not one, so a revision expression or a tree cannot
+ * reach the command.
+ * @param options - runner, worktree root and HEAD as read before the action.
+ * @param request - the commit to land on.
+ * @param signal - the caller's signal; the stash cleanup does not inherit it.
+ * @returns the move's outcome, `partial` when the restore conflicted.
+ */
+export async function checkoutCommit(
+  options: HeadActionOptions,
+  request: CheckoutRequest,
+  signal?: AbortSignal,
+): Promise<ActionRunResult> {
+  const parked = await parkIfDirty(options, checkoutStashMessage(request.hash), signal);
+  if (!parked.ok) {
+    return { ok: false, error: parked.error, repository: parked.parked ? "unknown" : "unchanged" };
+  }
+
+  const switched = await options.runner.run(["switch", "--detach", request.hash], {
+    cwd: options.cwd,
+    signal,
+  });
+  if (switched.timedOut || switched.cancelled || switched.exitCode !== 0) {
+    return refuseHeadMove(options, parked.entry, moveFailure(switched), false);
+  }
+  return finishMove(options, parked.entry, "checkout", request.hash);
+}
+
+/**
+ * Create a local branch at one commit and switch to it.
+ *
+ * The name is checked against git's rules and proven free before the worktree is
+ * parked, so a taken name cannot leave an entry behind. `git switch -c` then
+ * writes the ref and moves HEAD; a refusal is reported with the stash already
+ * restored, and a success restores the parked changes onto the new branch.
+ * @param options - runner, worktree root and HEAD as read before the action.
+ * @param request - the branch name and the commit it starts from.
+ * @param signal - the caller's signal; the stash cleanup does not inherit it.
+ * @returns the move's outcome, `partial` when the restore conflicted.
+ */
+export async function createBranchAndCheckout(
+  options: HeadActionOptions,
+  request: CreateBranchCheckoutRequest,
+  signal?: AbortSignal,
+): Promise<ActionRunResult> {
+  const nameError = await checkNewRefName({ runner: options.runner, cwd: options.cwd }, "branch", request.name, signal);
+  if (nameError !== null) return { ok: false, error: nameError, repository: "unchanged" };
+
+  const parked = await parkIfDirty(options, createBranchStashMessage(request.name), signal);
+  if (!parked.ok) {
+    return { ok: false, error: parked.error, repository: parked.parked ? "unknown" : "unchanged" };
+  }
+
+  const switched = await options.runner.run(["switch", "-c", request.name, request.hash], {
+    cwd: options.cwd,
+    signal,
+  });
+  if (switched.timedOut || switched.cancelled || switched.exitCode !== 0) {
+    return refuseHeadMove(options, parked.entry, moveFailure(switched, request.name), false);
+  }
+  return finishMove(options, parked.entry, "create-branch", request.hash);
 }

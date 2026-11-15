@@ -356,7 +356,8 @@ describe("runGitAction dispatch", () => {
   it("answers operations outside this slice with not-implemented and changes nothing", async () => {
     await withRepository(async repo => {
       const target = headOf(repo);
-      const result = await run(repo, { sessionId: "s1", operation: "checkout", hash: target });
+      // `cherry-pick` still belongs to a later slice; `checkout` no longer does.
+      const result = await run(repo, { sessionId: "s1", operation: "cherry-pick", hash: target });
 
       expect(result).toEqual({
         ok: false,

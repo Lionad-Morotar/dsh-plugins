@@ -27,6 +27,7 @@ import { HistoryPane, UNCOMMITTED } from "./history-pane.tsx";
 import { CommitActionView } from "./commit-action-view.tsx";
 import {
   beginCommitAction,
+  commitActionConflict,
   commitActionFailure,
   createCommitAction,
   editCommitAction,
@@ -82,7 +83,7 @@ import {
   resetDetailHeight,
   saveDetailHeight,
 } from "./detail-height.ts";
-import { describeFailure, probeRunEndpoint, unwrapTransport, type GitRemoteFace, type RemoteResolver } from "./wire.ts";
+import { RUN_PROBE_HASH, describeFailure, unwrapTransport, type GitRemoteFace, type RemoteResolver } from "./wire.ts";
 import { createWorkspaceMenu } from "./workspace-menu.tsx";
 import { repoLabel, type WorkspaceSwitchWiring } from "./workspace-switch.ts";
 import type { GitCommitNode, GitQueryResult, GitRunResult, GitSnapshot, GitSnapshotResult } from "../host/types.ts";
@@ -97,6 +98,43 @@ import { VIEW_ID } from "../shared.ts";
  * "about to search".
  */
 const SEARCH_DEBOUNCE_MS = 250;
+
+/** What the action endpoint answered it can do; the menu is built from this. */
+interface WriteCapabilities {
+  readonly canRun: boolean;
+  readonly canCheckout: boolean;
+}
+
+const NO_WRITES: WriteCapabilities = { canRun: false, canCheckout: false };
+
+/**
+ * Ask the host which commit actions it implements.
+ *
+ * The probe names a checkout of an object id that cannot exist, so it writes
+ * nothing (the host stops at its own validation). A host that has checkout
+ * refuses the missing commit, while one built before it answers
+ * `not-implemented`; either answer proves the route exists, which is the half
+ * the copy rows and the ref writes need, and the refusal code is what keeps a
+ * checkout row off a host that cannot honour it.
+ * @param face - the Remote face, or undefined before the host half mounts.
+ * @param sessionId - session whose worktree the probe names.
+ * @returns what the write menu may offer.
+ */
+async function probeWriteCapabilities(
+  face: GitRemoteFace | undefined,
+  sessionId: string,
+): Promise<WriteCapabilities> {
+  if (face === undefined || typeof face.run !== "function") return NO_WRITES;
+  try {
+    const transport = await face.run.call(face, { sessionId, operation: "checkout", hash: RUN_PROBE_HASH });
+    const unwrapped = unwrapTransport<GitRunResult>(transport);
+    if (!unwrapped.ok) return NO_WRITES;
+    const implemented = unwrapped.result.ok || unwrapped.result.error.code !== "not-implemented";
+    return { canRun: true, canCheckout: implemented };
+  } catch {
+    return NO_WRITES;
+  }
+}
 
 /** The `workbench.views` seam this view binds and jumps through. */
 export interface ViewSeamFace {
@@ -415,9 +453,10 @@ export function createGitExplorerView(wiring: ViewWiring) {
       readonly anchor: CommitMenuAnchor;
       readonly trigger: HTMLElement;
     } | null>(null);
-    // Whether this host answered the action endpoint. False until the probe
-    // resolves, so an old host can never be shown a write row even for one frame.
-    const [runActions, setRunActions] = useState(false);
+    // What this host answered the action endpoint can do. False until the
+    // probe resolves, so an old host can never be shown a write row even for
+    // one frame.
+    const [writeActions, setWriteActions] = useState<WriteCapabilities>(NO_WRITES);
     // The section, for looking the history list up again when the row that
     // opened the menu has left the page.
     const rootRef = useRef<HTMLElement | null>(null);
@@ -1180,12 +1219,12 @@ export function createGitExplorerView(wiring: ViewWiring) {
     // below the action slice ends up with a copy-only menu and no error.
     useEffect(() => {
       if (sessionId === undefined || remote === undefined) {
-        setRunActions(false);
+        setWriteActions(NO_WRITES);
         return;
       }
       let alive = true;
-      void probeRunEndpoint(remote, sessionId).then(available => {
-        if (alive) setRunActions(available);
+      void probeWriteCapabilities(remote, sessionId).then(available => {
+        if (alive) setWriteActions(available);
       });
       return () => {
         alive = false;
@@ -1197,9 +1236,12 @@ export function createGitExplorerView(wiring: ViewWiring) {
      *
      * A successful write reloads the panel through the same two channels a
      * branch switch uses: the snapshot token (history and page) and the shared
-     * branch store (the header inventory). The selection is not touched: the
-     * snapshot effect keeps a hash that still exists, and a tag or a branch does
-     * not rewrite history, so the reader stays on the commit they acted on.
+     * branch store (the header inventory). The row the form acted on is then
+     * selected explicitly, because two of these actions move HEAD onto that
+     * commit: after a checkout the repository is *at* the row, and leaving the
+     * selection to a remembered hash would describe the gesture as a mere write.
+     * A `partial` result still closes nothing: the move landed, the restore
+     * conflicted, and the form keeps that reason on screen.
      */
     const submitCommitActionForm = useCallback((): void => {
       const mounted = commitAction;
@@ -1225,7 +1267,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
           );
           return;
         }
-        setCommitAction(null);
+        selectRow(request.hash);
         refresh();
         branchStore?.bump();
         void branchStore?.load(sessionId);
@@ -1234,10 +1276,33 @@ export function createGitExplorerView(wiring: ViewWiring) {
         .then(() => run.call(face, request))
         .then(transport => {
           const unwrapped = unwrapTransport<GitRunResult>(transport);
-          settle(unwrapped.ok ? commitActionFailure(unwrapped.result) : unwrapped.message);
+          if (!unwrapped.ok) {
+            settle(unwrapped.message);
+            return;
+          }
+          const failure = commitActionFailure(unwrapped.result);
+          if (failure !== undefined) {
+            settle(failure);
+            return;
+          }
+          // The write happened; only the restore needs the reader. The form
+          // stays open with that reason, the same way a conflicted branch
+          // switch keeps its popover, while the panel behind it already shows
+          // the new HEAD.
+          settle(undefined);
+          const conflict = commitActionConflict(unwrapped.result);
+          if (conflict === undefined) {
+            setCommitAction(null);
+            return;
+          }
+          const sentence = t("commit.action.stashConflict");
+          const text = conflict === "" ? sentence : `${sentence} ${conflict}`;
+          setCommitAction(current =>
+            current === null ? null : { ...current, state: failCommitAction(current.state, text) },
+          );
         })
         .catch((error: unknown) => settle(describeFailure(error)));
-    }, [commitAction, sessionId, remote, t, refresh, branchStore]);
+    }, [commitAction, sessionId, remote, t, refresh, branchStore, selectRow]);
 
     // A switch made in the header moves HEAD, the refs on the first history row
     // and the working tree; bumping the token is enough because the snapshot
@@ -1268,8 +1333,8 @@ export function createGitExplorerView(wiring: ViewWiring) {
     // that left the page cannot be acted on through a menu still on screen. The
     // write rows follow the host probe; the copy rows never depend on it.
     const commitMenuEntries = useMemo(
-      () => buildCommitMenu(commitMenu?.target, t, { canRun: runActions }),
-      [commitMenu, t, runActions],
+      () => buildCommitMenu(commitMenu?.target, t, { canRun: writeActions.canRun, canCheckout: writeActions.canCheckout }),
+      [commitMenu, t, writeActions],
     );
 
     return (

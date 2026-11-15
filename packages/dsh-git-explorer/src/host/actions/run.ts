@@ -4,8 +4,8 @@
  * The wire can carry anything, so the union in `types.ts` is checked at runtime
  * too. Four boundaries are enforced here before a command is built:
  *
- * - the operation is one of the eight names, and only the implemented two get
- *   past the dispatch;
+ * - the operation is one of the eight names, and only the implemented ones
+ *   (two ref writes and the two HEAD moves) get past the dispatch;
  * - the hash is a complete object id, never a revision expression;
  * - the target object really is a commit (`git cat-file -t`), so a tree or blob
  *   cannot become a tag target;
@@ -18,6 +18,7 @@
  */
 import { fail } from "../failure.ts";
 import type { GitRunner, GitRunResult as GitCommandResult } from "../git.ts";
+import { checkoutCommit, createBranchAndCheckout } from "../switch.ts";
 import type { GitFailure, GitFailureCode, GitRunOperation, GitRunRequest, GitRunResult } from "../types.ts";
 import { enqueueGitAction } from "./queue.ts";
 import { addTag, createBranch } from "./refs.ts";
@@ -123,12 +124,7 @@ export async function runGitAction(
   } else if (operation === "create-branch") {
     const problem = createBranchProblem(record);
     if (problem !== null) return refusal("invalid-request", problem);
-    // Creating and checking out in one gesture is a later slice; the protocol
-    // already carries the flag so the client does not have to change shape.
-    if (record.checkout === true) {
-      return refusal("not-implemented", "create-branch with checkout arrives in a later slice");
-    }
-  } else {
+  } else if (operation !== "checkout") {
     return refusal("not-implemented", `${operation} is not implemented yet`);
   }
 
@@ -182,10 +178,22 @@ export async function runGitAction(
         signal,
       );
     }
-    return createBranch(
-      { runner: options.runner, cwd: root, head: state.head },
-      { hash, name: record.name as string },
-      signal,
-    );
+    if (operation === "create-branch") {
+      // The flag is what separates "write a ref" from "write a ref and move
+      // HEAD"; the ref-only path never takes the stash or touches the worktree.
+      if (record.checkout === true) {
+        return createBranchAndCheckout(
+          { runner: options.runner, cwd: root, head: state.head },
+          { hash, name: record.name as string },
+          signal,
+        );
+      }
+      return createBranch(
+        { runner: options.runner, cwd: root, head: state.head },
+        { hash, name: record.name as string },
+        signal,
+      );
+    }
+    return checkoutCommit({ runner: options.runner, cwd: root, head: state.head }, { hash }, signal);
   });
 }

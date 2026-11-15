@@ -2,11 +2,14 @@
  * What the history rows' context menu offers, decided without React or the DOM.
  *
  * The menu is a pure function of the row the reader pointed at and of what the
- * host can do. Two read-only copy rows are always there; the two write rows
- * appear only when the host answered that it exposes the action endpoint, so a
- * host below that slice never offers a click that cannot work. Rows carry a
- * group so the renderer can draw one separator per section, and a disabled row
- * carries the reason the reader is owed instead of a grey mystery.
+ * host can do. Two read-only copy rows are always there; the create rows appear
+ * only when the host answered that it exposes the action endpoint, so a host
+ * below that slice never offers a click that cannot work. Checkout is gated one
+ * step further: a host that still answers `not-implemented` for it gets the
+ * menu it can honour, without a row that would only teach the reader that this
+ * panel is broken. Rows carry a group so the renderer can draw one separator
+ * per section, and a disabled row carries the reason the reader is owed instead
+ * of a grey mystery.
  *
  * Action ids are literal and stable because the view dispatches on them: a
  * rename here without the view turns the click into a no-op.
@@ -41,6 +44,7 @@ export const COMMIT_MENU_ACTION = {
 
 /** The write rows' action ids, dispatched by the same view. */
 export const COMMIT_MENU_WRITE_ACTION = {
+  checkout: "commit.action.checkout",
   addTag: "commit.action.addTag",
   createBranch: "commit.action.createBranch",
 } as const;
@@ -87,6 +91,14 @@ export interface CommitMenuOptions {
    * reader that this panel is broken.
    */
   readonly canRun?: boolean;
+  /**
+   * Whether the host implements checkout.
+   *
+   * The route probe answers for the endpoint as a whole, but a host built
+   * before this action still answers `not-implemented` to it. Checkout then
+   * stays out of the menu while the ref writes, which it does implement, stay.
+   */
+  readonly canCheckout?: boolean;
 }
 
 /**
@@ -135,6 +147,10 @@ export function buildCommitMenu(
     group: "create",
     ...(disabled ? { disabled: true, reason } : {}),
   });
+  // Checkout heads the section: it is the one row that moves HEAD without
+  // naming anything, and the other rows in this group either create a ref or
+  // are reached through the form checkout opens.
+  if (options.canCheckout === true) entries.push(write(COMMIT_MENU_WRITE_ACTION.checkout, t("commit.menu.checkout")));
   entries.push(write(COMMIT_MENU_WRITE_ACTION.addTag, t("commit.menu.addTag")));
   entries.push(write(COMMIT_MENU_WRITE_ACTION.createBranch, t("commit.menu.createBranch")));
   return entries;
@@ -146,6 +162,7 @@ export function buildCommitMenu(
  * @returns the action kind, or undefined when the row is not a write.
  */
 export function commitMenuActionKind(id: string): CommitActionKind | undefined {
+  if (id === COMMIT_MENU_WRITE_ACTION.checkout) return "checkout";
   if (id === COMMIT_MENU_WRITE_ACTION.addTag) return "add-tag";
   if (id === COMMIT_MENU_WRITE_ACTION.createBranch) return "create-branch";
   return undefined;

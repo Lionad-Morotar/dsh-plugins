@@ -23,7 +23,12 @@ export interface CommitActionViewProps {
   readonly state: CommitActionState;
   readonly anchor: CommitMenuAnchor;
   readonly t: Translate;
-  readonly onEdit: (edit: { readonly name?: string; readonly tagKind?: CommitTagKind; readonly message?: string }) => void;
+  readonly onEdit: (edit: {
+    readonly name?: string;
+    readonly tagKind?: CommitTagKind;
+    readonly message?: string;
+    readonly checkout?: boolean;
+  }) => void;
   readonly onSubmit: () => void;
   readonly onClose: () => void;
   /** The control the keyboard goes back to when the form closes. */
@@ -87,6 +92,24 @@ function shortHash(hash: string): string {
 /** Localize one validation issue. */
 function issueText(issue: CommitActionIssue, t: Translate): string {
   return t(`commit.action.error.${issue}`);
+}
+
+/** The heading for one action kind. */
+function formTitle(kind: CommitActionState["kind"], t: Translate): string {
+  if (kind === "add-tag") return t("commit.action.addTag.title");
+  if (kind === "create-branch") return t("commit.action.createBranch.title");
+  return t("commit.action.checkout.title");
+}
+
+/** The confirm button's text, including the "and check out" branch form. */
+function submitText(state: CommitActionState, submitting: boolean, t: Translate): string {
+  if (state.kind === "checkout") {
+    return submitting ? t("commit.action.checkout.submitting") : t("commit.action.checkout.submit");
+  }
+  if (state.kind === "create-branch" && state.checkout === true) {
+    return t("commit.action.createBranch.submitCheckedOut");
+  }
+  return submitting ? t("commit.action.submitting") : t("commit.action.submit");
 }
 
 /** One radio row for the tag kind. */
@@ -173,8 +196,9 @@ export function CommitActionView({ state, anchor, t, onEdit, onSubmit, onClose, 
     [],
   );
 
-  const title = state.kind === "add-tag" ? t("commit.action.addTag.title") : t("commit.action.createBranch.title");
+  const title = formTitle(state.kind, t);
   const message = state.error ?? (state.issue === undefined ? undefined : issueText(state.issue, t));
+  const alsoCheckout = state.kind === "create-branch" && state.checkout === true;
 
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
@@ -206,24 +230,44 @@ export function CommitActionView({ state, anchor, t, onEdit, onSubmit, onClose, 
           {`${shortHash(state.target.hash)} ${state.target.subject}`}
         </span>
 
-        <label style={LABEL}>
-          <span>{t("commit.action.name")}</span>
-          <input
-            data-testid="gx-commit-action-name"
-            style={FIELD}
-            value={state.name}
-            placeholder={state.kind === "add-tag" ? t("commit.action.namePlaceholder.tag") : t("commit.action.namePlaceholder.branch")}
-            spellCheck={false}
-            autoComplete="off"
-            disabled={submitting}
-            onChange={event => onEdit({ name: event.currentTarget.value })}
-            onFocus={event => event.currentTarget.select()}
-            autoFocus
-          />
-        </label>
+        {state.kind === "checkout" ? (
+          <p style={{ margin: "8px 0 0", opacity: 0.7 }}>{t("commit.action.checkout.hint")}</p>
+        ) : (
+          <label style={LABEL}>
+            <span>{t("commit.action.name")}</span>
+            <input
+              data-testid="gx-commit-action-name"
+              style={FIELD}
+              value={state.name}
+              placeholder={state.kind === "add-tag" ? t("commit.action.namePlaceholder.tag") : t("commit.action.namePlaceholder.branch")}
+              spellCheck={false}
+              autoComplete="off"
+              disabled={submitting}
+              onChange={event => onEdit({ name: event.currentTarget.value })}
+              onFocus={event => event.currentTarget.select()}
+              autoFocus
+            />
+          </label>
+        )}
 
         {state.kind === "create-branch" ? (
-          <p style={{ margin: "8px 0 0", opacity: 0.7 }}>{t("commit.action.createBranch.hint")}</p>
+          <>
+            <label style={{ ...LABEL, flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <input
+                type="checkbox"
+                data-testid="gx-commit-action-checkout"
+                checked={state.checkout === true}
+                disabled={submitting}
+                onChange={event => onEdit({ checkout: event.currentTarget.checked })}
+              />
+              <span>{t("commit.action.createBranch.checkout")}</span>
+            </label>
+            <p style={{ margin: "6px 0 0", opacity: 0.7 }}>
+              {alsoCheckout
+                ? t("commit.action.createBranch.checkoutHint")
+                : t("commit.action.createBranch.hint")}
+            </p>
+          </>
         ) : null}
 
         {state.kind === "add-tag" ? (
@@ -275,8 +319,14 @@ export function CommitActionView({ state, anchor, t, onEdit, onSubmit, onClose, 
           >
             {t("commit.action.cancel")}
           </button>
-          <button type="submit" style={BUTTON} data-testid="gx-commit-action-submit" disabled={submitting}>
-            {submitting ? t("commit.action.submitting") : t("commit.action.submit")}
+          <button
+            type="submit"
+            style={BUTTON}
+            data-testid="gx-commit-action-submit"
+            disabled={submitting}
+            autoFocus={state.kind === "checkout"}
+          >
+            {submitText(state, submitting, t)}
           </button>
         </div>
       </form>
