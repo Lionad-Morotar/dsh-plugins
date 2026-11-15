@@ -7,7 +7,7 @@
  * reveal arithmetic is covered in `model.test.ts` against the same row-height
  * constant the virtual window uses.
  */
-import { act, createElement } from "react";
+import { act, createElement, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,7 +18,10 @@ import {
   HISTORY_COLUMN_STEP,
 } from "../src/client/history-columns.ts";
 import type { PaneWidthStorage } from "../src/client/pane-width.ts";
-import type { GitCommitNode } from "../src/host/types.ts";
+import { setBranchKitForTest, type HostMenuProps } from "../src/client/platform.ts";
+import { createGitExplorerView } from "../src/client/view.tsx";
+import type { GitRemoteFace, RemoteResult } from "../src/client/wire.ts";
+import type { GitCommitNode, GitQueryResult, GitSnapshot, GitSnapshotResult } from "../src/host/types.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -738,5 +741,466 @@ describe("the uncommitted row's resting band", () => {
     const row = host.querySelector<HTMLElement>('[data-testid="git-uncommitted-row"]');
     if (row === null) throw new Error("uncommitted row missing");
     expect(row.dataset.selected).toBe("true");
+  });
+});
+
+describe("the commit row's context menu", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  let writeText: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    writeText = vi.fn(async (_text: string): Promise<void> => undefined);
+    Object.defineProperty(window.navigator, "clipboard", { configurable: true, value: { writeText } });
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    Reflect.deleteProperty(window.navigator, "clipboard");
+    setBranchKitForTest(null);
+  });
+
+  function pressKey(element: HTMLElement, key: string, init: KeyboardEventInit = {}): KeyboardEvent {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+    element.dispatchEvent(event);
+    return event;
+  }
+
+  function rightClick(element: HTMLElement, x: number, y: number): MouseEvent {
+    const event = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: x,
+      clientY: y,
+      button: 2,
+    });
+    element.dispatchEvent(event);
+    return event;
+  }
+
+  function commitRows(): HTMLElement[] {
+    return Array.from(host.querySelectorAll<HTMLElement>('[data-testid="git-history-row"]'));
+  }
+
+  function menu(): HTMLElement | undefined {
+    return host.querySelector<HTMLElement>('[data-testid="gx-commit-menu"]') ?? undefined;
+  }
+
+  function menuItem(action: string): HTMLElement {
+    const item = host.querySelector<HTMLElement>(`[data-testid="gx-commit-menu-item"][data-action="${action}"]`);
+    if (item === null) throw new Error(`menu item ${action} missing`);
+    return item;
+  }
+
+  async function mountPane(
+    options: { rows?: number; dirty?: boolean; selectedHash?: string } = {},
+  ): Promise<{
+    onCommitMenu: ReturnType<typeof vi.fn>;
+    onSelect: ReturnType<typeof vi.fn>;
+    onSelectUncommitted: ReturnType<typeof vi.fn>;
+    scroll: HTMLElement;
+  }> {
+    const list = commits(options.rows ?? 6);
+    const onCommitMenu = vi.fn();
+    const onSelect = vi.fn();
+    const onSelectUncommitted = vi.fn();
+    await act(async () => {
+      root.render(
+        createElement(HistoryPane, {
+          commits: list,
+          graph: list.map(() => ({ lane: 0, color: 0, merge: false, segments: [] })),
+          selectedHash: options.selectedHash,
+          headHash: list[0]?.hash ?? null,
+          total: list.length,
+          hasMore: false,
+          loadingMore: false,
+          loadError: undefined,
+          searching: false,
+          search: "",
+          t,
+          onSelect,
+          onLoadMore: () => undefined,
+          onSearch: () => undefined,
+          onCommitMenu,
+          ...(options.dirty === true
+            ? {
+                workingTree: {
+                  groups: [
+                    {
+                      dir: "src",
+                      files: [{ path: "src/a.ts", status: "modified", staged: false, isDirectory: false }],
+                    },
+                  ],
+                  stats: new Map([["src/a.ts", { additions: 1, deletions: 1 }]]),
+                  fileCount: 1,
+                },
+                onSelectUncommitted,
+              }
+            : {}),
+        }),
+      );
+    });
+    const scroll = host.querySelector<HTMLElement>('[data-testid="git-history-scroll"]');
+    if (scroll === null) throw new Error("history scroll container missing");
+    return { onCommitMenu, onSelect, onSelectUncommitted, scroll };
+  }
+
+  it("reports the right-clicked commit with the pointer position", async () => {
+    const { onCommitMenu } = await mountPane({ selectedHash: "hash00" });
+    const target = commitRows()[2];
+    if (target === undefined) throw new Error("third commit row missing");
+
+    await act(async () => {
+      rightClick(target, 140, 72);
+    });
+
+    expect(onCommitMenu).toHaveBeenCalledTimes(1);
+    expect(onCommitMenu.mock.calls[0]?.[0]).toEqual({ hash: "hash02", subject: "subject 2" });
+    expect(onCommitMenu.mock.calls[0]?.[1]).toEqual({ x: 140, y: 72 });
+    expect(onCommitMenu.mock.calls[0]?.[2]).toBe(target);
+    // The row under the pointer is the keyboard's place from then on; the view
+    // turns the same callback into the selection the detail pane follows.
+    expect(target.dataset.cursor).toBe("true");
+  });
+
+  it("opens on Shift+F10 from a focused row", async () => {
+    const { onCommitMenu } = await mountPane();
+    const target = commitRows()[3];
+    if (target === undefined) throw new Error("fourth commit row missing");
+    target.focus();
+
+    await act(async () => {
+      pressKey(target, "F10", { shiftKey: true });
+    });
+
+    expect(onCommitMenu).toHaveBeenCalledTimes(1);
+    expect(onCommitMenu.mock.calls[0]?.[0]).toEqual({ hash: "hash03", subject: "subject 3" });
+    expect(onCommitMenu.mock.calls[0]?.[2]).toBe(target);
+  });
+
+  it("opens on the ContextMenu key", async () => {
+    const { onCommitMenu } = await mountPane();
+    const target = commitRows()[1];
+    if (target === undefined) throw new Error("second commit row missing");
+    target.focus();
+
+    await act(async () => {
+      pressKey(target, "ContextMenu");
+    });
+
+    expect(onCommitMenu.mock.calls[0]?.[0]).toEqual({ hash: "hash01", subject: "subject 1" });
+  });
+
+  it("opens for the cursor row when the list itself has focus", async () => {
+    const { onCommitMenu, scroll } = await mountPane({ selectedHash: "hash02" });
+    scroll.focus();
+
+    await act(async () => {
+      pressKey(scroll, "F10", { shiftKey: true });
+    });
+
+    expect(onCommitMenu).toHaveBeenCalledTimes(1);
+    expect(onCommitMenu.mock.calls[0]?.[0]).toEqual({ hash: "hash02", subject: "subject 2" });
+    expect(commitRows()[2]?.dataset.cursor).toBe("true");
+  });
+
+  it("leaves the working-tree row without a menu and without moving the selection", async () => {
+    const { onCommitMenu, onSelect, onSelectUncommitted, scroll } = await mountPane({
+      dirty: true,
+      selectedHash: "hash00",
+    });
+    const row = host.querySelector<HTMLElement>('[data-testid="git-uncommitted-row"]');
+    if (row === null) throw new Error("uncommitted row missing");
+
+    const event = rightClick(row, 40, 40);
+    expect(event.defaultPrevented).toBe(false);
+    expect(onCommitMenu).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onSelectUncommitted).not.toHaveBeenCalled();
+
+    // The keyboard cannot reach a menu there either: Home parks the cursor on
+    // the working tree, and Shift+F10 must not open anything for it.
+    await act(async () => {
+      pressKey(scroll, "Home");
+    });
+    await act(async () => {
+      pressKey(scroll, "F10", { shiftKey: true });
+    });
+    expect(onCommitMenu).not.toHaveBeenCalled();
+  });
+
+  function viewCommit(hash: string, subject: string): GitCommitNode {
+    return { hash, parents: [], author: "Alice", time: 1_700_000_000, subject, refs: [] };
+  }
+
+  function viewSnapshot(hashes: readonly string[]): GitSnapshot {
+    return {
+      root: "/repo",
+      isRepository: true,
+      head: { hash: hashes[0] ?? "", branch: "main", detached: false, ahead: 0, behind: 0 },
+      branches: [],
+      changes: [],
+      stats: [],
+      status: "",
+      commits: hashes.map(hash => viewCommit(hash, `subject ${hash}`)),
+      lanes: [],
+      remotes: [],
+      counts: { commits: hashes.length, branches: 0, changes: 0 },
+    };
+  }
+
+  interface RemoteHarness {
+    readonly face: GitRemoteFace;
+    readonly snapshotCalls: () => number;
+    readonly commitCalls: () => readonly string[];
+  }
+
+  function remoteHarness(
+    options: { hashes?: readonly string[]; snapshots?: readonly (readonly string[])[] } = {},
+  ): RemoteHarness {
+    const queued = [...(options.snapshots ?? [])];
+    let snapshots = 0;
+    const requested: string[] = [];
+    const face = {
+      snapshot: vi.fn(async (): Promise<RemoteResult<GitSnapshotResult>> => {
+        snapshots += 1;
+        const hashes = queued.shift() ?? options.hashes ?? ["hash00", "hash01", "hash02"];
+        return { ok: true, value: { ok: true, snapshot: viewSnapshot(hashes) } };
+      }),
+      query: vi.fn(
+        async (): Promise<RemoteResult<GitQueryResult>> => ({
+          ok: true,
+          value: { ok: true, page: { commits: [], lanes: [], hasMore: false } },
+        }),
+      ),
+      commit: vi.fn(async (request: { readonly hash: string }) => {
+        requested.push(request.hash);
+        return {
+          ok: true as const,
+          value: { ok: false as const, error: { code: "not-implemented", message: "not-implemented" } },
+        };
+      }),
+      branches: vi.fn(),
+      switchBranch: vi.fn(),
+      show: vi.fn(),
+    } as unknown as GitRemoteFace;
+    return { face, snapshotCalls: () => snapshots, commitCalls: () => requested };
+  }
+
+  async function mountView(face: GitRemoteFace): Promise<void> {
+    const View = createGitExplorerView({
+      workbench: { version: 1, currentSessionId: () => "s1" },
+      version: 1,
+      t,
+      remote: () => face,
+    });
+    await act(async () => {
+      root.render(createElement(View, { sessionId: "s1" }));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }
+
+  it("selects the right-clicked commit and opens the menu at the pointer", async () => {
+    const harness = remoteHarness();
+    await mountView(harness.face);
+    const target = commitRows()[1];
+    if (target === undefined) throw new Error("second commit row missing");
+
+    await act(async () => {
+      rightClick(target, 210, 96);
+    });
+
+    expect(menu()).toBeDefined();
+    expect(menu()?.textContent).toContain("commit.menu.copyHash");
+    // The menu is a sibling of the list, not a child of the row's button: a row
+    // is one interactive element and cannot host another.
+    expect(target.contains(menu() ?? null)).toBe(false);
+    expect(target.dataset.selected).toBe("true");
+    expect(target.dataset.cursor).toBe("true");
+    expect(harness.commitCalls()).toContain("hash01");
+  });
+
+  it("copies the full hash without refreshing the repository or moving the selection", async () => {
+    const harness = remoteHarness();
+    await mountView(harness.face);
+    const snapshotCalls = harness.snapshotCalls();
+    const target = commitRows()[1];
+    if (target === undefined) throw new Error("second commit row missing");
+    await act(async () => {
+      rightClick(target, 210, 96);
+    });
+    const detailCalls = harness.commitCalls().length;
+
+    await act(async () => {
+      menuItem("commit.copy.hash").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    expect(writeText).toHaveBeenCalledWith("hash01");
+    expect(menu()).toBeUndefined();
+    expect(harness.snapshotCalls()).toBe(snapshotCalls);
+    expect(harness.commitCalls().length).toBe(detailCalls);
+    expect(target.dataset.selected).toBe("true");
+  });
+
+  it("copies the subject as git reported it", async () => {
+    const harness = remoteHarness();
+    await mountView(harness.face);
+    const target = commitRows()[2];
+    if (target === undefined) throw new Error("third commit row missing");
+    await act(async () => {
+      rightClick(target, 10, 10);
+    });
+
+    await act(async () => {
+      menuItem("commit.copy.subject").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    expect(writeText).toHaveBeenCalledWith("subject hash02");
+  });
+
+  it("closes on Escape and returns focus to the row", async () => {
+    const harness = remoteHarness();
+    await mountView(harness.face);
+    const target = commitRows()[1];
+    if (target === undefined) throw new Error("second commit row missing");
+    await act(async () => {
+      rightClick(target, 30, 30);
+    });
+    expect(document.activeElement).not.toBe(target);
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+
+    expect(menu()).toBeUndefined();
+    expect(document.activeElement).toBe(target);
+  });
+
+  it("closes on a click outside and returns focus to the row", async () => {
+    const harness = remoteHarness();
+    await mountView(harness.face);
+    const target = commitRows()[1];
+    if (target === undefined) throw new Error("second commit row missing");
+    await act(async () => {
+      rightClick(target, 30, 30);
+    });
+    expect(menu()).toBeDefined();
+
+    await act(async () => {
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    });
+
+    expect(menu()).toBeUndefined();
+    expect(document.activeElement).toBe(target);
+  });
+
+  it("returns focus to the list when the row left the page under the open menu", async () => {
+    const harness = remoteHarness({ snapshots: [["hash00", "hash01", "hash02"], ["hash00", "hash02"]] });
+    await mountView(harness.face);
+    const target = commitRows()[1];
+    if (target === undefined) throw new Error("second commit row missing");
+    await act(async () => {
+      rightClick(target, 30, 30);
+    });
+
+    const refresh = host.querySelector<HTMLElement>('[aria-label="head.refresh"]');
+    if (refresh === null) throw new Error("refresh button missing");
+    await act(async () => {
+      refresh.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(commitRows()).toHaveLength(2);
+    expect(target.isConnected).toBe(false);
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+
+    expect(menu()).toBeUndefined();
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="git-history-scroll"]'));
+  });
+
+  it("hands the host Menu the pointer anchor and the same two rows", async () => {
+    const seen: HostMenuProps[] = [];
+    const FakeMenu: ComponentType<HostMenuProps> = props => {
+      seen.push(props);
+      return createElement(
+        "div",
+        { "data-testid": "fake-host-menu" },
+        (props.items ?? []).map(item =>
+          createElement(
+            "button",
+            {
+              key: item.id,
+              type: "button",
+              "data-testid": "fake-host-menu-item",
+              "data-action": item.id,
+              onClick: () => props.onSelect?.(item.id),
+            },
+            item.label,
+          ),
+        ),
+      );
+    };
+    setBranchKitForTest({ Menu: FakeMenu });
+    const harness = remoteHarness();
+    await mountView(harness.face);
+    const target = commitRows()[1];
+    if (target === undefined) throw new Error("second commit row missing");
+
+    await act(async () => {
+      rightClick(target, 210, 96);
+    });
+
+    const props = seen.at(-1);
+    if (props === undefined) throw new Error("host Menu never rendered");
+    expect(props.contextual).toBe(true);
+    expect(props.portal).toBe(true);
+    expect(props.autoFocus).toBe(true);
+    expect(props.anchorPoint).toEqual({ x: 210, y: 96 });
+    expect(props.getAnchorRect?.()?.x).toBe(210);
+    expect(props.items?.map(item => item.id)).toEqual(["commit.copy.hash", "commit.copy.subject"]);
+
+    await act(async () => {
+      props.onSelect?.("commit.copy.subject");
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledWith("subject hash01");
+  });
+
+  it("falls back to the selection command when the async clipboard refuses", async () => {
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    let copied: string | undefined;
+    const execCommand = vi.fn(() => {
+      copied = document.querySelector("textarea")?.value;
+      return true;
+    });
+    Object.defineProperty(document, "execCommand", { configurable: true, value: execCommand });
+    const harness = remoteHarness();
+    await mountView(harness.face);
+    const target = commitRows()[1];
+    if (target === undefined) throw new Error("second commit row missing");
+    await act(async () => {
+      rightClick(target, 30, 30);
+    });
+
+    await act(async () => {
+      menuItem("commit.copy.hash").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(execCommand).toHaveBeenCalledWith("copy");
+    expect(copied).toBe("hash01");
   });
 });

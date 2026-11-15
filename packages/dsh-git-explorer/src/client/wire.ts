@@ -16,6 +16,8 @@ import type {
   GitCommitResult,
   GitQueryRequest,
   GitQueryResult,
+  GitRunRequest,
+  GitRunResult,
   GitShowRequest,
   GitShowResult,
   GitSnapshotRequest,
@@ -40,6 +42,14 @@ export interface GitRemoteFace {
   switchBranch(request: GitSwitchRequest, signal?: AbortSignal): Promise<RemoteResult<GitSwitchResult>>;
   /** One file as a specific commit holds it. */
   show(request: GitShowRequest, signal?: AbortSignal): Promise<RemoteResult<GitShowResult>>;
+  /**
+   * The closed action endpoint.
+   *
+   * Optional on purpose: a host older than the action slice has no route behind
+   * it, and the menu reads this absence to stay a copy menu instead of drawing
+   * write rows that cannot work.
+   */
+  run?(request: GitRunRequest, signal?: AbortSignal): Promise<RemoteResult<GitRunResult>>;
 }
 
 /** Read the optional service on each call so a late mount starts working. */
@@ -59,7 +69,7 @@ export interface RpcCall {
 }
 
 /** Methods this panel calls, in the order the RPC face exposes them. */
-const RPC_METHODS = ["snapshot", "query", "commit", "show", "branches", "switchBranch"] as const;
+const RPC_METHODS = ["snapshot", "query", "commit", "show", "run", "branches", "switchBranch"] as const;
 
 /**
  * Build the Git face over the raw gateway channel.
@@ -79,11 +89,52 @@ export function createRpcRemoteFace(call: RpcCall): GitRemoteFace {
     branches: invoke("branches") as GitRemoteFace["branches"],
     switchBranch: invoke("switchBranch") as GitRemoteFace["switchBranch"],
     show: invoke("show") as GitRemoteFace["show"],
+    run: invoke("run") as NonNullable<GitRemoteFace["run"]>,
   };
 }
 
 /** The methods the RPC face covers; kept exported so a test can assert the surface. */
 export const GIT_RPC_METHODS = RPC_METHODS;
+
+/**
+ * The hash the capability probe sends.
+ *
+ * All zeros is a complete object id that can never name an object, so the host
+ * stops at its own validation and writes nothing. The probe only needs to know
+ * whether the route exists, and a business refusal proves exactly that.
+ */
+export const RUN_PROBE_HASH = "0".repeat(40);
+
+/**
+ * Ask whether the host exposes the action endpoint.
+ *
+ * A generated typed face tells the truth by having the method or not; a raw RPC
+ * face always has a callable stub, so the route is probed once with a request
+ * that cannot write. The transport envelope decides: a business refusal still
+ * means the endpoint answered, while a missing route rejects or comes back as a
+ * transport failure.
+ * @param face - the Remote face, or undefined before the host half mounts.
+ * @param sessionId - session whose worktree the probe names.
+ * @returns whether write rows belong in the menu.
+ */
+export async function probeRunEndpoint(
+  face: GitRemoteFace | undefined,
+  sessionId: string,
+): Promise<boolean> {
+  if (face === undefined) return false;
+  const run = face.run;
+  if (typeof run !== "function") return false;
+  try {
+    const transport = await run.call(face, {
+      sessionId,
+      operation: "checkout",
+      hash: RUN_PROBE_HASH,
+    });
+    return unwrapTransport(transport).ok;
+  } catch {
+    return false;
+  }
+}
 
 /** A transport envelope after its two shapes have been folded into one. */
 export type Unwrapped<T> =

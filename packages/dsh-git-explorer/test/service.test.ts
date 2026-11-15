@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Context } from "@deepseek-ai/cordis";
 import { remoteMethods } from "@deepseek-ai/dsh-typert-protocol";
 
 import GitExplorerService, { __test, DEFAULT_CONFIG, normalizeConfig } from "../src/index.ts";
+import type { GitRunRequest } from "../src/host/types.ts";
 
 /** A live session header as the host `sessions` service carries it. */
 function sessionWith(cwd: string): { header?: { cwd?: string } } {
@@ -79,6 +80,46 @@ describe("GitExplorerService", () => {
       ok: false,
       error: { code: "invalid-request" },
     });
+  });
+
+  it("rejects a malformed action before it spawns anything", async () => {
+    const ctx = new Context();
+    const spawned = vi.fn();
+    ctx.provide("subprocess", { spawn: spawned });
+    const service = new GitExplorerService(ctx, {});
+    for (const hash of ["HEAD~1", "--all", "abc123"]) {
+      await expect(
+        service.run({ sessionId: "s1", operation: "add-tag", hash, name: "v1", kind: "lightweight" }),
+      ).resolves.toEqual({
+        ok: false,
+        error: { code: "invalid-request", message: "hash must be a full hexadecimal commit id" },
+        repository: "unchanged",
+      });
+    }
+    await expect(
+      service.run({ sessionId: "", operation: "checkout", hash: "a".repeat(40) }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "invalid-request" }, repository: "unchanged" });
+    expect(spawned).not.toHaveBeenCalled();
+  });
+
+  it("rejects an operation name outside the closed union", async () => {
+    const ctx = new Context();
+    const spawned = vi.fn();
+    ctx.provide("subprocess", { spawn: spawned });
+    const service = new GitExplorerService(ctx, {});
+    // Every declared operation is implemented now, so the only refusal left at
+    // this boundary is a name the union never declared.
+    const request = {
+      sessionId: "s1",
+      operation: "explode",
+      hash: "b".repeat(40),
+    } as unknown as GitRunRequest;
+    await expect(service.run(request)).resolves.toEqual({
+      ok: false,
+      error: { code: "invalid-request", message: "unknown operation" },
+      repository: "unchanged",
+    });
+    expect(spawned).not.toHaveBeenCalled();
   });
 
   it("resolves the working directory from the live session header", async () => {

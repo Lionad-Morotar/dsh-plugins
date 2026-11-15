@@ -14,6 +14,7 @@ import {
 import { computeWindow, graphLaneCount, HISTORY_ROW_HEIGHT, relativeTime, revealRowIndex, type ChangeGroup, type GraphRow } from "./model.ts";
 import { cursorActionOf, nearTail, pageRowCount, stepCursor } from "./cursor.ts";
 import type { Translate } from "./copy.ts";
+import { commitMenuTarget, UNCOMMITTED, type CommitMenuAnchor, type CommitMenuTarget } from "./commit-menu.ts";
 import { useRowHeight } from "./font-scale.ts";
 import { truncateRefName } from "./ref-label.ts";
 import type { GitCommitNode } from "../host/types.ts";
@@ -33,18 +34,14 @@ import type { PaneWidthStorage } from "./pane-width.ts";
 import type { HistoryMemory } from "./view-memory.ts";
 
 export { HISTORY_ROW_HEIGHT };
+/**
+ * The working-tree sentinel is part of the menu model now that the menu has to
+ * refuse that row; it stays exported here because this pane's callers and tests
+ * have always addressed the working tree through this module.
+ */
+export { UNCOMMITTED };
 /** How close to the last loaded row a cursor may walk before the list fetches. */
 const CURSOR_FETCH_AHEAD = 12;
-
-/**
- * The selection value that stands for the working tree.
- *
- * Commit hashes are hexadecimal, so a word can never collide with one. The
- * sentinel travels through the same `selectedHash` channel a commit uses, which
- * is what lets a click, a keyboard move and a cross-panel jump all name the
- * working tree without a second selection state to keep in sync.
- */
-export const UNCOMMITTED = "uncommitted";
 
 /** What the synthetic first row needs to describe the working tree. */
 export interface WorkingTreeSummary {
@@ -140,6 +137,15 @@ export interface HistoryPaneProps {
   /** Select the working tree; the view swaps the detail column for its summary. */
   readonly onSelectUncommitted?: () => void;
   /**
+   * Open the commit row's context menu.
+   *
+   * The pane names the row and where the gesture happened; what the menu
+   * renders, and what its rows do, belongs to the view, which owns selection and
+   * the host seams. Without a callback the row leaves right-click to the
+   * browser rather than swallowing it into a menu that cannot exist.
+   */
+  readonly onCommitMenu?: (target: CommitMenuTarget, anchor: CommitMenuAnchor, trigger: HTMLElement) => void;
+  /**
    * The session's remembered browsing state.
    *
    * The host unmounts the whole view on a tab switch, so the cursor and the
@@ -150,8 +156,24 @@ export interface HistoryPaneProps {
   readonly memory?: HistoryMemory;
 }
 
+/**
+ * Whether a key is the platform's "open the context menu" gesture.
+ *
+ * Shift+F10 is the keyboard equivalent desktop platforms agree on; the dedicated
+ * ContextMenu key is the other. Both are claimed only when no other modifier
+ * rides along, so a host shortcut that happens to use F10 stays out of reach.
+ * @param event - the keydown seen by a row or by the list.
+ * @returns whether this gesture belongs to the commit menu.
+ */
+function commitMenuKey(event: ReactKeyboardEvent<HTMLElement>): boolean {
+  if (event.nativeEvent.isComposing) return false;
+  if (event.key === "ContextMenu") return !event.altKey && !event.ctrlKey && !event.metaKey;
+  return event.key === "F10" && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
+}
+
 function CommitRow({
   commit,
+  rowIndex,
   row,
   laneCount,
   rowHeight,
@@ -160,8 +182,10 @@ function CommitRow({
   head,
   cursor,
   onSelect,
+  onOpenMenu,
 }: {
   readonly commit: GitCommitNode;
+  readonly rowIndex: number;
   readonly row: GraphRow | undefined;
   readonly laneCount: number;
   readonly rowHeight: number;
@@ -170,6 +194,7 @@ function CommitRow({
   readonly head: boolean;
   readonly cursor: boolean;
   readonly onSelect: (hash: string) => void;
+  readonly onOpenMenu: ((x: number, y: number, trigger: HTMLElement) => void) | undefined;
 }) {
   return (
     <button
@@ -179,9 +204,28 @@ function CommitRow({
       data-selected={selected ? "true" : "false"}
       data-head={head ? "true" : "false"}
       data-cursor={cursor ? "true" : "false"}
+      data-row-index={String(rowIndex)}
       data-testid="git-history-row"
       title={`${commit.hash.slice(0, 7)} ${commit.subject}`}
       onClick={() => onSelect(commit.hash)}
+      onContextMenu={event => {
+        if (onOpenMenu === undefined) return;
+        event.preventDefault();
+        // The row is one button: the menu is rendered by the view, never inside
+        // this element, so the browser's own menu is all this replaces.
+        event.stopPropagation();
+        onOpenMenu(event.clientX, event.clientY, event.currentTarget);
+      }}
+      onKeyDown={event => {
+        if (onOpenMenu === undefined || !commitMenuKey(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        // A keyboard-opened menu hangs from the row's bottom-left corner: there
+        // is no pointer to point at, and that edge is where a native menu would
+        // have opened.
+        const rect = event.currentTarget.getBoundingClientRect();
+        onOpenMenu(rect.left, rect.bottom, event.currentTarget);
+      }}
     >
       {row === undefined ? <span className="gx-graph" style={{ width: graphColumnWidth(laneCount) }} /> : <GraphSvg row={row} laneCount={laneCount} height={rowHeight} />}
       {/* The refs ride inside the subject cell: a dedicated column spent most of
@@ -391,7 +435,7 @@ function ColumnHeader({
  * @returns the pane element.
  */
 export function HistoryPane(props: HistoryPaneProps) {
-  const { commits, graph, selectedHash, headHash, total, hasMore, loadingMore, loadError, searching, search, t, onSelect, onLoadMore, onSearch, onSelectUncommitted, memory } = props;
+  const { commits, graph, selectedHash, headHash, total, hasMore, loadingMore, loadError, searching, search, t, onSelect, onLoadMore, onSearch, onSelectUncommitted, onCommitMenu, memory } = props;
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(0);
@@ -576,6 +620,25 @@ export function HistoryPane(props: HistoryPaneProps) {
 
   const handleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+      // The context-menu gesture works from the list's keyboard cursor too: rows
+      // take focus only through Tab, while the cursor is how this pane's reader
+      // names a row. The target is the same either way.
+      if (onCommitMenu !== undefined && commitMenuKey(event)) {
+        const index = cursor ?? (selectedIndex >= 0 ? selectedIndex : undefined);
+        if (index === undefined || index < rowOffset) return;
+        const commit = commits[index - rowOffset];
+        if (commit === undefined) return;
+        const target = commitMenuTarget(commit);
+        if (target === undefined) return;
+        event.preventDefault();
+        rememberCursor(index);
+        const row = scroller.current?.querySelector<HTMLElement>(
+          `[data-testid="git-history-row"][data-row-index="${String(index)}"]`,
+        );
+        const rect = row?.getBoundingClientRect();
+        onCommitMenu(target, { x: rect?.left ?? 0, y: rect?.bottom ?? 0 }, row ?? event.currentTarget);
+        return;
+      }
       const action = cursorActionOf({
         key: event.key,
         composing: event.nativeEvent.isComposing,
@@ -601,7 +664,7 @@ export function HistoryPane(props: HistoryPaneProps) {
       const commit = commits[next - rowOffset];
       if (commit !== undefined) onSelect(commit.hash);
     },
-    [commits, cursor, hasUncommitted, height, onSelect, onSelectUncommitted, rowCount, rowHeight, rowOffset, selectedIndex],
+    [commits, cursor, hasUncommitted, height, onCommitMenu, onSelect, onSelectUncommitted, rowCount, rowHeight, rowOffset, selectedIndex],
   );
 
   // The virtual window is computed over the row set, not the commit array: the
@@ -813,6 +876,7 @@ export function HistoryPane(props: HistoryPaneProps) {
                 <CommitRow
                   key={commit.hash}
                   commit={commit}
+                  rowIndex={rowIndex}
                   row={graph[index]}
                   laneCount={laneCount}
                   rowHeight={rowHeight}
@@ -824,6 +888,16 @@ export function HistoryPane(props: HistoryPaneProps) {
                     rememberCursor(rowIndex);
                     onSelect(hash);
                   }}
+                  onOpenMenu={
+                    onCommitMenu === undefined
+                      ? undefined
+                      : (x, y, trigger) => {
+                          const target = commitMenuTarget(commit);
+                          if (target === undefined) return;
+                          rememberCursor(rowIndex);
+                          onCommitMenu(target, { x, y }, trigger);
+                        }
+                  }
                 />
               );
             })}
