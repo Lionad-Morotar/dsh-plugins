@@ -21,7 +21,6 @@
 
 这些是设计上还没做的，不是遗漏：
 
-- 语法高亮：diff 只有增删底色，没有按语言的着色，也没有 CodeMirror。
 - 从评审页继续跳转：评审行不能跳到文件面板或 Git 面板，也没有引用 chip；入站只支持上述 Git 提交详情的「评审」动作。
 - 多级嵌套预览：目录块内只嵌一层子项缩略块，不再往下递归。
 - 非 TS/JS 的导入解析：只有 TS/JS 文件之间解析导入，其他语言参与统计但不参与导入解析。
@@ -54,8 +53,9 @@ profile 的 `package.json` 里用 `link:` 指向本包：
 在包目录下直跑 `.bin`：
 
 ```bash
-node scripts/build.mjs                    # 产出 lib/index.js、lib/client.js
-../../node_modules/.bin/vitest run        # 全包测试
+node scripts/build.mjs                    # 产出 lib/index.js、lib/client.js、client.highlight.js 与 14 个 client.lang-*.js
+node scripts/build.mjs --check            # 只比对提交入库的 lib/，不写盘
+../../node_modules/.bin/vitest run        # 全包测试（test 脚本会先跑 --check）
 ../../node_modules/.bin/tsc -p tsconfig.json   # 类型检查
 node scripts/bench-index.mjs --json       # 索引基准，见下文「基准」
 ```
@@ -126,12 +126,14 @@ node scripts/bench-index.mjs --json --cwd <dir> --scope worktree|branch --budget
 | `src/host/routes.ts` | `/review-map/api` 三条路由：纯 handler 与 prefix 注册分离 |
 | `src/client/entry.ts` | 客户端半入口，注册 slot 与中英字典，双 apply 幂等 |
 | `src/client/runtime.ts` | 同源相对取数 |
-| `src/client/model.ts` | 纯读模型：排序、状态字母、churn 投影、路径拆分、diff 行投影 |
-| `src/client/view.tsx` | 视图：仓库状态、四项读数、两栏布局、清单、详情面板、键盘 |
+| `src/client/model.ts` | 纯读模型：排序、状态字母、churn 投影、路径拆分、diff 行投影与高亮计划（每一行属于哪个 hunk 的哪一侧第几行） |
+| `src/client/view.tsx` | 视图：仓库状态、四项读数、两栏布局、清单、详情面板、键盘、diff 行内 token span |
+| `src/client/highlight.ts` | 高亮的启动半边：取 `client.highlight.js`、把每个 hunk 的两侧交给它 tokenize、按行 key 回收结果；失败一律返回空表 |
+| `src/client/highlight-chunk.ts` | 懒 chunk 入口：语言判定与语法块路由（内含 `dsh-text-languages` 目录，故不放进启动包） |
 | `src/client/view-memory.ts` | 按会话保存比较范围、选中行与打开详情的记录与其注册表 |
 | `src/client/copy.ts` | 中英两本字典（键集一致由测试守护） |
 | `src/client/styles.ts` | 视图骨架样式，颜色全部从宿主语义变量 `--dsw-alias-*` 派生 |
-| `scripts/build.mjs` | 两个产物与边界断言（启动包预算、视图注册字面量） |
+| `scripts/build.mjs` | 产物与边界断言（启动包预算与禁用符号、视图注册字面量、语言块集合与 marker、catalogue chunk 体积） |
 | `scripts/bench-index.mjs` | 索引基准：纯 Node、一行 JSON、超预算非零退出 |
 
 `src/shared.ts` 里的常量是构建脚本、测试与宿主共同依赖的字面量，改名会让标签静默消失，所以三处都断言同一份。

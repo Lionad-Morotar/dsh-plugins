@@ -1,0 +1,96 @@
+/**
+ * The highlight plan: which row's tokens come from where.
+ *
+ * The assertions are about the two things a wrong plan breaks — a line coloured
+ * from the other side of the hunk, and an offset that points into a different
+ * line because the block was joined differently than the rows were built.
+ */
+import { describe, expect, it } from "vitest";
+
+import { diffLayout } from "../src/client/model.ts";
+import type { FileDiff } from "../src/shared.ts";
+
+/** One hunk with context, a deletion and an addition, starting at line 10. */
+const MID_FILE: FileDiff = {
+  kind: "text",
+  path: "src/a.ts",
+  truncated: false,
+  hunks: [
+    {
+      oldStart: 10,
+      oldLines: 3,
+      newStart: 10,
+      newLines: 3,
+      lines: [
+        { kind: "context", oldLine: 10, newLine: 10, text: "keep()" },
+        { kind: "del", oldLine: 11, newLine: null, text: "before()" },
+        { kind: "add", oldLine: null, newLine: 11, text: "after()" },
+      ],
+    },
+  ],
+};
+
+describe("diffLayout", () => {
+  it("splits a hunk into its two sides and points every row at its own line", () => {
+    const { rows, highlight } = diffLayout(MID_FILE);
+    expect(rows.map(row => row.kind)).toEqual(["hunk", "line", "line", "line"]);
+    expect(highlight).not.toBeNull();
+    expect(highlight?.blocks).toEqual([{ old: "keep()\nbefore()", new: "keep()\nafter()" }]);
+    const context = highlight?.lines.find(line => line.key === "10:10");
+    const deleted = highlight?.lines.find(line => line.key === "11:x");
+    const added = highlight?.lines.find(line => line.key === "x:11");
+    expect(context).toEqual({ key: "10:10", block: 0, side: "new", line: 0 });
+    expect(deleted).toEqual({ key: "11:x", block: 0, side: "old", line: 1 });
+    expect(added).toEqual({ key: "x:11", block: 0, side: "new", line: 1 });
+  });
+
+  it("does not offer a mid-file hunk's first line as the file's first line", () => {
+    expect(diffLayout(MID_FILE).highlight?.firstLine).toBeUndefined();
+  });
+
+  it("uses the first line when the diff actually shows line one", () => {
+    const diff: FileDiff = {
+      kind: "text",
+      path: "bin/run",
+      truncated: false,
+      hunks: [
+        {
+          oldStart: 1,
+          oldLines: 1,
+          newStart: 1,
+          newLines: 1,
+          lines: [{ kind: "context", oldLine: 1, newLine: 1, text: "#!/usr/bin/env node" }],
+        },
+      ],
+    };
+    expect(diffLayout(diff).highlight?.firstLine).toBe("#!/usr/bin/env node");
+  });
+
+  it("gives a deleted file one old-side block and an untracked file one new-side block", () => {
+    const deleted = diffLayout({
+      kind: "deleted",
+      path: "gone.ts",
+      lines: ["one", "two"],
+    });
+    expect(deleted.highlight?.blocks).toEqual([{ old: "one\ntwo", new: "" }]);
+    expect(deleted.highlight?.lines.map(line => [line.side, line.line])).toEqual([
+      ["old", 0],
+      ["old", 1],
+    ]);
+    expect(deleted.highlight?.firstLine).toBe("one");
+
+    const untracked = diffLayout({
+      kind: "untracked",
+      path: "new.ts",
+      lines: ["alpha"],
+    });
+    expect(untracked.highlight?.blocks).toEqual([{ old: "", new: "alpha" }]);
+    expect(untracked.highlight?.lines).toEqual([{ key: "x:1", block: 0, side: "new", line: 0 }]);
+  });
+
+  it("has no plan for a binary file", () => {
+    const { rows, highlight } = diffLayout({ kind: "binary", path: "logo.png", bytes: 2048 });
+    expect(rows).toEqual([]);
+    expect(highlight).toBeNull();
+  });
+});

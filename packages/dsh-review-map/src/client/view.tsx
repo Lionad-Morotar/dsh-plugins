@@ -35,15 +35,18 @@
  * keys on to give the conversation view a definite height and to float the
  * composer over it. Without it the panel collapses to its content height.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+
+import type { TokenSpan } from "dsh-text-highlight/contract.ts";
 
 import { createHttpRuntime, type ReviewRuntime } from "./runtime.ts";
 import { parseCommitFocus, type WorkbenchFace } from "./interop.ts";
 import { createReviewMapMemoryRegistry } from "./view-memory.ts";
+import { createDiffHighlighter, NO_HIGHLIGHT, type DiffHighlight, type DiffHighlighter } from "./highlight.ts";
 import {
   churnOf,
   churnText,
-  diffRows,
+  diffLayout,
   fill,
   formatBytes,
   indexReadings,
@@ -154,6 +157,8 @@ export interface ReviewMapViewOptions {
   readonly runtime?: ReviewRuntime;
   /** The focus queue, when the workbench core is present. */
   readonly workbench?: WorkbenchFace;
+  /** The highlighter; absent means the real lazy-chunk implementation. */
+  readonly highlighter?: DiffHighlighter;
 }
 
 /** The two ranges a reader can choose manually. */
@@ -378,6 +383,7 @@ interface DetailProps {
   readonly file: ChangedFile | undefined;
   readonly phase: DetailPhase;
   readonly strings: ReviewMapViewStrings;
+  readonly highlighter: DiffHighlighter;
   readonly onClose: () => void;
   readonly bodyRef: { current: HTMLDivElement | null };
 }
@@ -387,7 +393,7 @@ interface DetailProps {
  * @param props - the file, its state, its strings and the close handler.
  * @returns the panel.
  */
-function DetailPanel({ path, file, phase, strings, onClose, bodyRef }: DetailProps): ReactElement {
+function DetailPanel({ path, file, phase, strings, highlighter, onClose, bodyRef }: DetailProps): ReactElement {
   const churn = file === undefined ? undefined : churnOf(file);
   const note = churn === undefined ? null : noteText(churn.note, strings);
   return (
@@ -409,7 +415,7 @@ function DetailPanel({ path, file, phase, strings, onClose, bodyRef }: DetailPro
         {phase.kind === "loading" ? <p data-rm="detail-loading">{strings.loading}</p> : null}
         {phase.kind === "error" ? <p data-rm="detail-error">{detailErrorText(phase.code, strings)}</p> : null}
         {phase.kind === "ready" ? (
-          <DetailBody diff={phase.diff} strings={strings} />
+          <DetailBody diff={phase.diff} path={path} strings={strings} highlighter={highlighter} />
         ) : null}
       </div>
     </div>
@@ -417,16 +423,78 @@ function DetailPanel({ path, file, phase, strings, onClose, bodyRef }: DetailPro
 }
 
 /**
+ * One line's text, painted with whatever tokens the highlighter found.
+ *
+ * Unstyled text is emitted as plain strings rather than wrapped in spans: a
+ * diff row is mostly punctuation and whitespace, and a span per gap would
+ * multiply the DOM for nothing. `children` stay in the same text order the row
+ * had before highlighting, so selecting and copying still yields the line.
+ * @param props - the line's text and its token spans, when the language has any.
+ * @returns the line's content.
+ */
+function DiffText({ text, spans }: { readonly text: string; readonly spans: readonly TokenSpan[] | undefined }): ReactElement {
+  if (spans === undefined || spans.length === 0) return <>{text}</>;
+  const nodes: ReactNode[] = [];
+  let cursor = 0;
+  spans.forEach((span, index) => {
+    if (span.from > cursor) nodes.push(text.slice(cursor, span.from));
+    nodes.push(
+      <span key={index} className={span.className}>
+        {text.slice(span.from, span.to)}
+      </span>,
+    );
+    cursor = span.to;
+  });
+  if (cursor < text.length) nodes.push(text.slice(cursor));
+  return <>{nodes}</>;
+}
+
+/**
  * One file's diff, in whichever shape the host answered with.
- * @param props - the diff and the bound copy.
+ *
+ * The rows and the highlight plan come from one walk (`diffLayout`), so a row
+ * cannot be coloured from another row's tokens. Highlighting is asynchronous and
+ * strictly additive: the rows render plain first, and a late answer repaints
+ * them. Nothing about the panel's structure waits on it.
+ * @param props - the diff, the path it belongs to, the copy and the highlighter.
  * @returns the body.
  */
-function DetailBody({ diff, strings }: { readonly diff: FileDiff; readonly strings: ReviewMapViewStrings }): ReactElement {
+function DetailBody({
+  diff,
+  path,
+  strings,
+  highlighter,
+}: {
+  readonly diff: FileDiff;
+  readonly path: string;
+  readonly strings: ReviewMapViewStrings;
+  readonly highlighter: DiffHighlighter;
+}): ReactElement {
+  const layout = useMemo(() => diffLayout(diff), [diff]);
+  const plan = layout.highlight;
+  const [tokens, setTokens] = useState<DiffHighlight>(NO_HIGHLIGHT);
+  useEffect(() => {
+    if (plan === null) return;
+    let live = true;
+    setTokens(NO_HIGHLIGHT);
+    highlighter.highlight(path, plan).then(
+      next => {
+        if (live) setTokens(next);
+      },
+      () => {
+        if (live) setTokens(NO_HIGHLIGHT);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [plan, highlighter, path]);
+
   if (diff.kind === "binary") {
     const size = diff.bytes === null ? strings.detailUnknownSize : formatBytes(diff.bytes);
     return <p data-rm="detail-binary">{fill(strings.detailBinary, { size })}</p>;
   }
-  const rows = diffRows(diff);
+  const rows = layout.rows;
   if (rows.length === 0) return <p data-rm="detail-empty">{strings.detailEmpty}</p>;
   return (
     <>
@@ -442,7 +510,9 @@ function DetailBody({ diff, strings }: { readonly diff: FileDiff; readonly strin
               <span data-rm="diff-old">{row.oldLine ?? ""}</span>
               <span data-rm="diff-new">{row.newLine ?? ""}</span>
               <span data-rm="diff-sign">{row.sign}</span>
-              <span data-rm="diff-text">{row.text}</span>
+              <span data-rm="diff-text">
+                <DiffText text={row.text} spans={tokens.get(row.key)} />
+              </span>
             </div>
           ),
         )}
@@ -461,6 +531,7 @@ export function createReviewMapView({
   strings,
   runtime = createHttpRuntime(),
   workbench,
+  highlighter = createDiffHighlighter(),
 }: ReviewMapViewOptions): (props: ConversationViewProps) => ReactElement {
   // The browsing state per session: the host unmounts this view on every tab
   // switch, so the range and the two selected paths live in this factory
@@ -994,6 +1065,7 @@ export function createReviewMapView({
                   file={openFile}
                   phase={detailPhase}
                   strings={strings}
+                  highlighter={highlighter}
                   bodyRef={detailBody}
                   onClose={() => {
                     setOpenPath(undefined);

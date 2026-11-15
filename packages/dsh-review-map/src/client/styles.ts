@@ -18,10 +18,13 @@
  * If it grows into a real stylesheet, the file moves out and the build learns to
  * squeeze it.
  */
+import { syntaxStyles } from "dsh-text-highlight/palette.ts";
 
 const STYLE_ATTRIBUTE = "data-dsh-review-map";
 
-const STYLESHEET = `[data-testid="review-map"] {
+const STYLESHEET = `${syntaxStyles('[data-testid="review-map"]', "rm")}
+
+[data-testid="review-map"] {
   position: relative;
   display: flex;
   flex-direction: column;

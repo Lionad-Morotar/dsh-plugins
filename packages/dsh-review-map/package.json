@@ -29,7 +29,9 @@
   "dsh": {
     "client": {
       "platform": "web",
-      "inject": ["dsh-workbench-core"]
+      "inject": [
+        "dsh-workbench-core"
+      ]
     },
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -38,7 +40,7 @@
   "scripts": {
     "bench": "node scripts/bench-index.mjs --json",
     "build": "node scripts/build.mjs",
-    "test": "vitest run",
+    "test": "node scripts/build.mjs --check && vitest run",
     "typecheck": "tsc -p tsconfig.json"
   },
   "devDependencies": {
@@ -53,5 +55,9 @@
     "@deepseek-ai/cordis": {
       "optional": true
     }
+  },
+  "dependencies": {
+    "dsh-text-highlight": "workspace:*",
+    "dsh-text-languages": "workspace:*"
   }
 }

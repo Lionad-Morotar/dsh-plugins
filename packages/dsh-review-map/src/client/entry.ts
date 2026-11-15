@@ -14,6 +14,9 @@
  * the tab label is a thunk instead, because the shell re-resolves labels on
  * every locale revision and a frozen string would keep the boot language.
  */
+import type { LoaderRequire } from "dsh-text-highlight/contract.ts";
+
+import { boot as bootHighlight } from "./highlight.ts";
 import { LOCALE_NAMESPACE, PACKAGE_NAME, VIEW_ID, VIEW_ORDER, VIEW_SLOT } from "../shared.ts";
 import { EN, ZH } from "./copy.ts";
 import { ensureStyles } from "./styles.ts";
@@ -188,6 +191,18 @@ export function apply(ctx: ReviewMapClientContext): () => void {
       registeredDictionaries = undefined;
     }
   };
+}
+
+/**
+ * Take the loader require from the ModuleLoader factory.
+ *
+ * The diff highlighter fetches `client.highlight.js` through this require, and
+ * that chunk then fetches its own grammar block. Without this hand-over the tab
+ * still works — every diff just stays monochrome.
+ * @param require - the factory's require, with `async` attached.
+ */
+export function boot(require: LoaderRequire): void {
+  bootHighlight(require);
 }
 
 /** The plugin object the loader mounts. */

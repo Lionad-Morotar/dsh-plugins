@@ -291,6 +291,50 @@ function lineRow(
   };
 }
 
+/** One side of one hunk, as contiguous text the tokenizer can parse. */
+export interface DiffHighlightBlock {
+  readonly old: string;
+  readonly new: string;
+}
+
+/** Where one rendered line sits in the block its tokens come from. */
+export interface DiffHighlightLine {
+  readonly key: string;
+  /** Index into {@link DiffHighlightLayout.blocks}. */
+  readonly block: number;
+  readonly side: "old" | "new";
+  /** 0-based line index inside that block's side text. */
+  readonly line: number;
+}
+
+/**
+ * The tokenizing plan for one diff.
+ *
+ * A diff is not a document: hunks jump, and each side of a hunk is a different
+ * contiguous run of a different file. So the plan hands the tokenizer one string
+ * per side per hunk and remembers where each rendered line landed in it. A
+ * context line belongs to both sides; it is coloured from the new side because
+ * that is the version the reader keeps.
+ */
+export interface DiffHighlightLayout {
+  readonly blocks: readonly DiffHighlightBlock[];
+  readonly lines: readonly DiffHighlightLine[];
+  /**
+   * First line of the file, when this diff shows it.
+   *
+   * Only used for extensionless files: a shebang is how they say what they are.
+   * A hunk that starts at line 40 must not offer its first line as evidence.
+   */
+  readonly firstLine: string | undefined;
+}
+
+/** One file's detail, flattened once for both the renderer and the tokenizer. */
+export interface DiffLayout {
+  readonly rows: DiffRow[];
+  /** Null for a binary diff: there are no lines to colour. */
+  readonly highlight: DiffHighlightLayout | null;
+}
+
 /**
  * Flatten one file's detail into the rows the panel renders.
  *
@@ -300,27 +344,77 @@ function lineRow(
  * the component: those two shapes carry no numbers at all, so this is the only
  * place that knows a whole file is numbered from one.
  *
- * A binary file produces no rows: the panel shows a size instead, and an empty
- * table with a header would read as a broken render.
+ * The same walk builds the highlight plan, because the plan is keyed by row and
+ * a second walk would be free to disagree about which line is which. A binary
+ * file produces no rows and no plan: the panel shows a size instead, and an
+ * empty table with a header would read as a broken render.
+ * @param diff - one file's detail.
+ * @returns the rows in reading order, and the plan that colours them.
+ */
+export function diffLayout(diff: FileDiff): DiffLayout {
+  if (diff.kind === "binary") return { rows: [], highlight: null };
+  if (diff.kind === "deleted") {
+    const rows = diff.lines.map((text, index) => lineRow("del", index + 1, null, text));
+    return {
+      rows,
+      highlight: {
+        blocks: [{ old: diff.lines.join("\n"), new: "" }],
+        lines: rows.map((row, index) => ({ key: row.key, block: 0, side: "old", line: index })),
+        firstLine: diff.lines[0],
+      },
+    };
+  }
+  if (diff.kind === "untracked") {
+    const rows = diff.lines.map((text, index) => lineRow("add", null, index + 1, text));
+    return {
+      rows,
+      highlight: {
+        blocks: [{ old: "", new: diff.lines.join("\n") }],
+        lines: rows.map((row, index) => ({ key: row.key, block: 0, side: "new", line: index })),
+        firstLine: diff.lines[0],
+      },
+    };
+  }
+  const rows: DiffRow[] = [];
+  const blocks: DiffHighlightBlock[] = [];
+  const lines: DiffHighlightLine[] = [];
+  let firstLine: string | undefined;
+  for (const hunk of diff.hunks) {
+    const block = blocks.length;
+    blocks.push({
+      old: hunk.lines.filter(line => line.kind !== "add").map(line => line.text).join("\n"),
+      new: hunk.lines.filter(line => line.kind !== "del").map(line => line.text).join("\n"),
+    });
+    rows.push({ kind: "hunk", header: hunkHeader(hunk) });
+    let oldIndex = 0;
+    let newIndex = 0;
+    for (const line of hunk.lines) {
+      const row = lineRow(line.kind, line.oldLine, line.newLine, line.text);
+      rows.push(row);
+      if (line.kind === "del") {
+        lines.push({ key: row.key, block, side: "old", line: oldIndex });
+        oldIndex += 1;
+      } else if (line.kind === "add") {
+        lines.push({ key: row.key, block, side: "new", line: newIndex });
+        newIndex += 1;
+      } else {
+        lines.push({ key: row.key, block, side: "new", line: newIndex });
+        oldIndex += 1;
+        newIndex += 1;
+      }
+      if (firstLine === undefined && (line.oldLine === 1 || line.newLine === 1)) firstLine = line.text;
+    }
+  }
+  return { rows, highlight: { blocks, lines, firstLine } };
+}
+
+/**
+ * Flatten one file's detail into the rows the panel renders.
  * @param diff - one file's detail.
  * @returns the rows, in reading order.
  */
 export function diffRows(diff: FileDiff): DiffRow[] {
-  if (diff.kind === "binary") return [];
-  if (diff.kind === "deleted") {
-    return diff.lines.map((text, index) => lineRow("del", index + 1, null, text));
-  }
-  if (diff.kind === "untracked") {
-    return diff.lines.map((text, index) => lineRow("add", null, index + 1, text));
-  }
-  const rows: DiffRow[] = [];
-  for (const hunk of diff.hunks) {
-    rows.push({ kind: "hunk", header: hunkHeader(hunk) });
-    for (const line of hunk.lines) {
-      rows.push(lineRow(line.kind, line.oldLine, line.newLine, line.text));
-    }
-  }
-  return rows;
+  return diffLayout(diff).rows;
 }
 
 /**
