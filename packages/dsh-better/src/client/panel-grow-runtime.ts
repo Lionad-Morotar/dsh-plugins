@@ -64,6 +64,37 @@ const VISIBLE_PANEL_SELECTOR = "[data-sidebar-right-session]:not([hidden]) [data
  */
 const PANEL_SELECTOR = "[data-sidebar-right-panel]";
 
+/** The right column: its parent is the frame that owns the grid and its transition. */
+const RIGHTBAR_COLUMN = "[data-rightbar-col]";
+
+/** The frame mark that the no-animation sheet keys off. */
+const FRAME_MARK = "data-better-panel-grow";
+
+/** One sheet for the whole feature, owned by this id so a reload replaces rather than stacks it. */
+const GROW_SHEET_ID = "dsh-better-panel-grow";
+
+/**
+ * Cancel the frame's column animation while the window does the moving.
+ *
+ * The host eases `grid-template-columns` through a transition on the frame, and
+ * every frame of that transition is a full grid pass over the transcript. That is
+ * cheap when nothing else changes the frame's width, but this feature resizes the
+ * window in the same tick, so the eased track chases a moving viewport: layout
+ * runs twice per frame and the transcript reflows on each one. With the window
+ * doing the growth, the columns only need to land once.
+ *
+ * The transition also lives on the docked panel items (a translateX slide). It is
+ * compositor-only, but it slides against a track that no longer eases, so it is
+ * cancelled with the rest rather than left to trail behind.
+ */
+const GROW_SHEET = `
+[${FRAME_MARK}] { transition: none !important; }
+[${FRAME_MARK}] [data-side] { transition: none !important; }
+[${FRAME_MARK}] [data-dockkit-host="dock"],
+[${FRAME_MARK}] [data-dockkit-empty],
+[${FRAME_MARK}] [data-dockkit-divider] { transition: none !important; }
+`.trim();
+
 /**
  * The private key an installation leaves on the layout instance.
  *
@@ -93,10 +124,21 @@ export interface PanelGrowWindowFace {
   moveTo(x: number, y: number): void;
 }
 
-/** The document surface: the panel to measure and the frame's own fullscreen flag. */
+/** One element the feature reads or marks: the panel, or the frame around it. */
+export interface PanelGrowElementFace {
+  getBoundingClientRect(): { width: number };
+  readonly parentElement?: PanelGrowElementFace | null;
+  setAttribute?(name: string, value: string): void;
+  removeAttribute?(name: string): void;
+}
+
+/** The document surface: the panel, the frame, and the frame's fullscreen flag. */
 export interface PanelGrowDocumentFace {
-  querySelector(selector: string): { getBoundingClientRect(): { width: number } } | null;
+  querySelector(selector: string): PanelGrowElementFace | null;
   readonly documentElement: { readonly dataset: { readonly fullscreen?: string } };
+  createElement?(tag: string): { id: string; textContent: string | null };
+  head?: { appendChild(node: unknown): void };
+  getElementById?(id: string): unknown;
 }
 
 /** Everything one installation needs; the host supplies these, the tests fake them. */
@@ -141,6 +183,8 @@ export function installPanelGrow(deps: PanelGrowDeps): () => void {
   let lastPresentationFullscreen = false;
   /** The width this install added, or null when the frame is not carrying one. */
   let growth: PanelGrowth | null = null;
+  /** Undoes the no-animation mark, when one is on the frame. */
+  let unmask: (() => void) | undefined = undefined;
   let disposed = false;
 
   /**
@@ -169,6 +213,11 @@ export function installPanelGrow(deps: PanelGrowDeps): () => void {
       });
       resize(view, decision.action);
       growth = decision.growth;
+      if (decision.reason === "grown" && unmask === undefined) unmask = maskFrame(doc);
+      else if (decision.reason === "disabled") {
+        unmask?.();
+        unmask = undefined;
+      }
     } catch {
       // See the module note: never let a window problem reach the layout call path.
     }
@@ -208,6 +257,8 @@ export function installPanelGrow(deps: PanelGrowDeps): () => void {
     // Dropped with the wrappers: a later install starts from "not grown", and
     // the frame is deliberately left at the size the user is looking at.
     growth = null;
+    unmask?.();
+    unmask = undefined;
     if (layout.openRightbar === openRightbar) layout.openRightbar = originalOpen;
     if (layout.closeRightbar === closeRightbar) layout.closeRightbar = originalClose;
     if (installationOf(layout)?.open === openRightbar) Reflect.deleteProperty(layout, INSTALLED);
@@ -253,4 +304,33 @@ function resize(view: PanelGrowWindowFace, action: WindowResize | null): void {
     // The window manager said no. The ledger still follows the decision; the
     // tolerance on close then finds the width unchanged and clears it.
   }
+}
+
+/**
+ * Take the frame's column animation out for as long as this feature can resize it.
+ *
+ * `reason === "grown"` is the only open that moves the window, but the mark has
+ * to outlive it: the close moves the window back through the same transition,
+ * and unmarking on close would put the eased track back exactly where the second
+ * resize lands. The mark is therefore kept until the preference is turned off or
+ * the plugin unloads.
+ * @param doc - the document holding the frame.
+ * @returns a disposer removing the mark, or undefined when the frame is absent.
+ */
+function maskFrame(doc: PanelGrowDocumentFace): (() => void) | undefined {
+  const frame = doc.querySelector(RIGHTBAR_COLUMN)?.parentElement;
+  if (!frame || frame.setAttribute === undefined) return undefined;
+  installGrowSheet(doc);
+  frame.setAttribute(FRAME_MARK, "");
+  return () => frame.removeAttribute?.(FRAME_MARK);
+}
+
+/** Put the sheet in the document once; a second install reuses the same tag. */
+function installGrowSheet(doc: PanelGrowDocumentFace): void {
+  if (doc.getElementById?.(GROW_SHEET_ID) != null) return;
+  const style = doc.createElement?.("style");
+  if (style === undefined || doc.head === undefined) return;
+  style.id = GROW_SHEET_ID;
+  style.textContent = GROW_SHEET;
+  doc.head.appendChild(style);
 }

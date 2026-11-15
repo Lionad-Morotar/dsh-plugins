@@ -79,18 +79,48 @@ function fakeWindow(
   return { view, resizes };
 }
 
-/** A document stand-in holding the panel marker and the frame's fullscreen flag. */
+/** The right column marker whose parent is the frame. */
+const COLUMN_MARKER = "[data-rightbar-col]";
+
+/**
+ * A document stand-in holding the panel marker, the frame the feature marks, and
+ * the frame's fullscreen flag.
+ *
+ * The frame records the attributes put on it and `getElementById` reads back what
+ * `head.appendChild` was given, so installing the sheet twice shows up as two
+ * nodes rather than as an invisible difference in CSS nobody parses here.
+ */
 function fakeDocument(options: { panelWidth?: number | null; fullscreen?: boolean } = {}) {
   const panelWidth = options.panelWidth ?? null;
   const dataset: { fullscreen?: string } = options.fullscreen === true ? { fullscreen: "true" } : {};
+  const attributes = new Map<string, string>();
+  const head: Array<{ id: string; textContent: string | null }> = [];
+  const frame = {
+    getBoundingClientRect: () => ({ width: 0 }),
+    setAttribute: (name: string, value: string) => {
+      attributes.set(name, value);
+    },
+    removeAttribute: (name: string) => {
+      attributes.delete(name);
+    },
+  };
+  const column = { getBoundingClientRect: () => ({ width: 0 }), parentElement: frame };
   const document: PanelGrowDocumentFace = {
     querySelector(selector: string) {
+      if (selector === COLUMN_MARKER) return column;
       if (selector !== PANEL_MARKER || panelWidth === null) return null;
       return { getBoundingClientRect: () => ({ width: panelWidth }) };
     },
     documentElement: { dataset },
+    createElement: () => ({ id: "", textContent: null }),
+    head: {
+      appendChild: node => {
+        head.push(node as { id: string; textContent: string | null });
+      },
+    },
+    getElementById: id => head.find(node => node.id === id) ?? null,
   };
-  return { document, dataset };
+  return { document, dataset, attributes, head };
 }
 
 /** A storage document with the growth preference already written. */
@@ -357,6 +387,60 @@ describe("installPanelGrow", () => {
     layout.closeRightbar();
     expect(resizes.at(-1)).toEqual({ width: 1200, height: 800, x: 200 });
     expect(view.screenX).toBe(200);
+  });
+
+  it("takes the frame's column animation out while the window is doing the moving", () => {
+    const { layout } = fakeLayout();
+    const { view } = fakeWindow(1200);
+    const { document, attributes, head } = fakeDocument({ panelWidth: 300 });
+    install({ layout, view, document });
+
+    layout.openRightbar(true, false);
+
+    expect(attributes.has("data-better-panel-grow")).toBe(true);
+    expect(head).toHaveLength(1);
+    expect(head[0]?.textContent).toContain("transition: none !important");
+  });
+
+  it("keeps the animation when the preference is off, and drops the mark when it turns off", () => {
+    const { layout } = fakeLayout();
+    const { view } = fakeWindow(1200);
+    const { storage, entries } = storageWith(true);
+    const { document, attributes } = fakeDocument({ panelWidth: 300 });
+    install({ layout, view, storage, document });
+
+    layout.openRightbar(true, false);
+    expect(attributes.has("data-better-panel-grow")).toBe(true);
+
+    layout.closeRightbar();
+    entries.set(PANEL_GROW_STORAGE_KEY, JSON.stringify({ expandWindow: false }));
+    layout.openRightbar(true, false);
+    expect(attributes.has("data-better-panel-grow")).toBe(false);
+  });
+
+  it("installs one sheet however many times the panel reopens", () => {
+    const { layout } = fakeLayout();
+    const { view } = fakeWindow(1200);
+    const { document, head } = fakeDocument({ panelWidth: 300 });
+    install({ layout, view, document });
+
+    layout.openRightbar(true, false);
+    layout.closeRightbar();
+    layout.openRightbar(true, false);
+
+    expect(head).toHaveLength(1);
+  });
+
+  it("drops the mark when the plugin unloads", () => {
+    const { layout } = fakeLayout();
+    const { view } = fakeWindow(1200);
+    const { document, attributes } = fakeDocument({ panelWidth: 300 });
+    const { uninstall } = install({ layout, view, document });
+
+    layout.openRightbar(true, false);
+    uninstall();
+
+    expect(attributes.has("data-better-panel-grow")).toBe(false);
   });
 
   it("reads the preference on every decision rather than at install", () => {
