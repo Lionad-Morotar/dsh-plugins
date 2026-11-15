@@ -25,8 +25,6 @@ export interface ReviewMapMemory {
   selectedPath?: string;
   /** The file whose detail panel was open. */
   openPath?: string;
-  /** The directory level the map was drilled into; absent means its root. */
-  mapPath?: string;
 }
 
 /** The session-keyed registry the view factory owns. */
@@ -43,7 +41,7 @@ export interface ReviewMapMemoryRegistry {
 /**
  * Build the registry.
  *
- * Same shape as the Git view's: one map for the life of the apply, a record
+ * Same shape as the Git view's: one registry for the life of the apply, a record
  * created on first use, and the empty session id standing in for a mount the
  * host gave no session.
  * @returns the registry.

@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createReviewMapView, type ConversationViewProps, type ReviewMapViewStrings } from "../src/client/view.tsx";
 import type { ReviewRuntime } from "../src/client/runtime.ts";
 import type { WorkbenchFace } from "../src/client/interop.ts";
-import type { MapData, MapHandlers, MapOptions } from "../src/client/map/contract.ts";
 import type {
   ChangedFile,
   FileDiffResult,
@@ -126,27 +125,11 @@ function fakeViewRuntime() {
       return indexAnswer(scope);
     },
   };
-  const mapMounts: { options?: MapOptions; handlers?: MapHandlers }[] = [];
-  const mapLoader = async () => ({
-    createMap(_host: HTMLElement, _data: MapData, handlers?: MapHandlers, options?: MapOptions) {
-      mapMounts.push({ options, handlers });
-      const start = options?.initialPath ?? "";
-      return {
-        destroy: () => undefined,
-        path: () => start,
-        setHighlight: () => undefined,
-        reveal: () => undefined,
-        up: () => false,
-      };
-    },
-  });
   return {
     runtime,
     snapshots,
     diffs,
     indexes,
-    mapMounts,
-    mapLoader,
     setSnapshotAnswer(answer: typeof snapshotAnswer): void {
       snapshotAnswer = answer;
     },
@@ -211,7 +194,7 @@ describe("commit focus view behaviour", () => {
   it("subscribes for live focus, ignores invalid payloads atomically and unsubscribes", async () => {
     const fixture = fakeViewRuntime();
     const queue = fakeWorkbench();
-    const View = createReviewMapView({ strings: STRINGS, runtime: fixture.runtime, mapLoader: fixture.mapLoader, workbench: queue.workbench });
+    const View = createReviewMapView({ strings: STRINGS, runtime: fixture.runtime, workbench: queue.workbench });
     await mount(View);
     expect(queue.take).toHaveBeenCalledTimes(1);
     expect(queue.listenerCount()).toBe(1);
@@ -240,7 +223,7 @@ describe("commit focus view behaviour", () => {
   it("acks only this view's owner requests and deduplicates valid and invalid requests", async () => {
     const fixture = fakeViewRuntime();
     const completeViewRequest = vi.fn();
-    const View = createReviewMapView({ strings: STRINGS, runtime: fixture.runtime, mapLoader: fixture.mapLoader });
+    const View = createReviewMapView({ strings: STRINGS, runtime: fixture.runtime });
     await mount(View, {
       sessionId: "s1",
       viewRequest: { view: "git-explorer", focus: `commit:${HASH_A}` },
@@ -271,9 +254,8 @@ describe("commit focus view behaviour", () => {
   it("invalidates list, detail and index responses across worktree and commit transitions", async () => {
     const fixture = fakeViewRuntime();
     const queue = fakeWorkbench();
-    const View = createReviewMapView({ strings: STRINGS, runtime: fixture.runtime, mapLoader: fixture.mapLoader, workbench: queue.workbench });
+    const View = createReviewMapView({ strings: STRINGS, runtime: fixture.runtime, workbench: queue.workbench });
     await mount(View);
-    await act(async () => fixture.mapMounts[0]?.handlers?.onDrill?.("old-dir"));
 
     const oldDiff = deferred<FileDiffResult>();
     fixture.setDiffAnswer(() => oldDiff.promise);
@@ -291,8 +273,6 @@ describe("commit focus view behaviour", () => {
     expect(fixture.indexes.at(-1)).toEqual({ kind: "commit", hash: HASH_A });
     expect(row(`${HASH_A.slice(0, 4)}.ts`)).toBeDefined();
     expect(host.querySelector('[data-testid="review-detail"]')).toBeNull();
-    expect(fixture.mapMounts.at(-1)?.options?.initialPath ?? "").toBe("");
-    const mapCount = fixture.mapMounts.length;
 
     oldBranchSnapshot.resolve({ ok: true, snapshot: snapshotFor({ kind: "branch" }) });
     oldBranchIndex.resolve(indexFor({ kind: "branch" }));
@@ -300,7 +280,6 @@ describe("commit focus view behaviour", () => {
     await settle();
     expect(row(`${HASH_A.slice(0, 4)}.ts`)).toBeDefined();
     expect(host.querySelector('[data-testid="review-detail"]')).toBeNull();
-    expect(fixture.mapMounts).toHaveLength(mapCount);
 
     const commitPath = `${HASH_A.slice(0, 4)}.ts`;
     const oldCommitDiff = deferred<FileDiffResult>();
@@ -331,7 +310,7 @@ describe("commit focus view behaviour", () => {
   it("keeps both manual scopes and identifies the selected commit rather than HEAD", async () => {
     const fixture = fakeViewRuntime();
     const queue = fakeWorkbench();
-    const View = createReviewMapView({ strings: STRINGS, runtime: fixture.runtime, mapLoader: fixture.mapLoader, workbench: queue.workbench });
+    const View = createReviewMapView({ strings: STRINGS, runtime: fixture.runtime, workbench: queue.workbench });
     await mount(View);
     await act(async () => queue.deliver("review-map", `commit:${HASH_A}`));
     await settle();
@@ -360,12 +339,11 @@ describe("commit focus view behaviour", () => {
     const fixture = fakeViewRuntime();
     const queue = fakeWorkbench();
     queue.deliver("review-map", `commit:${HASH_A}`);
-    const View = createReviewMapView({ strings: STRINGS, runtime: fixture.runtime, mapLoader: fixture.mapLoader, workbench: queue.workbench });
+    const View = createReviewMapView({ strings: STRINGS, runtime: fixture.runtime, workbench: queue.workbench });
     await mount(View);
     const commitPath = `${HASH_A.slice(0, 4)}.ts`;
     await act(async () => row(commitPath).click());
     await settle();
-    await act(async () => fixture.mapMounts.at(-1)?.handlers?.onDrill?.("commit-dir"));
 
     await unmount();
     await mount(View);
@@ -375,7 +353,6 @@ describe("commit focus view behaviour", () => {
     expect(fixture.diffs.at(-1)).toEqual({ scope: { kind: "commit", hash: HASH_A }, path: commitPath });
     expect(row(commitPath).getAttribute("aria-selected")).toBe("true");
     expect(part("detail-path")?.textContent).toBe(commitPath);
-    expect(fixture.mapMounts.at(-1)?.options?.initialPath).toBe("commit-dir");
 
     await unmount();
     await mount(View, { sessionId: "s2" });
