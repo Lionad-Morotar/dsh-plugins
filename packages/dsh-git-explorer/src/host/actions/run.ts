@@ -5,8 +5,10 @@
  * too. Four boundaries are enforced here before a command is built:
  *
  * - the operation is one of the eight names, and only the implemented ones
- *   (two ref writes and the two HEAD moves) get past the dispatch;
+ *   (two ref writes, two HEAD moves and the two history replays) get past the
+ *   dispatch;
  * - the hash is a complete object id, never a revision expression;
+ * - a replay's `mainline` is a positive integer, before any command sees it;
  * - the target object really is a commit (`git cat-file -t`), so a tree or blob
  *   cannot become a tag target;
  * - `expectedHead` / `expectedBranch`, when present, still match the repository.
@@ -20,6 +22,7 @@ import { fail } from "../failure.ts";
 import type { GitRunner, GitRunResult as GitCommandResult } from "../git.ts";
 import { checkoutCommit, createBranchAndCheckout } from "../switch.ts";
 import type { GitFailure, GitFailureCode, GitRunOperation, GitRunRequest, GitRunResult } from "../types.ts";
+import { replayCommit } from "./history.ts";
 import { enqueueGitAction } from "./queue.ts";
 import { addTag, createBranch } from "./refs.ts";
 import { readActionState } from "./state.ts";
@@ -93,6 +96,19 @@ function createBranchProblem(record: Record<string, unknown>): string | null {
   return null;
 }
 
+/**
+ * A replay's mainline is optional, but when it is there it must be a parent
+ * index. The upper bound needs the commit's real parent list, so that half is
+ * checked once the commit itself has been proven to exist.
+ */
+function replayProblem(record: Record<string, unknown>): string | null {
+  if (record.mainline === undefined) return null;
+  if (typeof record.mainline !== "number" || !Number.isInteger(record.mainline) || record.mainline < 1) {
+    return "mainline must be a positive integer";
+  }
+  return null;
+}
+
 /** Turn a lost probe into the failure vocabulary instead of a thrown error. */
 function commandFailure(result: GitCommandResult): GitFailure | null {
   if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
@@ -123,6 +139,9 @@ export async function runGitAction(
     if (problem !== null) return refusal("invalid-request", problem);
   } else if (operation === "create-branch") {
     const problem = createBranchProblem(record);
+    if (problem !== null) return refusal("invalid-request", problem);
+  } else if (operation === "cherry-pick" || operation === "revert") {
+    const problem = replayProblem(record);
     if (problem !== null) return refusal("invalid-request", problem);
   } else if (operation !== "checkout") {
     return refusal("not-implemented", `${operation} is not implemented yet`);
@@ -191,6 +210,23 @@ export async function runGitAction(
       return createBranch(
         { runner: options.runner, cwd: root, head: state.head },
         { hash, name: record.name as string },
+        signal,
+      );
+    }
+    if (operation === "cherry-pick" || operation === "revert") {
+      return replayCommit(
+        {
+          runner: options.runner,
+          cwd: root,
+          head: state.head,
+          dirty: state.dirty,
+          sequence: state.sequence,
+        },
+        {
+          operation,
+          hash,
+          ...(typeof record.mainline === "number" ? { mainline: record.mainline } : {}),
+        },
         signal,
       );
     }

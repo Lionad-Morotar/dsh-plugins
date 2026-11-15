@@ -878,58 +878,6 @@ async function createBranchAndCheckout(options, request, signal) {
   return finishMove(options, parked.entry, "create-branch", request.hash);
 }
 
-// src/host/actions/queue.ts
-var tails = /* @__PURE__ */ new Map();
-function enqueueGitAction(key, task) {
-  const previous = tails.get(key) ?? Promise.resolve();
-  const result = previous.then(task, task);
-  const tail = result.then(
-    () => void 0,
-    () => void 0
-  );
-  tails.set(key, tail);
-  void tail.then(() => {
-    if (tails.get(key) === tail) tails.delete(key);
-  });
-  return result;
-}
-
-// src/host/actions/refs.ts
-function success(operation, head) {
-  return { ok: true, outcome: "success", operation, headBefore: head, headAfter: head, conflictedPaths: [] };
-}
-function writeFailure(result, kind, name2) {
-  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
-  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
-  if (result.exitCode === 0) return null;
-  const detail = result.stderr.split("\n").map((line) => line.trim()).filter((line) => line !== "").slice(0, 3).join("; ");
-  if (/already exists/iu.test(detail)) return { code: "invalid-request", message: `${kind} already exists: ${name2}` };
-  return {
-    code: "git-failed",
-    message: detail === "" ? `git could not create the ${kind}` : detail
-  };
-}
-async function addTag(options, request, signal) {
-  const nameProblem2 = await checkNewRefName(options, "tag", request.name, signal);
-  if (nameProblem2 !== null) return { ok: false, error: nameProblem2, repository: "unchanged" };
-  const argv = request.kind === "annotated" ? ["tag", "-a", request.name, "-m", request.message ?? "", request.hash] : ["tag", request.name, request.hash];
-  const written = await options.runner.run(argv, { cwd: options.cwd, signal });
-  const failure2 = writeFailure(written, "tag", request.name);
-  if (failure2 !== null) return { ok: false, error: failure2, repository: "unchanged" };
-  return success("add-tag", options.head);
-}
-async function createBranch(options, request, signal) {
-  const nameProblem2 = await checkNewRefName(options, "branch", request.name, signal);
-  if (nameProblem2 !== null) return { ok: false, error: nameProblem2, repository: "unchanged" };
-  const written = await options.runner.run(["branch", request.name, request.hash], {
-    cwd: options.cwd,
-    signal
-  });
-  const failure2 = writeFailure(written, "branch", request.name);
-  if (failure2 !== null) return { ok: false, error: failure2, repository: "unchanged" };
-  return success("create-branch", options.head);
-}
-
 // src/host/actions/state.ts
 import { access } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
@@ -1010,6 +958,158 @@ async function readActionState(options, signal) {
   };
 }
 
+// src/host/actions/history.ts
+function refusal(code, message, repository = "unchanged") {
+  return { ...fail(code, message), repository };
+}
+async function currentHead(runner, cwd) {
+  const result = await runner.run(["rev-parse", "--verify", "--quiet", "HEAD"], { cwd });
+  if (result.timedOut || result.cancelled || result.exitCode !== 0) return null;
+  const head = result.stdout.trim();
+  return head === "" ? null : head;
+}
+async function parentCount(runner, cwd, hash) {
+  const result = await runner.run(["rev-list", "--parents", "-n", "1", hash], { cwd });
+  const failure2 = readFailure(result);
+  if (failure2 !== null) return { failure: failure2 };
+  const [line = ""] = result.stdout.trim().split("\n");
+  const fields = line.split(/\s+/u).filter((field) => field !== "");
+  return { count: Math.max(0, fields.length - 1) };
+}
+async function unmergedPaths2(runner, cwd) {
+  const result = await runner.run(["diff", "--name-only", "--diff-filter=U", "-z"], { cwd });
+  const failure2 = readFailure(result);
+  if (failure2 !== null) return { failure: failure2 };
+  return { paths: result.stdout.split("\0").filter((path) => path !== "") };
+}
+function argvFor(request) {
+  const mainline = request.mainline === void 0 ? [] : ["-m", String(request.mainline)];
+  return request.operation === "cherry-pick" ? ["cherry-pick", ...mainline, request.hash] : ["revert", "--no-edit", ...mainline, request.hash];
+}
+function emptyOutcome(operation, headBefore, headAfter, message) {
+  return { ok: true, outcome: "empty", operation, headBefore, headAfter, conflictedPaths: [], message };
+}
+function conflictOutcome(operation, headBefore, headAfter, paths, message) {
+  return { ok: true, outcome: "conflict", operation, headBefore, headAfter, conflictedPaths: paths, message };
+}
+async function abortAndRefuse(options, request, message) {
+  const aborted = await options.runner.run([request.operation, "--abort"], { cwd: options.cwd });
+  const note = !aborted.timedOut && !aborted.cancelled && aborted.exitCode === 0 ? "the sequence was aborted" : `the sequence could not be aborted: ${detailOf2(aborted)}`;
+  return refusal("git-failed", `${message}; ${note}`, "unknown");
+}
+async function settleFailure(options, request, command) {
+  const detail = command.timedOut ? "the command exceeded its deadline" : command.cancelled ? "cancelled" : detailOf2(command);
+  if (command.timedOut || command.cancelled) return abortAndRefuse(options, request, detail);
+  const state = await readActionState({ runner: options.runner, cwd: options.cwd });
+  if (!state.ok) return abortAndRefuse(options, request, detail);
+  const after = await currentHead(options.runner, options.cwd);
+  if (!state.state.dirty && after === options.head && state.state.sequence.includes(request.operation)) {
+    const skipped = await options.runner.run([request.operation, "--skip"], { cwd: options.cwd });
+    if (skipped.timedOut || skipped.cancelled || skipped.exitCode !== 0) {
+      return abortAndRefuse(options, request, `${detail}; skip failed: ${detailOf2(skipped)}`);
+    }
+    return emptyOutcome(
+      request.operation,
+      options.head,
+      await currentHead(options.runner, options.cwd),
+      "nothing to commit: this commit's change is already present, so the sequence was skipped"
+    );
+  }
+  const unmerged = await unmergedPaths2(options.runner, options.cwd);
+  if (unmerged.failure === void 0 && unmerged.paths.length > 0) {
+    return conflictOutcome(request.operation, options.head, after, unmerged.paths, detail);
+  }
+  return abortAndRefuse(options, request, detail);
+}
+async function replayCommit(options, request, signal) {
+  if (options.dirty) {
+    return refusal("invalid-request", "the worktree has uncommitted changes; commit or stash them first");
+  }
+  if (options.sequence.length > 0) {
+    const running = options.sequence[0] ?? "sequence";
+    return refusal("invalid-request", `a ${running} is in progress; finish or abort it first`);
+  }
+  const parents = await parentCount(options.runner, options.cwd, request.hash);
+  if (parents.failure !== void 0) return refusal(parents.failure.code, parents.failure.message);
+  if (parents.count > 1) {
+    if (request.mainline === void 0) {
+      return refusal("invalid-request", `a merge commit needs a mainline parent (1..${String(parents.count)})`);
+    }
+    if (!Number.isInteger(request.mainline) || request.mainline < 1 || request.mainline > parents.count) {
+      return refusal(
+        "invalid-request",
+        `mainline ${String(request.mainline)} is outside 1..${String(parents.count)} for this merge commit`
+      );
+    }
+  } else if (request.mainline !== void 0) {
+    return refusal("invalid-request", "mainline applies only to merge commits");
+  }
+  const command = await options.runner.run(argvFor(request), { cwd: options.cwd, signal });
+  if (command.timedOut || command.cancelled || command.exitCode !== 0) {
+    return settleFailure(options, request, command);
+  }
+  return {
+    ok: true,
+    outcome: "success",
+    operation: request.operation,
+    headBefore: options.head,
+    headAfter: await currentHead(options.runner, options.cwd),
+    conflictedPaths: []
+  };
+}
+
+// src/host/actions/queue.ts
+var tails = /* @__PURE__ */ new Map();
+function enqueueGitAction(key, task) {
+  const previous = tails.get(key) ?? Promise.resolve();
+  const result = previous.then(task, task);
+  const tail = result.then(
+    () => void 0,
+    () => void 0
+  );
+  tails.set(key, tail);
+  void tail.then(() => {
+    if (tails.get(key) === tail) tails.delete(key);
+  });
+  return result;
+}
+
+// src/host/actions/refs.ts
+function success(operation, head) {
+  return { ok: true, outcome: "success", operation, headBefore: head, headAfter: head, conflictedPaths: [] };
+}
+function writeFailure(result, kind, name2) {
+  if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
+  if (result.cancelled) return { code: "git-failed", message: "cancelled" };
+  if (result.exitCode === 0) return null;
+  const detail = result.stderr.split("\n").map((line) => line.trim()).filter((line) => line !== "").slice(0, 3).join("; ");
+  if (/already exists/iu.test(detail)) return { code: "invalid-request", message: `${kind} already exists: ${name2}` };
+  return {
+    code: "git-failed",
+    message: detail === "" ? `git could not create the ${kind}` : detail
+  };
+}
+async function addTag(options, request, signal) {
+  const nameProblem2 = await checkNewRefName(options, "tag", request.name, signal);
+  if (nameProblem2 !== null) return { ok: false, error: nameProblem2, repository: "unchanged" };
+  const argv = request.kind === "annotated" ? ["tag", "-a", request.name, "-m", request.message ?? "", request.hash] : ["tag", request.name, request.hash];
+  const written = await options.runner.run(argv, { cwd: options.cwd, signal });
+  const failure2 = writeFailure(written, "tag", request.name);
+  if (failure2 !== null) return { ok: false, error: failure2, repository: "unchanged" };
+  return success("add-tag", options.head);
+}
+async function createBranch(options, request, signal) {
+  const nameProblem2 = await checkNewRefName(options, "branch", request.name, signal);
+  if (nameProblem2 !== null) return { ok: false, error: nameProblem2, repository: "unchanged" };
+  const written = await options.runner.run(["branch", request.name, request.hash], {
+    cwd: options.cwd,
+    signal
+  });
+  const failure2 = writeFailure(written, "branch", request.name);
+  if (failure2 !== null) return { ok: false, error: failure2, repository: "unchanged" };
+  return success("create-branch", options.head);
+}
+
 // src/host/actions/run.ts
 var OPERATIONS = [
   "add-tag",
@@ -1022,7 +1122,7 @@ var OPERATIONS = [
   "reset"
 ];
 var FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
-function refusal(code, message, repository = "unchanged") {
+function refusal2(code, message, repository = "unchanged") {
   return { ...fail(code, message), repository };
 }
 function recordOf(request) {
@@ -1059,6 +1159,13 @@ function createBranchProblem(record) {
   if (typeof record.checkout !== "boolean") return "checkout must be a boolean";
   return null;
 }
+function replayProblem(record) {
+  if (record.mainline === void 0) return null;
+  if (typeof record.mainline !== "number" || !Number.isInteger(record.mainline) || record.mainline < 1) {
+    return "mainline must be a positive integer";
+  }
+  return null;
+}
 function commandFailure2(result) {
   if (result.timedOut) return { code: "timeout", message: "the command exceeded its deadline" };
   if (result.cancelled) return { code: "git-failed", message: "cancelled" };
@@ -1066,52 +1173,55 @@ function commandFailure2(result) {
 }
 async function runGitAction(options, request, signal) {
   const record = recordOf(request);
-  if (record === null) return refusal("invalid-request", "request must be an object");
+  if (record === null) return refusal2("invalid-request", "request must be an object");
   const base = baseProblem(record);
-  if (base !== null) return refusal("invalid-request", base);
+  if (base !== null) return refusal2("invalid-request", base);
   const operation = record.operation;
   if (operation === "add-tag") {
     const problem = addTagProblem(record);
-    if (problem !== null) return refusal("invalid-request", problem);
+    if (problem !== null) return refusal2("invalid-request", problem);
   } else if (operation === "create-branch") {
     const problem = createBranchProblem(record);
-    if (problem !== null) return refusal("invalid-request", problem);
+    if (problem !== null) return refusal2("invalid-request", problem);
+  } else if (operation === "cherry-pick" || operation === "revert") {
+    const problem = replayProblem(record);
+    if (problem !== null) return refusal2("invalid-request", problem);
   } else if (operation !== "checkout") {
-    return refusal("not-implemented", `${operation} is not implemented yet`);
+    return refusal2("not-implemented", `${operation} is not implemented yet`);
   }
   const hash = record.hash.toLowerCase();
   const probe = await options.runner.run(["rev-parse", "--show-toplevel"], { cwd: options.cwd, signal });
   const probeFailure = commandFailure2(probe);
-  if (probeFailure !== null) return refusal(probeFailure.code, probeFailure.message, "unknown");
+  if (probeFailure !== null) return refusal2(probeFailure.code, probeFailure.message, "unknown");
   if (probe.exitCode !== 0) {
     const detail = probe.stderr.trim();
-    return refusal("git-failed", detail === "" ? "the worktree root could not be resolved" : detail, "unknown");
+    return refusal2("git-failed", detail === "" ? "the worktree root could not be resolved" : detail, "unknown");
   }
   const root = probe.stdout.trim();
-  if (root === "") return refusal("git-failed", "the worktree root could not be resolved", "unknown");
+  if (root === "") return refusal2("git-failed", "the worktree root could not be resolved", "unknown");
   return enqueueGitAction(root, async () => {
     const read = await readActionState({ runner: options.runner, cwd: root }, signal);
-    if (!read.ok) return refusal(read.error.code, read.error.message, "unknown");
+    if (!read.ok) return refusal2(read.error.code, read.error.message, "unknown");
     const state = read.state;
     if (record.expectedHead !== void 0 && state.head !== record.expectedHead.toLowerCase()) {
-      return refusal(
+      return refusal2(
         "invalid-request",
         `HEAD moved: expected ${String(record.expectedHead)}, found ${state.head ?? "none"}`
       );
     }
     if (record.expectedBranch !== void 0 && state.branch !== record.expectedBranch) {
-      return refusal(
+      return refusal2(
         "invalid-request",
         `branch moved: expected ${String(record.expectedBranch)}, found ${state.branch ?? "none"}`
       );
     }
     const kind = await options.runner.run(["cat-file", "-t", hash], { cwd: root, signal });
     const kindFailure = commandFailure2(kind);
-    if (kindFailure !== null) return refusal(kindFailure.code, kindFailure.message, "unknown");
-    if (kind.exitCode !== 0) return refusal("invalid-request", `commit not found: ${hash}`);
+    if (kindFailure !== null) return refusal2(kindFailure.code, kindFailure.message, "unknown");
+    if (kind.exitCode !== 0) return refusal2("invalid-request", `commit not found: ${hash}`);
     const objectType = kind.stdout.trim();
     if (objectType !== "commit") {
-      return refusal("invalid-request", `object is not a commit: ${objectType === "" ? "unknown" : objectType}`);
+      return refusal2("invalid-request", `object is not a commit: ${objectType === "" ? "unknown" : objectType}`);
     }
     if (operation === "add-tag") {
       return addTag(
@@ -1136,6 +1246,23 @@ async function runGitAction(options, request, signal) {
       return createBranch(
         { runner: options.runner, cwd: root, head: state.head },
         { hash, name: record.name },
+        signal
+      );
+    }
+    if (operation === "cherry-pick" || operation === "revert") {
+      return replayCommit(
+        {
+          runner: options.runner,
+          cwd: root,
+          head: state.head,
+          dirty: state.dirty,
+          sequence: state.sequence
+        },
+        {
+          operation,
+          hash,
+          ...typeof record.mainline === "number" ? { mainline: record.mainline } : {}
+        },
         signal
       );
     }

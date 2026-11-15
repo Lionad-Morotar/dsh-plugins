@@ -2,14 +2,14 @@
  * What the history rows' context menu offers, decided without React or the DOM.
  *
  * The menu is a pure function of the row the reader pointed at and of what the
- * host can do. Two read-only copy rows are always there; the create rows appear
+ * host can do. Two read-only copy rows are always there; the write rows appear
  * only when the host answered that it exposes the action endpoint, so a host
- * below that slice never offers a click that cannot work. Checkout is gated one
- * step further: a host that still answers `not-implemented` for it gets the
- * menu it can honour, without a row that would only teach the reader that this
- * panel is broken. Rows carry a group so the renderer can draw one separator
- * per section, and a disabled row carries the reason the reader is owed instead
- * of a grey mystery.
+ * below that slice never offers a click that cannot work. Checkout and the two
+ * history replays are gated one step further: a host that still answers
+ * `not-implemented` for them gets the menu it can honour, without a row that
+ * would only teach the reader that this panel is broken. Rows carry a group so
+ * the renderer can draw one separator per section, and a disabled row carries
+ * the reason the reader is owed instead of a grey mystery.
  *
  * Action ids are literal and stable because the view dispatches on them: a
  * rename here without the view turns the click into a no-op.
@@ -47,6 +47,8 @@ export const COMMIT_MENU_WRITE_ACTION = {
   checkout: "commit.action.checkout",
   addTag: "commit.action.addTag",
   createBranch: "commit.action.createBranch",
+  cherryPick: "commit.action.cherryPick",
+  revert: "commit.action.revert",
 } as const;
 
 /** Where the menu opens, in viewport coordinates. */
@@ -59,6 +61,15 @@ export interface CommitMenuAnchor {
 export interface CommitMenuTarget {
   readonly hash: string;
   readonly subject: string;
+  /**
+   * The commit's parents, carried only when it is a merge.
+   *
+   * A replay of a merge commit has to choose a mainline, and the form needs to
+   * know how many parents there are before it can offer the choice. A
+   * one-parent commit adds nothing to the target, so the copy rows and the
+   * existing ref-write forms keep the exact shape they had.
+   */
+  readonly parents?: readonly string[];
 }
 
 /**
@@ -99,6 +110,14 @@ export interface CommitMenuOptions {
    * stays out of the menu while the ref writes, which it does implement, stay.
    */
   readonly canCheckout?: boolean;
+  /**
+   * Whether the host implements the two history replays.
+   *
+   * Gated separately for the same reason as checkout: a host from before this
+   * slice answers `not-implemented`, and a row that can only teach the reader
+   * the panel is broken is worse than no row.
+   */
+  readonly canReplay?: boolean;
 }
 
 /**
@@ -112,10 +131,12 @@ export interface CommitMenuOptions {
  * @returns the menu's target, or undefined when the row names no commit.
  */
 export function commitMenuTarget(
-  row: { readonly hash: string; readonly subject: string } | undefined,
+  row: { readonly hash: string; readonly subject: string; readonly parents?: readonly string[] } | undefined,
 ): CommitMenuTarget | undefined {
   if (row === undefined || row.hash === UNCOMMITTED) return undefined;
-  return { hash: row.hash, subject: row.subject };
+  return row.parents !== undefined && row.parents.length > 1
+    ? { hash: row.hash, subject: row.subject, parents: row.parents }
+    : { hash: row.hash, subject: row.subject };
 }
 
 /**
@@ -141,10 +162,10 @@ export function buildCommitMenu(
   // reason, never a request the host would have to refuse.
   const disabled = !isFullCommitHash(target.hash);
   const reason = disabled ? t("commit.menu.disabled.hash") : undefined;
-  const write = (id: string, label: string): CommitMenuEntry => ({
+  const write = (id: string, label: string, group: CommitMenuGroup = "create"): CommitMenuEntry => ({
     id,
     label,
-    group: "create",
+    group,
     ...(disabled ? { disabled: true, reason } : {}),
   });
   // Checkout heads the section: it is the one row that moves HEAD without
@@ -153,6 +174,13 @@ export function buildCommitMenu(
   if (options.canCheckout === true) entries.push(write(COMMIT_MENU_WRITE_ACTION.checkout, t("commit.menu.checkout")));
   entries.push(write(COMMIT_MENU_WRITE_ACTION.addTag, t("commit.menu.addTag")));
   entries.push(write(COMMIT_MENU_WRITE_ACTION.createBranch, t("commit.menu.createBranch")));
+  // Replays write a new commit on top of HEAD rather than a ref, so they sit in
+  // their own section: cherry-pick then revert, the order the two are reached
+  // for when reviewing what a commit did.
+  if (options.canReplay === true) {
+    entries.push(write(COMMIT_MENU_WRITE_ACTION.cherryPick, t("commit.menu.cherryPick"), "replay"));
+    entries.push(write(COMMIT_MENU_WRITE_ACTION.revert, t("commit.menu.revert"), "replay"));
+  }
   return entries;
 }
 
@@ -165,6 +193,8 @@ export function commitMenuActionKind(id: string): CommitActionKind | undefined {
   if (id === COMMIT_MENU_WRITE_ACTION.checkout) return "checkout";
   if (id === COMMIT_MENU_WRITE_ACTION.addTag) return "add-tag";
   if (id === COMMIT_MENU_WRITE_ACTION.createBranch) return "create-branch";
+  if (id === COMMIT_MENU_WRITE_ACTION.cherryPick) return "cherry-pick";
+  if (id === COMMIT_MENU_WRITE_ACTION.revert) return "revert";
   return undefined;
 }
 

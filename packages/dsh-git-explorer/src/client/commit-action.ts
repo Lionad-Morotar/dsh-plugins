@@ -1,9 +1,10 @@
 /**
  * The client half of a commit action, decided without React or the DOM.
  *
- * The form is a small state machine: open on a commit, collect a name (and a
- * message for an annotated tag), validate it the way the host will, and carry
- * exactly one request while it is in flight. Keeping this out of the component
+ * The form is a small state machine: open on a commit, collect the one field
+ * that action needs (a ref name, a tag message, or a merge mainline),
+ * validate it the way the host will, and carry exactly one request while it is
+ * in flight. Keeping this out of the component
  * means the rules can be read and tested as rules: an invalid form never
  * becomes a request, and a second submit while one is running is a no-op rather
  * than a duplicate write.
@@ -16,7 +17,7 @@
 import type { GitRunRequest, GitRunResult } from "../host/types.ts";
 
 /** The writes this form can build a request for. */
-export type CommitActionKind = "add-tag" | "create-branch" | "checkout";
+export type CommitActionKind = "add-tag" | "create-branch" | "checkout" | "cherry-pick" | "revert";
 
 /** How a tag records itself: a commit ref, or a tag object with a message. */
 export type CommitTagKind = "lightweight" | "annotated";
@@ -25,6 +26,8 @@ export type CommitTagKind = "lightweight" | "annotated";
 export interface CommitActionTarget {
   readonly hash: string;
   readonly subject: string;
+  /** Parents of a merge commit, carried only when there are several. */
+  readonly parents?: readonly string[];
 }
 
 /** Why a form cannot be submitted; the view localizes each code. */
@@ -33,7 +36,8 @@ export type CommitActionIssue =
   | "nameRequired"
   | "nameShape"
   | "nameRefs"
-  | "messageRequired";
+  | "messageRequired"
+  | "mainlineRange";
 
 /** One open form, including the phase that blocks a duplicate submit. */
 export interface CommitActionState {
@@ -50,19 +54,34 @@ export interface CommitActionState {
    * name, so the flag never applies there.
    */
   readonly checkout?: boolean;
+  /**
+   * Which parent of a merge commit the replay measures against.
+   *
+   * Present only on a replay form opened on a merge: a one-parent commit has
+   * nothing to choose, and the other forms never carry the field.
+   */
+  readonly mainline?: number;
   readonly phase: "editing" | "submitting";
   /** A validation problem raised by the last submit attempt. */
   readonly issue?: CommitActionIssue;
   /** The host's refusal, kept on screen for the next attempt. */
   readonly error?: string;
+  /**
+   * A business outcome that is neither success nor refusal, kept on screen.
+   *
+   * A conflicted or empty replay already ran: calling it an error would tell
+   * the reader their click failed when it did not.
+   */
+  readonly notice?: string;
 }
 
-/** Fields the form edits; a patch rather than six callbacks. */
+/** Fields the form edits; a patch rather than seven callbacks. */
 export interface CommitActionEdit {
   readonly name?: string;
   readonly tagKind?: CommitTagKind;
   readonly message?: string;
   readonly checkout?: boolean;
+  readonly mainline?: number;
 }
 
 /** A validated request or the one reason it could not be built. */
@@ -104,7 +123,19 @@ function nameIssue(name: string): CommitActionIssue | null {
  * @returns the initial editing state.
  */
 export function createCommitAction(kind: CommitActionKind, target: CommitActionTarget): CommitActionState {
-  return { kind, target, name: "", tagKind: "lightweight", message: "", phase: "editing" };
+  const merge = target.parents !== undefined && target.parents.length > 1;
+  const replay = kind === "cherry-pick" || kind === "revert";
+  return {
+    kind,
+    target,
+    name: "",
+    tagKind: "lightweight",
+    message: "",
+    phase: "editing",
+    // The first parent is the branch that was merged into, which is what a
+    // reader means by "replay this merge" unless they say otherwise.
+    ...(replay && merge ? { mainline: 1 } : {}),
+  };
 }
 
 /**
@@ -119,7 +150,7 @@ export function createCommitAction(kind: CommitActionKind, target: CommitActionT
  */
 export function editCommitAction(state: CommitActionState, edit: CommitActionEdit): CommitActionState {
   if (state.phase === "submitting") return state;
-  return { ...state, ...edit, issue: undefined, error: undefined };
+  return { ...state, ...edit, issue: undefined, error: undefined, notice: undefined };
 }
 
 /**
@@ -137,6 +168,8 @@ export function validateCommitAction(state: CommitActionState, sessionId: string
       request: { sessionId, operation: "checkout", hash: state.target.hash },
     };
   }
+  if (state.kind === "cherry-pick") return replayValidation(state, "cherry-pick", sessionId);
+  if (state.kind === "revert") return replayValidation(state, "revert", sessionId);
   const issue = nameIssue(state.name);
   if (issue !== null) return { ok: false, issue };
   if (state.kind === "add-tag") {
@@ -170,6 +203,29 @@ export function validateCommitAction(state: CommitActionState, sessionId: string
 }
 
 /**
+ * Build a replay request from its mainline.
+ *
+ * The parent list came from the history row, so a merge form always has one.
+ * The range check is still here rather than in the component: a request that
+ * names a parent git does not have must never leave the page.
+ */
+function replayValidation(
+  state: CommitActionState,
+  kind: "cherry-pick" | "revert",
+  sessionId: string,
+): CommitActionValidation {
+  const parents = state.target.parents?.length ?? 0;
+  if (parents <= 1) {
+    return { ok: true, request: { sessionId, operation: kind, hash: state.target.hash } };
+  }
+  const mainline = state.mainline;
+  if (mainline === undefined || !Number.isInteger(mainline) || mainline < 1 || mainline > parents) {
+    return { ok: false, issue: "mainlineRange" };
+  }
+  return { ok: true, request: { sessionId, operation: kind, hash: state.target.hash, mainline } };
+}
+
+/**
  * Begin one submit.
  *
  * Returns the same state object when the form is already submitting, which is
@@ -199,6 +255,19 @@ export function beginCommitAction(state: CommitActionState, sessionId: string): 
  */
 export function failCommitAction(state: CommitActionState, message: string): CommitActionState {
   return { ...state, phase: "editing", issue: undefined, error: message };
+}
+
+/**
+ * Show a business outcome that is neither success nor refusal.
+ *
+ * A conflict and an empty patch both ran: the form must not close as if the
+ * reader got a new commit, and must not paint the host's words as a refusal.
+ * @param state - the submitting state.
+ * @param message - the localized sentence (and paths) to show.
+ * @returns an editable state carrying the notice.
+ */
+export function noticeCommitAction(state: CommitActionState, message: string): CommitActionState {
+  return { ...state, phase: "editing", issue: undefined, error: undefined, notice: message };
 }
 
 /**

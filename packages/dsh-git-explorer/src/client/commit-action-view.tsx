@@ -2,7 +2,8 @@
  * The small form a commit action opens in.
  *
  * It is a sibling of the context menu, not a modal: the repository panel stays
- * readable behind it, and the form only owns the two fields the host needs.
+ * readable behind it, and the form only owns the fields the chosen action
+ * needs, including the mainline selector a merge replay requires.
  * Escape and an outside press close it, the first field takes focus on open, and
  * closing hands the keyboard back to the row that started the gesture.
  *
@@ -28,6 +29,7 @@ export interface CommitActionViewProps {
     readonly tagKind?: CommitTagKind;
     readonly message?: string;
     readonly checkout?: boolean;
+    readonly mainline?: number;
   }) => void;
   readonly onSubmit: () => void;
   readonly onClose: () => void;
@@ -98,6 +100,8 @@ function issueText(issue: CommitActionIssue, t: Translate): string {
 function formTitle(kind: CommitActionState["kind"], t: Translate): string {
   if (kind === "add-tag") return t("commit.action.addTag.title");
   if (kind === "create-branch") return t("commit.action.createBranch.title");
+  if (kind === "cherry-pick") return t("commit.action.cherryPick.title");
+  if (kind === "revert") return t("commit.action.revert.title");
   return t("commit.action.checkout.title");
 }
 
@@ -105,6 +109,12 @@ function formTitle(kind: CommitActionState["kind"], t: Translate): string {
 function submitText(state: CommitActionState, submitting: boolean, t: Translate): string {
   if (state.kind === "checkout") {
     return submitting ? t("commit.action.checkout.submitting") : t("commit.action.checkout.submit");
+  }
+  if (state.kind === "cherry-pick") {
+    return submitting ? t("commit.action.cherryPick.submitting") : t("commit.action.cherryPick.submit");
+  }
+  if (state.kind === "revert") {
+    return submitting ? t("commit.action.revert.submitting") : t("commit.action.revert.submit");
   }
   if (state.kind === "create-branch" && state.checkout === true) {
     return t("commit.action.createBranch.submitCheckedOut");
@@ -199,6 +209,9 @@ export function CommitActionView({ state, anchor, t, onEdit, onSubmit, onClose, 
   const title = formTitle(state.kind, t);
   const message = state.error ?? (state.issue === undefined ? undefined : issueText(state.issue, t));
   const alsoCheckout = state.kind === "create-branch" && state.checkout === true;
+  // Only a merge has a parent list worth choosing from; the row carries this
+  // list because the form has no commit lookup of its own.
+  const mainlines = state.kind === "cherry-pick" || state.kind === "revert" ? (state.target.parents?.length ?? 0) : 0;
 
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
@@ -232,6 +245,33 @@ export function CommitActionView({ state, anchor, t, onEdit, onSubmit, onClose, 
 
         {state.kind === "checkout" ? (
           <p style={{ margin: "8px 0 0", opacity: 0.7 }}>{t("commit.action.checkout.hint")}</p>
+        ) : state.kind === "cherry-pick" || state.kind === "revert" ? (
+          <>
+            <p style={{ margin: "8px 0 0", opacity: 0.7 }}>
+              {state.kind === "cherry-pick"
+                ? t("commit.action.cherryPick.hint")
+                : t("commit.action.revert.hint")}
+            </p>
+            {mainlines > 1 ? (
+              <label style={LABEL}>
+                <span>{t("commit.action.mainline")}</span>
+                <select
+                  data-testid="gx-commit-action-mainline"
+                  style={FIELD}
+                  value={String(state.mainline ?? 1)}
+                  disabled={submitting}
+                  autoFocus
+                  onChange={event => onEdit({ mainline: Number(event.currentTarget.value) })}
+                >
+                  {Array.from({ length: mainlines }, (_, index) => index + 1).map(parent => (
+                    <option key={parent} value={parent}>
+                      {parent}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+          </>
         ) : (
           <label style={LABEL}>
             <span>{t("commit.action.name")}</span>
@@ -306,6 +346,12 @@ export function CommitActionView({ state, anchor, t, onEdit, onSubmit, onClose, 
         {message === undefined ? null : (
           <div role="alert" data-testid="gx-commit-action-error" style={{ marginTop: 10, color: "var(--dsw-alias-label-error, crimson)" }}>
             {message}
+          </div>
+        )}
+
+        {state.notice === undefined ? null : (
+          <div role="status" data-testid="gx-commit-action-notice" style={{ marginTop: 10, opacity: 0.85 }}>
+            {state.notice}
           </div>
         )}
 

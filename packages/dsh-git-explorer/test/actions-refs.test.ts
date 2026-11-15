@@ -356,8 +356,8 @@ describe("runGitAction dispatch", () => {
   it("answers operations outside this slice with not-implemented and changes nothing", async () => {
     await withRepository(async repo => {
       const target = headOf(repo);
-      // `cherry-pick` still belongs to a later slice; `checkout` no longer does.
-      const result = await run(repo, { sessionId: "s1", operation: "cherry-pick", hash: target });
+      // `reset` still belongs to a later slice; `checkout` and the replays no longer do.
+      const result = await run(repo, { sessionId: "s1", operation: "reset", hash: target, mode: "soft" });
 
       expect(result).toEqual({
         ok: false,
