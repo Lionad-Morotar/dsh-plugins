@@ -358,17 +358,21 @@ const TARGET = { hash: HASH, subject: "feat: check it out" };
 describe("the commit menu's checkout row", () => {
   it("offers checkout only when the host answered it implements the action", () => {
     expect(buildCommitMenu(TARGET, t, { canRun: true }).map(entry => entry.id)).toEqual([
-      COMMIT_MENU_ACTION.copyHash,
-      COMMIT_MENU_ACTION.copySubject,
       COMMIT_MENU_WRITE_ACTION.addTag,
       COMMIT_MENU_WRITE_ACTION.createBranch,
+      COMMIT_MENU_ACTION.copyHash,
+      COMMIT_MENU_ACTION.copySubject,
     ]);
-    expect(buildCommitMenu(TARGET, t, { canRun: true, canCheckout: true }).map(entry => entry.id)).toEqual([
-      COMMIT_MENU_ACTION.copyHash,
-      COMMIT_MENU_ACTION.copySubject,
-      COMMIT_MENU_WRITE_ACTION.checkout,
+    const entries = buildCommitMenu(TARGET, t, { canRun: true, canCheckout: true });
+    expect(entries.map(entry => entry.id)).toEqual([
       COMMIT_MENU_WRITE_ACTION.addTag,
       COMMIT_MENU_WRITE_ACTION.createBranch,
+      COMMIT_MENU_WRITE_ACTION.checkout,
+      COMMIT_MENU_ACTION.copyHash,
+      COMMIT_MENU_ACTION.copySubject,
+    ]);
+    expect(entries.filter(entry => entry.group === "checkout").map(entry => entry.id)).toEqual([
+      COMMIT_MENU_WRITE_ACTION.checkout,
     ]);
   });
 

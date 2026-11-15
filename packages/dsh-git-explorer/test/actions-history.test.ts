@@ -417,12 +417,12 @@ describe("the commit menu's replay rows", () => {
     );
     const entries = buildCommitMenu(MERGE_TARGET, t, { canRun: true, canReplay: true });
     expect(entries.map(entry => entry.id)).toEqual([
-      COMMIT_MENU_ACTION.copyHash,
-      COMMIT_MENU_ACTION.copySubject,
       COMMIT_MENU_WRITE_ACTION.addTag,
       COMMIT_MENU_WRITE_ACTION.createBranch,
       COMMIT_MENU_WRITE_ACTION.cherryPick,
       COMMIT_MENU_WRITE_ACTION.revert,
+      COMMIT_MENU_ACTION.copyHash,
+      COMMIT_MENU_ACTION.copySubject,
     ]);
     expect(entries.filter(entry => entry.group === "replay").map(entry => entry.id)).toEqual([
       COMMIT_MENU_WRITE_ACTION.cherryPick,

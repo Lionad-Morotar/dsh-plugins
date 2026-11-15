@@ -357,11 +357,11 @@ describe("the commit menu's reset row", () => {
     );
     const entries = buildCommitMenu(TARGET, t, { canRun: true, canReset: true });
     expect(entries.map(entry => entry.id)).toEqual([
-      COMMIT_MENU_ACTION.copyHash,
-      COMMIT_MENU_ACTION.copySubject,
       COMMIT_MENU_WRITE_ACTION.addTag,
       COMMIT_MENU_WRITE_ACTION.createBranch,
       COMMIT_MENU_WRITE_ACTION.reset,
+      COMMIT_MENU_ACTION.copyHash,
+      COMMIT_MENU_ACTION.copySubject,
     ]);
     expect(entries.filter(entry => entry.group === "reset").map(entry => entry.id)).toEqual([
       COMMIT_MENU_WRITE_ACTION.reset,

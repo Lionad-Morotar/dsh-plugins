@@ -468,12 +468,12 @@ describe("the commit menu's integration rows", () => {
     );
     const entries = buildCommitMenu(TARGET, t, { canRun: true, canIntegrate: true });
     expect(entries.map(entry => entry.id)).toEqual([
-      COMMIT_MENU_ACTION.copyHash,
-      COMMIT_MENU_ACTION.copySubject,
       COMMIT_MENU_WRITE_ACTION.addTag,
       COMMIT_MENU_WRITE_ACTION.createBranch,
       COMMIT_MENU_WRITE_ACTION.merge,
       COMMIT_MENU_WRITE_ACTION.rebase,
+      COMMIT_MENU_ACTION.copyHash,
+      COMMIT_MENU_ACTION.copySubject,
     ]);
     expect(entries.filter(entry => entry.group === "integrate").map(entry => entry.id)).toEqual([
       COMMIT_MENU_WRITE_ACTION.merge,

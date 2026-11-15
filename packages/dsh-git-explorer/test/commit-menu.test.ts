@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   COMMIT_MENU_ACTION,
+  COMMIT_MENU_WRITE_ACTION,
   UNCOMMITTED,
   buildCommitMenu,
   commitMenuCopyText,
@@ -30,6 +31,44 @@ describe("buildCommitMenu", () => {
 
     expect(entries.map(entry => entry.id)).toEqual([COMMIT_MENU_ACTION.copyHash, COMMIT_MENU_ACTION.copySubject]);
     expect(entries.map(entry => entry.label)).toEqual(["commit.menu.copyHash", "commit.menu.copySubject"]);
+  });
+
+  it("reads top to bottom in the target design's order", () => {
+    // The reader's order: create a ref, check out, replay, integrate, reset,
+    // copy. Groups say where the separators fall, so the two read-only rows
+    // sit below every write row and one section per segment.
+    const entries = buildCommitMenu(commitMenuTarget({ hash: HASH, subject: "feat: row menu" }), t, {
+      canRun: true,
+      canCheckout: true,
+      canReplay: true,
+      canIntegrate: true,
+      canReset: true,
+    });
+
+    expect(entries.map(entry => entry.id)).toEqual([
+      COMMIT_MENU_WRITE_ACTION.addTag,
+      COMMIT_MENU_WRITE_ACTION.createBranch,
+      COMMIT_MENU_WRITE_ACTION.checkout,
+      COMMIT_MENU_WRITE_ACTION.cherryPick,
+      COMMIT_MENU_WRITE_ACTION.revert,
+      COMMIT_MENU_WRITE_ACTION.merge,
+      COMMIT_MENU_WRITE_ACTION.rebase,
+      COMMIT_MENU_WRITE_ACTION.reset,
+      COMMIT_MENU_ACTION.copyHash,
+      COMMIT_MENU_ACTION.copySubject,
+    ]);
+    expect(entries.map(entry => entry.group)).toEqual([
+      "create",
+      "create",
+      "checkout",
+      "replay",
+      "replay",
+      "integrate",
+      "integrate",
+      "reset",
+      "copy",
+      "copy",
+    ]);
   });
 
   it("offers no menu on the working-tree row", () => {

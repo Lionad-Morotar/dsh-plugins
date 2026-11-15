@@ -2,12 +2,12 @@
  * What the history rows' context menu offers, decided without React or the DOM.
  *
  * The menu is a pure function of the row the reader pointed at and of what the
- * host can do. Two read-only copy rows are always there; the write rows appear
- * only when the host answered that it exposes the action endpoint, so a host
- * below that slice never offers a click that cannot work. Checkout and the two
- * history replays are gated one step further: a host that still answers
- * `not-implemented` for them gets the menu it can honour, without a row that
- * would only teach the reader that this panel is broken. Rows carry a group so
+ * host can do. Two read-only copy rows are always there, and always last; the
+ * write rows appear only when the host answered that it exposes the action
+ * endpoint, so a host below that slice never offers a click that cannot work.
+ * Checkout and the two history replays are gated one step further: a host that
+ * still answers `not-implemented` for them gets the menu it can honour, without
+ * a row that would only teach the reader that this panel is broken. Rows carry a group so
  * the renderer can draw one separator per section, and a disabled row carries
  * the reason the reader is owed instead of a grey mystery.
  *
@@ -78,12 +78,14 @@ export interface CommitMenuTarget {
 /**
  * The sections of the menu, in display order.
  *
- * Integrations sit in their own section after the replays: a replay writes one
- * new commit on top of HEAD, while a merge or rebase decides where the current
- * branch's history starts. Reset gets a section of its own because it is the
- * only row that moves the branch backwards and can discard work.
+ * The reader's order is create a ref, check out, replay, integrate, reset,
+ * copy: the two ref writes open the menu, checkout is the one row that moves
+ * HEAD without naming anything, the replays write one new commit on top of
+ * HEAD, a merge or rebase decides where the current branch's history starts,
+ * reset is the only row that can discard work, and the read-only copies sit
+ * last because they are the rows a reader reaches for with no intent to write.
  */
-export type CommitMenuGroup = "copy" | "create" | "replay" | "integrate" | "reset";
+export type CommitMenuGroup = "create" | "checkout" | "replay" | "integrate" | "reset" | "copy";
 
 /** One row of the menu, before a renderer sees it. */
 export interface CommitMenuEntry {
@@ -171,11 +173,12 @@ export function buildCommitMenu(
   options: CommitMenuOptions = {},
 ): readonly CommitMenuEntry[] {
   if (target === undefined) return [];
-  const entries: CommitMenuEntry[] = [
+  const copies: CommitMenuEntry[] = [
     { id: COMMIT_MENU_ACTION.copyHash, label: t("commit.menu.copyHash"), group: "copy" },
     { id: COMMIT_MENU_ACTION.copySubject, label: t("commit.menu.copySubject"), group: "copy" },
   ];
-  if (options.canRun !== true) return entries;
+  if (options.canRun !== true) return copies;
+  const entries: CommitMenuEntry[] = [];
   // The host addresses objects, not display strings: a row whose hash is a
   // short form (a test fixture, a stale page) gets a disabled row with the
   // reason, never a request the host would have to refuse.
@@ -187,12 +190,14 @@ export function buildCommitMenu(
     group,
     ...(disabled ? { disabled: true, reason } : {}),
   });
-  // Checkout heads the section: it is the one row that moves HEAD without
-  // naming anything, and the other rows in this group either create a ref or
-  // are reached through the form checkout opens.
-  if (options.canCheckout === true) entries.push(write(COMMIT_MENU_WRITE_ACTION.checkout, t("commit.menu.checkout")));
+  // The two ref writes open the menu: both name a new ref on this commit.
   entries.push(write(COMMIT_MENU_WRITE_ACTION.addTag, t("commit.menu.addTag")));
   entries.push(write(COMMIT_MENU_WRITE_ACTION.createBranch, t("commit.menu.createBranch")));
+  // Checkout gets its own section below them: it is the one row that moves HEAD
+  // without naming anything, and the ref writes above only name refs.
+  if (options.canCheckout === true) {
+    entries.push(write(COMMIT_MENU_WRITE_ACTION.checkout, t("commit.menu.checkout"), "checkout"));
+  }
   // Replays write a new commit on top of HEAD rather than a ref, so they sit in
   // their own section: cherry-pick then revert, the order the two are reached
   // for when reviewing what a commit did.
@@ -206,10 +211,13 @@ export function buildCommitMenu(
     entries.push(write(COMMIT_MENU_WRITE_ACTION.merge, t("commit.menu.merge"), "integrate"));
     entries.push(write(COMMIT_MENU_WRITE_ACTION.rebase, t("commit.menu.rebase"), "integrate"));
   }
-  // The one row that can throw work away sits last, in its own section: it is
-  // the opposite of the integrate rows above it, and reaching it by habit after
-  // a rebase is exactly what the separator is for.
+  // The one row that can throw work away closes the write rows, in its own
+  // section: it is the opposite of the integrate rows above it, and reaching it
+  // by habit after a rebase is exactly what the separator is for.
   if (options.canReset === true) entries.push(write(COMMIT_MENU_WRITE_ACTION.reset, t("commit.menu.reset"), "reset"));
+  // The copies close the menu: read-only, and the rows left once the reader
+  // decided against every write above.
+  entries.push(...copies);
   return entries;
 }
 

@@ -345,10 +345,10 @@ describe("the commit menu writes", () => {
     await openMenu(0);
 
     expect(menuItems().map(node => node.dataset.action)).toEqual([
-      "commit.copy.hash",
-      "commit.copy.subject",
       "commit.action.addTag",
       "commit.action.createBranch",
+      "commit.copy.hash",
+      "commit.copy.subject",
     ]);
   });
 
