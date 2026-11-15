@@ -1,5 +1,5 @@
 /**
- * The review map: a change set as a triage list, with one file's detail beside it.
+ * The review view: a change set as a triage list, with one file's detail beside it.
  *
  * Three bands, top to bottom: the repository's identity and the range being
  * compared, two readings (source lines, files), then the split region. The
@@ -39,11 +39,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 
 import { createHttpRuntime, type ReviewRuntime } from "./runtime.ts";
 import { parseCommitFocus, type WorkbenchFace } from "./interop.ts";
-import { loadMapChunk, type MapChunkModule } from "./chunk-loader.ts";
 import { createReviewMapMemoryRegistry } from "./view-memory.ts";
-import type { MapData, MapHandle, MapHandlers, MapOptions } from "./map/contract.ts";
 import {
-  buildMapData,
   churnOf,
   churnText,
   diffRows,
@@ -93,27 +90,17 @@ export interface ReviewMapViewStrings {
   readonly statLines: string;
   readonly statFiles: string;
   /**
-   * The map's copy.
+   * The index readings.
    *
-   * Optional because the map is an addition to a view that already worked, and a
-   * harness written before it should not have to grow eight keys to keep
-   * compiling. The entry always supplies them; the fallbacks below are the
-   * English words, which is the same thing the dictionaries say.
+   * Optional because a harness written before the index should not have to grow
+   * keys to keep compiling. The entry always supplies them; the fallbacks below
+   * are the English words, which is the same thing the dictionaries say.
    */
   readonly statNewImports?: string;
   readonly statDroppedImports?: string;
   readonly indexPartial?: string;
   readonly unresolved?: string;
   readonly unresolvedHint?: string;
-  readonly mapTitle?: string;
-  readonly mapLoading?: string;
-  readonly mapEmpty?: string;
-  readonly mapError?: string;
-  readonly flowImports?: string;
-  readonly flowImportedBy?: string;
-  readonly flowUnresolved?: string;
-  readonly mapUnresolved?: string;
-  readonly mapPartial?: string;
   readonly uncommitted: string;
   readonly listMetaWorktree: string;
   readonly listMetaBranch: string;
@@ -165,15 +152,6 @@ export interface ReviewMapViewOptions {
   readonly strings: ReviewMapViewStrings;
   /** The host seam; absent means the real HTTP runtime. */
   readonly runtime?: ReviewRuntime;
-  /**
-   * How the map chunk is fetched.
-   *
-   * Injected rather than imported directly so a test can hand over a fake
-   * renderer: the real one goes through the loader's `require.async`, which only
-   * exists inside the host's module factory, and a test that needed it would be
-   * testing the loader rather than the view.
-   */
-  readonly mapLoader?: () => Promise<MapChunkModule>;
   /** The focus queue, when the workbench core is present. */
   readonly workbench?: WorkbenchFace;
 }
@@ -202,7 +180,7 @@ type Phase =
   | { readonly kind: "error"; readonly code: ReviewErrorCode };
 
 /**
- * What the map's index is doing right now.
+ * What the structure index is doing right now.
  *
  * A phase of its own rather than a field on the list's: the index is the slow
  * half and the list must not wait for it. `error` is separate from `idle` for
@@ -482,7 +460,6 @@ function DetailBody({ diff, strings }: { readonly diff: FileDiff; readonly strin
 export function createReviewMapView({
   strings,
   runtime = createHttpRuntime(),
-  mapLoader = loadMapChunk,
   workbench,
 }: ReviewMapViewOptions): (props: ConversationViewProps) => ReactElement {
   // The browsing state per session: the host unmounts this view on every tab
@@ -502,9 +479,8 @@ export function createReviewMapView({
     const [openPath, setOpenPath] = useState<string | undefined>(() => memory.openPath);
     const [detailPhase, setDetailPhase] = useState<DetailPhase | undefined>(undefined);
     const [indexPhase, setIndexPhase] = useState<IndexPhase>({ kind: "idle" });
-    // The path the pointer is over, from either side of the linkage. One state
-    // for both directions: a row hovered in the list and a card hovered on the
-    // map are the same fact, and two states would let them disagree.
+    // The path the pointer is over, from the list side. It is kept as state so
+    // the row that is lit does not depend on the browser's own hover paint.
     const [hoveredPath, setHoveredPath] = useState<string | null>(null);
     // The identity of the newest list request. A response whose id is not this
     // one is an answer to a question the reader has already moved on from.
@@ -515,9 +491,6 @@ export function createReviewMapView({
     // The same, for the index: it is the slowest of the three, so it is the one
     // most likely to answer after the reader has moved on.
     const indexRequest = useRef(0);
-    // The element the map chunk draws into, and the handle it handed back.
-    const mapHost = useRef<HTMLDivElement | null>(null);
-    const mapHandle = useRef<MapHandle | null>(null);
     // A session change resets the range, so the reset and the load have to be
     // one effect: two effects would let the first load run against the old range.
     const lastSession = useRef<string | undefined>(sessionId);
@@ -577,8 +550,8 @@ export function createReviewMapView({
      * Ask for the structure index.
      *
      * Separate from `load` because it answers a different question and is
-     * allowed to fail on its own: a review whose map cannot be drawn is still a
-     * usable review, so an index failure never touches the list's phase.
+     * allowed to fail on its own: a review whose index cannot be read is still
+     * a usable review, so an index failure never touches the list's phase.
      * @param session - the session whose workspace to index.
      * @param scope - the complete comparison to index.
      */
@@ -596,7 +569,7 @@ export function createReviewMapView({
         ask.call(runtime, session, scope).then(
           result => {
             // The generational check: an answer for a range the reader has left
-            // is dropped rather than painted over the new map.
+            // is dropped rather than painted over the new readings.
             if (indexRequest.current !== mine) return;
             setIndexPhase(result.ok ? { kind: "ready", index: result.index } : { kind: "error", code: result.error.code });
           },
@@ -620,7 +593,6 @@ export function createReviewMapView({
       restoredDetail.current = undefined;
       delete memory.selectedPath;
       delete memory.openPath;
-      delete memory.mapPath;
       setSelectedPath(undefined);
       setOpenPath(undefined);
       setDetailPhase(undefined);
@@ -652,7 +624,6 @@ export function createReviewMapView({
         restoredDetail.current = undefined;
         delete memory.selectedPath;
         delete memory.openPath;
-        delete memory.mapPath;
         scopeRef.current = WORKTREE_SCOPE;
         setScope(WORKTREE_SCOPE);
         // The panel is about a file in the previous list; keeping it open would
@@ -705,14 +676,8 @@ export function createReviewMapView({
       if (detailBody.current !== null) detailBody.current.scrollTop = 0;
     }, [openPath, detailPhase?.kind === "ready" ? detailPhase.diff.path : ""]);
 
-    // The map is mounted once per ready index and torn down when that index is
-    // replaced. It is deliberately NOT re-mounted on selection or on opening a
-    // detail: the map is a place, and rebuilding it would throw away the level
-    // the reader had drilled into every time they clicked a card.
-    // The map's copy, with the dictionary's own wording as the fallback.
-    // Memoized because it is a dependency of the map's mount effect: a fresh
-    // object every render would remount the map on every hover.
-    const mapCopy = useMemo(() => ({
+    // The index copy, with the dictionary's own wording as the fallback.
+    const indexCopy = useMemo(() => ({
       statNewImports: strings.statNewImports ?? "New imports",
       statDroppedImports: strings.statDroppedImports ?? "Dropped imports",
       indexPartial: strings.indexPartial ?? "indexed {parsed}/{total}",
@@ -720,141 +685,19 @@ export function createReviewMapView({
       unresolvedHint:
         strings.unresolvedHint ??
         "External packages and dynamic imports are counted here and are not drawn as edges.",
-      mapTitle: strings.mapTitle ?? "Directory map",
-      mapLoading: strings.mapLoading ?? "Indexing the map",
-      mapEmpty: strings.mapEmpty ?? "No structure to lay out",
-      mapError: strings.mapError ?? "The map index failed",
-      flowImports: strings.flowImports ?? "imports",
-      flowImportedBy: strings.flowImportedBy ?? "imported by",
-      flowUnresolved: strings.flowUnresolved ?? "unresolved",
-      mapUnresolved: strings.mapUnresolved ?? "≥{count} unresolved",
-      mapPartial: strings.mapPartial ?? "indexed {parsed}/{total}",
     }), [
       strings.statNewImports,
       strings.statDroppedImports,
       strings.indexPartial,
       strings.unresolved,
-      strings.mapTitle,
-      strings.mapLoading,
-      strings.mapEmpty,
-      strings.mapError,
-      strings.flowImports,
-      strings.flowImportedBy,
-      strings.flowUnresolved,
-      strings.mapUnresolved,
-      strings.mapPartial,
+      strings.unresolvedHint,
     ]);
 
     const readyIndex = indexPhase.kind === "ready" ? indexPhase.index : undefined;
-    // Read from the phase rather than from `snapshot`: that binding is derived
-    // further down, and a hook dependency may not reach forward past its own
-    // declaration.
-    const repoName = (phase.kind === "ready" ? phase.snapshot.repo : undefined) ?? strings.repoFallback;
-    const openFromMap = useCallback(
-      (path: string): void => {
-        if (sessionId === undefined || sessionId === "") return;
-        setSelectedPath(path);
-        openDetail(sessionId, scope, path);
-      },
-      [sessionId, selectedScopeKey, openDetail],
-    );
 
-    /**
-     * The pointer entered or left a card on the map.
-     *
-     * Only the hover state moves: no level change, no re-layout, no scroll. The
-     * list row is lit by a render, and the scroll is handled separately below so
-     * a hover over a visible row costs nothing.
-     */
-    const hoverFromMap = useCallback((path: string | null): void => {
-      setHoveredPath(path);
-    }, []);
-
-    useEffect(() => {
-      const host = mapHost.current;
-      if (host === null || readyIndex === undefined) return;
-      // Nothing to draw: fetching the renderer to paint an empty box would be a
-      // request spent on a state the pane already says in words.
-      if (readyIndex.files.length === 0) return;
-      let cancelled = false;
-      let handle: MapHandle | null = null;
-      mapLoader().then(
-        chunk => {
-          // A chunk that arrives after the index was replaced (or after the
-          // component unmounted) must not paint: the host may already hold a
-          // newer map.
-          if (cancelled) return;
-          const createMap = chunk.createMap as (
-            host: HTMLElement,
-            data: MapData,
-            handlers?: MapHandlers,
-            options?: MapOptions,
-          ) => MapHandle;
-          handle = createMap(host, buildMapData(readyIndex, repoName), {
-            onOpenFile: openFromMap,
-            onHover: hoverFromMap,
-            onDrill: path => {
-              memory.mapPath = path;
-            },
-          }, {
-            title: repoName,
-            initialPath: memory.mapPath,
-            strings: {
-              imports: mapCopy.flowImports,
-              importedBy: mapCopy.flowImportedBy,
-              unresolved: mapCopy.flowUnresolved,
-              unresolvedTemplate: mapCopy.mapUnresolved,
-              partialTemplate: mapCopy.mapPartial,
-            },
-          });
-          mapHandle.current = handle;
-          // The chunk ignores a remembered directory the new index no longer
-          // has; the record follows the level that actually opened.
-          memory.mapPath = handle.path();
-        },
-        () => {
-          if (cancelled) return;
-          setIndexPhase({ kind: "error", code: "unreadable" });
-        },
-      );
-      return () => {
-        cancelled = true;
-        handle?.destroy();
-        if (mapHandle.current === handle) mapHandle.current = null;
-      };
-    }, [readyIndex, repoName, mapLoader, openFromMap, hoverFromMap, mapCopy, memory]);
-
-    /**
-     * The pointer entered or left a list row.
-     *
-     * Synchronous: the handle is called in the event, not from an effect, so the
-     * map lights up in the same frame as the row. The handle's own contract
-     * decides what a target outside the current level means — it highlights the
-     * nearest visible ancestor and flags the breadcrumb rather than drilling.
-     */
     const hoverRow = useCallback((path: string | null): void => {
       setHoveredPath(path);
-      mapHandle.current?.setHighlight(path);
     }, []);
-
-    // A map hover can point at a row that is scrolled out of the list. Only then
-    // does the list move, and only as far as it must: `block: "nearest"` leaves a
-    // row that is already visible exactly where it is, which is what keeps the
-    // reader's place while they sweep the map.
-    useEffect(() => {
-      if (hoveredPath === null) return;
-      const row = document.querySelector<HTMLElement>(
-        `[data-testid="review-row"][data-path="${CSS.escape(hoveredPath)}"]`,
-      );
-      if (row === null) return;
-      const list = row.closest<HTMLElement>('[data-rm="list"]');
-      if (list === null) return;
-      const rowBox = row.getBoundingClientRect();
-      const listBox = list.getBoundingClientRect();
-      const visible = rowBox.top >= listBox.top && rowBox.bottom <= listBox.bottom;
-      if (visible) return;
-      row.scrollIntoView({ block: "nearest" });
-    }, [hoveredPath]);
 
     const selectScope = (kind: ScopeKind): void => {
       applyScope(manualScope(kind));
@@ -954,21 +797,13 @@ export function createReviewMapView({
         return;
       }
       if (event.key === "Escape") {
-        // Escape is layered, and the layers are in the order a reader would undo
-        // them: the panel first, then the map's level. Closing the panel leaves
-        // the row selected, so the reader's place in the list survives.
+        // Escape is layered, and the panel is the only layer this view owns.
+        // Closing it leaves the row selected, so the reader's place in the list
+        // survives.
         if (openPath !== undefined) {
           event.preventDefault();
           setOpenPath(undefined);
           setDetailPhase(undefined);
-          return;
-        }
-        // No panel: the map goes up one level, and only if it actually moved is
-        // the key consumed. At the root `up()` returns false and Escape is left
-        // alone for whatever else might want it.
-        if (mapHandle.current?.up() === true) {
-          memory.mapPath = mapHandle.current.path();
-          event.preventDefault();
         }
         return;
       }
@@ -1058,20 +893,21 @@ export function createReviewMapView({
                 <span data-rm="stat-value">{readings?.files ?? summary.files}</span>
                 {scope.kind === "worktree" ? (
                   <span data-rm="uncommitted">{fill(strings.uncommitted, { count: String(snapshot.uncommitted) })}</span>
-                ) : null}              </div>
+                ) : null}
+              </div>
               {/* The import readings come from the index, so they are absent
                   until it answers: a card showing a definite 0 before the
                   index has run would be the "unknown drawn as zero" failure. */}
               {readings === undefined ? null : (
                 <>
                   <div data-rm="stat" data-stat="new-imports">
-                    <span data-rm="stat-label">{mapCopy.statNewImports}</span>
+                    <span data-rm="stat-label">{indexCopy.statNewImports}</span>
                     <span data-rm="stat-value" data-rm-value="new-imports">
                       {signedCount("+", readings.newImports)}
                     </span>
                   </div>
                   <div data-rm="stat" data-stat="dropped-imports">
-                    <span data-rm="stat-label">{mapCopy.statDroppedImports}</span>
+                    <span data-rm="stat-label">{indexCopy.statDroppedImports}</span>
                     <span data-rm="stat-value" data-rm-value="dropped-imports">
                       {signedCount("-", readings.droppedImports)}
                     </span>
@@ -1082,9 +918,9 @@ export function createReviewMapView({
                         // The count is a lower bound and includes external
                         // packages, so the tooltip states the rule rather than
                         // leaving the reader to guess what was counted.
-                        title={mapCopy.unresolvedHint}
+                        title={indexCopy.unresolvedHint}
                       >
-                        {fill(mapCopy.unresolved, { count: String(readings.unresolved) })}
+                        {fill(indexCopy.unresolved, { count: String(readings.unresolved) })}
                       </span>
                     ) : null}
                     {readings.partial === null ? null : (
@@ -1094,7 +930,7 @@ export function createReviewMapView({
                         data-total={readings.partial.total}
                         title={readings.note ?? undefined}
                       >
-                        {fill(mapCopy.indexPartial, {
+                        {fill(indexCopy.indexPartial, {
                           parsed: String(readings.partial.parsed),
                           total: String(readings.partial.total),
                         })}
@@ -1151,31 +987,6 @@ export function createReviewMapView({
                     />
                   ))
                 )}
-              </div>
-              <div
-                data-rm="map-pane"
-                data-state={indexPhase.kind}
-                aria-label={mapCopy.mapTitle}
-                role="group"
-              >
-                {/* The title names the repository, not the word "repo": the map
-                    is a picture of one tree, and the reader needs to know which
-                    one without looking back at the header. */}
-                <p data-rm="map-title">
-                  <span data-rm="map-title-label">{mapCopy.mapTitle}</span>{" "}
-                  <span data-rm="map-title-repo">{repoName}</span>
-                </p>
-                {indexPhase.kind === "loading" ? (
-                  <p data-rm="map-loading">{mapCopy.mapLoading}</p>
-                ) : null}
-                {indexPhase.kind === "error" ? <p data-rm="map-error">{mapCopy.mapError}</p> : null}
-                {indexPhase.kind === "ready" && (readyIndex?.files.length ?? 0) === 0 ? (
-                  <p data-rm="map-empty">{mapCopy.mapEmpty}</p>
-                ) : null}
-                {/* The chunk draws here. The element stays mounted across index
-                    changes so the effect can tear one map down and mount the
-                    next into the same box. */}
-                <div data-rm="map-host" ref={mapHost} />
               </div>
               {panelPath === undefined || detailPhase === undefined ? null : (
                 <DetailPanel

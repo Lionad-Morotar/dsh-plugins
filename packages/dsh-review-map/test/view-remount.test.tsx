@@ -14,8 +14,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createReviewMapView, type ReviewMapViewStrings } from "../src/client/view.tsx";
 import type { ReviewRuntime } from "../src/client/runtime.ts";
-import type { MapChunkModule } from "../src/client/chunk-loader.ts";
-import type { MapData, MapHandlers, MapOptions } from "../src/client/map/contract.ts";
 import type {
   ChangedFile,
   FileDiffResult,
@@ -187,35 +185,6 @@ describe("review map session memory", () => {
     expect(row("b.ts").getAttribute("aria-selected")).toBe("true");
     expect(panelPath()).toBe("b.ts");
     expect(calls.diffs.at(-1)).toEqual({ scope: { kind: "branch" }, path: "b.ts" });
-  });
-
-  it("restores the map's drilled level", async () => {
-    const calls: Calls = { scopes: [], diffs: [] };
-    const seen: { options?: MapOptions; handlers?: MapHandlers } = {};
-    const mapLoader = async (): Promise<MapChunkModule> => ({
-      createMap(_host: HTMLElement, _data: MapData, handlers?: MapHandlers, options?: MapOptions) {
-        seen.options = options;
-        seen.handlers = handlers;
-        const start = options?.initialPath ?? "";
-        return {
-          destroy: () => undefined,
-          path: () => start,
-          setHighlight: () => undefined,
-          reveal: () => undefined,
-          up: () => false,
-        };
-      },
-    });
-    const View = createReviewMapView({ strings: STRINGS, runtime: fakeRuntime(calls), mapLoader });
-    await mount(View, "session-1");
-    for (let attempt = 0; attempt < 100 && seen.handlers === undefined; attempt += 1) await settle();
-    expect(seen.handlers).toBeDefined();
-    await act(async () => seen.handlers?.onDrill?.("src"));
-
-    await unmount();
-    await mount(View, "session-1");
-    for (let attempt = 0; attempt < 100 && seen.options?.initialPath !== "src"; attempt += 1) await settle();
-    expect(seen.options?.initialPath).toBe("src");
   });
 
   it("keeps each session's review apart", async () => {
