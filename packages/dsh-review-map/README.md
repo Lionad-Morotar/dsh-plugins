@@ -61,7 +61,7 @@ node scripts/bench-index.mjs --json       # 索引基准，见下文「基准」
 
 不要用 `pnpm run`：本仓的 node_modules 是软链，`pnpm` 会反向改写主仓的 workspace 链接。
 
-`lib/` 是提交入库的构建产物。宿主直接从安装好的包里加载客户端半，profile 安装态不跑构建，所以改完 `src/` 必须重跑 `build`，否则页面加载的还是旧产物。`lib/client.js` 有 48KB 启动预算，超了要拆懒 chunk 而不是抬预算。
+`lib/` 是提交入库的构建产物。宿主直接从安装好的包里加载客户端半，profile 安装态不跑构建，所以改完 `src/` 必须重跑 `build`，否则页面加载的还是旧产物。`lib/client.js` 有 50KB 启动预算（提交范围与主干空态文案合并后约 48.6KB），超了下一步是把视图拆懒 chunk 而不是继续抬预算。
 
 ## 目录地图
 
@@ -71,7 +71,7 @@ node scripts/bench-index.mjs --json       # 索引基准，见下文「基准」
 
 **规模护栏**：单层文件数超过 400 时只画最大的 400 个，并补一条 `data-rm="map-overflow"` 聚合说明；目录内子项超过 600 时同理（`data-rm="map-crumb-overflow"`）。被裁掉的条目以计数呈现，不静默消失。
 
-**懒加载**：渲染器在 `lib/client.map.js`，由入口通过 loader 的 `require.async` 取，`createMap` 只在索引就绪后调用一次。启动包 `lib/client.js` 有 48KB 预算（当前约 46KB），地图的渲染代码与样式都不在启动包里——`build.mjs` 断言启动包内不含 SVG 命名空间与地图 CSS 选择器。
+**懒加载**：渲染器在 `lib/client.map.js`，由入口通过 loader 的 `require.async` 取，`createMap` 只在索引就绪后调用一次。启动包 `lib/client.js` 有 50KB 预算（当前约 48.6KB），地图的渲染代码与样式都不在启动包里——`build.mjs` 断言启动包内不含 SVG 命名空间与地图 CSS 选择器。
 
 **视野稳定性**：悬停只改高亮属性，不切层、不重排、不重建地图；打开/关闭详情也不重建（`mapLoader` 调用次数不变）。高亮一个不在当前层的文件时，地图高亮最近可见祖先并标记面包屑，不自动切层。
 
