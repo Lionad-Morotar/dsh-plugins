@@ -308,9 +308,10 @@ export function refMenuTarget(ref: Pick<GitRef, "kind" | "name" | "head"> | unde
 /**
  * What the caller knows about the host when a ref menu is built.
  *
- * The three edits are only offered once the host answers that it exposes the
- * action endpoint. `false` is that answer; absent means nobody has asked yet,
- * which the rows treat the same as "not yet" rather than as a promise.
+ * Every write row, the two checkouts included, is only offered once the host
+ * answers that it exposes the action endpoint. `false` is that answer; absent
+ * means nobody has asked yet, which the rows treat the same as "not yet" rather
+ * than as a promise.
  */
 export interface RefMenuOptions {
   readonly canRun?: boolean;
@@ -319,9 +320,11 @@ export interface RefMenuOptions {
 /**
  * Build the rows for one right-click on a ref chip.
  *
- * The three edits on an existing ref open as soon as the host can run them;
- * until the checkout slice lands, the two checkout rows stay parked in place so
- * the copy row does not move under the reader's pointer between two builds.
+ * Every write row turns on as soon as the host answers that it exposes the
+ * action endpoint: the two checkouts and the three edits landed in the same
+ * release, and a row that is drawn disabled on a host that can run it is just a
+ * click the reader has to discover does nothing. The one row that stays off is
+ * checkout on the branch HEAD is already on, which no host can make meaningful.
  * @param target - the ref the menu opened on; undefined produces no menu.
  * @param t - translator bound to this package's namespace.
  * @param options - whether the host exposes the action endpoint.
@@ -333,11 +336,8 @@ export function buildRefMenu(
   options: RefMenuOptions = {},
 ): readonly CommitMenuEntry[] {
   if (target === undefined) return [];
-  const parked = (): Pick<CommitMenuEntry, "disabled" | "reason"> => ({
-    disabled: true,
-    reason: t("ref.menu.disabled.nextSlice"),
-  });
-  const edit = (): Pick<CommitMenuEntry, "disabled" | "reason"> => {
+  /** Shared by every write row below: no host, no write. */
+  const write = (): Pick<CommitMenuEntry, "disabled" | "reason"> => {
     if (options.canRun === true) return {};
     const reason = options.canRun === false ? t("ref.menu.disabled.noHost") : t("ref.menu.disabled.nextSlice");
     return { disabled: true, reason };
@@ -345,8 +345,8 @@ export function buildRefMenu(
   switch (target.kind) {
     case "tag":
       return [
-        { id: REF_MENU_ACTION.checkoutTag, label: t("ref.menu.checkoutTag"), group: "ref", ...parked() },
-        { id: REF_MENU_ACTION.deleteTag, label: t("ref.menu.deleteTag"), group: "ref", ...edit() },
+        { id: REF_MENU_ACTION.checkoutTag, label: t("ref.menu.checkoutTag"), group: "ref", ...write() },
+        { id: REF_MENU_ACTION.deleteTag, label: t("ref.menu.deleteTag"), group: "ref", ...write() },
         { id: REF_MENU_ACTION.copyTag, label: t("ref.menu.copyTag"), group: "copy" },
       ];
     case "branch":
@@ -357,9 +357,9 @@ export function buildRefMenu(
           group: "ref",
           ...(target.current === true
             ? { disabled: true, reason: t("ref.menu.disabled.currentBranch") }
-            : parked()),
+            : write()),
         },
-        { id: REF_MENU_ACTION.renameBranch, label: t("ref.menu.renameBranch"), group: "ref", ...edit() },
+        { id: REF_MENU_ACTION.renameBranch, label: t("ref.menu.renameBranch"), group: "ref", ...write() },
         {
           id: REF_MENU_ACTION.deleteBranch,
           label: t("ref.menu.deleteBranch"),
@@ -368,7 +368,7 @@ export function buildRefMenu(
           // on the row is more useful than opening a form that cannot submit.
           ...(target.current === true
             ? { disabled: true, reason: t("ref.menu.disabled.deleteCurrent") }
-            : edit()),
+            : write()),
         },
         { id: REF_MENU_ACTION.copyBranch, label: t("ref.menu.copyBranch"), group: "copy" },
       ];
@@ -396,6 +396,20 @@ export interface RefMenuEdit {
 }
 
 /**
+ * What one ref menu row does once it is paired with the chip it was painted on.
+ *
+ * The two checkout rows do not write a ref: a tag checkout moves HEAD to the
+ * commit the tag names, and a branch checkout hands the name to the switch the
+ * header already performs. They are commands rather than edits, so the view can
+ * route them to those two channels without a second lookup of its own, and every
+ * command still names the one ref the chip showed.
+ */
+export interface RefMenuCommand {
+  readonly kind: "checkout-tag" | "checkout-branch" | RefActionKind;
+  readonly ref: CommitActionRef;
+}
+
+/**
  * Pair one ref menu row with the chip it was painted on.
  *
  * The pairing is checked rather than assumed: a stale menu, or an id from
@@ -412,6 +426,30 @@ export function refMenuEdit(id: string, target: RefMenuTarget): RefMenuEdit | un
   // A tag row deletes a tag; every other row below it renames or deletes a branch.
   if ((kind === "delete-tag") !== (target.kind === "tag")) return undefined;
   return { kind, ref: { kind: target.kind, name: target.name } };
+}
+
+/**
+ * Pair one ref menu row with the chip it was painted on.
+ *
+ * The row and the chip have to belong together: a stale menu, or an id from
+ * another kind's rows, would otherwise check out something the reader never
+ * pointed at. A checkout of the branch HEAD is already on is refused here for
+ * the same reason the row is drawn disabled, so a stale menu cannot reach it
+ * either.
+ * @param id - the id of the row that was chosen.
+ * @param target - the chip the menu opened on.
+ * @returns the command, or undefined when the row and the chip do not belong together.
+ */
+export function refMenuCommand(id: string, target: RefMenuTarget): RefMenuCommand | undefined {
+  if (id === REF_MENU_ACTION.checkoutTag) {
+    return target.kind === "tag" ? { kind: "checkout-tag", ref: { kind: "tag", name: target.name } } : undefined;
+  }
+  if (id === REF_MENU_ACTION.checkoutBranch) {
+    return target.kind === "branch" && target.current !== true
+      ? { kind: "checkout-branch", ref: { kind: "branch", name: target.name } }
+      : undefined;
+  }
+  return refMenuEdit(id, target);
 }
 
 /**

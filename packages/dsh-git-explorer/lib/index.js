@@ -1219,6 +1219,27 @@ async function refExists(options, ref, signal) {
     failure: { code: "git-failed", message: detail === void 0 ? "the ref could not be checked" : detail }
   };
 }
+async function peelTag(options, request, signal) {
+  const shape = refNameShapeProblem(request.name);
+  if (shape !== null) return { ok: false, error: { code: "invalid-request", message: shape } };
+  const probe = await refExists(options, `refs/tags/${request.name}`, signal);
+  if ("failure" in probe) return { ok: false, error: probe.failure };
+  if (!probe.exists) return { ok: false, error: { code: "invalid-request", message: `tag not found: ${request.name}` } };
+  const peeled = await options.runner.run(["rev-parse", "--verify", `refs/tags/${request.name}^{commit}`], {
+    cwd: options.cwd,
+    signal
+  });
+  if (peeled.timedOut) return { ok: false, error: { code: "timeout", message: "the command exceeded its deadline" } };
+  if (peeled.cancelled) return { ok: false, error: { code: "git-failed", message: "cancelled" } };
+  if (peeled.exitCode !== 0) {
+    return { ok: false, error: { code: "invalid-request", message: `tag does not name a commit: ${request.name}` } };
+  }
+  const hash = peeled.stdout.trim();
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(hash)) {
+    return { ok: false, error: { code: "git-failed", message: `git returned no commit id for the tag: ${request.name}` } };
+  }
+  return { ok: true, hash: hash.toLowerCase() };
+}
 async function addTag(options, request, signal) {
   const nameProblem2 = await checkNewRefName(options, "tag", request.name, signal);
   if (nameProblem2 !== null) return { ok: false, error: nameProblem2, repository: "unchanged" };
@@ -1345,6 +1366,7 @@ var OPERATIONS = [
   "add-tag",
   "create-branch",
   "checkout",
+  "checkout-tag",
   "cherry-pick",
   "revert",
   "merge",
@@ -1364,9 +1386,11 @@ function recordOf(request) {
 function baseProblem(record) {
   const { sessionId, hash, operation } = record;
   if (typeof sessionId !== "string" || sessionId === "") return "sessionId must be a non-empty string";
-  if (typeof hash !== "string" || !FULL_HASH.test(hash)) return "hash must be a full hexadecimal commit id";
   if (typeof operation !== "string" || !OPERATIONS.includes(operation)) {
     return "unknown operation";
+  }
+  if (operation !== "checkout-tag" && (typeof hash !== "string" || !FULL_HASH.test(hash))) {
+    return "hash must be a full hexadecimal commit id";
   }
   if (record.expectedHead !== void 0 && typeof record.expectedHead !== "string") {
     return "expectedHead must be a string";
@@ -1430,7 +1454,7 @@ async function runGitAction(options, request, signal) {
   } else if (operation === "create-branch") {
     const problem = createBranchProblem(record);
     if (problem !== null) return refusal4("invalid-request", problem);
-  } else if (operation === "delete-tag" || operation === "delete-branch") {
+  } else if (operation === "delete-tag" || operation === "delete-branch" || operation === "checkout-tag") {
     const problem = refEditProblem(record);
     if (problem !== null) return refusal4("invalid-request", problem);
   } else if (operation === "rename-branch") {
@@ -1445,7 +1469,6 @@ async function runGitAction(options, request, signal) {
     const problem = resetProblem(record);
     if (problem !== null) return refusal4("invalid-request", problem);
   }
-  const hash = record.hash.toLowerCase();
   const readRoot = await readWorktreeRoot(options.runner, options.cwd, signal);
   if (!readRoot.ok) return refusal4(readRoot.failure.code, readRoot.failure.message, "unknown");
   const root = readRoot.root;
@@ -1465,6 +1488,16 @@ async function runGitAction(options, request, signal) {
         `branch moved: expected ${String(record.expectedBranch)}, found ${state.branch ?? "none"}`
       );
     }
+    if (operation === "checkout-tag") {
+      const tag = await peelTag({ runner: options.runner, cwd: root }, { name: record.name }, signal);
+      if (!tag.ok) return refusal4(tag.error.code, tag.error.message);
+      return checkoutCommit(
+        { runner: options.runner, cwd: root, head: state.head },
+        { hash: tag.hash },
+        signal
+      );
+    }
+    const hash = record.hash.toLowerCase();
     const kind = await options.runner.run(["cat-file", "-t", hash], { cwd: root, signal });
     const kindFailure = commandFailure3(kind);
     if (kindFailure !== null) return refusal4(kindFailure.code, kindFailure.message, "unknown");

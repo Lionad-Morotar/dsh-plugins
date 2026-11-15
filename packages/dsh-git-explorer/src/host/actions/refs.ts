@@ -1,6 +1,10 @@
 /**
  * The ref writes this package ships: create a tag or a branch, delete either,
- * and rename a branch.
+ * rename a branch, and resolve a tag to the commit it names before a checkout.
+ *
+ * The last one is a read, not a write: a tag is a name that can be rewritten
+ * between the page load and the click, so the commit a checkout lands on is
+ * resolved here, at action time, and never sent by the client.
  *
  * Every command is a fixed argv array built from an already validated name and
  * a full object id. The caller has verified that the id names a commit, so
@@ -61,6 +65,16 @@ export interface RenameBranchRequest {
   /** The name it should carry afterwards. */
   readonly name: string;
 }
+
+/** One tag to resolve to the commit it names. */
+export interface PeelTagRequest {
+  /** Tag name without the `refs/tags/` prefix, as the chip showed it. */
+  readonly name: string;
+}
+
+export type PeelTagResult =
+  | { readonly ok: true; readonly hash: string }
+  | { readonly ok: false; readonly error: GitFailure };
 
 /** A successful ref write: HEAD is where it was, nothing conflicts. */
 function success(operation: GitRunOperation, head: string | null): GitRunResult {
@@ -126,6 +140,46 @@ async function refExists(
   return {
     failure: { code: "git-failed", message: detail === undefined ? "the ref could not be checked" : detail },
   };
+}
+
+/**
+ * Resolve one tag to the commit it points at.
+ *
+ * The existence check runs first because `git rev-parse` answers a missing ref
+ * with exit code 128 and a fatal message, and the endpoint promises an
+ * `invalid-request` that names the tag, not whatever git printed. The peel then
+ * happens in one command: `^{commit}` walks every tag layer on its own (a tag of
+ * a tag still lands on its commit), and the full `refs/tags/` path keeps a branch
+ * that happens to share the name from answering instead.
+ */
+export async function peelTag(
+  options: Pick<RefActionOptions, "runner" | "cwd">,
+  request: PeelTagRequest,
+  signal?: AbortSignal,
+): Promise<PeelTagResult> {
+  const shape = refNameShapeProblem(request.name);
+  if (shape !== null) return { ok: false, error: { code: "invalid-request", message: shape } };
+
+  const probe = await refExists(options, `refs/tags/${request.name}`, signal);
+  if ("failure" in probe) return { ok: false, error: probe.failure };
+  if (!probe.exists) return { ok: false, error: { code: "invalid-request", message: `tag not found: ${request.name}` } };
+
+  const peeled = await options.runner.run(["rev-parse", "--verify", `refs/tags/${request.name}^{commit}`], {
+    cwd: options.cwd,
+    signal,
+  });
+  if (peeled.timedOut) return { ok: false, error: { code: "timeout", message: "the command exceeded its deadline" } };
+  if (peeled.cancelled) return { ok: false, error: { code: "git-failed", message: "cancelled" } };
+  if (peeled.exitCode !== 0) {
+    return { ok: false, error: { code: "invalid-request", message: `tag does not name a commit: ${request.name}` } };
+  }
+  // The output is a printed object id, not a name: accepting anything else would
+  // let a future git change put a revision expression into a switch command.
+  const hash = peeled.stdout.trim();
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(hash)) {
+    return { ok: false, error: { code: "git-failed", message: `git returned no commit id for the tag: ${request.name}` } };
+  }
+  return { ok: true, hash: hash.toLowerCase() };
 }
 
 /**

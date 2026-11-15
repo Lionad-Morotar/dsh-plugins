@@ -2,13 +2,16 @@
  * The action endpoint's front door: validate, serialize, verify, dispatch.
  *
  * The wire can carry anything, so the union in `types.ts` is checked at runtime
- * too. Five boundaries are enforced here before a command is built:
+ * too. Six boundaries are enforced here before a command is built:
  *
- * - the operation is one of the eleven names, and every one of them is
- *   implemented (five ref writes, two HEAD moves, the two history replays and
+ * - the operation is one of the twelve names, and every one of them is
+ *   implemented (five ref writes, three HEAD moves, the two history replays and
  *   the two integrations), so an unknown name is the only refusal this boundary
  *   can produce;
- * - the hash is a complete object id, never a revision expression;
+ * - the hash is a complete object id, never a revision expression, for every
+ *   operation whose target the client already resolved;
+ * - a tag checkout names a tag instead, and the host peels it (`./refs.ts`), so
+ *   a tag rewritten since the page load still lands where it points now;
  * - a replay's `mainline` is a positive integer, before any command sees it;
  * - the target object really is a commit (`git cat-file -t`), so a tree or blob
  *   cannot become a tag target;
@@ -26,7 +29,7 @@ import type { GitFailure, GitFailureCode, GitRunOperation, GitRunRequest, GitRun
 import { replayCommit } from "./history.ts";
 import { integrateBranch, type IntegrateRequest } from "./integrate.ts";
 import { enqueueGitAction, readWorktreeRoot } from "./queue.ts";
-import { addTag, createBranch, deleteBranch, deleteTag, renameBranch } from "./refs.ts";
+import { addTag, createBranch, deleteBranch, deleteTag, peelTag, renameBranch } from "./refs.ts";
 import { resetBranch, type ResetMode } from "./reset.ts";
 import { readActionState } from "./state.ts";
 
@@ -35,10 +38,32 @@ export interface GitActionOptions {
   readonly cwd: string;
 }
 
-const OPERATIONS: readonly GitRunOperation[] = [
+/**
+ * The one action whose target the host resolves itself.
+ *
+ * Every other operation names an object id the client already had: a commit row
+ * the reader pointed at. A tag checkout names a tag, because a tag can be
+ * rewritten between the snapshot and the click, and a client-side peel would
+ * then check out a commit the tag no longer points at. So no hash travels here.
+ * `GitRunRequest` describes the wire's closed union for the operations that do
+ * name one, and this interface is what the endpoint accepts on top of it.
+ */
+export interface TagCheckoutRequest {
+  readonly sessionId: string;
+  readonly operation: "checkout-tag";
+  /** Tag name without the `refs/tags/` prefix. */
+  readonly name: string;
+  readonly expectedHead?: string;
+}
+
+/** Every operation the endpoint accepts, including the one above the wire union. */
+type ActionOperation = GitRunOperation | "checkout-tag";
+
+const OPERATIONS: readonly ActionOperation[] = [
   "add-tag",
   "create-branch",
   "checkout",
+  "checkout-tag",
   "cherry-pick",
   "revert",
   "merge",
@@ -71,9 +96,13 @@ function recordOf(request: unknown): Record<string, unknown> | null {
 function baseProblem(record: Record<string, unknown>): string | null {
   const { sessionId, hash, operation } = record;
   if (typeof sessionId !== "string" || sessionId === "") return "sessionId must be a non-empty string";
-  if (typeof hash !== "string" || !FULL_HASH.test(hash)) return "hash must be a full hexadecimal commit id";
   if (typeof operation !== "string" || !(OPERATIONS as readonly string[]).includes(operation)) {
     return "unknown operation";
+  }
+  // The tag checkout is the one operation with no id to check: it names a tag
+  // and the host resolves it after the preconditions below have been compared.
+  if (operation !== "checkout-tag" && (typeof hash !== "string" || !FULL_HASH.test(hash))) {
+    return "hash must be a full hexadecimal commit id";
   }
   if (record.expectedHead !== undefined && typeof record.expectedHead !== "string") {
     return "expectedHead must be a string";
@@ -155,7 +184,7 @@ function commandFailure(result: GitCommandResult): GitFailure | null {
  */
 export async function runGitAction(
   options: GitActionOptions,
-  request: GitRunRequest,
+  request: GitRunRequest | TagCheckoutRequest,
   signal?: AbortSignal,
 ): Promise<GitRunResult> {
   const record = recordOf(request);
@@ -163,14 +192,14 @@ export async function runGitAction(
   const base = baseProblem(record);
   if (base !== null) return refusal("invalid-request", base);
 
-  const operation = record.operation as GitRunOperation;
+  const operation = record.operation as ActionOperation;
   if (operation === "add-tag") {
     const problem = addTagProblem(record);
     if (problem !== null) return refusal("invalid-request", problem);
   } else if (operation === "create-branch") {
     const problem = createBranchProblem(record);
     if (problem !== null) return refusal("invalid-request", problem);
-  } else if (operation === "delete-tag" || operation === "delete-branch") {
+  } else if (operation === "delete-tag" || operation === "delete-branch" || operation === "checkout-tag") {
     const problem = refEditProblem(record);
     if (problem !== null) return refusal("invalid-request", problem);
   } else if (operation === "rename-branch") {
@@ -188,7 +217,6 @@ export async function runGitAction(
     if (problem !== null) return refusal("invalid-request", problem);
   }
 
-  const hash = (record.hash as string).toLowerCase();
   const readRoot = await readWorktreeRoot(options.runner, options.cwd, signal);
   if (!readRoot.ok) return refusal(readRoot.failure.code, readRoot.failure.message, "unknown");
   const root = readRoot.root;
@@ -211,6 +239,24 @@ export async function runGitAction(
       );
     }
 
+    // The tag checkout resolves its own target: a tag rewritten after the page
+    // loaded must land on the commit it names now. The move itself is the one
+    // `switch.ts` owns, so the park/restore/refuse path is not repeated here.
+    // Its result names `checkout`, which is the operation that really ran; the
+    // tag is only how the commit was chosen.
+    if (operation === "checkout-tag") {
+      const tag = await peelTag({ runner: options.runner, cwd: root }, { name: record.name as string }, signal);
+      if (!tag.ok) return refusal(tag.error.code, tag.error.message);
+      return checkoutCommit(
+        { runner: options.runner, cwd: root, head: state.head },
+        { hash: tag.hash },
+        signal,
+      );
+    }
+
+    // Every other operation names an id the client already had, and the base
+    // check proved it is a complete one before the queue was entered.
+    const hash = (record.hash as string).toLowerCase();
     const kind = await options.runner.run(["cat-file", "-t", hash], { cwd: root, signal });
     const kindFailure = commandFailure(kind);
     if (kindFailure !== null) return refusal(kindFailure.code, kindFailure.message, "unknown");

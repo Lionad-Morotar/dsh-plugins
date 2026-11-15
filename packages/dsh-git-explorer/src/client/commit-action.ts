@@ -16,7 +16,18 @@
  * exist so the reader learns about a leading dash before a round trip, and they
  * are deliberately the same checks the menu uses to explain a disabled row.
  */
+import type { TagCheckoutRequest } from "../host/actions/run.ts";
 import type { GitRunRequest, GitRunResult } from "../host/types.ts";
+
+/**
+ * One request this form can build.
+ *
+ * The union the wire carries knows every action whose target the client already
+ * had, and the tag checkout is the one that does not: it names a tag, and the
+ * host resolves the commit. Keeping the variant here rather than in the wire
+ * union is what lets the request carry no hash at all.
+ */
+export type CommitActionRequest = GitRunRequest | TagCheckoutRequest;
 
 /** The writes this form can build a request for. */
 export type CommitActionKind =
@@ -84,11 +95,12 @@ export interface CommitActionState {
   readonly kind: CommitActionKind;
   readonly target: CommitActionTarget;
   /**
-   * The ref a ref edit acts on; absent on every form that writes a new ref.
+   * The ref this form acts on; absent on every form that writes a new ref.
    *
    * A deletion names nothing new, so the name it deletes rides here and stays
    * out of the editable field; a rename reads its old name from here and its
-   * new one from `name`.
+   * new one from `name`; a checkout opened from a tag chip names the tag here
+   * so the request carries a ref instead of the commit row's hash.
    */
   readonly ref?: CommitActionRef;
   readonly name: string;
@@ -152,13 +164,13 @@ export interface CommitActionEdit {
 
 /** A validated request or the one reason it could not be built. */
 export type CommitActionValidation =
-  | { readonly ok: true; readonly request: GitRunRequest }
+  | { readonly ok: true; readonly request: CommitActionRequest }
   | { readonly ok: false; readonly issue: CommitActionIssue };
 
 /** What one submit attempt produced; no request means nothing was sent. */
 export interface CommitActionSubmission {
   readonly state: CommitActionState;
-  readonly request?: GitRunRequest;
+  readonly request?: CommitActionRequest;
 }
 
 const FULL_COMMIT_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
@@ -229,6 +241,21 @@ export function createRefAction(
 }
 
 /**
+ * Open the checkout form for one tag chip.
+ *
+ * It is the same form the commit row's checkout opens, because the gesture has
+ * the same consequence: HEAD detaches. The only difference is what the request
+ * names, and that is the tag, so a tag rewritten since the page loaded still
+ * lands where it points now.
+ * @param ref - the tag the chip named.
+ * @param target - the commit row the chip was painted on.
+ * @returns the initial editing state.
+ */
+export function createRefCheckout(ref: CommitActionRef, target: CommitActionTarget): CommitActionState {
+  return { kind: "checkout", target, ref, name: "", tagKind: "lightweight", message: "", phase: "editing" };
+}
+
+/**
  * Apply one edit and clear the last refusal.
  *
  * While a request is in flight the form is frozen: the request was built from
@@ -261,8 +288,13 @@ export function validateCommitAction(
   branch?: string | null,
 ): CommitActionValidation {
   if (!isFullCommitHash(state.target.hash)) return { ok: false, issue: "hashIncomplete" };
-  // Checking out a commit names nothing new, so it has no name to validate.
+  // Checking out names nothing new, so it has no name to validate. A checkout
+  // opened from a tag chip names the tag instead of a commit id: the host peels
+  // it, so the request deliberately carries no hash at all.
   if (state.kind === "checkout") {
+    if (state.ref !== undefined && state.ref.kind === "tag") {
+      return { ok: true, request: { sessionId, operation: "checkout-tag", name: state.ref.name } };
+    }
     return {
       ok: true,
       request: { sessionId, operation: "checkout", hash: state.target.hash },
