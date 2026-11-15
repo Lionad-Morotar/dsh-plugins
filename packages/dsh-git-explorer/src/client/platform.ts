@@ -11,10 +11,36 @@
  * The loader `require` is a module-table lookup, and caching an early miss
  * would pin the fallback for the life of the page.
  */
-import { createElement, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { createElement, type ComponentType, type CSSProperties, type ReactNode, type RefObject } from "react";
 
 /** What an icon component needs from its callers. */
 export type IconLike = (props: { readonly className?: string }) => ReactNode;
+
+/** One row the host `Menu` renders from data. */
+export interface HostMenuEntry {
+  readonly id: string;
+  readonly label: ReactNode;
+  readonly disabled?: boolean;
+  readonly submenu?: readonly HostMenuEntry[];
+}
+
+/** The props this package passes the host `Menu`; everything else is optional. */
+export interface HostMenuProps {
+  readonly open: boolean;
+  readonly anchor: ReactNode;
+  readonly items?: readonly HostMenuEntry[];
+  readonly children?: ReactNode;
+  readonly onSelect?: (id: string) => void;
+  readonly onClose: () => void;
+  readonly contextual?: boolean;
+  readonly portal?: boolean;
+  readonly getAnchorRect?: () => DOMRect | null;
+  readonly anchorPoint?: { readonly x: number; readonly y: number };
+  readonly autoFocus?: boolean;
+  readonly returnFocus?: () => HTMLElement | null;
+  readonly listClassName?: string;
+  readonly className?: string;
+}
 
 /** The primitive kit's `useAnchoredPosition`, narrowed to what we pass. */
 export type AnchoredPositionHook = (options: {
@@ -45,6 +71,11 @@ export interface BranchKit {
   readonly useAnchoredPosition?: AnchoredPositionHook;
   readonly useDismissOnOutsidePointer?: DismissHook;
   readonly createPortal?: PortalHook;
+  /**
+   * The shell's menu primitive. Absent on a host that ships no primitive kit,
+   * and the commit menu then renders this package's own card.
+   */
+  readonly Menu?: ComponentType<HostMenuProps>;
 }
 
 const EMPTY_KIT: BranchKit = Object.freeze({});
@@ -88,6 +119,7 @@ export function resolveBranchKit(): BranchKit {
   const anchored = primitives?.useAnchoredPosition;
   const dismiss = primitives?.useDismissOnOutsidePointer;
   const portal = reactDom?.createPortal;
+  const menu = primitives?.Menu;
 
   return {
     ...(typeof iconBranch === "function" ? { IconBranch: iconBranch as IconLike } : {}),
@@ -95,6 +127,7 @@ export function resolveBranchKit(): BranchKit {
     ...(typeof anchored === "function" ? { useAnchoredPosition: anchored as AnchoredPositionHook } : {}),
     ...(typeof dismiss === "function" ? { useDismissOnOutsidePointer: dismiss as DismissHook } : {}),
     ...(typeof portal === "function" ? { createPortal: portal as PortalHook } : {}),
+    ...(typeof menu === "function" ? { Menu: menu as ComponentType<HostMenuProps> } : {}),
   };
 }
 

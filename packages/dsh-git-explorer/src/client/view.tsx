@@ -24,6 +24,8 @@ import { DetailPane, type ReferenceInputActions } from "./detail-pane.tsx";
 import { insertCommitReference, type CommitReferencePayload, type ReferenceInsert, type ReferenceInsertionResult, type ReferenceSpan } from "./reference.ts";
 import { WorkingTreePane } from "./working-tree-pane.tsx";
 import { HistoryPane, UNCOMMITTED } from "./history-pane.tsx";
+import { CommitMenu } from "./commit-menu-view.tsx";
+import { buildCommitMenu, commitMenuCopyText, type CommitMenuAnchor, type CommitMenuTarget } from "./commit-menu.ts";
 import { pageQuery } from "./history-query.ts";
 import type { Translate } from "./copy.ts";
 import { createViewMemoryRegistry } from "./view-memory.ts";
@@ -266,6 +268,46 @@ function paneWidthStorage(): PaneWidthStorage | null {
 const stackedLayout = (): boolean =>
   typeof window === "undefined" || window.matchMedia("(max-width: 720px)").matches;
 
+/**
+ * Write one string to the clipboard.
+ *
+ * The async Clipboard API is the path that works wherever it is allowed, and it
+ * is refused in more places than it is granted: a non-secure origin, a document
+ * without focus, a permission the reader denied. The selection command is the
+ * fallback browsers still honour there, so a refused write is not the end of the
+ * attempt. The field has to be visible enough to be selectable, which is why it
+ * is moved off screen rather than hidden.
+ * @param text - the string to copy.
+ * @returns whether a write was issued successfully.
+ */
+async function writeClipboard(text: string): Promise<boolean> {
+  const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+  if (clipboard !== undefined && typeof clipboard.writeText === "function") {
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to the selection command.
+    }
+  }
+  if (typeof document === "undefined" || typeof document.execCommand !== "function") return false;
+  const field = document.createElement("textarea");
+  field.value = text;
+  field.setAttribute("readonly", "");
+  field.style.position = "fixed";
+  field.style.top = "-1000px";
+  field.style.opacity = "0";
+  document.body.append(field);
+  try {
+    field.select();
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+  }
+}
+
 function StateBlock({
   title,
   description,
@@ -343,6 +385,17 @@ export function createGitExplorerView(wiring: ViewWiring) {
     const [loadingMore, setLoadingMore] = useState(false);
     const [loadError, setLoadError] = useState<string | undefined>(undefined);
     const [selected, setSelected] = useState<string | undefined>(() => memory.history.selected);
+    // The commit menu and the row it hangs from. The trigger is recorded so the
+    // keyboard can go back to the row that opened it, which is also how the
+    // view tells "the row is still there" from "a refresh replaced the page".
+    const [commitMenu, setCommitMenu] = useState<{
+      readonly target: CommitMenuTarget;
+      readonly anchor: CommitMenuAnchor;
+      readonly trigger: HTMLElement;
+    } | null>(null);
+    // The section, for looking the history list up again when the row that
+    // opened the menu has left the page.
+    const rootRef = useRef<HTMLElement | null>(null);
     // The history search. It is a *source* switch, not a filter: the host greps
     // the whole repository, because filtering the loaded page would report an
     // empty list whenever the only match sits on a page not fetched yet.
@@ -429,6 +482,58 @@ export function createGitExplorerView(wiring: ViewWiring) {
     const releaseFocusClaim = useCallback((): void => {
       setClaimFocus(false);
     }, []);
+
+    /**
+     * Open the menu on one commit row and make that row the selection.
+     *
+     * The pane has already moved its keyboard cursor; this is the other half of
+     * "the row is selected": the detail column follows the same hash. Both land
+     * in the gesture that opened the menu, so a menu about a row the rest of the
+     * view does not show cannot exist.
+     */
+    const openCommitMenu = useCallback(
+      (target: CommitMenuTarget, anchor: CommitMenuAnchor, trigger: HTMLElement): void => {
+        selectRow(target.hash);
+        setCommitMenu({ target, anchor, trigger });
+      },
+      [selectRow],
+    );
+
+    const closeCommitMenu = useCallback((): void => setCommitMenu(null), []);
+
+    /**
+     * The element the keyboard goes back to when the menu closes.
+     *
+     * A refresh or a search can replace the list while the menu is up, and the
+     * row that opened it then no longer exists; the history list is the nearest
+     * place that still stands for "where you were". The lookup is scoped to this
+     * view so a second mounted Git panel cannot lend its list to this one.
+     */
+    const focusAfterCommitMenu = useCallback((): HTMLElement | null => {
+      if (commitMenu !== null && commitMenu.trigger.isConnected) return commitMenu.trigger;
+      return rootRef.current?.querySelector<HTMLElement>('[data-testid="git-history-scroll"]') ?? null;
+    }, [commitMenu]);
+
+    /**
+     * Run one row of the commit menu.
+     *
+     * The menu closes before the write, so focus is handed back in the same
+     * gesture. Copying is deliberately not a refresh: the repository did not
+     * change, and a snapshot read that reordered the list under the reader would
+     * be the panel's own echo mistaken for news. The selection is left alone for
+     * the same reason.
+     */
+    const runCommitMenuAction = useCallback(
+      (id: string): void => {
+        const opened = commitMenu;
+        setCommitMenu(null);
+        if (opened === null) return;
+        const text = commitMenuCopyText(opened.target, id);
+        if (text === undefined) return;
+        void writeClipboard(text);
+      },
+      [commitMenu],
+    );
 
     // The left column's divider. The pane left of the handle is the baseline:
     // the fluid default has no number in state, so a drag measures the
@@ -1048,8 +1153,13 @@ export function createGitExplorerView(wiring: ViewWiring) {
       return row === undefined ? undefined : row.refs.map(ref => ref.name);
     }, [commits, selected]);
 
+    // The menu's rows are rebuilt from the state it opened with, so a commit
+    // that left the page cannot be acted on through a menu still on screen.
+    const commitMenuEntries = useMemo(() => buildCommitMenu(commitMenu?.target, t), [commitMenu, t]);
+
     return (
       <section
+        ref={rootRef}
         className="gx-root"
         data-workbench-view="git-explorer"
         data-core-version={version}
@@ -1187,6 +1297,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
                 onSearch={setSearch}
                 workingTree={workingTree}
                 onSelectUncommitted={() => selectRow(UNCOMMITTED)}
+                onCommitMenu={openCommitMenu}
                 memory={memory.history}
                 {...(load.snapshot.counts.commits === 0
                   ? {
@@ -1239,6 +1350,15 @@ export function createGitExplorerView(wiring: ViewWiring) {
             </div>
           </div>
         ) : null}
+        {commitMenu === null ? null : (
+          <CommitMenu
+            entries={commitMenuEntries}
+            anchor={commitMenu.anchor}
+            onSelect={runCommitMenuAction}
+            onClose={closeCommitMenu}
+            returnFocus={focusAfterCommitMenu}
+          />
+        )}
       </section>
     );
   }
