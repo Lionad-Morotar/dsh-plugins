@@ -127,6 +127,16 @@ describe("the state route", () => {
     expect(calls[0]?.scope).toEqual({ kind: "branch" });
   });
 
+  it("passes the selected commit through to the snapshot", async () => {
+    const { deps: d, calls } = deps();
+    const hash = "0123456789abcdef0123456789abcdef01234567";
+
+    const response = await handleReviewRequest(d, get(`${ROUTE_PREFIX}/state?sessionId=known&scope=commit&commit=${hash}`));
+
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([{ kind: "snapshot", workspace: "/ws/project", scope: { kind: "commit", hash } }]);
+  });
+
   it("rejects a missing session id with 400", async () => {
     const { deps: d } = deps();
 
@@ -163,6 +173,26 @@ describe("the state route", () => {
     expect(response.body).toMatchObject({ ok: false, error: { code: "bad-request" } });
   });
 
+  it("rejects a commit scope without one hexadecimal hash before reading the workspace", async () => {
+    for (const query of [
+      "scope=commit",
+      "scope=commit&commit=",
+      "scope=commit&commit=not-a-hash",
+      "scope=commit&commit=--output=/tmp/x",
+      "scope=commit&commit=a",
+      "scope=commit&commit=ab",
+      "scope=commit&commit=abc",
+    ]) {
+      const { deps: d, calls } = deps();
+
+      const response = await handleReviewRequest(d, get(`${ROUTE_PREFIX}/state?sessionId=known&${query}`));
+
+      expect(response.status).toBe(400);
+      expect(response.body).toMatchObject({ ok: false, error: { code: "bad-request" } });
+      expect(calls).toHaveLength(0);
+    }
+  });
+
   it("passes a domain failure through with 200 so the client can render it", async () => {
     const { deps: d } = deps({
       async loadSnapshot() {
@@ -196,6 +226,16 @@ describe("the diff route", () => {
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ ok: true, diff: DIFF_OK.ok ? DIFF_OK.diff : undefined });
     expect(calls).toEqual([{ kind: "diff", workspace: "/ws/project", scope: { kind: "worktree" }, path: "a.txt" }]);
+  });
+
+  it("passes the selected commit through to the file diff", async () => {
+    const { deps: d, calls } = deps();
+    const hash = "0123456789abcdef0123456789abcdef01234567";
+
+    const response = await handleReviewRequest(d, get(`${ROUTE_PREFIX}/diff?sessionId=known&path=a.txt&scope=commit&commit=${hash}`));
+
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([{ kind: "diff", workspace: "/ws/project", scope: { kind: "commit", hash }, path: "a.txt" }]);
   });
 
   it("decodes a URL-encoded path with non-ASCII characters", async () => {
@@ -303,6 +343,16 @@ describe("the index route", () => {
     await handleReviewRequest(d, get(`${ROUTE_PREFIX}/index?sessionId=known&scope=branch&base=origin/main`));
 
     expect(calls[0]?.scope).toEqual({ kind: "branch", baseRef: "origin/main" });
+  });
+
+  it("passes the selected commit through to the structure index", async () => {
+    const { deps: d, calls } = deps();
+    const hash = "0123456789abcdef0123456789abcdef01234567";
+
+    const response = await handleReviewRequest(d, get(`${ROUTE_PREFIX}/index?sessionId=known&scope=commit&commit=${hash}`));
+
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([{ kind: "index", workspace: "/ws/project", scope: { kind: "commit", hash } }]);
   });
 
   it("rejects a missing session id with 400", async () => {

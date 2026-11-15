@@ -103,6 +103,67 @@ describe("DetailPane file rows", () => {
   });
 });
 
+describe("DetailPane commit review", () => {
+  const selectedHash = "ce39fc40496405dde7d61d9617c5190362505f70";
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  async function mountWith(onReviewCommit: ((hash: string) => void) | undefined): Promise<void> {
+    await act(async () => {
+      root.render(
+        createElement(DetailPane, {
+          sessionId: "s1",
+          hash: selectedHash,
+          remote: remote(),
+          t: (key: string) => key,
+          onSelect: () => undefined,
+          onCompareToHead: () => undefined,
+          ...(onReviewCommit === undefined ? {} : { onReviewCommit }),
+        }),
+      );
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+  }
+
+  it("renders beside the existing actions and hands over the selected full hash", async () => {
+    const onReviewCommit = vi.fn();
+    await mountWith(onReviewCommit);
+
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="gx-review-commit"]');
+    const compare = host.querySelector('[data-testid="gx-compare-head"]');
+    const reference = host.querySelector('[data-testid="gx-reference-commit"]');
+    expect(button).not.toBeNull();
+    expect(button?.textContent).toBe("review.action");
+    expect(button?.title).toBe("review.hint");
+    expect(compare?.nextElementSibling).toBe(button);
+    expect(button?.nextElementSibling).toBe(reference);
+
+    await act(async () => button?.click());
+
+    expect(onReviewCommit).toHaveBeenCalledTimes(1);
+    expect(onReviewCommit).toHaveBeenCalledWith(selectedHash);
+  });
+
+  it("renders no review action when the host has no switch seam", async () => {
+    await mountWith(undefined);
+
+    expect(host.querySelector('[data-testid="gx-review-commit"]')).toBeNull();
+  });
+});
+
 describe("DetailPane compare-to-HEAD", () => {
   let host: HTMLDivElement;
   let root: Root;

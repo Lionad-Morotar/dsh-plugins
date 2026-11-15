@@ -91,18 +91,31 @@ function createGitRunner(options) {
 }
 
 // src/host/diff.ts
-import { readFile as readFile2, realpath, stat } from "node:fs/promises";
+import { readFile as readFile3, realpath, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
+
+// src/host/contract.ts
+import { readFile as readFile2 } from "node:fs/promises";
+import { resolve as resolvePath } from "node:path";
+
+// src/shared.ts
+var PACKAGE_NAME = "dsh-review-map";
+var ROUTE_PREFIX = "/review-map/api";
+function isCommitHash(value) {
+  return /^[0-9a-fA-F]{4,64}$/u.test(value);
+}
 
 // src/host/contract.ts
 var READ_ONLY_SUBCOMMANDS = /* @__PURE__ */ new Set([
   "rev-parse",
+  "rev-list",
   "symbolic-ref",
   "merge-base",
   "status",
   "diff",
   "cat-file",
   "ls-tree",
+  "hash-object",
   // The structure index lists the working tree with `ls-files`, which reads the
   // index and the untracked set and writes neither.
   "ls-files"
@@ -115,6 +128,9 @@ function readOnlyViolation(args) {
   const subcommand = args[0];
   if (subcommand === void 0) return "empty command";
   if (!READ_ONLY_SUBCOMMANDS.has(subcommand)) return `subcommand ${subcommand} is not read-only here`;
+  if (subcommand === "hash-object") {
+    return args.length === 4 && args[1] === "-t" && args[2] === "tree" && args[3] === "--stdin" ? null : "only empty-tree hashing is allowed";
+  }
   for (const arg of args) {
     for (const flag of FORBIDDEN_FLAGS) {
       if (arg === flag || arg.startsWith(`${flag}=`)) return `flag ${flag} is not allowed`;
@@ -142,6 +158,39 @@ async function refExists(runner, cwd, ref, signal) {
   if (isRefused(result)) return false;
   return result.exitCode === 0 && result.stdout.trim() !== "";
 }
+async function resolveCommitHash(runner, cwd, hash, signal) {
+  if (!isCommitHash(hash)) {
+    return { error: { code: "bad-request", message: "commit hash must be hexadecimal" } };
+  }
+  const result = await runReadOnly(runner, ["rev-parse", "--verify", `${hash}^{commit}`], { cwd, signal });
+  if (isRefused(result)) return { error: { code: "bad-request", message: "a read-only command was refused" } };
+  const resolved = result.stdout.trim();
+  if (result.exitCode !== 0 || resolved === "") {
+    return { error: { code: "no-base", message: `${hash} does not name a commit` } };
+  }
+  return { hash: resolved };
+}
+async function emptyTreeHash(runner, cwd, signal) {
+  const result = await runReadOnly(runner, ["hash-object", "-t", "tree", "--stdin"], { cwd, signal, stdinData: "" });
+  if (isRefused(result) || result.exitCode !== 0) return null;
+  const hash = result.stdout.trim();
+  return hash === "" ? null : hash;
+}
+async function selectedShallowBoundary(runner, cwd, hash, signal) {
+  const located = await runReadOnly(runner, ["rev-parse", "--git-path", "shallow"], { cwd, signal });
+  if (isRefused(located)) return { error: { code: "bad-request", message: "a read-only command was refused" } };
+  if (located.exitCode !== 0 || located.stdout.trim() === "") {
+    return { error: { code: "unreadable", message: located.stderr.trim() || "could not locate Git's shallow boundary data" } };
+  }
+  let shallow;
+  try {
+    shallow = await readFile2(resolvePath(cwd, located.stdout.trim()), "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return { boundary: false };
+    return { error: { code: "unreadable", message: "could not read Git's shallow boundary data" } };
+  }
+  return { boundary: shallow.split("\n").some((line) => line.trim() === hash) };
+}
 async function mergeBaseWithHead(runner, cwd, ref, signal) {
   const result = await runReadOnly(runner, ["merge-base", ref, "HEAD"], { cwd, signal });
   if (isRefused(result)) return ref;
@@ -160,7 +209,27 @@ async function resolveScope(runner, cwd, scope, signal) {
     if (!await refExists(runner, cwd, "HEAD", signal)) {
       return fail("no-base", "this repository has no commit to compare against");
     }
-    return { ok: true, resolved: { kind: "worktree", baseRef: "HEAD" } };
+    return { ok: true, resolved: { kind: "worktree", baseRef: "HEAD", headRef: null } };
+  }
+  if (scope.kind === "commit") {
+    const selected = await resolveCommitHash(runner, cwd, scope.hash, signal);
+    if ("error" in selected) return { ok: false, error: selected.error };
+    const parents = await runReadOnly(runner, ["rev-list", "--parents", "-n", "1", selected.hash], { cwd, signal });
+    if (isRefused(parents)) return fail("bad-request", "a read-only command was refused");
+    if (parents.exitCode !== 0) return fail("no-base", parents.stderr.trim() || "could not read the commit parents");
+    const revisions = parents.stdout.trim().split(/\s+/u).filter(Boolean);
+    const firstParent = revisions[1];
+    if (firstParent !== void 0) {
+      return { ok: true, resolved: { kind: "commit", baseRef: firstParent, headRef: selected.hash } };
+    }
+    const shallow = await selectedShallowBoundary(runner, cwd, selected.hash, signal);
+    if ("error" in shallow) return { ok: false, error: shallow.error };
+    if (shallow.boundary) {
+      return fail("no-base", "commit parent history is truncated by a shallow clone; deepen the history and retry");
+    }
+    const emptyTree = await emptyTreeHash(runner, cwd, signal);
+    if (emptyTree === null) return fail("unreadable", "could not compute Git's empty tree");
+    return { ok: true, resolved: { kind: "commit", baseRef: emptyTree, headRef: selected.hash } };
   }
   const kind = scope.kind;
   if (kind !== "branch") return fail("bad-request", `unknown scope ${kind}`);
@@ -169,13 +238,19 @@ async function resolveScope(runner, cwd, scope, signal) {
     if (!await refExists(runner, cwd, explicit, signal)) {
       return fail("no-base", `base ref ${explicit} does not name a commit`);
     }
-    return { ok: true, resolved: { kind: "branch", baseRef: await mergeBaseWithHead(runner, cwd, explicit, signal) } };
+    return {
+      ok: true,
+      resolved: { kind: "branch", baseRef: await mergeBaseWithHead(runner, cwd, explicit, signal), headRef: "HEAD" }
+    };
   }
   const candidates = [await remoteDefaultRef(runner, cwd, signal), "main", "master"];
   for (const candidate of candidates) {
     if (candidate === null) continue;
     if (!await refExists(runner, cwd, candidate, signal)) continue;
-    return { ok: true, resolved: { kind: "branch", baseRef: await mergeBaseWithHead(runner, cwd, candidate, signal) } };
+    return {
+      ok: true,
+      resolved: { kind: "branch", baseRef: await mergeBaseWithHead(runner, cwd, candidate, signal), headRef: "HEAD" }
+    };
   }
   return fail("no-base", "no remote default branch, main or master to compare against");
 }
@@ -342,8 +417,8 @@ async function collectFiles(runner, cwd, resolved, signal) {
     return { ok: true, files: mergeRecords(parseStatusZ(status.stdout), parseNumStatZ(numstat2.stdout)) };
   }
   const [nameStatus, numstat] = await Promise.all([
-    runReadOnly(runner, ["diff", "--name-status", "-M", "-z", "--no-ext-diff", "--no-textconv", resolved.baseRef, "HEAD"], options),
-    runReadOnly(runner, ["diff", "-M", "--numstat", "-z", "--no-ext-diff", "--no-textconv", resolved.baseRef, "HEAD"], options)
+    runReadOnly(runner, ["diff", "--name-status", "-M", "-z", "--no-ext-diff", "--no-textconv", resolved.baseRef, resolved.headRef], options),
+    runReadOnly(runner, ["diff", "-M", "--numstat", "-z", "--no-ext-diff", "--no-textconv", resolved.baseRef, resolved.headRef], options)
   ]);
   if (isRefused(nameStatus) || isRefused(numstat)) return fail("bad-request", "a read-only command was refused");
   if (nameStatus.exitCode !== 0) return fail("no-base", nameStatus.stderr.trim() || "git diff failed");
@@ -410,9 +485,7 @@ async function collectSnapshot(options, scope, signal) {
       repo: basename(root),
       head: head.head,
       scope: resolved.resolved.kind,
-      // A worktree review's old side is HEAD, which the client already knows;
-      // sending it as a baseline would suggest it is a branch to compare to.
-      baseRef: resolved.resolved.kind === "branch" ? resolved.resolved.baseRef : null,
+      baseRef: resolved.resolved.kind === "worktree" ? null : resolved.resolved.baseRef,
       uncommitted: uncommitted ?? 0,
       files: files.files,
       summary: { files: files.files.length, additions, deletions }
@@ -504,7 +577,7 @@ async function readFromWorktree(root, path) {
   const target = await resolveInsideRepo(root, path);
   if (target === null) return null;
   try {
-    return await readFile2(target, "utf8");
+    return await readFile3(target, "utf8");
   } catch {
     return null;
   }
@@ -518,6 +591,12 @@ async function sizeOnDisk(root, path) {
   } catch {
     return null;
   }
+}
+async function sizeFromRevision(runner, cwd, rev, path, signal) {
+  const result = await runReadOnly(runner, ["cat-file", "-s", `${rev}:${path}`], { cwd, signal });
+  if (isRefused(result) || result.exitCode !== 0) return null;
+  const size = Number.parseInt(result.stdout.trim(), 10);
+  return Number.isFinite(size) && size >= 0 ? size : null;
 }
 function overBudget(bytes) {
   return bytes !== null && bytes > MAX_DIFF_BYTES;
@@ -536,7 +615,13 @@ async function collectFileDiff(options, request, signal) {
   if (file === void 0) return fail("bad-request", `${request.path} is not changed in this comparison`);
   if (file.status === "conflicted") return fail("conflicted", `${request.path} is in conflict`);
   if (file.binary) {
-    const bytes = await sizeOnDisk(root, file.path);
+    const bytes = resolved.resolved.kind === "worktree" ? await sizeOnDisk(root, file.path) : await sizeFromRevision(
+      options.runner,
+      root,
+      file.status === "deleted" ? resolved.resolved.baseRef : resolved.resolved.headRef,
+      file.path,
+      signal
+    );
     if (overBudget(bytes)) return fail("too-large", `${file.path} is ${bytes ?? 0} bytes`);
     return { ok: true, diff: { kind: "binary", path: file.path, bytes } };
   }
@@ -558,7 +643,7 @@ async function collectFileDiff(options, request, signal) {
 }
 async function collectTextDiff(runner, root, resolved, path, oldPath, signal) {
   const paths = oldPath === void 0 ? ["--", path] : ["--", oldPath, path];
-  const args = resolved.kind === "worktree" ? ["diff", "HEAD", "-M", `-U${CONTEXT_LINES}`, "--no-ext-diff", "--no-textconv", ...paths] : ["diff", "-M", `-U${CONTEXT_LINES}`, "--no-ext-diff", "--no-textconv", resolved.baseRef, "HEAD", ...paths];
+  const args = resolved.kind === "worktree" ? ["diff", "HEAD", "-M", `-U${CONTEXT_LINES}`, "--no-ext-diff", "--no-textconv", ...paths] : ["diff", "-M", `-U${CONTEXT_LINES}`, "--no-ext-diff", "--no-textconv", resolved.baseRef, resolved.headRef, ...paths];
   const result = await runReadOnly(runner, args, { cwd: root, signal });
   if (isRefused(result)) return fail("bad-request", "a read-only command was refused");
   if (result.exitCode !== 0) return fail("unreadable", result.stderr.trim() || "git diff failed");
@@ -589,12 +674,6 @@ function clampHunks(hunks) {
 
 // src/host/routes.ts
 import { posix } from "node:path";
-
-// src/shared.ts
-var PACKAGE_NAME = "dsh-review-map";
-var ROUTE_PREFIX = "/review-map/api";
-
-// src/host/routes.ts
 function safeRelativePath(raw) {
   if (raw === "" || raw.includes("\0")) return void 0;
   const normalized = posix.normalize(raw.split("\\").join("/"));
@@ -609,6 +688,10 @@ function scopeOf(url) {
   const raw = url.searchParams.get("scope");
   if (raw === null || raw === "") return { kind: "worktree" };
   if (raw === "worktree") return { kind: "worktree" };
+  if (raw === "commit") {
+    const hash = url.searchParams.get("commit");
+    return hash !== null && isCommitHash(hash) ? { kind: "commit", hash } : void 0;
+  }
   if (raw !== "branch") return void 0;
   const base = url.searchParams.get("base");
   return base === null || base === "" ? { kind: "branch" } : { kind: "branch", baseRef: base };
@@ -633,7 +716,7 @@ async function handleReviewRequest(deps, request) {
   const sessionId = sessionIdOf(url);
   if (sessionId === void 0) return fail2("bad-request", "sessionId query parameter is required");
   const scope = scopeOf(url);
-  if (scope === void 0) return fail2("bad-request", "scope must be worktree or branch");
+  if (scope === void 0) return fail2("bad-request", "scope must be worktree, branch, or commit with a hexadecimal hash");
   let path;
   if (suffix === "diff") {
     const raw = url.searchParams.get("path");
@@ -683,7 +766,7 @@ function sendJson(res, status, body) {
 
 // src/host/structure.ts
 import { createReadStream } from "node:fs";
-import { readFile as readFile3, stat as stat2 } from "node:fs/promises";
+import { readFile as readFile4, stat as stat2 } from "node:fs/promises";
 import { join as join2, posix as posix3 } from "node:path";
 
 // src/host/imports.ts
@@ -900,7 +983,7 @@ async function readWorktreeFile(root, path) {
   }
   let buffer;
   try {
-    buffer = await readFile3(absolute);
+    buffer = await readFile4(absolute);
   } catch {
     return null;
   }
@@ -1089,8 +1172,8 @@ function parseHunkRanges(text) {
 }
 async function readHunkRanges(runner, cwd, resolved, signal) {
   const args = ["diff", "-U0", "-M", "--no-ext-diff", "--no-textconv"];
-  if (resolved.kind === "branch") args.push(resolved.baseRef, "HEAD");
-  else args.push("HEAD");
+  if (resolved.kind === "worktree") args.push("HEAD");
+  else args.push(resolved.baseRef, resolved.headRef);
   const result = await runReadOnly(runner, args, { cwd, signal });
   if (isRefused(result) || result.exitCode !== 0) return /* @__PURE__ */ new Map();
   return parseHunkRanges(result.stdout);
@@ -1104,7 +1187,7 @@ async function listNewSide(runner, cwd, resolved, signal) {
     const entries2 = result2.stdout.split("\0").filter((path) => path !== "").map((path) => ({ path, size: 0 }));
     return { ok: true, entries: entries2 };
   }
-  const result = await runReadOnly(runner, ["ls-tree", "-r", "-z", "-l", "HEAD"], { cwd, signal });
+  const result = await runReadOnly(runner, ["ls-tree", "-r", "-z", "-l", resolved.headRef], { cwd, signal });
   if (isRefused(result)) return fail("bad-request", "a read-only command was refused");
   if (result.exitCode !== 0) return fail("no-base", result.stderr.trim() || "git ls-tree failed");
   if (result.stdoutLossy) return fail("too-large", "the file list exceeded the read budget");
@@ -1243,7 +1326,7 @@ async function runStructurePass(options, resolved, limits, signal) {
   } else if (expired()) {
     stopped = true;
   } else {
-    const read = await readBlobChunks(runner, cwd, "HEAD", readOrder, limits, signal, expired);
+    const read = await readBlobChunks(runner, cwd, resolved.headRef, readOrder, limits, signal, expired);
     for (const entry of readOrder) {
       if (expired()) {
         stopped = true;
@@ -1365,12 +1448,12 @@ async function collectIndex(options, scope, limits = DEFAULT_INDEX_LIMITS, signa
   const readText = async (path) => {
     if (resolved.resolved.kind === "worktree") {
       try {
-        return await readFile3(join2(root, path), "utf8");
+        return await readFile4(join2(root, path), "utf8");
       } catch {
         return null;
       }
     }
-    return readOneBlob(runner, root, "HEAD", path, signal);
+    return readOneBlob(runner, root, resolved.resolved.headRef, path, signal);
   };
   const compilerPaths = await loadCompilerPaths(readText);
   const newPaths = new Set(pass.pass.files.filter((file) => !file.deleted).map((file) => file.path));
@@ -1413,7 +1496,7 @@ async function collectIndex(options, scope, limits = DEFAULT_INDEX_LIMITS, signa
         complete: pass.pass.complete,
         note: pass.pass.note
       },
-      snapshotId: `${resolved.resolved.kind}:${resolved.resolved.baseRef}..HEAD`
+      snapshotId: `${resolved.resolved.kind}:${resolved.resolved.baseRef}..${resolved.resolved.kind === "worktree" ? "HEAD" : resolved.resolved.headRef}`
     }
   };
 }

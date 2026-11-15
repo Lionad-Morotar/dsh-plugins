@@ -8,7 +8,7 @@
  *   disposer and drops it before registering again.
  * - Reading a service the plugin did not declare in `inject` throws from the
  *   property read instead of yielding undefined, so `inject` names exactly the
- *   two services used here.
+ *   three services used here.
  *
  * The view is built once per apply from the strings resolved at that moment;
  * the tab label is a thunk instead, because the shell re-resolves labels on
@@ -18,6 +18,7 @@ import { LOCALE_NAMESPACE, PACKAGE_NAME, VIEW_ID, VIEW_ORDER, VIEW_SLOT } from "
 import { EN, ZH } from "./copy.ts";
 import { ensureStyles } from "./styles.ts";
 import { createReviewMapView, type ReviewMapViewStrings } from "./view.tsx";
+import type { WorkbenchFace } from "./interop.ts";
 
 /**
  * The loader hand-over, re-exported so the ModuleLoader factory can call it.
@@ -34,6 +35,7 @@ export interface ReviewMapClientContext {
     inject(slot: string, factory: () => () => void): unknown;
     register(options: Record<string, unknown>, component: unknown): () => void;
   };
+  readonly workbench?: WorkbenchFace | null;
   readonly locale: {
     register(namespace: string, dictionaries: Record<string, Record<string, string>>): () => void;
     bind(namespace: string): (key: string) => string;
@@ -43,7 +45,7 @@ export interface ReviewMapClientContext {
 }
 
 /** Services this plugin waits for before applying. */
-export const inject = ["slots", "locale"];
+export const inject = ["slots", "locale", "workbench"];
 
 /**
  * Disposer of the dictionary currently in the host's locale table.
@@ -80,11 +82,12 @@ function activeLocale(ctx: ReviewMapClientContext): string {
 
 /**
  * Register the review map tab.
- * @param ctx - the client context, with `slots` and `locale` injected.
+ * @param ctx - the client context, with `slots`, `locale` and `workbench` injected.
  * @returns a disposer that unregisters the tab and the dictionary.
  */
 export function apply(ctx: ReviewMapClientContext): () => void {
   ensureStyles();
+  const workbench = ctx.workbench ?? undefined;
   const t = ctx.locale.bind(LOCALE_NAMESPACE);
   registeredDictionaries?.();
   const offLocale = ctx.locale.register(LOCALE_NAMESPACE, { zh: ZH, en: EN });
@@ -96,6 +99,7 @@ export function apply(ctx: ReviewMapClientContext): () => void {
       repoFallback: t("review-map.repoFallback"),
       scopeWorktree: t("review-map.scopeWorktree"),
       scopeBranch: t("review-map.scopeBranch"),
+      scopeCommit: t("review-map.scopeCommit"),
       refresh: t("review-map.refresh"),
       statLines: t("review-map.statLines"),
       statFiles: t("review-map.statFiles"),
@@ -155,6 +159,7 @@ export function apply(ctx: ReviewMapClientContext): () => void {
       detailErrorBadRequest: t("review-map.detailErrorBadRequest"),
       detailErrorUnknown: t("review-map.detailErrorUnknown"),
     } satisfies ReviewMapViewStrings,
+    ...(workbench === undefined ? {} : { workbench }),
   });
 
   // `inject` is a deferred registration: the factory runs when the slot itself

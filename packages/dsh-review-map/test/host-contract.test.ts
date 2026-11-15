@@ -29,7 +29,7 @@ describe("scope resolution", () => {
 
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
-    expect(resolved.resolved).toEqual({ kind: "worktree", baseRef: "HEAD" });
+    expect(resolved.resolved).toEqual({ kind: "worktree", baseRef: "HEAD", headRef: null });
   });
 
   it("reduces an explicit base ref to its merge base with HEAD", async () => {
@@ -220,6 +220,19 @@ describe("the read-only whitelist", () => {
       ["cat-file", "--batch"],
     ]) {
       expect(readOnlyViolation(args)).toBeNull();
+    }
+  });
+
+  it("allows only the exact empty-tree hash-object read", () => {
+    expect(readOnlyViolation(["hash-object", "-t", "tree", "--stdin"])).toBeNull();
+    for (const args of [
+      ["hash-object", "-t", "tree", "--stdin", "-w"],
+      ["hash-object", "-t", "tree", "--stdin", "extra"],
+      ["hash-object", "-t", "blob", "--stdin"],
+      ["hash-object", "-t", "tree"],
+      ["hash-object", "-t"],
+    ]) {
+      expect(readOnlyViolation(args)).not.toBeNull();
     }
   });
 

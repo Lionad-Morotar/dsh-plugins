@@ -64,6 +64,8 @@ export interface DetailPaneProps {
    * drawn: a control that cannot do anything is worse than no control.
    */
   readonly onCompareToHead?: (hash: string) => void;
+  /** Review this commit's own changes; absent when the host cannot switch views. */
+  readonly onReviewCommit?: (hash: string) => void;
   /** Ref names pointing at the selected commit, for the reference payload. */
   readonly refs?: readonly string[];
   /**
@@ -233,6 +235,7 @@ export function DetailPane({
   onSelect,
   onOpenFile,
   onCompareToHead,
+  onReviewCommit,
   refs,
   inputActions,
   phase,
@@ -442,6 +445,17 @@ export function DetailPane({
             onClick={() => onCompareToHead(hash)}
           >
             {t("compare.action")}
+          </button>
+        )}
+        {onReviewCommit === undefined || hash === undefined ? null : (
+          <button
+            type="button"
+            className="gx-refbtn"
+            data-testid="gx-review-commit"
+            title={t("review.hint")}
+            onClick={() => onReviewCommit(hash)}
+          >
+            {t("review.action")}
           </button>
         )}
         <button

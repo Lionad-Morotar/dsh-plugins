@@ -81,13 +81,14 @@ function snapshot(files: readonly ChangedFile[], overrides: Partial<ReviewSnapsh
   };
 }
 
-function fakeRuntime(byScope: Readonly<Record<ReviewScope["kind"], ReviewSnapshotResult>>) {
+function fakeRuntime(byScope: Partial<Record<ReviewScope["kind"], ReviewSnapshotResult>>) {
   const scopes: string[] = [];
   const diffs: string[] = [];
+  const missing: ReviewSnapshotResult = { ok: false, error: { code: "no-base", message: "scope not stubbed" } };
   const runtime: ReviewRuntime = {
     async loadSnapshot(_sessionId, scope) {
       scopes.push(scope.kind);
-      return byScope[scope.kind];
+      return byScope[scope.kind] ?? missing;
     },
     async loadDiff(_sessionId, _scope, path) {
       diffs.push(path);

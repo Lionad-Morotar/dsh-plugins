@@ -27,7 +27,11 @@
  * A detached HEAD is a normal state here: every command below names revisions
  * explicitly, so nothing depends on there being a branch.
  */
+import { readFile } from "node:fs/promises";
+import { resolve as resolvePath } from "node:path";
+
 import type { GitRunner, GitRunResult } from "./git.ts";
+import { isCommitHash } from "../shared.ts";
 import type { ResolvedScope, ReviewError, ReviewErrorCode, ReviewScope } from "../shared.ts";
 
 /**
@@ -40,12 +44,14 @@ import type { ResolvedScope, ReviewError, ReviewErrorCode, ReviewScope } from ".
  */
 const READ_ONLY_SUBCOMMANDS: ReadonlySet<string> = new Set([
   "rev-parse",
+  "rev-list",
   "symbolic-ref",
   "merge-base",
   "status",
   "diff",
   "cat-file",
   "ls-tree",
+  "hash-object",
   // The structure index lists the working tree with `ls-files`, which reads the
   // index and the untracked set and writes neither.
   "ls-files",
@@ -69,6 +75,14 @@ export function readOnlyViolation(args: readonly string[]): string | null {
   const subcommand = args[0];
   if (subcommand === undefined) return "empty command";
   if (!READ_ONLY_SUBCOMMANDS.has(subcommand)) return `subcommand ${subcommand} is not read-only here`;
+  // The sole exception to the --stdin ban computes Git's empty-tree id from an
+  // empty stream. Every other hash-object shape is refused, so -w can never
+  // turn this read-only package into an object writer.
+  if (subcommand === "hash-object") {
+    return args.length === 4 && args[1] === "-t" && args[2] === "tree" && args[3] === "--stdin"
+      ? null
+      : "only empty-tree hashing is allowed";
+  }
   for (const arg of args) {
     for (const flag of FORBIDDEN_FLAGS) {
       if (arg === flag || arg.startsWith(`${flag}=`)) return `flag ${flag} is not allowed`;
@@ -151,6 +165,64 @@ async function refExists(runner: GitRunner, cwd: string, ref: string, signal?: A
   return result.exitCode === 0 && result.stdout.trim() !== "";
 }
 
+/** Resolve one hexadecimal commit id to its full, lowercase object name. */
+async function resolveCommitHash(
+  runner: GitRunner,
+  cwd: string,
+  hash: string,
+  signal?: AbortSignal,
+): Promise<{ readonly hash: string } | { readonly error: ReviewError }> {
+  if (!isCommitHash(hash)) {
+    return { error: { code: "bad-request", message: "commit hash must be hexadecimal" } };
+  }
+  const result = await runReadOnly(runner, ["rev-parse", "--verify", `${hash}^{commit}`], { cwd, signal });
+  if (isRefused(result)) return { error: { code: "bad-request", message: "a read-only command was refused" } };
+  const resolved = result.stdout.trim();
+  if (result.exitCode !== 0 || resolved === "") {
+    return { error: { code: "no-base", message: `${hash} does not name a commit` } };
+  }
+  return { hash: resolved };
+}
+
+/** Compute the empty tree without relying on HEAD or writing an object. */
+async function emptyTreeHash(runner: GitRunner, cwd: string, signal?: AbortSignal): Promise<string | null> {
+  const result = await runReadOnly(runner, ["hash-object", "-t", "tree", "--stdin"], { cwd, signal, stdinData: "" });
+  if (isRefused(result) || result.exitCode !== 0) return null;
+  const hash = result.stdout.trim();
+  return hash === "" ? null : hash;
+}
+
+/**
+ * Whether this exact commit is a boundary recorded by a shallow clone.
+ *
+ * A parentless `rev-list` result is ambiguous: a genuine root and a shallow
+ * boundary produce the same output. Only the selected hash in Git's own shallow
+ * file distinguishes them; a repository-wide shallow check would also reject a
+ * genuine root in a repository that has another, unrelated shallow boundary.
+ */
+async function selectedShallowBoundary(
+  runner: GitRunner,
+  cwd: string,
+  hash: string,
+  signal?: AbortSignal,
+): Promise<{ readonly boundary: boolean } | { readonly error: ReviewError }> {
+  const located = await runReadOnly(runner, ["rev-parse", "--git-path", "shallow"], { cwd, signal });
+  if (isRefused(located)) return { error: { code: "bad-request", message: "a read-only command was refused" } };
+  if (located.exitCode !== 0 || located.stdout.trim() === "") {
+    return { error: { code: "unreadable", message: located.stderr.trim() || "could not locate Git's shallow boundary data" } };
+  }
+
+  let shallow: string;
+  try {
+    // --git-path may be relative to the repository cwd, not this process's cwd.
+    shallow = await readFile(resolvePath(cwd, located.stdout.trim()), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { boundary: false };
+    return { error: { code: "unreadable", message: "could not read Git's shallow boundary data" } };
+  }
+  return { boundary: shallow.split("\n").some(line => line.trim() === hash) };
+}
+
 /**
  * Reduce a ref to its merge base with `HEAD`.
  *
@@ -216,13 +288,37 @@ export async function resolveScope(
     if (!(await refExists(runner, cwd, "HEAD", signal))) {
       return fail("no-base", "this repository has no commit to compare against");
     }
-    return { ok: true, resolved: { kind: "worktree", baseRef: "HEAD" } };
+    return { ok: true, resolved: { kind: "worktree", baseRef: "HEAD", headRef: null } };
+  }
+
+  if (scope.kind === "commit") {
+    const selected = await resolveCommitHash(runner, cwd, scope.hash, signal);
+    if ("error" in selected) return { ok: false, error: selected.error };
+
+    // rev-list names every parent in order, which both selects the first parent
+    // of a merge and distinguishes a root from a failed <commit>^1 lookup.
+    const parents = await runReadOnly(runner, ["rev-list", "--parents", "-n", "1", selected.hash], { cwd, signal });
+    if (isRefused(parents)) return fail("bad-request", "a read-only command was refused");
+    if (parents.exitCode !== 0) return fail("no-base", parents.stderr.trim() || "could not read the commit parents");
+    const revisions = parents.stdout.trim().split(/\s+/u).filter(Boolean);
+    const firstParent = revisions[1];
+    if (firstParent !== undefined) {
+      return { ok: true, resolved: { kind: "commit", baseRef: firstParent, headRef: selected.hash } };
+    }
+    const shallow = await selectedShallowBoundary(runner, cwd, selected.hash, signal);
+    if ("error" in shallow) return { ok: false, error: shallow.error };
+    if (shallow.boundary) {
+      return fail("no-base", "commit parent history is truncated by a shallow clone; deepen the history and retry");
+    }
+    const emptyTree = await emptyTreeHash(runner, cwd, signal);
+    if (emptyTree === null) return fail("unreadable", "could not compute Git's empty tree");
+    return { ok: true, resolved: { kind: "commit", baseRef: emptyTree, headRef: selected.hash } };
   }
 
   // Read through a widened binding so the guard stays meaningful: the wire type
-  // has two members, and after the worktree branch TypeScript narrows the rest
-  // to `never`, which would make the runtime check unreachable on paper while
-  // still being the only thing that catches a bad request from the client.
+  // has three members, and after the worktree and commit branches TypeScript
+  // narrows the rest to branch. The runtime check is still the only thing that
+  // catches a bad request from the client.
   const kind: string = scope.kind;
   if (kind !== "branch") return fail("bad-request", `unknown scope ${kind}`);
 
@@ -231,14 +327,20 @@ export async function resolveScope(
     if (!(await refExists(runner, cwd, explicit, signal))) {
       return fail("no-base", `base ref ${explicit} does not name a commit`);
     }
-    return { ok: true, resolved: { kind: "branch", baseRef: await mergeBaseWithHead(runner, cwd, explicit, signal) } };
+    return {
+      ok: true,
+      resolved: { kind: "branch", baseRef: await mergeBaseWithHead(runner, cwd, explicit, signal), headRef: "HEAD" },
+    };
   }
 
   const candidates = [await remoteDefaultRef(runner, cwd, signal), "main", "master"];
   for (const candidate of candidates) {
     if (candidate === null) continue;
     if (!(await refExists(runner, cwd, candidate, signal))) continue;
-    return { ok: true, resolved: { kind: "branch", baseRef: await mergeBaseWithHead(runner, cwd, candidate, signal) } };
+    return {
+      ok: true,
+      resolved: { kind: "branch", baseRef: await mergeBaseWithHead(runner, cwd, candidate, signal), headRef: "HEAD" },
+    };
   }
   return fail("no-base", "no remote default branch, main or master to compare against");
 }

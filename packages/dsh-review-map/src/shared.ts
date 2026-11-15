@@ -61,31 +61,40 @@ export interface LoaderRequire {
 /**
  * What the reader wants compared.
  *
- * Two scopes, deliberately not one scope with a flag: a worktree review is
- * about what is not committed yet, a branch review is about what is. Folding
- * them into one comparison would make "uncommitted changes are not counted"
- * impossible to state, and that is the whole difference between them.
+ * Three scopes, deliberately not one scope with flags: a worktree review is
+ * about what is not committed yet, a branch review is about a branch's commits,
+ * and a commit review is about exactly one commit. Folding them into one
+ * comparison would make "uncommitted changes are not counted" impossible to
+ * state, and that is the whole difference between them.
  *
- * `baseRef` is optional because the common request is "compare this branch to
- * whatever it forked from", and the client should not have to guess that. An
- * absent `baseRef` is resolved against the remote's default branch, then the
- * local `main`, then `master`.
+ * `baseRef` is optional because the common branch request is "compare this
+ * branch to whatever it forked from", and the client should not have to guess
+ * that. An absent `baseRef` is resolved against the remote's default branch,
+ * then the local `main`, then `master`. A commit names its new side directly;
+ * its old side is always its first parent, or Git's empty tree for a root.
  */
 export type ReviewScope =
   | { readonly kind: "worktree" }
-  | { readonly kind: "branch"; readonly baseRef?: string };
+  | { readonly kind: "branch"; readonly baseRef?: string }
+  | { readonly kind: "commit"; readonly hash: string };
+
+/** Commit requests accept 4–64 hexadecimal characters, never revision syntax or options. */
+export function isCommitHash(value: string): boolean {
+  return /^[0-9a-fA-F]{4,64}$/u.test(value);
+}
 
 /**
- * A scope with its old side pinned to a concrete revision.
+ * A scope with both sides pinned, except for the worktree's new side.
  *
- * `baseRef` is `HEAD` for a worktree review and the resolved baseline for a
- * branch review. Every read below takes this instead of a scope, so no module
- * re-derives the old side and disagrees with another one about it.
+ * Every read below takes this instead of a scope, so no module re-derives a
+ * side and disagrees with another one about it. `headRef: null` is the explicit
+ * statement that a worktree review reads disk; branch and commit reviews never
+ * fall back to an implicit HEAD.
  */
-export interface ResolvedScope {
-  readonly kind: "worktree" | "branch";
-  readonly baseRef: string;
-}
+export type ResolvedScope =
+  | { readonly kind: "worktree"; readonly baseRef: "HEAD"; readonly headRef: null }
+  | { readonly kind: "branch"; readonly baseRef: string; readonly headRef: "HEAD" }
+  | { readonly kind: "commit"; readonly baseRef: string; readonly headRef: string };
 
 /**
  * What happened to one path between the old side and the new side.
@@ -146,7 +155,7 @@ export interface ReviewSnapshot {
   /** Basename of the repository's top level, for the panel's title. */
   readonly repo: string;
   readonly head: ReviewHead;
-  readonly scope: "worktree" | "branch";
+  readonly scope: "worktree" | "branch" | "commit";
   /** The old side; null for a worktree review, which compares against `HEAD`. */
   readonly baseRef: string | null;
   /** Files with uncommitted changes, whatever the scope: a separate fact. */

@@ -20,6 +20,7 @@ export const ZH: Record<string, string> = {
   "review-map.repoFallback": "未知仓库",
   "review-map.scopeWorktree": "未提交",
   "review-map.scopeBranch": "分支对比",
+  "review-map.scopeCommit": "提交 {hash}",
   "review-map.refresh": "重新读取",
 
   // Stats
@@ -101,6 +102,7 @@ export const EN: Record<string, string> = {
   "review-map.repoFallback": "Unknown repository",
   "review-map.scopeWorktree": "Uncommitted",
   "review-map.scopeBranch": "Branch",
+  "review-map.scopeCommit": "Commit {hash}",
   "review-map.refresh": "Refresh",
 
   // Stats

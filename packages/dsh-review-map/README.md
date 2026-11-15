@@ -4,8 +4,9 @@
 
 ## 当前交付范围
 
-- 两个比较范围：`未提交`（旧侧 HEAD，新侧工作区，暂存与未暂存合并）与`分支对比`（旧侧为与 HEAD 的 merge-base，新侧 HEAD，未提交改动不计入）。
-- 按会话记住评审位置：宿主切换会话标签时会卸载视图，所以比较范围、选中行与打开的详情记在视图工厂闭包的 per-session 记录里（`view-memory.ts`），切到别的标签再回来仍停在原来的范围与文件上；两个会话各记各的。恢复详情时按记下的范围重新读取 diff，文件已不在清单里则只保留范围与清单；目录地图的下钻层级也一起记住，地图按记下的路径重开，路径在新索引里不存在则退回根层；记录只在内存里，页面重载回到`未提交`。
+- 三个比较范围：`未提交`（旧侧 HEAD，新侧工作区，暂存与未暂存合并）、`分支对比`（旧侧为与 HEAD 的 merge-base，新侧 HEAD，未提交改动不计入）与`提交`（旧侧为第一父提交，新侧为选中的提交）。根提交以只读计算出的空树为旧侧，合并提交只比较第一父；后续 HEAD 与脏工作区都不混入清单、diff 或结构索引。浅克隆边界的提交缺少本地父历史，返回 `no-base`，不会误当根提交把整棵树标成新增。
+- 从 Git 面板进入提交评审：提交详情的「评审」动作向本视图交付 `commit:<完整 hash>` focus。直接交付与 `workbench.viewFocus` 队列都能接收；提交范围条显示所选提交的短哈希，和描述当前检出位置的 HEAD 读数分开。hash 只接受 4–64 位十六进制，宿主再解析并固定完整对象 id。
+- 按会话记住评审位置：宿主切换会话标签时会卸载视图，所以完整比较范围（含提交 hash）、选中行与打开的详情记在视图工厂闭包的 per-session 记录里（`view-memory.ts`），切到别的标签再回来仍停在原来的范围与文件上；两个会话各记各的。恢复详情时按记下的范围重新读取 diff，文件已不在清单里则只保留范围与清单；目录地图的下钻层级也一起记住，地图按记下的路径重开，路径在新索引里不存在则退回根层；记录只在内存里，页面重载回到`未提交`。
 - 仓库状态：仓库名、HEAD（分支名加短哈希，detached 时显示 `HEAD`）、范围切换、重新读取。
 - 四项读数：源码行增删、改动文件数（含未提交文件数）、新增导入、丢失导入。导入两项来自结构索引，索引未就绪时不渲染，避免把未知画成确定的 0。
 - 目录地图：三栏布局（清单 | 地图 | 详情），地图是懒加载 chunk，见下文「目录地图」。
@@ -21,7 +22,7 @@
 这些是设计上还没做的，不是遗漏：
 
 - 语法高亮：diff 只有增删底色，没有按语言的着色，也没有 CodeMirror。
-- 跨面板跳转：不能从评审行跳到文件面板或 Git 面板，也没有引用 chip。
+- 从评审页继续跳转：评审行不能跳到文件面板或 Git 面板，也没有引用 chip；入站只支持上述 Git 提交详情的「评审」动作。
 - 自由缩放：地图只有层级钻取，没有连续缩放与平移；也没有缩放动画。
 - 多级嵌套预览：目录块内只嵌一层子项缩略块，不再往下递归。
 - 非 TS/JS 的导入解析：只有 TS/JS 文件之间画边，其他语言参与统计与地图布局但不画边。
@@ -47,7 +48,7 @@ profile 的 `package.json` 里用 `link:` 指向本包：
       name: 'dsh-review-map'
 ```
 
-宿主按包名同时挂载两半：宿主半 `lib/index.js` 注册 `/review-map/api` 三条只读路由（`state`、`diff`、`index`），客户端半 `lib/client.js` 注册 `conversation.view` 的「评审」标签（order 140，在文件 100、Git 110、架构 120、测试 130 之后）。地图渲染器在 `lib/client.map.js`，按需加载。装完要重启宿主，Loader 只在启动时读 patch。
+宿主按包名同时挂载两半：宿主半 `lib/index.js` 注册 `/review-map/api` 三条只读路由（`state`、`diff`、`index`），客户端半 `lib/client.js` 注册 `conversation.view` 的「评审」标签（order 140，在文件 100、Git 110、架构 120、测试 130 之后）。地图渲染器在 `lib/client.map.js`，按需加载。客户端清单以 `dsh.client.inject: ["dsh-workbench-core"]` 声明跨包依赖，Cordis 入口再注入服务名 `workbench`；工作台核心包必须先装。装完要重启宿主，Loader 只在启动时读 patch。
 
 ## 开发
 
@@ -62,7 +63,7 @@ node scripts/bench-index.mjs --json       # 索引基准，见下文「基准」
 
 不要用 `pnpm run`：本仓的 node_modules 是软链，`pnpm` 会反向改写主仓的 workspace 链接。
 
-`lib/` 是提交入库的构建产物。宿主直接从安装好的包里加载客户端半，profile 安装态不跑构建，所以改完 `src/` 必须重跑 `build`，否则页面加载的还是旧产物。`lib/client.js` 有 48KB 启动预算，超了要拆懒 chunk 而不是抬预算。
+`lib/` 是提交入库的构建产物。宿主直接从安装好的包里加载客户端半，profile 安装态不跑构建，所以改完 `src/` 必须重跑 `build`，否则页面加载的还是旧产物。`lib/client.js` 有 50KB 启动预算（提交范围与主干空态文案合并后约 48.6KB），超了下一步是把视图拆懒 chunk 而不是继续抬预算。
 
 ## 目录地图
 
@@ -72,7 +73,7 @@ node scripts/bench-index.mjs --json       # 索引基准，见下文「基准」
 
 **规模护栏**：单层文件数超过 400 时只画最大的 400 个，并补一条 `data-rm="map-overflow"` 聚合说明；目录内子项超过 600 时同理（`data-rm="map-crumb-overflow"`）。被裁掉的条目以计数呈现，不静默消失。
 
-**懒加载**：渲染器在 `lib/client.map.js`，由入口通过 loader 的 `require.async` 取，`createMap` 只在索引就绪后调用一次。启动包 `lib/client.js` 有 48KB 预算（当前约 46KB），地图的渲染代码与样式都不在启动包里——`build.mjs` 断言启动包内不含 SVG 命名空间与地图 CSS 选择器。
+**懒加载**：渲染器在 `lib/client.map.js`，由入口通过 loader 的 `require.async` 取，`createMap` 只在索引就绪后调用一次。启动包 `lib/client.js` 有 50KB 预算（当前约 48.6KB），地图的渲染代码与样式都不在启动包里——`build.mjs` 断言启动包内不含 SVG 命名空间与地图 CSS 选择器。
 
 **视野稳定性**：悬停只改高亮属性，不切层、不重排、不重建地图；打开/关闭详情也不重建（`mapLoader` 调用次数不变）。高亮一个不在当前层的文件时，地图高亮最近可见祖先并标记面包屑，不自动切层。
 
@@ -128,7 +129,8 @@ node scripts/bench-index.mjs --json --cwd <dir> --scope worktree|branch --budget
 
 评审工具读的是别人的仓库，所以「不会写」必须是代码的性质而不是调用者的纪律：
 
-- 只跑白名单内的只读 git 子命令（`rev-parse`、`symbolic-ref`、`merge-base`、`status`、`diff`、`cat-file`、`ls-tree`）。不 fetch、不 checkout、不 commit、不 stash、不 update-index、不 clean。`git config` 故意不在白名单里，它写起来和读一样容易。
+- 只跑白名单内的只读 git 子命令（`rev-parse`、`rev-list`、`symbolic-ref`、`merge-base`、`status`、`diff`、`cat-file`、`ls-tree`、`ls-files` 与仅限空树计算的 `hash-object -t tree --stdin`）。不 fetch、不 checkout、不 commit、不 stash、不 update-index、不 clean。`git config` 故意不在白名单里，它写起来和读一样容易。
+- 提交 hash 先按 4–64 位十六进制过滤，再以独立的 `^{commit}` 参数验证并解析为完整对象 id；revision 表达式、选项与拼接范围都进不来。根提交的旧侧通过只读空流计算空树，不硬编码某一种 Git 哈希算法的空树 id。无父输出时还会读取 Git 自己的 shallow 边界清单，所选提交被截断则拒绝比较，真正根提交仍按空树处理。
 - 所有 git 调用是 argv 数组，从 `git` 起，永不拼 shell。
 - 所有 diff 命令带 `--no-ext-diff --no-textconv`，spawn 环境固定 `GIT_EXTERNAL_DIFF` 为空。仓库可以配置 `diff.external` 指向任意程序，执行它等于把被评审仓库的配置当成代码跑。测试用「在 `.git/config` 指向 touch 标记文件的脚本」证伪这条。
 - 单文件 diff 超过 1 MiB 或 5000 行时截断并标 `truncated`，按行粒度取前缀而不是整块丢弃。
