@@ -14,6 +14,9 @@
  * The tail swallows rejections so one failed action cannot poison the queue,
  * while the value handed to the caller still rejects with the original error.
  */
+import type { GitRunner } from "../git.ts";
+import type { GitFailure } from "../types.ts";
+
 const tails = new Map<string, Promise<void>>();
 
 /**
@@ -36,4 +39,40 @@ export function enqueueGitAction<T>(key: string, task: () => Promise<T>): Promis
     if (tails.get(key) === tail) tails.delete(key);
   });
   return result;
+}
+
+/** Where one worktree is, or why git could not name it. */
+export type WorktreeRootRead =
+  | { readonly ok: true; readonly root: string }
+  | { readonly ok: false; readonly failure: GitFailure };
+
+/**
+ * Resolve the worktree root that names the queue for `cwd`.
+ *
+ * Both write entry points (`run` and `switchBranch`) read the key through this
+ * one function, so a trailing slash, a symlink or a request made from a
+ * subdirectory cannot split a single worktree into two queues.
+ * @param runner - the git runner to probe with.
+ * @param cwd - the directory the request arrived in.
+ * @param signal - the caller's signal; the probe reads, it never writes.
+ * @returns the absolute root git named, or the mapped refusal.
+ */
+export async function readWorktreeRoot(
+  runner: GitRunner,
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<WorktreeRootRead> {
+  const probe = await runner.run(["rev-parse", "--show-toplevel"], { cwd, signal });
+  if (probe.timedOut) return { ok: false, failure: { code: "timeout", message: "the command exceeded its deadline" } };
+  if (probe.cancelled) return { ok: false, failure: { code: "git-failed", message: "cancelled" } };
+  if (probe.exitCode !== 0) {
+    const detail = probe.stderr.trim();
+    return {
+      ok: false,
+      failure: { code: "git-failed", message: detail === "" ? "the worktree root could not be resolved" : detail },
+    };
+  }
+  const root = probe.stdout.trim();
+  if (root === "") return { ok: false, failure: { code: "git-failed", message: "the worktree root could not be resolved" } };
+  return { ok: true, root };
 }

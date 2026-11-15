@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { GitRunner, GitRunResult } from "../src/host/git.ts";
-import { switchToBranch } from "../src/host/switch.ts";
+import { enqueueGitAction } from "../src/host/actions/queue.ts";
+import { switchBranch, switchToBranch } from "../src/host/switch.ts";
 
 const ENUM_ARGV = ["for-each-ref", "--format=%(refname)", "refs/heads"];
 const STATUS_ARGV = ["status", "--porcelain=v2", "-z", "--untracked-files=normal"];
@@ -638,5 +639,145 @@ describe("switchToBranch in a real repository", () => {
       expect(result).toEqual({ ok: true, branch: "topic", stash: { stashed: false, restored: false } });
       expect(git(repo, "branch", "--show-current").trim()).toBe("topic");
     });
+  });
+});
+
+describe("the switch entry's worktree queue", () => {
+  it("holds a second switch until the first write in the same worktree is done", async () => {
+    let releaseSwitch: () => void = () => undefined;
+    const switchGate = new Promise<void>(resolve => {
+      releaseSwitch = resolve;
+    });
+    let signalSwitch: () => void = () => undefined;
+    const switchStarted = new Promise<void>(resolve => {
+      signalSwitch = resolve;
+    });
+    let switches = 0;
+    const calls: string[][] = [];
+    const runner: GitRunner = {
+      async run(args) {
+        calls.push([...args]);
+        if (args[0] === "rev-parse" && args[1] === "--show-toplevel") return ok(["git", ...args], "/repo\n");
+        if (args[0] === "for-each-ref") return ok(["git", ...args], REFS);
+        if (args[0] === "status") return ok(["git", ...args], "");
+        if (args[0] === "switch") {
+          switches += 1;
+          if (switches === 1) {
+            signalSwitch();
+            await switchGate;
+          }
+          return ok(["git", ...args], "");
+        }
+        throw new Error(`unexpected command ${String(args[0])}`);
+      },
+    };
+
+    // Different request directories, one worktree: the queue key is the root
+    // git names, not the directory the call happened to arrive in.
+    const first = switchBranch({ runner, cwd: "/repo/sub" }, { name: "feat/one" });
+    await switchStarted;
+    const second = switchBranch({ runner, cwd: "/repo" }, { name: "feat/one" });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls.filter(argv => argv[0] === "for-each-ref")).toHaveLength(1);
+
+    releaseSwitch();
+    await Promise.all([first, second]);
+    expect(calls.filter(argv => argv[0] === "for-each-ref")).toHaveLength(2);
+  });
+
+  it("shares the queue an action already holds for the same worktree", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const calls: string[][] = [];
+    const runner: GitRunner = {
+      async run(args) {
+        calls.push([...args]);
+        if (args[0] === "rev-parse" && args[1] === "--show-toplevel") return ok(["git", ...args], "/repo\n");
+        if (args[0] === "for-each-ref") return ok(["git", ...args], REFS);
+        if (args[0] === "status") return ok(["git", ...args], "");
+        if (args[0] === "switch") return ok(["git", ...args], "");
+        throw new Error(`unexpected command ${String(args[0])}`);
+      },
+    };
+
+    // The action endpoint holds this worktree's queue; a switch has to wait
+    // behind it, because the check a switch passed may no longer be true when
+    // the writing action finishes.
+    const held = enqueueGitAction("/repo", async () => {
+      await gate;
+    });
+    const switched = switchBranch({ runner, cwd: "/repo/sub" }, { name: "feat/one" });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls.filter(argv => argv[0] === "for-each-ref")).toHaveLength(0);
+
+    release();
+    await held;
+    const result = await switched;
+    expect(result).toEqual({ ok: true, branch: "feat/one", stash: { stashed: false, restored: false } });
+  });
+
+  it("reports a worktree root git cannot name instead of switching", async () => {
+    const calls: string[][] = [];
+    const runner: GitRunner = {
+      async run(args) {
+        calls.push([...args]);
+        return failed(["git", ...args], 128, "fatal: not a git repository\n");
+      },
+    };
+    const result = await switchBranch({ runner, cwd: "/repo" }, { name: "feat/one" });
+    expect(result).toEqual({ ok: false, error: { code: "git-failed", message: "fatal: not a git repository" } });
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("an uncertain stash push", () => {
+  it("reports the worktree as unknown when the push timed out", async () => {
+    const stack = fakeStashStack(null);
+    const { runner, calls } = fakeRunner(args => {
+      if (args[0] === "for-each-ref") return ok(["git", ...args], REFS);
+      if (args[0] === "status") return ok(["git", ...args], DIRTY_STATUS);
+      if (args[0] === "stash" && args[1] === "list") return stack.top(["git", ...args]);
+      if (args[0] === "stash" && args[1] === "push") {
+        return { ...ok(["git", ...args], ""), exitCode: null, timedOut: true };
+      }
+      throw new Error(`unexpected command ${String(args[0])}`);
+    });
+
+    const result = await switchToBranch({ runner, cwd: "/repo" }, { name: "feat/one" });
+
+    // The push may already have parked the changes; claiming the worktree is
+    // untouched would tell the reader their edits were never moved. The switch
+    // result has no `repository` field, so the words are the conservative half.
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe("timeout");
+    expect(result.error.message).toContain("the auto-stash may already have parked the changes");
+    expect(calls.some(call => call.argv[1] === "switch")).toBe(false);
+    expect(calls.some(call => call.argv[1] === "pop")).toBe(false);
+  });
+
+  it("reports the worktree as unknown when the push was cancelled", async () => {
+    const stack = fakeStashStack(null);
+    const { runner } = fakeRunner(args => {
+      if (args[0] === "for-each-ref") return ok(["git", ...args], REFS);
+      if (args[0] === "status") return ok(["git", ...args], DIRTY_STATUS);
+      if (args[0] === "stash" && args[1] === "list") return stack.top(["git", ...args]);
+      if (args[0] === "stash" && args[1] === "push") {
+        return { ...ok(["git", ...args], ""), exitCode: null, cancelled: true };
+      }
+      throw new Error(`unexpected command ${String(args[0])}`);
+    });
+
+    const result = await switchToBranch({ runner, cwd: "/repo" }, { name: "feat/one" });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe("git-failed");
+    expect(result.error.message).toContain("cancelled");
+    expect(result.error.message).toContain("the auto-stash may already have parked the changes");
   });
 });

@@ -35,6 +35,7 @@
  * the caller has already proven the string is a full commit id.
  */
 import { checkNewRefName } from "./actions/names.ts";
+import { enqueueGitAction, readWorktreeRoot } from "./actions/queue.ts";
 import {
   detailOf,
   parkWorktree,
@@ -160,6 +161,30 @@ function createBranchStashMessage(name: string): string {
   return `git-explorer: 新建 ${name} 并检出前自动暂存`;
 }
 
+/** What a cut-off stash push leaves behind that the reader has to be told. */
+const PARKED_UNKNOWN_NOTE = "the auto-stash may already have parked the changes";
+
+/**
+ * Turn a failed park into the refusal a caller reports.
+ *
+ * `parked: false` is the only state that may call the repository unchanged. A
+ * push that was cut off says so in words too: the reader has to know the work
+ * may have moved into a stash entry even when the action itself did nothing.
+ */
+function parkedFailure(parked: Extract<StashParkResult, { ok: false }>): {
+  readonly error: GitFailure;
+  readonly repository: "unchanged" | "unknown";
+} {
+  const uncertainty =
+    parked.parked === "unknown"
+      ? { message: `${parked.error.message}; ${PARKED_UNKNOWN_NOTE}` }
+      : {};
+  return {
+    error: { ...parked.error, ...uncertainty },
+    repository: parked.parked === false ? "unchanged" : "unknown",
+  };
+}
+
 /**
  * Read the worktree and park it when it is dirty.
  *
@@ -264,6 +289,31 @@ async function finishMove(
 }
 
 /**
+ * Switch branches through the worktree's write queue.
+ *
+ * `switchToBranch` is the action; this is the front door the endpoint calls.
+ * The two share the queue `run` uses, keyed by the same `rev-parse
+ * --show-toplevel` answer, so a checkout, a tag write and a branch switch in one
+ * worktree cannot interleave: each sees the repository the previous one left.
+ * The probe is read-only and stays outside the queue; only the action itself is
+ * serialized.
+ * @param options - runner and the directory the request arrived in.
+ * @param request - the branch to switch to.
+ * @param signal - the caller's signal, forwarded to the probe and the action.
+ * @returns the switch result, unchanged by the queue.
+ */
+export async function switchBranch(
+  options: SwitchOptions,
+  request: Omit<GitSwitchRequest, "sessionId">,
+  signal?: AbortSignal,
+): Promise<GitSwitchResult> {
+  const cwd = request.cwd ?? options.cwd;
+  const resolved = await readWorktreeRoot(options.runner, cwd, signal);
+  if (!resolved.ok) return { ok: false, error: resolved.failure };
+  return enqueueGitAction(resolved.root, () => switchToBranch({ runner: options.runner, cwd }, request, signal));
+}
+
+/**
  * Switch one worktree to a local branch that already exists.
  *
  * The request's `cwd` wins over the runner's so the endpoint can hand in the
@@ -286,8 +336,9 @@ export async function switchToBranch(
   }
 
   const parked = await parkIfDirty({ runner: options.runner, cwd }, switchStashMessage(request.name), signal);
-  // Nothing has moved yet, so the worktree is still exactly as it was.
-  if (!parked.ok) return { ok: false, error: parked.error };
+  // A push that was cut off may already have parked the changes, so only a
+  // clean `false` lets this answer claim the worktree was left alone.
+  if (!parked.ok) return { ok: false, error: parkedFailure(parked).error };
   const stashEntry = parked.entry;
 
   const switched = await options.runner.run(["switch", "--no-guess", request.name], { cwd, signal });
@@ -333,7 +384,7 @@ export async function checkoutCommit(
 ): Promise<ActionRunResult> {
   const parked = await parkIfDirty(options, checkoutStashMessage(request.hash), signal);
   if (!parked.ok) {
-    return { ok: false, error: parked.error, repository: parked.parked ? "unknown" : "unchanged" };
+    return { ok: false, ...parkedFailure(parked) };
   }
 
   const switched = await options.runner.run(["switch", "--detach", request.hash], {
@@ -368,7 +419,7 @@ export async function createBranchAndCheckout(
 
   const parked = await parkIfDirty(options, createBranchStashMessage(request.name), signal);
   if (!parked.ok) {
-    return { ok: false, error: parked.error, repository: parked.parked ? "unknown" : "unchanged" };
+    return { ok: false, ...parkedFailure(parked) };
   }
 
   const switched = await options.runner.run(["switch", "-c", request.name, request.hash], {

@@ -25,7 +25,7 @@ import { checkoutCommit, createBranchAndCheckout } from "../switch.ts";
 import type { GitFailure, GitFailureCode, GitRunOperation, GitRunRequest, GitRunResult } from "../types.ts";
 import { replayCommit } from "./history.ts";
 import { integrateBranch, type IntegrateRequest } from "./integrate.ts";
-import { enqueueGitAction } from "./queue.ts";
+import { enqueueGitAction, readWorktreeRoot } from "./queue.ts";
 import { addTag, createBranch } from "./refs.ts";
 import { resetBranch, type ResetMode } from "./reset.ts";
 import { readActionState } from "./state.ts";
@@ -168,15 +168,9 @@ export async function runGitAction(
   }
 
   const hash = (record.hash as string).toLowerCase();
-  const probe = await options.runner.run(["rev-parse", "--show-toplevel"], { cwd: options.cwd, signal });
-  const probeFailure = commandFailure(probe);
-  if (probeFailure !== null) return refusal(probeFailure.code, probeFailure.message, "unknown");
-  if (probe.exitCode !== 0) {
-    const detail = probe.stderr.trim();
-    return refusal("git-failed", detail === "" ? "the worktree root could not be resolved" : detail, "unknown");
-  }
-  const root = probe.stdout.trim();
-  if (root === "") return refusal("git-failed", "the worktree root could not be resolved", "unknown");
+  const readRoot = await readWorktreeRoot(options.runner, options.cwd, signal);
+  if (!readRoot.ok) return refusal(readRoot.failure.code, readRoot.failure.message, "unknown");
+  const root = readRoot.root;
 
   return enqueueGitAction(root, async (): Promise<GitRunResult> => {
     const read = await readActionState({ runner: options.runner, cwd: root }, signal);

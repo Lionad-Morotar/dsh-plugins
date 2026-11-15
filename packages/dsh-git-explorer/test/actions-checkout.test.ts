@@ -296,6 +296,39 @@ describe("create-branch with checkout", () => {
 });
 
 describe("checkout rollback", () => {
+  it("reports an unverified stash push as a repository that may have changed", async () => {
+    const head = "a".repeat(40);
+    const results: GitRunResult[] = [
+      // status: dirty
+      { argv: [], exitCode: 0, stdout: "? notes.txt\0", stderr: "", timedOut: false, cancelled: false, stdoutLossy: false },
+      // stash list before
+      { argv: [], exitCode: 0, stdout: "", stderr: "", timedOut: false, cancelled: false, stdoutLossy: false },
+      // stash push timed out: it may already have parked the changes
+      { argv: [], exitCode: null, stdout: "", stderr: "", timedOut: true, cancelled: false, stdoutLossy: false },
+    ];
+    let index = 0;
+    const runner: GitRunner = {
+      async run(args) {
+        const next = results[index];
+        index += 1;
+        if (next === undefined) throw new Error(`unexpected command ${args.join(" ")}`);
+        return next;
+      },
+    };
+
+    const result = await checkoutCommit({ runner, cwd: "/repo", head }, { hash: "c".repeat(40) });
+
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "timeout",
+        message: "the command exceeded its deadline; the auto-stash may already have parked the changes",
+      },
+      repository: "unknown",
+    });
+    expect(index).toBe(3);
+  });
+
   it("pops the parked entry back when the switch is refused", async () => {
     const calls: string[][] = [];
     const head = "a".repeat(40);

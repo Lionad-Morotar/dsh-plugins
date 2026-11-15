@@ -120,6 +120,37 @@ async function checkNewRefName(options, kind, name2, signal) {
   };
 }
 
+// src/host/actions/queue.ts
+var tails = /* @__PURE__ */ new Map();
+function enqueueGitAction(key, task) {
+  const previous = tails.get(key) ?? Promise.resolve();
+  const result = previous.then(task, task);
+  const tail = result.then(
+    () => void 0,
+    () => void 0
+  );
+  tails.set(key, tail);
+  void tail.then(() => {
+    if (tails.get(key) === tail) tails.delete(key);
+  });
+  return result;
+}
+async function readWorktreeRoot(runner, cwd, signal) {
+  const probe = await runner.run(["rev-parse", "--show-toplevel"], { cwd, signal });
+  if (probe.timedOut) return { ok: false, failure: { code: "timeout", message: "the command exceeded its deadline" } };
+  if (probe.cancelled) return { ok: false, failure: { code: "git-failed", message: "cancelled" } };
+  if (probe.exitCode !== 0) {
+    const detail = probe.stderr.trim();
+    return {
+      ok: false,
+      failure: { code: "git-failed", message: detail === "" ? "the worktree root could not be resolved" : detail }
+    };
+  }
+  const root = probe.stdout.trim();
+  if (root === "") return { ok: false, failure: { code: "git-failed", message: "the worktree root could not be resolved" } };
+  return { ok: true, root };
+}
+
 // src/host/branches.ts
 var HEADS_PREFIX = "refs/heads/";
 var REMOTES_PREFIX = "refs/remotes/";
@@ -685,7 +716,10 @@ async function parkWorktree(options, message, signal) {
     signal
   });
   const stashError = readFailure(stash);
-  if (stashError !== null) return { ok: false, error: stashError, parked: false };
+  if (stashError !== null) {
+    const cutOff = stash.timedOut || stash.cancelled || stash.exitCode === null;
+    return { ok: false, error: stashError, parked: cutOff ? "unknown" : false };
+  }
   const after = await readStashTop(options.runner, options.cwd, signal);
   if (after.failure !== void 0) return { ok: false, error: after.failure, parked: true };
   if (after.top === null || after.top === before.top) return { ok: true, entry: null };
@@ -764,6 +798,14 @@ function checkoutStashMessage(hash) {
 function createBranchStashMessage(name2) {
   return `git-explorer: \u65B0\u5EFA ${name2} \u5E76\u68C0\u51FA\u524D\u81EA\u52A8\u6682\u5B58`;
 }
+var PARKED_UNKNOWN_NOTE = "the auto-stash may already have parked the changes";
+function parkedFailure(parked) {
+  const uncertainty = parked.parked === "unknown" ? { message: `${parked.error.message}; ${PARKED_UNKNOWN_NOTE}` } : {};
+  return {
+    error: { ...parked.error, ...uncertainty },
+    repository: parked.parked === false ? "unchanged" : "unknown"
+  };
+}
 async function parkIfDirty(options, message, signal) {
   const status = await options.runner.run([...WORKTREE_STATUS_ARGS], { cwd: options.cwd, signal });
   const statusError = readFailure(status);
@@ -815,6 +857,12 @@ async function finishMove(options, stashed, operation, hash) {
     message: restored.message
   };
 }
+async function switchBranch(options, request, signal) {
+  const cwd = request.cwd ?? options.cwd;
+  const resolved = await readWorktreeRoot(options.runner, cwd, signal);
+  if (!resolved.ok) return { ok: false, error: resolved.failure };
+  return enqueueGitAction(resolved.root, () => switchToBranch({ runner: options.runner, cwd }, request, signal));
+}
 async function switchToBranch(options, request, signal) {
   const cwd = request.cwd ?? options.cwd;
   const problem = nameProblem(request.name);
@@ -826,7 +874,7 @@ async function switchToBranch(options, request, signal) {
     return fail("invalid-request", `branch not found: ${request.name}`);
   }
   const parked = await parkIfDirty({ runner: options.runner, cwd }, switchStashMessage(request.name), signal);
-  if (!parked.ok) return { ok: false, error: parked.error };
+  if (!parked.ok) return { ok: false, error: parkedFailure(parked).error };
   const stashEntry = parked.entry;
   const switched = await options.runner.run(["switch", "--no-guess", request.name], { cwd, signal });
   if (switched.timedOut || switched.cancelled || switched.exitCode !== 0) {
@@ -850,7 +898,7 @@ async function switchToBranch(options, request, signal) {
 async function checkoutCommit(options, request, signal) {
   const parked = await parkIfDirty(options, checkoutStashMessage(request.hash), signal);
   if (!parked.ok) {
-    return { ok: false, error: parked.error, repository: parked.parked ? "unknown" : "unchanged" };
+    return { ok: false, ...parkedFailure(parked) };
   }
   const switched = await options.runner.run(["switch", "--detach", request.hash], {
     cwd: options.cwd,
@@ -866,7 +914,7 @@ async function createBranchAndCheckout(options, request, signal) {
   if (nameError !== null) return { ok: false, error: nameError, repository: "unchanged" };
   const parked = await parkIfDirty(options, createBranchStashMessage(request.name), signal);
   if (!parked.ok) {
-    return { ok: false, error: parked.error, repository: parked.parked ? "unknown" : "unchanged" };
+    return { ok: false, ...parkedFailure(parked) };
   }
   const switched = await options.runner.run(["switch", "-c", request.name, request.hash], {
     cwd: options.cwd,
@@ -1135,22 +1183,6 @@ async function integrateBranch(options, request, signal) {
   };
 }
 
-// src/host/actions/queue.ts
-var tails = /* @__PURE__ */ new Map();
-function enqueueGitAction(key, task) {
-  const previous = tails.get(key) ?? Promise.resolve();
-  const result = previous.then(task, task);
-  const tail = result.then(
-    () => void 0,
-    () => void 0
-  );
-  tails.set(key, tail);
-  void tail.then(() => {
-    if (tails.get(key) === tail) tails.delete(key);
-  });
-  return result;
-}
-
 // src/host/actions/refs.ts
 function success(operation, head) {
   return { ok: true, outcome: "success", operation, headBefore: head, headAfter: head, conflictedPaths: [] };
@@ -1329,15 +1361,9 @@ async function runGitAction(options, request, signal) {
     if (problem !== null) return refusal4("invalid-request", problem);
   }
   const hash = record.hash.toLowerCase();
-  const probe = await options.runner.run(["rev-parse", "--show-toplevel"], { cwd: options.cwd, signal });
-  const probeFailure = commandFailure2(probe);
-  if (probeFailure !== null) return refusal4(probeFailure.code, probeFailure.message, "unknown");
-  if (probe.exitCode !== 0) {
-    const detail = probe.stderr.trim();
-    return refusal4("git-failed", detail === "" ? "the worktree root could not be resolved" : detail, "unknown");
-  }
-  const root = probe.stdout.trim();
-  if (root === "") return refusal4("git-failed", "the worktree root could not be resolved", "unknown");
+  const readRoot = await readWorktreeRoot(options.runner, options.cwd, signal);
+  if (!readRoot.ok) return refusal4(readRoot.failure.code, readRoot.failure.message, "unknown");
+  const root = readRoot.root;
   return enqueueGitAction(root, async () => {
     const read = await readActionState({ runner: options.runner, cwd: root }, signal);
     if (!read.ok) return refusal4(read.error.code, read.error.message, "unknown");
@@ -2165,7 +2191,7 @@ var GitExplorerService = class extends (_a = TypertRemoteService, _snapshot_dec 
   async switchBranch(request, signal) {
     const cwd = await this.baseDirectory(request.sessionId, request.cwd);
     try {
-      return await switchToBranch({ runner: this.runnerFor(cwd), cwd }, request, signal);
+      return await switchBranch({ runner: this.runnerFor(cwd), cwd }, request, signal);
     } catch (error) {
       return fail("internal", messageOf(error));
     }

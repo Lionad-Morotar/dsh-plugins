@@ -94,10 +94,14 @@ export type StashParkResult =
       /**
        * Whether a `stash push` may have run and landed an entry.
        *
-       * A caller reports the repository as unchanged only when this is false:
-       * a worktree whose changes might now be parked is not "as it was".
+       * `false` is a refusal that ran no push (or one git refused cleanly);
+       * `true` is a push that ran but whose entry id could not be verified;
+       * `"unknown"` is a push that was cut off (timeout, cancellation, killed
+       * process) and may or may not have parked the changes. A caller may
+       * report the repository as unchanged only on `false`: a worktree whose
+       * changes might now be parked is not "as it was".
        */
-      readonly parked: boolean;
+      readonly parked: boolean | "unknown";
     };
 
 /**
@@ -125,7 +129,13 @@ export async function parkWorktree(
     signal,
   });
   const stashError = readFailure(stash);
-  if (stashError !== null) return { ok: false, error: stashError, parked: false };
+  if (stashError !== null) {
+    // A command cut off mid-write has no trustworthy exit code: the push may
+    // have saved the changes already. Saying `false` here would let a caller
+    // report a worktree whose edits moved into the stash as untouched.
+    const cutOff = stash.timedOut || stash.cancelled || stash.exitCode === null;
+    return { ok: false, error: stashError, parked: cutOff ? "unknown" : false };
+  }
 
   const after = await readStashTop(options.runner, options.cwd, signal);
   // The push ran but its result cannot be verified. No pop is attempted: an

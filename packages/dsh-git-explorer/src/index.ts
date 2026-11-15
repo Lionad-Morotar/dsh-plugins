@@ -25,7 +25,7 @@ import { parseLog, parseRefs, parseStatusZ } from "./host/parse.ts";
 import { collectQuery } from "./host/query.ts";
 import { collectShow } from "./host/show.ts";
 import { collectSnapshot } from "./host/snapshot.ts";
-import { switchToBranch } from "./host/switch.ts";
+import { switchBranch as switchBranchAction } from "./host/switch.ts";
 import type {
   GitBranchListRequest,
   GitBranchListResult,
@@ -300,7 +300,7 @@ export class GitExplorerService extends TypertRemoteService {
   async switchBranch(request: GitSwitchRequest, signal?: AbortSignal): Promise<GitSwitchResult> {
     const cwd = await this.baseDirectory(request.sessionId, request.cwd);
     try {
-      return await switchToBranch({ runner: this.runnerFor(cwd), cwd }, request, signal);
+      return await switchBranchAction({ runner: this.runnerFor(cwd), cwd }, request, signal);
     } catch (error) {
       return fail("internal", messageOf(error));
     }
