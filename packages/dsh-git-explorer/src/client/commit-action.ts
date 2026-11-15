@@ -24,7 +24,11 @@ export type CommitActionKind =
   | "cherry-pick"
   | "revert"
   | "merge"
-  | "rebase";
+  | "rebase"
+  | "reset";
+
+/** How a reset treats HEAD, the index and the worktree. */
+export type CommitResetMode = "soft" | "mixed" | "hard";
 
 /** How a tag records itself: a commit ref, or a tag object with a message. */
 export type CommitTagKind = "lightweight" | "annotated";
@@ -44,7 +48,9 @@ export type CommitActionIssue =
   | "nameShape"
   | "nameRefs"
   | "messageRequired"
-  | "mainlineRange";
+  | "mainlineRange"
+  | "branchConfirm"
+  | "branchMismatch";
 
 /** One open form, including the phase that blocks a duplicate submit. */
 export interface CommitActionState {
@@ -74,6 +80,14 @@ export interface CommitActionState {
    * asked to integrate a commit usually wants that history point preserved.
    */
   readonly noFastForward?: boolean;
+  /**
+   * Which of the three reset modes the form will send.
+   *
+   * Absent means soft, which is the default the form opens on: it is the one
+   * mode that moves the pointer without touching a single byte of the work the
+   * reader had staged or written.
+   */
+  readonly resetMode?: CommitResetMode;
   readonly phase: "editing" | "submitting";
   /** A validation problem raised by the last submit attempt. */
   readonly issue?: CommitActionIssue;
@@ -96,6 +110,7 @@ export interface CommitActionEdit {
   readonly checkout?: boolean;
   readonly mainline?: number;
   readonly noFastForward?: boolean;
+  readonly resetMode?: CommitResetMode;
 }
 
 /** A validated request or the one reason it could not be built. */
@@ -152,6 +167,9 @@ export function createCommitAction(kind: CommitActionKind, target: CommitActionT
     // `--no-ff` is on by default: the merge row is reached to record that two
     // histories joined, which a fast-forward would erase from the graph.
     ...(kind === "merge" ? { noFastForward: true } : {}),
+    // Soft is the only mode that keeps both the index and the worktree; a form
+    // that opened on anything else would put a destructive click one Enter away.
+    ...(kind === "reset" ? { resetMode: "soft" as CommitResetMode } : {}),
   };
 }
 
@@ -174,14 +192,18 @@ export function editCommitAction(state: CommitActionState, edit: CommitActionEdi
  * Check the form and build the request the host will receive.
  * @param state - current form state.
  * @param sessionId - session whose worktree the action runs in.
- * @param expectedHead - HEAD the form was opened on; both integrations carry it
- *   as a precondition so a branch that moved meanwhile cannot be rewritten.
+ * @param expectedHead - HEAD the form was opened on; the integrations and the
+ *   reset carry it as a precondition so a branch that moved meanwhile cannot be
+ *   rewritten.
+ * @param branch - the checked-out branch the view last saw; a hard reset needs
+ *   the reader to type it, and this is the value the typing is compared to.
  * @returns the request, or the first problem in reading order.
  */
 export function validateCommitAction(
   state: CommitActionState,
   sessionId: string,
   expectedHead?: string,
+  branch?: string | null,
 ): CommitActionValidation {
   if (!isFullCommitHash(state.target.hash)) return { ok: false, issue: "hashIncomplete" };
   // Checking out a commit names nothing new, so it has no name to validate.
@@ -196,6 +218,7 @@ export function validateCommitAction(
   }
   if (state.kind === "cherry-pick") return replayValidation(state, "cherry-pick", sessionId);
   if (state.kind === "revert") return replayValidation(state, "revert", sessionId);
+  if (state.kind === "reset") return resetValidation(state, sessionId, expectedHead, branch);
   const issue = nameIssue(state.name);
   if (issue !== null) return { ok: false, issue };
   if (state.kind === "add-tag") {
@@ -226,6 +249,61 @@ export function validateCommitAction(
       checkout: state.checkout === true,
     },
   };
+}
+
+/**
+ * Build a reset request.
+ *
+ * Soft and mixed are refused nowhere on the client beyond the hash: they keep
+ * every byte of the reader's work, so the form's job is to describe the shift,
+ * not to gate it. Hard is the opposite: it replaces the index and the worktree,
+ * so the typed branch name has to match the branch the view last saw. The host
+ * checks the same name again; this half exists so the button stays unusable
+ * before a round trip, not so the host can trust it.
+ */
+function resetValidation(
+  state: CommitActionState,
+  sessionId: string,
+  expectedHead?: string,
+  branch?: string | null,
+): CommitActionValidation {
+  const precondition = expectedHead !== undefined && isFullCommitHash(expectedHead) ? { expectedHead } : {};
+  const mode = state.resetMode ?? "soft";
+  const issue = resetConfirmIssue(state, branch);
+  if (issue !== null) return { ok: false, issue };
+  if (mode !== "hard") {
+    return { ok: true, request: { sessionId, operation: "reset", hash: state.target.hash, mode, ...precondition } };
+  }
+  return {
+    ok: true,
+    request: {
+      sessionId,
+      operation: "reset",
+      hash: state.target.hash,
+      mode,
+      // The confirmation issue already proved this is the branch the view saw;
+      // the empty string only satisfies the type, it is never sent.
+      expectedBranch: branch ?? "",
+      ...precondition,
+    },
+  };
+}
+
+/**
+ * Whether a hard reset is still waiting for the branch name.
+ *
+ * The view asks this on every render so the confirm button is disabled by the
+ * same rule the validator uses. One predicate, two surfaces.
+ * @param state - the open form.
+ * @param branch - the checked-out branch the view last saw.
+ * @returns the blocking issue, or null when the form may be submitted.
+ */
+export function resetConfirmIssue(state: CommitActionState, branch?: string | null): CommitActionIssue | null {
+  if (state.kind !== "reset" || (state.resetMode ?? "soft") !== "hard") return null;
+  if (branch === undefined || branch === null || branch === "") return "branchConfirm";
+  if (state.name === "") return "branchConfirm";
+  if (state.name !== branch) return "branchMismatch";
+  return null;
 }
 
 /**
@@ -290,15 +368,17 @@ function replayValidation(
  * @param state - current form state.
  * @param sessionId - session whose worktree the action runs in.
  * @param expectedHead - HEAD the form was opened on, for the integrations.
+ * @param branch - the checked-out branch, for a hard reset's confirmation.
  * @returns the next state and, when the form is valid, the request to send.
  */
 export function beginCommitAction(
   state: CommitActionState,
   sessionId: string,
   expectedHead?: string,
+  branch?: string | null,
 ): CommitActionSubmission {
   if (state.phase !== "editing") return { state };
-  const validation = validateCommitAction(state, sessionId, expectedHead);
+  const validation = validateCommitAction(state, sessionId, expectedHead, branch);
   if (!validation.ok) {
     return { state: { ...state, issue: validation.issue, error: undefined } };
   }

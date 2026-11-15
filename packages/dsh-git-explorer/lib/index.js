@@ -1187,6 +1187,59 @@ async function createBranch(options, request, signal) {
   return success("create-branch", options.head);
 }
 
+// src/host/actions/reset.ts
+function refusal3(code, message, repository = "unchanged") {
+  return { ...fail(code, message), repository };
+}
+async function currentHead3(runner, cwd) {
+  const result = await runner.run(["rev-parse", "--verify", "--quiet", "HEAD"], { cwd });
+  if (result.timedOut || result.cancelled || result.exitCode !== 0) return null;
+  const head = result.stdout.trim();
+  return head === "" ? null : head;
+}
+function argvFor3(request) {
+  return ["reset", `--${request.mode}`, request.hash];
+}
+async function resetBranch(options, request, signal) {
+  if (options.head === null) {
+    return refusal3("invalid-request", "reset needs a commit to move from; this branch has no history yet");
+  }
+  if (options.branch === null) {
+    return refusal3(
+      "invalid-request",
+      "reset needs a local branch checked out; HEAD is detached. Check out a branch first"
+    );
+  }
+  if (request.mode === "hard") {
+    if (request.expectedBranch === void 0 || request.expectedBranch === "") {
+      return refusal3("invalid-request", "a hard reset needs the current branch name typed in to confirm");
+    }
+    if (request.expectedBranch !== options.branch) {
+      return refusal3(
+        "invalid-request",
+        `branch moved: expected ${request.expectedBranch}, found ${options.branch}`
+      );
+    }
+  }
+  const command = await options.runner.run(argvFor3(request), { cwd: options.cwd, signal });
+  if (command.timedOut) return refusal3("timeout", "the command exceeded its deadline", "unknown");
+  if (command.cancelled) return refusal3("git-failed", "cancelled", "unknown");
+  if (command.exitCode !== 0) {
+    const after = await currentHead3(options.runner, options.cwd);
+    const detail = command.stderr.trim();
+    const message = detail === "" ? "the reset command failed" : detail;
+    return refusal3("git-failed", message, after === options.head ? "unchanged" : "unknown");
+  }
+  return {
+    ok: true,
+    outcome: "success",
+    operation: "reset",
+    headBefore: options.head,
+    headAfter: await currentHead3(options.runner, options.cwd),
+    conflictedPaths: []
+  };
+}
+
 // src/host/actions/run.ts
 var OPERATIONS = [
   "add-tag",
@@ -1199,7 +1252,7 @@ var OPERATIONS = [
   "reset"
 ];
 var FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
-function refusal3(code, message, repository = "unchanged") {
+function refusal4(code, message, repository = "unchanged") {
   return { ...fail(code, message), repository };
 }
 function recordOf(request) {
@@ -1236,6 +1289,12 @@ function createBranchProblem(record) {
   if (typeof record.checkout !== "boolean") return "checkout must be a boolean";
   return null;
 }
+function resetProblem(record) {
+  if (record.mode !== "soft" && record.mode !== "mixed" && record.mode !== "hard") {
+    return 'mode must be "soft", "mixed" or "hard"';
+  }
+  return null;
+}
 function replayProblem(record) {
   if (record.mainline === void 0) return null;
   if (typeof record.mainline !== "number" || !Number.isInteger(record.mainline) || record.mainline < 1) {
@@ -1250,57 +1309,58 @@ function commandFailure2(result) {
 }
 async function runGitAction(options, request, signal) {
   const record = recordOf(request);
-  if (record === null) return refusal3("invalid-request", "request must be an object");
+  if (record === null) return refusal4("invalid-request", "request must be an object");
   const base = baseProblem(record);
-  if (base !== null) return refusal3("invalid-request", base);
+  if (base !== null) return refusal4("invalid-request", base);
   const operation = record.operation;
   if (operation === "add-tag") {
     const problem = addTagProblem(record);
-    if (problem !== null) return refusal3("invalid-request", problem);
+    if (problem !== null) return refusal4("invalid-request", problem);
   } else if (operation === "create-branch") {
     const problem = createBranchProblem(record);
-    if (problem !== null) return refusal3("invalid-request", problem);
+    if (problem !== null) return refusal4("invalid-request", problem);
   } else if (operation === "cherry-pick" || operation === "revert") {
     const problem = replayProblem(record);
-    if (problem !== null) return refusal3("invalid-request", problem);
+    if (problem !== null) return refusal4("invalid-request", problem);
   } else if (operation === "merge") {
-    if (typeof record.noFastForward !== "boolean") return refusal3("invalid-request", "noFastForward must be a boolean");
-  } else if (operation !== "checkout" && operation !== "rebase") {
-    return refusal3("not-implemented", `${operation} is not implemented yet`);
+    if (typeof record.noFastForward !== "boolean") return refusal4("invalid-request", "noFastForward must be a boolean");
+  } else if (operation === "reset") {
+    const problem = resetProblem(record);
+    if (problem !== null) return refusal4("invalid-request", problem);
   }
   const hash = record.hash.toLowerCase();
   const probe = await options.runner.run(["rev-parse", "--show-toplevel"], { cwd: options.cwd, signal });
   const probeFailure = commandFailure2(probe);
-  if (probeFailure !== null) return refusal3(probeFailure.code, probeFailure.message, "unknown");
+  if (probeFailure !== null) return refusal4(probeFailure.code, probeFailure.message, "unknown");
   if (probe.exitCode !== 0) {
     const detail = probe.stderr.trim();
-    return refusal3("git-failed", detail === "" ? "the worktree root could not be resolved" : detail, "unknown");
+    return refusal4("git-failed", detail === "" ? "the worktree root could not be resolved" : detail, "unknown");
   }
   const root = probe.stdout.trim();
-  if (root === "") return refusal3("git-failed", "the worktree root could not be resolved", "unknown");
+  if (root === "") return refusal4("git-failed", "the worktree root could not be resolved", "unknown");
   return enqueueGitAction(root, async () => {
     const read = await readActionState({ runner: options.runner, cwd: root }, signal);
-    if (!read.ok) return refusal3(read.error.code, read.error.message, "unknown");
+    if (!read.ok) return refusal4(read.error.code, read.error.message, "unknown");
     const state = read.state;
     if (record.expectedHead !== void 0 && state.head !== record.expectedHead.toLowerCase()) {
-      return refusal3(
+      return refusal4(
         "invalid-request",
         `HEAD moved: expected ${String(record.expectedHead)}, found ${state.head ?? "none"}`
       );
     }
     if (record.expectedBranch !== void 0 && state.branch !== record.expectedBranch) {
-      return refusal3(
+      return refusal4(
         "invalid-request",
         `branch moved: expected ${String(record.expectedBranch)}, found ${state.branch ?? "none"}`
       );
     }
     const kind = await options.runner.run(["cat-file", "-t", hash], { cwd: root, signal });
     const kindFailure = commandFailure2(kind);
-    if (kindFailure !== null) return refusal3(kindFailure.code, kindFailure.message, "unknown");
-    if (kind.exitCode !== 0) return refusal3("invalid-request", `commit not found: ${hash}`);
+    if (kindFailure !== null) return refusal4(kindFailure.code, kindFailure.message, "unknown");
+    if (kind.exitCode !== 0) return refusal4("invalid-request", `commit not found: ${hash}`);
     const objectType = kind.stdout.trim();
     if (objectType !== "commit") {
-      return refusal3("invalid-request", `object is not a commit: ${objectType === "" ? "unknown" : objectType}`);
+      return refusal4("invalid-request", `object is not a commit: ${objectType === "" ? "unknown" : objectType}`);
     }
     if (operation === "add-tag") {
       return addTag(
@@ -1340,6 +1400,19 @@ async function runGitAction(options, request, signal) {
           sequence: state.sequence
         },
         integrate,
+        signal
+      );
+    }
+    if (operation === "reset") {
+      return resetBranch(
+        { runner: options.runner, cwd: root, head: state.head, branch: state.branch },
+        {
+          mode: record.mode,
+          hash,
+          // Soft and mixed never read this field; hard treats its absence as a
+          // refusal, so it is only forwarded when the client actually sent it.
+          ...typeof record.expectedBranch === "string" ? { expectedBranch: record.expectedBranch } : {}
+        },
         signal
       );
     }

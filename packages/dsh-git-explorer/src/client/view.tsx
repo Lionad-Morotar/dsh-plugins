@@ -34,6 +34,7 @@ import {
   failCommitAction,
   noticeCommitAction,
   type CommitActionState,
+  type CommitResetMode,
 } from "./commit-action.ts";
 import { CommitMenu } from "./commit-menu-view.tsx";
 import {
@@ -106,6 +107,7 @@ interface WriteCapabilities {
   readonly canCheckout: boolean;
   readonly canReplay: boolean;
   readonly canIntegrate: boolean;
+  readonly canReset: boolean;
 }
 
 const NO_WRITES: WriteCapabilities = {
@@ -113,6 +115,7 @@ const NO_WRITES: WriteCapabilities = {
   canCheckout: false,
   canReplay: false,
   canIntegrate: false,
+  canReset: false,
 };
 
 /**
@@ -123,8 +126,8 @@ const NO_WRITES: WriteCapabilities = {
  * refuses the missing commit, while one built before it answers
  * `not-implemented`; either answer proves the route exists, which is the half
  * the copy rows and the ref writes need, and the refusal code is what keeps a
- * row off a host that cannot honour it. Checkout, the replays and the
- * integrations are probed separately because they landed in different slices.
+ * row off a host that cannot honour it. Checkout, the replays, the integrations
+ * and the reset are probed separately because they landed in different slices.
  * @param face - the Remote face, or undefined before the host half mounts.
  * @param sessionId - session whose worktree the probes name.
  * @returns what the write menu may offer.
@@ -145,22 +148,28 @@ async function probeWriteCapabilities(
       return undefined;
     }
   };
-  const [checkout, replay, integrate] = await Promise.all([
+  const [checkout, replay, integrate, reset] = await Promise.all([
     probe({ sessionId, operation: "checkout", hash: RUN_PROBE_HASH }),
     probe({ sessionId, operation: "cherry-pick", hash: RUN_PROBE_HASH }),
     // Merge stands for both integrations: they shipped in the same slice, and
     // the probe only has to tell an endpoint that knows them from one that does
     // not.
     probe({ sessionId, operation: "merge", hash: RUN_PROBE_HASH, noFastForward: true }),
+    // The soft mode is enough to prove the reset arm exists: the probe stops at
+    // the missing commit before any command is built, whatever the mode.
+    probe({ sessionId, operation: "reset", hash: RUN_PROBE_HASH, mode: "soft" }),
   ]);
   // Every probe failing at the transport level is the absent-route answer; one
   // business refusal is enough to prove the endpoint exists.
-  if (checkout === undefined && replay === undefined && integrate === undefined) return NO_WRITES;
+  if (checkout === undefined && replay === undefined && integrate === undefined && reset === undefined) {
+    return NO_WRITES;
+  }
   return {
     canRun: true,
     canCheckout: checkout === true,
     canReplay: replay === true,
     canIntegrate: integrate === true,
+    canReset: reset === true,
   };
 }
 
@@ -648,6 +657,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
       readonly checkout?: boolean;
       readonly mainline?: number;
       readonly noFastForward?: boolean;
+      readonly resetMode?: CommitResetMode;
     }): void => {
       setCommitAction(current =>
         current === null ? null : { ...current, state: editCommitAction(current.state, edit) },
@@ -1284,7 +1294,15 @@ export function createGitExplorerView(wiring: ViewWiring) {
       // The integrations rewrite the branch, so the HEAD the form was opened on
       // is sent along: a branch that moved meanwhile must not be merged into or
       // rebased by a form that no longer describes what the reader saw.
-      const begun = beginCommitAction(mounted.state, sessionId, snapshot?.head?.hash ?? undefined);
+      // The reset form also carries the branch it was opened on: a hard reset
+      // re-checks the typed name against it, and a branch switch under the open
+      // form must not be confirmed by a name the reader typed for the old one.
+      const begun = beginCommitAction(
+        mounted.state,
+        sessionId,
+        snapshot?.head?.hash ?? undefined,
+        snapshot?.head?.branch ?? null,
+      );
       setCommitAction({ ...mounted, state: begun.state });
       const request = begun.request;
       if (request === undefined) return;
@@ -1321,7 +1339,8 @@ export function createGitExplorerView(wiring: ViewWiring) {
         request.operation === "cherry-pick" ||
         request.operation === "revert" ||
         request.operation === "merge" ||
-        request.operation === "rebase";
+        request.operation === "rebase" ||
+        request.operation === "reset";
       void Promise.resolve()
         .then(() => run.call(face, request))
         .then(transport => {
@@ -1407,6 +1426,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
           canCheckout: writeActions.canCheckout,
           canReplay: writeActions.canReplay,
           canIntegrate: writeActions.canIntegrate,
+          canReset: writeActions.canReset,
         }),
       [commitMenu, t, writeActions],
     );
@@ -1617,6 +1637,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
           <CommitActionView
             state={commitAction.state}
             anchor={commitAction.anchor}
+            branch={snapshot?.head?.branch ?? null}
             t={t}
             onEdit={editCommitActionForm}
             onSubmit={submitCommitActionForm}

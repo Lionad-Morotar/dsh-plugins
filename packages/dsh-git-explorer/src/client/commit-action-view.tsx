@@ -14,7 +14,13 @@
  */
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 
-import type { CommitActionIssue, CommitActionState, CommitTagKind } from "./commit-action.ts";
+import {
+  resetConfirmIssue,
+  type CommitActionIssue,
+  type CommitActionState,
+  type CommitResetMode,
+  type CommitTagKind,
+} from "./commit-action.ts";
 import type { CommitMenuAnchor } from "./commit-menu.ts";
 import type { Translate } from "./copy.ts";
 import { resolveBranchKit } from "./platform.ts";
@@ -31,7 +37,15 @@ export interface CommitActionViewProps {
     readonly checkout?: boolean;
     readonly mainline?: number;
     readonly noFastForward?: boolean;
+    readonly resetMode?: CommitResetMode;
   }) => void;
+  /**
+   * The branch the view last saw, used to confirm a hard reset.
+   *
+   * Null means the view could not read one (a detached HEAD); hard then has
+   * nothing to compare the typing to and can never be submitted.
+   */
+  readonly branch?: string | null;
   readonly onSubmit: () => void;
   readonly onClose: () => void;
   /** The control the keyboard goes back to when the form closes. */
@@ -105,6 +119,7 @@ function formTitle(kind: CommitActionState["kind"], t: Translate): string {
   if (kind === "revert") return t("commit.action.revert.title");
   if (kind === "merge") return t("commit.action.merge.title");
   if (kind === "rebase") return t("commit.action.rebase.title");
+  if (kind === "reset") return t("commit.action.reset.title");
   return t("commit.action.checkout.title");
 }
 
@@ -125,10 +140,49 @@ function submitText(state: CommitActionState, submitting: boolean, t: Translate)
   if (state.kind === "rebase") {
     return submitting ? t("commit.action.rebase.submitting") : t("commit.action.rebase.submit");
   }
+  if (state.kind === "reset") {
+    return submitting ? t("commit.action.reset.submitting") : t("commit.action.reset.submit");
+  }
   if (state.kind === "create-branch" && state.checkout === true) {
     return t("commit.action.createBranch.submitCheckedOut");
   }
   return submitting ? t("commit.action.submitting") : t("commit.action.submit");
+}
+
+/** One radio row for a reset mode, with the effect it has on the repository. */
+function ResetModeChoice({
+  value,
+  checked,
+  label,
+  hint,
+  disabled,
+  onPick,
+}: {
+  readonly value: CommitResetMode;
+  readonly checked: boolean;
+  readonly label: string;
+  readonly hint: string;
+  readonly disabled: boolean;
+  readonly onPick: (value: CommitResetMode) => void;
+}): ReactNode {
+  return (
+    <label style={{ display: "flex", alignItems: "flex-start", gap: 6, marginTop: 6 }}>
+      <input
+        type="radio"
+        name="gx-commit-action-reset-mode"
+        value={value}
+        checked={checked}
+        disabled={disabled}
+        onChange={() => onPick(value)}
+        autoFocus={value === "soft"}
+        data-testid={`gx-commit-action-reset-${value}`}
+      />
+      <span>
+        <span style={{ display: "block" }}>{label}</span>
+        <span style={{ display: "block", opacity: 0.7 }}>{hint}</span>
+      </span>
+    </label>
+  );
 }
 
 /** One radio row for the tag kind. */
@@ -163,7 +217,16 @@ function TagKindChoice({
  * @param props - the form state, its anchor and the gestures it reports.
  * @returns the portalled card.
  */
-export function CommitActionView({ state, anchor, t, onEdit, onSubmit, onClose, returnFocus }: CommitActionViewProps) {
+export function CommitActionView({
+  state,
+  anchor,
+  t,
+  onEdit,
+  onSubmit,
+  onClose,
+  returnFocus,
+  branch,
+}: CommitActionViewProps) {
   const card = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef(returnFocus);
   returnFocusRef.current = returnFocus;
@@ -221,6 +284,14 @@ export function CommitActionView({ state, anchor, t, onEdit, onSubmit, onClose, 
   // Only a merge has a parent list worth choosing from; the row carries this
   // list because the form has no commit lookup of its own.
   const mainlines = state.kind === "cherry-pick" || state.kind === "revert" ? (state.target.parents?.length ?? 0) : 0;
+  const resetMode = state.resetMode ?? "soft";
+  // The same rule the validator applies, read on every render: the confirm
+  // button has to be unusable before the request exists, not after a refusal.
+  const resetIssue = resetConfirmIssue(state, branch);
+  // A reset moves a branch, so a detached HEAD has nothing to name. The host
+  // refuses it anyway; saying so here keeps the form from offering a click that
+  // cannot work.
+  const resetDetached = state.kind === "reset" && (branch === undefined || branch === null);
 
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
@@ -298,6 +369,69 @@ export function CommitActionView({ state, anchor, t, onEdit, onSubmit, onClose, 
           </>
         ) : state.kind === "rebase" ? (
           <p style={{ margin: "8px 0 0", opacity: 0.7 }}>{t("commit.action.rebase.hint")}</p>
+        ) : state.kind === "reset" ? (
+          <>
+            <p style={{ margin: "8px 0 0", opacity: 0.7 }}>{t("commit.action.reset.hint")}</p>
+            {resetDetached ? (
+              <p data-testid="gx-commit-action-reset-detached" style={{ margin: "6px 0 0", opacity: 0.85 }}>
+                {t("commit.action.reset.detached")}
+              </p>
+            ) : null}
+            <fieldset style={{ ...LABEL, border: 0, padding: 0 }}>
+              <legend style={{ padding: 0 }}>{t("commit.action.reset.mode")}</legend>
+              <ResetModeChoice
+                value="soft"
+                checked={resetMode === "soft"}
+                label={t("commit.action.reset.soft")}
+                hint={t("commit.action.reset.softHint")}
+                disabled={submitting}
+                onPick={mode => onEdit({ resetMode: mode })}
+              />
+              <ResetModeChoice
+                value="mixed"
+                checked={resetMode === "mixed"}
+                label={t("commit.action.reset.mixed")}
+                hint={t("commit.action.reset.mixedHint")}
+                disabled={submitting}
+                onPick={mode => onEdit({ resetMode: mode })}
+              />
+              <ResetModeChoice
+                value="hard"
+                checked={resetMode === "hard"}
+                label={t("commit.action.reset.hard")}
+                hint={t("commit.action.reset.hardHint")}
+                disabled={submitting}
+                onPick={mode => onEdit({ resetMode: mode })}
+              />
+            </fieldset>
+            {resetMode === "hard" ? (
+              <>
+                <p style={{ margin: "8px 0 0", opacity: 0.7 }}>{t("commit.action.reset.branchHint")}</p>
+                <label style={LABEL}>
+                  <span>{t("commit.action.reset.branchLabel")}</span>
+                  <input
+                    data-testid="gx-commit-action-name"
+                    style={FIELD}
+                    value={state.name}
+                    placeholder={branch ?? ""}
+                    spellCheck={false}
+                    autoComplete="off"
+                    disabled={submitting}
+                    onChange={event => onEdit({ name: event.currentTarget.value })}
+                    autoFocus
+                  />
+                </label>
+              </>
+            ) : null}
+            {resetIssue === null || state.name === "" ? null : (
+              <div
+                data-testid="gx-commit-action-reset-warning"
+                style={{ marginTop: 8, color: "var(--dsw-alias-label-warning, #a15c00)" }}
+              >
+                {issueText(resetIssue, t)}
+              </div>
+            )}
+          </>
         ) : (
           <label style={LABEL}>
             <span>{t("commit.action.name")}</span>
@@ -395,7 +529,7 @@ export function CommitActionView({ state, anchor, t, onEdit, onSubmit, onClose, 
             type="submit"
             style={BUTTON}
             data-testid="gx-commit-action-submit"
-            disabled={submitting}
+            disabled={submitting || resetIssue !== null || resetDetached}
             autoFocus={state.kind === "checkout" || state.kind === "rebase"}
           >
             {submitText(state, submitting, t)}

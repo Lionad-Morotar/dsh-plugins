@@ -2,11 +2,12 @@
  * The action endpoint's front door: validate, serialize, verify, dispatch.
  *
  * The wire can carry anything, so the union in `types.ts` is checked at runtime
- * too. Four boundaries are enforced here before a command is built:
+ * too. Five boundaries are enforced here before a command is built:
  *
- * - the operation is one of the eight names, and only the implemented ones
- *   (two ref writes, two HEAD moves, the two history replays and the two
- *   integrations) get past the dispatch;
+ * - the operation is one of the eight names, and every one of them is
+ *   implemented (two ref writes, two HEAD moves, the two history replays and
+ *   the two integrations), so an unknown name is the only refusal this boundary
+ *   can produce;
  * - the hash is a complete object id, never a revision expression;
  * - a replay's `mainline` is a positive integer, before any command sees it;
  * - the target object really is a commit (`git cat-file -t`), so a tree or blob
@@ -26,6 +27,7 @@ import { replayCommit } from "./history.ts";
 import { integrateBranch, type IntegrateRequest } from "./integrate.ts";
 import { enqueueGitAction } from "./queue.ts";
 import { addTag, createBranch } from "./refs.ts";
+import { resetBranch, type ResetMode } from "./reset.ts";
 import { readActionState } from "./state.ts";
 
 export interface GitActionOptions {
@@ -98,6 +100,18 @@ function createBranchProblem(record: Record<string, unknown>): string | null {
 }
 
 /**
+ * A reset's mode is not optional: it is the whole promise of the action, and a
+ * missing flag must not fall back to git's default (`--mixed`) or, worse, to
+ * the destructive one.
+ */
+function resetProblem(record: Record<string, unknown>): string | null {
+  if (record.mode !== "soft" && record.mode !== "mixed" && record.mode !== "hard") {
+    return 'mode must be "soft", "mixed" or "hard"';
+  }
+  return null;
+}
+
+/**
  * A replay's mainline is optional, but when it is there it must be a parent
  * index. The upper bound needs the commit's real parent list, so that half is
  * checked once the commit itself has been proven to exist.
@@ -148,8 +162,9 @@ export async function runGitAction(
     // The choice is not optional: the host builds one command, and a missing
     // flag must not be guessed from the presence or absence of a field.
     if (typeof record.noFastForward !== "boolean") return refusal("invalid-request", "noFastForward must be a boolean");
-  } else if (operation !== "checkout" && operation !== "rebase") {
-    return refusal("not-implemented", `${operation} is not implemented yet`);
+  } else if (operation === "reset") {
+    const problem = resetProblem(record);
+    if (problem !== null) return refusal("invalid-request", problem);
   }
 
   const hash = (record.hash as string).toLowerCase();
@@ -233,6 +248,19 @@ export async function runGitAction(
           sequence: state.sequence,
         },
         integrate,
+        signal,
+      );
+    }
+    if (operation === "reset") {
+      return resetBranch(
+        { runner: options.runner, cwd: root, head: state.head, branch: state.branch },
+        {
+          mode: record.mode as ResetMode,
+          hash,
+          // Soft and mixed never read this field; hard treats its absence as a
+          // refusal, so it is only forwarded when the client actually sent it.
+          ...(typeof record.expectedBranch === "string" ? { expectedBranch: record.expectedBranch } : {}),
+        },
         signal,
       );
     }

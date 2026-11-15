@@ -51,6 +51,7 @@ export const COMMIT_MENU_WRITE_ACTION = {
   revert: "commit.action.revert",
   merge: "commit.action.merge",
   rebase: "commit.action.rebase",
+  reset: "commit.action.reset",
 } as const;
 
 /** Where the menu opens, in viewport coordinates. */
@@ -79,9 +80,10 @@ export interface CommitMenuTarget {
  *
  * Integrations sit in their own section after the replays: a replay writes one
  * new commit on top of HEAD, while a merge or rebase decides where the current
- * branch's history starts.
+ * branch's history starts. Reset gets a section of its own because it is the
+ * only row that moves the branch backwards and can discard work.
  */
-export type CommitMenuGroup = "copy" | "create" | "replay" | "integrate";
+export type CommitMenuGroup = "copy" | "create" | "replay" | "integrate" | "reset";
 
 /** One row of the menu, before a renderer sees it. */
 export interface CommitMenuEntry {
@@ -128,6 +130,13 @@ export interface CommitMenuOptions {
    * reader that the panel is broken.
    */
   readonly canIntegrate?: boolean;
+  /**
+   * Whether the host implements reset.
+   *
+   * Gated apart from the integrations: it landed in its own slice, and a row
+   * that can only teach the reader the panel is broken is worse than no row.
+   */
+  readonly canReset?: boolean;
 }
 
 /**
@@ -197,6 +206,10 @@ export function buildCommitMenu(
     entries.push(write(COMMIT_MENU_WRITE_ACTION.merge, t("commit.menu.merge"), "integrate"));
     entries.push(write(COMMIT_MENU_WRITE_ACTION.rebase, t("commit.menu.rebase"), "integrate"));
   }
+  // The one row that can throw work away sits last, in its own section: it is
+  // the opposite of the integrate rows above it, and reaching it by habit after
+  // a rebase is exactly what the separator is for.
+  if (options.canReset === true) entries.push(write(COMMIT_MENU_WRITE_ACTION.reset, t("commit.menu.reset"), "reset"));
   return entries;
 }
 
@@ -213,6 +226,7 @@ export function commitMenuActionKind(id: string): CommitActionKind | undefined {
   if (id === COMMIT_MENU_WRITE_ACTION.revert) return "revert";
   if (id === COMMIT_MENU_WRITE_ACTION.merge) return "merge";
   if (id === COMMIT_MENU_WRITE_ACTION.rebase) return "rebase";
+  if (id === COMMIT_MENU_WRITE_ACTION.reset) return "reset";
   return undefined;
 }
 

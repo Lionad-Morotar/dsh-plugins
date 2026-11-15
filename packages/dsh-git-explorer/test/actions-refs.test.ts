@@ -353,15 +353,18 @@ describe("readActionState", () => {
 });
 
 describe("runGitAction dispatch", () => {
-  it("answers operations outside this slice with not-implemented and changes nothing", async () => {
+  it("rejects an operation name outside the closed union and changes nothing", async () => {
     await withRepository(async repo => {
       const target = headOf(repo);
-      // `reset` still belongs to a later slice; `checkout` and the replays no longer do.
-      const result = await run(repo, { sessionId: "s1", operation: "reset", hash: target, mode: "soft" });
+      // Every declared operation is implemented now, so the dispatch boundary
+      // no longer has a not-implemented arm. What it still has to refuse is a
+      // name the wire can carry but the union never declared.
+      const request = { sessionId: "s1", operation: "explode", hash: target } as unknown as GitRunRequest;
+      const result = await run(repo, request);
 
       expect(result).toEqual({
         ok: false,
-        error: { code: "not-implemented", message: expect.any(String) },
+        error: { code: "invalid-request", message: "unknown operation" },
         repository: "unchanged",
       });
       expect(git(repo, "rev-parse", "HEAD").trim()).toBe(target);
