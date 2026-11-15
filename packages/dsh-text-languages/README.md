@@ -1,8 +1,8 @@
 # dsh-text-languages
 
-文本高亮的语言目录。VS Code 内置语言全集在本仓的唯一事实源，`dsh-fs-explorer`（只读面）与 `dsh-fs-markdown`（编辑面）都从这里取「这个文件是什么语言」。
+文本高亮的语言目录。VS Code 内置语言全集在本仓的唯一事实源，`dsh-fs-explorer`（只读面）、`dsh-fs-markdown`（编辑面）与 `dsh-review-map`（评审 diff）都从这里取「这个文件是什么语言」。
 
-内部源码包：没有 `lib/`，`exports` 直指 `src/` 下的 TS 源，不挂 Loader、不进市场索引。产物由两个消费包在构建期各自打进自己的 chunk。
+内部源码包：没有 `lib/`，`exports` 直指 `src/` 下的 TS 源，不挂 Loader、不进市场索引。产物由各消费包在构建期打进自己的 chunk：`dsh-fs-explorer` 与 `dsh-review-map` 的块入口在 `dsh-text-highlight`，`dsh-fs-markdown` 的编辑块由它自己维护。
 
 ## 为什么有这一包
 
@@ -69,7 +69,7 @@
 
 1. 在 `src/snapshot.ts` 加一行，五个字段照抄上游，`disposition` 取 `exact` / `approx` / `backlog` / `excluded` 之一；
 2. 若不是 `exact`，在 `src/catalog.ts` 的 `GRAMMARS` 里给它一个近似语法源，或在 `REASONS` 里写明为什么留单色；
-3. 在 `src/catalog.ts` 的 `BLOCK_ASSIGNMENT` 里给它一个块名：复用既有块就写那个块名，需要新块则在消费包的 `chunk/lang/` 下补一个入口。
+3. 在 `src/catalog.ts` 的 `BLOCK_ASSIGNMENT` 里给它一个块名：复用既有块就写那个块名，需要新块则在 `dsh-text-highlight/src/chunks/` 下补一个入口（两个消费包都从那里构建）。
 
 覆盖层要改判既有后缀时，加一条 `SUFFIX_MOVES` 或 `SUFFIX_ADDITIONS` 并写明理由，不要直接改快照。
 

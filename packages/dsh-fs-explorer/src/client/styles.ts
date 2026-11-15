@@ -9,6 +9,8 @@
  * the virtual window also uses.
  */
 
+import { syntaxStyles } from "dsh-text-highlight/palette.ts";
+
 import { ENTRY_MARK_STYLES } from "./entry-mark.tsx";
 
 /** Attribute that tells a re-mount the stylesheet is already present. */
@@ -59,16 +61,6 @@ export const FS_STYLES = `
   --fx-untracked: var(--dsw-alias-state-business-primary, currentColor);
   --fx-renamed: color-mix(in oklab, var(--dsw-alias-state-business-primary, currentColor) 55%, var(--dsw-alias-state-success-primary, currentColor));
   --fx-conflicted: color-mix(in oklab, var(--dsw-alias-state-error-primary, currentColor) 58%, var(--dsw-alias-state-business-primary, currentColor));
-  --fx-syn-keyword: var(--dsw-alias-state-business-primary, currentColor);
-  --fx-syn-string: var(--dsw-alias-state-success-primary, currentColor);
-  --fx-syn-number: var(--dsw-alias-state-warn-primary, currentColor);
-  --fx-syn-comment: var(--fx-caption);
-  --fx-syn-function: color-mix(in oklab, var(--fx-accent) 65%, var(--dsw-alias-state-success-primary, currentColor));
-  --fx-syn-type: var(--dsw-alias-state-error-primary, currentColor);
-  --fx-syn-property: var(--dsw-alias-label-secondary, currentColor);
-  --fx-syn-heading: var(--fx-text);
-  --fx-syn-link: var(--fx-accent);
-  --fx-syn-invalid: var(--dsw-alias-state-error-primary, currentColor);
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -691,6 +683,9 @@ body.fx-pane-resizing { user-select: none; cursor: col-resize; }
 .fx-chevron[data-visible="false"] { visibility: hidden; }
 .fx-row:hover .fx-chevron { opacity: 1; }
 ${ENTRY_MARK_STYLES}
+/* The syntax palette and its token classes, from the package the review map also
+   builds against: one table decides what a keyword looks like on both surfaces. */
+${syntaxStyles(".fx-root", "fx")}
 .fx-row[data-kind="directory"] .fx-name { font-weight: 500; }
 .fx-tag {
   display: inline-flex;

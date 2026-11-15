@@ -105,6 +105,14 @@ dsh-plugins/
     │   ├── build/pdf-worker-plugin.mjs  # pdf.js worker 内联的 esbuild 插件
     │   ├── test/                        # 18 个 *.test.ts（134 用例）
     │   └── tsconfig.json  vitest.config.ts
+    ├── dsh-text-highlight/              # 共享只读高亮源码包（内部，无 lib、无 Loader row、不进索引）
+    │   ├── src/contract.ts              # 消费面与语言块的形状（mount / tokenize / TokenSpan / LoaderRequire），纯类型
+    │   ├── src/palette.ts               # 十个语法角色与 `--<prefix>-syn-*` 调色板生成
+    │   ├── src/style.ts  lines.ts       # 共用的 class-based HighlightStyle / 行级 tokenizer（EditorState，无 DOM）
+    │   ├── src/mount.tsx                # 只读编辑器（带语法与单色两种）
+    │   ├── src/router.ts                # 语言 id → 块文件 → 懒加载，按产物缓存、marker 校验
+    │   ├── src/chunks/*.tsx             # 14 个语言块入口，每个导出 renderer / mount / tokenize
+    │   └── test/                        # 调色板、tokenizer 与路由的单测
     └── dsh-slash-commands/              # 三端 slash 命令（host 半边 + web/desktop client 半边）
         ├── scripts/build.mjs            # host ESM 产物 + client CJS 套 ModuleLoader 工厂
         ├── src/                         # 11 个 ts（宿主 7 + client 4），1573 行

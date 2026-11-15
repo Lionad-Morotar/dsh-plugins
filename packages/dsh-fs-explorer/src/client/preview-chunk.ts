@@ -1,9 +1,11 @@
 /**
  * The lazy routes this package owns.
  *
- * CodeMirror, its six language packages and the GFM renderer are the bulk of
- * the text preview; three, utif and dxf-viewer are the bulk of the binary
- * previews. The tab registers on every conversation boot, so every heavy half
+ * The GFM renderer and the monochrome editor are the bulk of the text preview;
+ * three, utif and dxf-viewer are the bulk of the binary previews. The language
+ * chunks are built from `dsh-text-highlight`, but they are still this package's
+ * own files: a chunk is package-local, so the shared source is packaged once per
+ * consumer. The tab registers on every conversation boot, so every heavy half
  * lives in a package-local chunk fetched the first time a file of its kind is
  * selected.
  *
@@ -19,9 +21,9 @@
  */
 import type { ComponentType } from "react";
 
-import type { Extension } from "@codemirror/state";
 import type { ReadFile } from "dsh-preview-viewers/contracts.ts";
-import { LANGUAGE_CHUNKS } from "dsh-text-languages/index.ts";
+import type { LanguageChunkModule } from "dsh-text-highlight/contract.ts";
+import { createLanguageRouter } from "dsh-text-highlight/router.ts";
 
 import type { Translate } from "./copy.ts";
 import type { PreviewFamily } from "./preview.ts";
@@ -120,41 +122,19 @@ export interface FamilyChunkModule {
 }
 
 /**
- * Everything one language chunk exports.
+ * The language-chunk contract lives in `dsh-text-highlight`.
  *
- * The chunk carries its own editor, so the contract is a mount function rather
- * than a grammar factory. That is not a style choice: a chunk is its own bundle
- * and the host's `require` resolves no `@codemirror/*`, so a grammar built in one
- * chunk cannot be handed to an editor built in another. The marker is checked
- * against the id that was requested, because a chunk fetched under the wrong
- * name would otherwise colour a Python file with the JSON grammar.
+ * Re-exported rather than redeclared: the file explorer is one of two consumers,
+ * and the chunk shape — an editor for a pane, a tokenizer for a diff — is decided
+ * where both surfaces can see it.
  */
-export interface LanguageChunkModule {
-  readonly renderer: string;
-  /**
-   * Mount the editor for one language.
-   *
-   * The id is required because a block can carry several languages: the four
-   * batch blocks dispatch on it, and the single-language blocks ignore it. Passing
-   * it everywhere keeps one call shape rather than two.
-   */
-  mount(host: HTMLElement, options: LanguageMountOptions, id: string): LanguageHandle;
-}
-
-/** What a language chunk's mount needs: the page, its path and its first line. */
-export interface LanguageMountOptions {
-  readonly text: string;
-  readonly path: string;
-  readonly offset: number;
-}
-
-/** The handle a language chunk's editor exposes. */
-export interface LanguageHandle {
-  update(text: string, offset: number): void;
-  revealRange(from: number, to: number): void;
-  clearSelection(): void;
-  destroy(): void;
-}
+export type {
+  HighlightedLine,
+  LanguageChunkModule,
+  LanguageHandle,
+  LanguageMountOptions,
+  TokenSpan,
+} from "dsh-text-highlight/contract.ts";
 
 /** One package-local chunk, named once. */
 export interface PreviewChunkRoute {
@@ -170,18 +150,18 @@ const ROUTE: PreviewChunkRoute = Object.freeze({
 let loaderRequire: LoaderRequire | null = null;
 let pending: Promise<PreviewChunkModule> | null = null;
 const familyPending = new Map<PreviewFamily, Promise<FamilyChunkModule>>();
-const languagePending = new Map<string, Promise<LanguageChunkModule>>();
+
+/** This package's handle on the shared language chunks. */
+const languageRouter = createLanguageRouter(PACKAGE_NAME);
 
 /**
- * The language ids that have a chunk, taken from the catalogue.
+ * The blocks that have a chunk, taken from the catalogue by the shared router.
  *
  * Derived rather than listed: the catalogue is what decides which blocks exist,
  * and a copy here would silently disagree the day it changes. These are block
  * names, not language ids: several languages share one block.
  */
-export const LANGUAGE_CHUNK_IDS: readonly string[] = Object.freeze(
-  [...new Set(Object.values(LANGUAGE_CHUNKS))].map(file => file.replace(/^client\.lang-/u, "").replace(/\.js$/u, "")),
-);
+export const LANGUAGE_CHUNK_IDS: readonly string[] = languageRouter.chunkIds;
 
 /**
  * Take the loader require from the factory.
@@ -192,6 +172,7 @@ export const LANGUAGE_CHUNK_IDS: readonly string[] = Object.freeze(
  */
 export function boot(require: LoaderRequire): void {
   loaderRequire = require;
+  languageRouter.boot(require);
 }
 
 /** The chunk the text preview fetches, for diagnostics and the build assertion. */
@@ -213,73 +194,41 @@ export function familyChunkRoute(family: PreviewFamily): PreviewChunkRoute {
  * The chunk one language's grammar lives in, or null when it has none.
  *
  * Null is the answer for most languages: the catalogue covers 74 of them and
- * only ten ship a grammar chunk. The caller uses null to skip the fetch
- * entirely, which is what keeps a `.rs` file at zero requests.
+ * only fourteen blocks exist. The caller uses null to skip the fetch entirely,
+ * which is what keeps a `.rs` file at zero requests.
  * @param id - language id from the catalogue.
  * @returns the file name and module-table id, or null when there is no chunk.
  */
 export function languageChunkRoute(id: string): PreviewChunkRoute | null {
-  const chunk = LANGUAGE_CHUNKS[id];
-  return chunk === undefined ? null : { chunk, id: `${PACKAGE_NAME}/${chunk}` };
+  return languageRouter.route(id);
 }
 
 /**
  * Whether a language has a grammar chunk to fetch.
  *
  * The pane asks this before calling the loader, because most catalogue ids have
- * no chunk: plaintext, the 64 approximated and backlog languages, and every
- * unknown file. Calling the loader for those would be a rejection per mount for
- * an answer already known, and the contract is that such a file costs zero
- * requests rather than a request that fails.
+ * no chunk: plaintext, the backlog languages, and every unknown file. Calling the
+ * loader for those would be a rejection per mount for an answer already known,
+ * and the contract is that such a file costs zero requests rather than a request
+ * that fails.
  * @param id - language id from the catalogue.
  * @returns true when a chunk exists for it.
  */
 export function hasLanguageChunk(id: string): boolean {
-  return LANGUAGE_CHUNKS[id] !== undefined;
+  return languageRouter.has(id);
 }
 
 /**
  * Resolve one language's grammar chunk.
  *
- * Three refusals, all of them synchronous or immediate: an id with no chunk, a
- * missing loader hand-over, and a chunk whose marker names another language.
- * The last one is the reason the marker exists at all.
- *
- * Rejections are dropped from the cache. A grammar that failed once (a chunk
- * racing the boot hand-over, a transient 404) must be retryable, because the
- * alternative is a file type that stays monochrome for the life of the page.
+ * The refusals (no chunk for the id, no loader hand-over, a chunk whose marker
+ * names another block) and the retry rule all live in the shared router, so a
+ * review diff and this pane fail and recover the same way.
  * @param id - language id from the catalogue.
  * @returns the chunk module.
  */
 export function loadLanguageChunk(id: string): Promise<LanguageChunkModule> {
-  const route = languageChunkRoute(id);
-  if (route === null) {
-    return Promise.reject(new Error(`${PACKAGE_NAME}: no language chunk for ${id}`));
-  }
-  // Keyed by the artifact, not the language: `vue`, `svelte` and `razor` are all
-  // drawn by the html block, and opening two of them must cost one fetch.
-  const cached = languagePending.get(route.chunk);
-  if (cached !== undefined) return cached;
-  const active = loaderRequire;
-  if (active === null || typeof active.async !== "function") {
-    return Promise.reject(new Error(`${PACKAGE_NAME}: the loader require was not handed over`));
-  }
-  // The marker names the block, so that is what it is compared against. Comparing
-  // it to the language id would reject every shared block: `vue` arrives from a
-  // chunk whose marker is `html`.
-  const block = route.chunk.replace(/^client\.lang-/u, "").replace(/\.js$/u, "");
-  const request = active.async(`./${route.chunk}`).then(module => {
-    const chunk = module as Partial<LanguageChunkModule> | null;
-    if (chunk === null || typeof chunk.mount !== "function" || chunk.renderer !== block) {
-      throw new Error(`${PACKAGE_NAME}: chunk ${route.id} is not the ${block} renderer`);
-    }
-    return chunk as LanguageChunkModule;
-  });
-  languagePending.set(route.chunk, request);
-  request.catch(() => {
-    if (languagePending.get(route.chunk) === request) languagePending.delete(route.chunk);
-  });
-  return request;
+  return languageRouter.load(id);
 }
 
 /**

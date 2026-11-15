@@ -77,12 +77,15 @@ const MERMAID_CHUNK = "client.mermaid.js";
 /**
  * Where the language chunk entries live.
  *
- * The ids come from the catalogue, not from a list here: the catalogue is the
- * one place that decides which languages ship as their own chunk, and a build
- * that keeps its own copy of that list is a build that silently stops emitting a
+ * They come from `dsh-text-highlight`, the package this one shares with the
+ * review map: the entries, the editor they mount and the palette behind them are
+ * one source, packaged once per consumer because a chunk is package-local. The
+ * ids come from the catalogue, not from a list here: the catalogue is the one
+ * place that decides which languages ship as their own chunk, and a build that
+ * keeps its own copy of that list is a build that silently stops emitting a
  * chunk the day the catalogue grows.
  */
-const LANG_ENTRY_DIR = join(packageRoot, "src", "client", "chunk", "lang");
+const LANG_ENTRY_DIR = join(dirname(require.resolve("dsh-text-highlight/package.json")), "src", "chunks");
 
 /**
  * One lazy chunk per binary family; must match `FAMILY_CHUNKS` in src/shared.ts.

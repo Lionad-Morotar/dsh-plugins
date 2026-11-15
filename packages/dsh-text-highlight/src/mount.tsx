@@ -9,90 +9,59 @@
  * instances of @codemirror/state are loaded".
  *
  * The consequence is that the editor and the grammar have to be born in the same
- * bundle, which is why this file exists here rather than in the preview chunk.
- * The cost is one CodeMirror core per language chunk; that is the host contract's
- * price, not a mistake to optimise away.
+ * bundle, which is why this file is imported by the chunk entries rather than by
+ * the startup bundle. The cost is one CodeMirror core per language chunk; that
+ * is the host contract's price, not a mistake to optimise away.
+ *
+ * Colours come from the shell's tokens so the editor follows the theme. The
+ * syntax palette itself lives in `style.ts` and is applied through classes, so
+ * the same tokens paint an editor here and a diff row elsewhere.
  */
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, lineNumbers } from "@codemirror/view";
-import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { tags } from "@lezer/highlight";
+import { syntaxHighlighting } from "@codemirror/language";
+
+import type { LanguageHandle, LanguageMountOptions } from "./contract.ts";
+import { SYNTAX_HIGHLIGHT } from "./style.ts";
 
 /** What one mount needs: the page text, its path, and its first line number. */
-export interface ReadOnlyOptions {
-  readonly text: string;
-  readonly path: string;
-  /** First line of the page; the gutter starts numbering here. */
-  readonly offset: number;
-}
+export type ReadOnlyOptions = LanguageMountOptions;
 
 /** The handle a mounted read-only editor exposes. */
-export interface ReadOnlyHandle {
-  update(text: string, offset: number): void;
-  /**
-   * Select one half-open interval of the current page and bring it into view.
-   *
-   * `from` and `to` are page-text offsets, which the editor's document is a
-   * verbatim copy of. It cannot change the document — the state is read-only
-   * and this dispatches a selection only — so a find never marks a draft dirty.
-   */
-  revealRange(from: number, to: number): void;
-  /** Collapse the selection in place, without moving the viewport. */
-  clearSelection(): void;
-  destroy(): void;
-}
-
-/**
- * Colours come from the shell's tokens so the editor follows the theme.
- *
- * `defaultHighlightStyle` is tuned for one background; this table resolves
- * through the same `--dsw-alias-*` variables as the rest of the panel. It is
- * duplicated per chunk along with everything else here, and must stay identical
- * to the copy in the preview chunk or the same file would colour differently
- * depending on which path drew it.
- */
-const highlightStyle = HighlightStyle.define([
-  { tag: [tags.keyword, tags.modifier, tags.operatorKeyword], color: "var(--fx-syn-keyword)" },
-  { tag: [tags.string, tags.special(tags.string), tags.regexp], color: "var(--fx-syn-string)" },
-  { tag: [tags.number, tags.bool, tags.null, tags.atom], color: "var(--fx-syn-number)" },
-  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: "var(--fx-syn-comment)", fontStyle: "italic" },
-  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: "var(--fx-syn-function)" },
-  { tag: [tags.typeName, tags.className, tags.namespace, tags.tagName], color: "var(--fx-syn-type)" },
-  { tag: [tags.propertyName, tags.attributeName], color: "var(--fx-syn-property)" },
-  { tag: [tags.heading, tags.strong], color: "var(--fx-syn-heading)", fontWeight: "600" },
-  { tag: [tags.link, tags.url], color: "var(--fx-syn-link)", textDecoration: "underline" },
-  { tag: tags.invalid, color: "var(--fx-syn-invalid)" },
-]);
+export type ReadOnlyHandle = LanguageHandle;
 
 const editorTheme = EditorView.theme(
   {
     "&": {
       height: "100%",
       backgroundColor: "transparent",
-      color: "var(--fx-text)",
+      color: "var(--dsw-alias-label-primary, currentColor)",
       fontSize: "12px",
     },
     "&.cm-focused": { outline: "none" },
     ".cm-scroller": {
-      fontFamily: "var(--fx-mono)",
+      fontFamily: "var(--dsh-font-mono, ui-monospace, SFMono-Regular, monospace)",
       lineHeight: "1.55",
       overflow: "auto",
     },
     ".cm-content": { padding: "10px 0 48px", caretColor: "transparent" },
     ".cm-gutters": {
       backgroundColor: "transparent",
-      color: "var(--fx-caption)",
-      borderRight: "1px solid var(--fx-border-soft)",
+      color: "var(--dsw-alias-label-caption, var(--dsw-alias-label-tertiary, currentColor))",
+      borderRight: "1px solid var(--dsw-alias-border-l1, color-mix(in srgb, currentColor 10%, transparent))",
     },
     ".cm-lineNumbers .cm-gutterElement": { padding: "0 10px 0 12px", minWidth: "3ch" },
     ".cm-activeLine": { backgroundColor: "transparent" },
-    ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--fx-text-2)" },
+    ".cm-activeLineGutter": {
+      backgroundColor: "transparent",
+      color: "var(--dsw-alias-label-secondary, currentColor)",
+    },
   },
   { dark: false },
 );
 
 /**
- * Mount one read-only editor with its grammar already in place.
+ * Mount one read-only editor with a grammar already in place.
  *
  * The grammar goes straight into the extension array rather than into a
  * compartment: it is built in this bundle by the caller, so there is nothing to
@@ -114,7 +83,7 @@ export function mountReadOnly(host: HTMLElement, options: ReadOnlyOptions, gramm
         EditorView.editable.of(false),
         gutter.of(lineNumbers({ formatNumber: line => String(line + options.offset - 1) })),
         grammar,
-        syntaxHighlighting(highlightStyle),
+        syntaxHighlighting(SYNTAX_HIGHLIGHT),
         editorTheme,
       ],
     }),
@@ -149,4 +118,19 @@ export function mountReadOnly(host: HTMLElement, options: ReadOnlyOptions, gramm
       view.destroy();
     },
   };
+}
+
+/**
+ * Mount the monochrome editor for a language no block covers.
+ *
+ * An empty extension is not the absence of a decision: the language catalogue
+ * already said this file is deliberately plain (backlog, excluded, or an unknown
+ * suffix), and a guessed grammar would paint confident wrong colours. The editor
+ * still gives the reader line numbers, selection and the find highlight.
+ * @param host - the element the editor fills.
+ * @param options - page text, path and first line.
+ * @returns the update/destroy handle.
+ */
+export function mountPlain(host: HTMLElement, options: ReadOnlyOptions): ReadOnlyHandle {
+  return mountReadOnly(host, options, []);
 }

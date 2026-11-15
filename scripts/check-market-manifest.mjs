@@ -45,6 +45,7 @@ const UNPUBLISHED = [
   "dsh-more-config",
   "dsh-repo-harness",
   "dsh-text-languages",
+  "dsh-text-highlight",
 ];
 const MAX_ICON_BYTES = 256 * 1024;
 const ICON_TYPES = new Map([[".svg", "image/svg+xml"], [".png", "image/png"], [".jpg", "image/jpeg"], [".jpeg", "image/jpeg"], [".webp", "image/webp"]]);

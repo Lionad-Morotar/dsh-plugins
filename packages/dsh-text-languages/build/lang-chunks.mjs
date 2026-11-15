@@ -1,7 +1,7 @@
 /**
  * Shared build helper for lazily loaded language chunks.
  *
- * Two packages ship the same ten language chunks, and the thing that must not
+ * Several packages ship the same language chunks, and the thing that must not
  * drift between them is not the bundler configuration (each package has its own
  * externals and its own licence banner) but the *set*: which languages exist as
  * chunks, what each file is called, and whether a chunk is actually wired to the
