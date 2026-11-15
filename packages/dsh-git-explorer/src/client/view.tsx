@@ -39,10 +39,13 @@ import {
 import { CommitMenu } from "./commit-menu-view.tsx";
 import {
   buildCommitMenu,
+  buildRefMenu,
   commitMenuActionKind,
   commitMenuCopyText,
+  refMenuCopyText,
   type CommitMenuAnchor,
   type CommitMenuTarget,
+  type RefMenuTarget,
 } from "./commit-menu.ts";
 import { pageQuery } from "./history-query.ts";
 import type { Translate } from "./copy.ts";
@@ -492,6 +495,14 @@ export function createGitExplorerView(wiring: ViewWiring) {
        */
       readonly sessionId: string | undefined;
     } | null>(null);
+    // The ref chip's menu. It is a separate state from the commit menu because
+    // the gesture names a different thing: a ref on the row, not the commit the
+    // row stands for, and this menu must not move the row selection.
+    const [refMenu, setRefMenu] = useState<{
+      readonly target: RefMenuTarget;
+      readonly anchor: CommitMenuAnchor;
+      readonly trigger: HTMLElement;
+    } | null>(null);
     // The action form, opened from one of the menu's write rows. It keeps the
     // row it came from so closing can hand the keyboard back to that commit.
     const [commitAction, setCommitAction] = useState<{
@@ -615,6 +626,46 @@ export function createGitExplorerView(wiring: ViewWiring) {
     );
 
     const closeCommitMenu = useCallback((): void => setCommitMenu(null), []);
+
+    /**
+     * Open the ref chip's menu.
+     *
+     * The selection is deliberately untouched: the gesture named a tag or a
+     * branch on the row, not "show me this commit", and the only row this slice
+     * can run is a copy that must not read as navigation either.
+     */
+    const openRefMenu = useCallback((target: RefMenuTarget, anchor: CommitMenuAnchor, trigger: HTMLElement): void => {
+      setCommitMenu(null);
+      setCommitAction(null);
+      setRefMenu({ target, anchor, trigger });
+    }, []);
+
+    const closeRefMenu = useCallback((): void => setRefMenu(null), []);
+
+    /** The element the keyboard goes back to when the ref menu closes. */
+    const focusAfterRefMenu = useCallback((): HTMLElement | null => {
+      if (refMenu !== null && refMenu.trigger.isConnected) return refMenu.trigger;
+      return rootRef.current?.querySelector<HTMLElement>('[data-testid="git-history-scroll"]') ?? null;
+    }, [refMenu]);
+
+    /**
+     * Run one row of the ref menu.
+     *
+     * Copying is the only row that can run in this slice, and it is not a
+     * refresh: the repository did not change, so re-reading the snapshot would
+     * only replace the list under the reader's pointer. Both gestures close the
+     * menu before they run, so focus is handed back in the same interaction.
+     */
+    const runRefMenuAction = useCallback(
+      (id: string): void => {
+        const opened = refMenu;
+        setRefMenu(null);
+        if (opened === null) return;
+        const text = refMenuCopyText(opened.target, id);
+        if (text !== undefined) void writeClipboard(text);
+      },
+      [refMenu],
+    );
 
     /**
      * The element the keyboard goes back to when the menu closes.
@@ -1458,6 +1509,10 @@ export function createGitExplorerView(wiring: ViewWiring) {
       [commitMenu, t, writeActions],
     );
 
+    // The ref menu's rows, rebuilt from the chip it opened on. Nothing here
+    // depends on the host's write probe: every row either copies or is parked.
+    const refMenuEntries = useMemo(() => buildRefMenu(refMenu?.target, t), [refMenu, t]);
+
     return (
       <section
         ref={rootRef}
@@ -1599,6 +1654,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
                 workingTree={workingTree}
                 onSelectUncommitted={() => selectRow(UNCOMMITTED)}
                 onCommitMenu={openCommitMenu}
+                onRefMenu={openRefMenu}
                 memory={memory.history}
                 {...(load.snapshot.counts.commits === 0
                   ? {
@@ -1658,6 +1714,15 @@ export function createGitExplorerView(wiring: ViewWiring) {
             onSelect={runCommitMenuAction}
             onClose={closeCommitMenu}
             returnFocus={focusAfterCommitMenu}
+          />
+        )}
+        {refMenu === null ? null : (
+          <CommitMenu
+            entries={refMenuEntries}
+            anchor={refMenu.anchor}
+            onSelect={runRefMenuAction}
+            onClose={closeRefMenu}
+            returnFocus={focusAfterRefMenu}
           />
         )}
         {commitAction === null ? null : (

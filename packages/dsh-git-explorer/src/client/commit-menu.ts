@@ -16,6 +16,7 @@
  */
 import { isFullCommitHash, type CommitActionKind } from "./commit-action.ts";
 import type { Translate } from "./copy.ts";
+import type { GitRef, GitRefKind } from "../host/types.ts";
 
 /**
  * The selection value that stands for the working tree.
@@ -54,6 +55,25 @@ export const COMMIT_MENU_WRITE_ACTION = {
   reset: "commit.action.reset",
 } as const;
 
+/**
+ * The ref chip menu's action ids.
+ *
+ * The write ids are fixed now even though only the copy rows can run: the next
+ * slice turns the same rows on, and a rename after the view dispatches on them
+ * would turn the click into a no-op. The `ref.` prefix keeps them apart from the
+ * commit menu's `commit.` namespace, which the same view dispatches.
+ */
+export const REF_MENU_ACTION = {
+  checkoutTag: "ref.checkoutTag",
+  deleteTag: "ref.deleteTag",
+  copyTag: "ref.copyTag",
+  checkoutBranch: "ref.checkoutBranch",
+  renameBranch: "ref.renameBranch",
+  deleteBranch: "ref.deleteBranch",
+  copyBranch: "ref.copyBranch",
+  copyRemote: "ref.copyRemote",
+} as const;
+
 /** Where the menu opens, in viewport coordinates. */
 export interface CommitMenuAnchor {
   readonly x: number;
@@ -84,8 +104,12 @@ export interface CommitMenuTarget {
  * HEAD, a merge or rebase decides where the current branch's history starts,
  * reset is the only row that can discard work, and the read-only copies sit
  * last because they are the rows a reader reaches for with no intent to write.
+ *
+ * `ref` is the ref chip menu's one write section: it names actions on an
+ * existing ref rather than on a commit, and the chip menu is too short to need
+ * a finer split than "the writes, then the copy".
  */
-export type CommitMenuGroup = "create" | "checkout" | "replay" | "integrate" | "reset" | "copy";
+export type CommitMenuGroup = "create" | "checkout" | "replay" | "integrate" | "reset" | "ref" | "copy";
 
 /** One row of the menu, before a renderer sees it. */
 export interface CommitMenuEntry {
@@ -252,4 +276,95 @@ export function commitMenuCopyText(target: CommitMenuTarget, action: string): st
   if (action === COMMIT_MENU_ACTION.copyHash) return target.hash;
   if (action === COMMIT_MENU_ACTION.copySubject) return target.subject;
   return undefined;
+}
+
+/**
+ * The ref a chip menu was opened on.
+ *
+ * Only the three fields the rows need: the chip's painted label is truncated to
+ * fit the column, so `name` is the full ref name git reported, and `current`
+ * tells the branch menu whether HEAD already is that branch.
+ */
+export interface RefMenuTarget {
+  readonly kind: GitRefKind;
+  readonly name: string;
+  /** True when HEAD is on this branch; never set on a tag or a remote ref. */
+  readonly current?: boolean;
+}
+
+/**
+ * Narrow one history chip to what its menu needs.
+ *
+ * The working tree has no refs, and a ref name is never empty, so an unnamed
+ * chip produces no menu instead of a menu whose copy row has nothing to copy.
+ * @param ref - the chip the gesture named, or undefined when there is none.
+ * @returns the menu's target, or undefined when the chip names no ref.
+ */
+export function refMenuTarget(ref: Pick<GitRef, "kind" | "name" | "head"> | undefined): RefMenuTarget | undefined {
+  if (ref === undefined || ref.name === "") return undefined;
+  return { kind: ref.kind, name: ref.name, current: ref.kind === "branch" && ref.head };
+}
+
+/**
+ * Build the rows for one right-click on a ref chip.
+ *
+ * The write rows are present but disabled: this slice only ships the copy, and
+ * a row that silently disappeared until the next slice would move the copy row
+ * under the reader's pointer between two builds. Their ids are final.
+ * @param target - the ref the menu opened on; undefined produces no menu.
+ * @param t - translator bound to this package's namespace.
+ * @returns the rows to render, in display order.
+ */
+export function buildRefMenu(target: RefMenuTarget | undefined, t: Translate): readonly CommitMenuEntry[] {
+  if (target === undefined) return [];
+  const later = (): Pick<CommitMenuEntry, "disabled" | "reason"> => ({
+    disabled: true,
+    reason: t("ref.menu.disabled.nextSlice"),
+  });
+  switch (target.kind) {
+    case "tag":
+      return [
+        { id: REF_MENU_ACTION.checkoutTag, label: t("ref.menu.checkoutTag"), group: "ref", ...later() },
+        { id: REF_MENU_ACTION.deleteTag, label: t("ref.menu.deleteTag"), group: "ref", ...later() },
+        { id: REF_MENU_ACTION.copyTag, label: t("ref.menu.copyTag"), group: "copy" },
+      ];
+    case "branch":
+      return [
+        {
+          id: REF_MENU_ACTION.checkoutBranch,
+          label: t("ref.menu.checkoutBranch"),
+          group: "ref",
+          ...(target.current === true
+            ? { disabled: true, reason: t("ref.menu.disabled.currentBranch") }
+            : later()),
+        },
+        { id: REF_MENU_ACTION.renameBranch, label: t("ref.menu.renameBranch"), group: "ref", ...later() },
+        { id: REF_MENU_ACTION.deleteBranch, label: t("ref.menu.deleteBranch"), group: "ref", ...later() },
+        { id: REF_MENU_ACTION.copyBranch, label: t("ref.menu.copyBranch"), group: "copy" },
+      ];
+    case "remote":
+      return [{ id: REF_MENU_ACTION.copyRemote, label: t("ref.menu.copyRemote"), group: "copy" }];
+  }
+}
+
+/**
+ * The text one ref copy row writes.
+ *
+ * The name git reported, not the chip's truncated label, and without the
+ * `refs/heads/` form: the reader pastes this into a command line or a form that
+ * takes ref names, where the prefix is noise. The action is matched against the
+ * target's own kind so a stale menu cannot copy a name that names nothing.
+ * @param target - the ref the menu opened on.
+ * @param action - the id of the row that was chosen.
+ * @returns the text to copy, or undefined when the action copies nothing.
+ */
+export function refMenuCopyText(target: RefMenuTarget, action: string): string | undefined {
+  switch (target.kind) {
+    case "tag":
+      return action === REF_MENU_ACTION.copyTag ? target.name : undefined;
+    case "branch":
+      return action === REF_MENU_ACTION.copyBranch ? target.name : undefined;
+    case "remote":
+      return action === REF_MENU_ACTION.copyRemote ? target.name : undefined;
+  }
 }

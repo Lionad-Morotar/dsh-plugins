@@ -27,7 +27,9 @@ export interface SnapshotOptions {
 
 export const MAX_SNAPSHOT_COMMITS = 5000;
 
-const REF_FORMAT = "--format=%(refname)%00%(objectname)%00%(HEAD)";
+// The peeled id rides every record so an annotated tag lands on the commit it
+// points at rather than on its tag object, which no commit row can match.
+const REF_FORMAT = "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(*objectname)";
 const LOG_FORMAT = "--pretty=format:%H|%P|%an|%at|%s";
 
 function emptySnapshot(root: string): GitSnapshot {
