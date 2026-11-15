@@ -1198,6 +1198,21 @@ export function createDiagram(host: HTMLElement, view: DiagramView, opts: Diagra
     drag = { id, gx: node.x, gy: node.y, ox: event.clientX, oy: event.clientY };
     svg.style.cursor = "grabbing";
   });
+  // The bar's groups announce themselves as tabbable buttons, but an SVG <g>
+  // has no native activation, so without this a keyboard user (or an agent
+  // driving key events) could focus an action and never press it. Space is
+  // claimed too, since letting it through would scroll the surrounding pane.
+  svg.addEventListener("keydown", event => {
+    if ((event.key !== "Enter" && event.key !== " ") || event.repeat) return;
+    const actionButton = (event.target as Element).closest?.("[data-arch-action]") as SVGGElement | null;
+    if (actionButton === null || actionButton === undefined) return;
+    event.preventDefault();
+    const action = actionButton.getAttribute("data-arch-action") as NodeAction | null;
+    const nodeId = actionButton.getAttribute("data-arch-action-node") ?? "";
+    const node = nodeById.get(nodeId);
+    if (action === null || node === undefined) return;
+    opts.onNodeAction?.(action, nodeId, nodeAnchorOf(node, { scale, tx, ty }));
+  });
   svg.addEventListener("pointermove", event => {
     if (drag !== null) {
       const node = nodes.find(n => n.id === drag?.id);

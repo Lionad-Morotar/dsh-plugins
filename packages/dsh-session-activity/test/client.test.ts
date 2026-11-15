@@ -32,9 +32,12 @@ const BODY = "var(--dsw-alias-label-primary)";
 /** The faint colour at the shipped mix percentage. */
 const FAINT = `color-mix(in srgb, ${ACCENT} 55%, ${BODY})`;
 
+/** The strong colour: most of the accent, kept above 4.5:1 on the light sidebar. */
+const STRONG = `color-mix(in srgb, ${ACCENT} 80%, ${BODY})`;
+
 /** The colour one painted tier carries. */
 function colorOf(tier: PaintedTier): string {
-  return tier === "strong" ? ACCENT : FAINT;
+  return tier === "strong" ? STRONG : FAINT;
 }
 
 /** The title and icon rules one workspace contributes. */

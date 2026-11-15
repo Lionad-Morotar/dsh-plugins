@@ -36,6 +36,36 @@ export const SPLASH_ATTRIBUTE = "data-ascii-rest-splash";
 const BOOT_ANCHOR = "[data-dsh-boot]";
 const SHELL_ANCHOR = "[data-shell-bottom]";
 
+/** The host's React root, a sibling of the layer under `body`. */
+const APP_ROOT_ID = "root";
+
+/**
+ * Take the page under the layer out of reach until the returned release runs.
+ *
+ * Covering the page stops the pointer, not the keyboard: Tab would still walk
+ * into fields the reader cannot see. `inert` closes that, and the element that
+ * had focus is remembered because an inert subtree drops it. An app root that
+ * was inert already belongs to someone else and is left as it was.
+ */
+function holdPage(doc: Document): () => void {
+  const root = doc.getElementById(APP_ROOT_ID);
+  if (root === null || root.hasAttribute("inert")) return () => {};
+  const focused = doc.activeElement;
+  root.setAttribute("inert", "");
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    root.removeAttribute("inert");
+    // Only when focus is still nowhere: a reader who clicked into the shell
+    // during the fade has already chosen where it goes.
+    const idle = doc.activeElement === null || doc.activeElement === doc.body;
+    if (idle && focused instanceof doc.defaultView!.HTMLElement && focused !== doc.body && focused.isConnected) {
+      focused.focus({ preventScroll: true });
+    }
+  };
+}
+
 export interface SplashTiming {
   /** How long the layer stays up even when the shell is ready sooner. */
   minVisibleMs: number;
@@ -147,6 +177,7 @@ export function playSplash(options: SplashOptions): Splash {
   element.style.opacity = fadeIn ? "0" : "1";
   element.style.backgroundColor = sceneColors(scene, currentScheme(doc), options.lightMode).ground;
   doc.body.append(element);
+  const releasePage = holdPage(doc);
   if (fadeIn) {
     // Reading a layout value commits the transparent first frame before the
     // transition starts; without it both writes collapse into one paint and the
@@ -178,6 +209,7 @@ export function playSplash(options: SplashOptions): Splash {
     if (disposed) return;
     disposed = true;
     clearTimers();
+    releasePage();
     surface?.dispose();
     surface = null;
     element.remove();
@@ -203,6 +235,10 @@ export function playSplash(options: SplashOptions): Splash {
     if (fading || disposed) return;
     fading = true;
     clearTimers();
+    // The shell is ready by now, so the reader gets it back while the scene
+    // dissolves rather than after: a fading layer must not swallow the click.
+    element.style.pointerEvents = "none";
+    releasePage();
     // Reduced motion turns the fade into a cut: the point of the layer is the
     // scene, and a reader who asked for less motion did not ask for a dissolve.
     const duration = prefersReducedMotion() ? 0 : timing.fadeMs;

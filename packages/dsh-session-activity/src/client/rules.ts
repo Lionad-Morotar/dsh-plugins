@@ -87,8 +87,16 @@ const NOT_ARCHIVED = `:where(:not(${ARCHIVED}))`;
  */
 const ACCENT = "var(--dsw-alias-state-business-primary)";
 
-/** The body colour the faint tiers are pulled towards. */
+/** The body colour every tier is pulled towards. */
 const BODY = "var(--dsw-alias-label-primary)";
+
+/**
+ * How much accent the strong tier keeps. The undiluted light accent reads 4.05:1
+ * on the sidebar and 3.64:1 under the hover / selected wash, below the 4.5:1 a
+ * 14px title needs; 80% clears both (5.54 / 4.98). The dark theme's label is the
+ * light end, so the same mix brightens it rather than dimming it.
+ */
+const STRONG_MIX_PERCENT = 80;
 
 /** Whether this tier's workspace title carries the weight; a session title never does. */
 function isBold(tier: PaintedTier): boolean {
@@ -136,7 +144,7 @@ function sessionRow(sessionId: string): string {
 /**
  * The colour one tier carries.
  *
- * Strong is the accent undiluted; mid and faint are the same dilution, because the
+ * Strong keeps most of the accent; mid and faint are the same dilution, because the
  * fifth-hour step is the weight rather than the hue. Mixing towards the body colour
  * rather than towards the panel is deliberate: towards the background would cost
  * contrast, towards the label only desaturates, so the faint step still reads.
@@ -145,7 +153,7 @@ function sessionRow(sessionId: string): string {
  * @returns a `color` token or a `color-mix()` expression.
  */
 function colorOf(tier: PaintedTier, config: ActivityConfig): string {
-  if (tier === "strong") return ACCENT;
+  if (tier === "strong") return `color-mix(in srgb, ${ACCENT} ${STRONG_MIX_PERCENT}%, ${BODY})`;
   return `color-mix(in srgb, ${ACCENT} ${config.faintMixPercent}%, ${BODY})`;
 }
 

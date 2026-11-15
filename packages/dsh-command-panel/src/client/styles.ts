@@ -267,6 +267,7 @@ ${ENTRY_MARK_STYLES}
   font-size: 11.5px;
 }
 
+[${ROOT_ATTR}] [data-dcp-status][data-tone="error"],
 [${ROOT_ATTR}] [data-dcp-notice][data-tone="error"] {
   color: var(--dsw-alias-state-error, #c0392b);
 }

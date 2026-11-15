@@ -27,6 +27,7 @@ import { formatMessage } from "../locale.ts";
 import type { ReportMark } from "../mount.ts";
 import { UNREPORTED, failureMessage, shouldSettle } from "../mount.ts";
 import { RasterError, decodeMode, decodeTiff } from "../raster.ts";
+import { StatusLine } from "../status-line.tsx";
 
 /** One page as the surface draws it. */
 interface RasterPage {
@@ -157,7 +158,7 @@ function RasterSurface(props: {
   return (
     <div className="preview-more-raster" data-testid="preview-more-raster">
       <canvas ref={canvasRef} className="preview-more-canvas-image" />
-      {state.kind === "loading" ? <p className="preview-more-status">{t("state.decoding")}</p> : null}
+      {state.kind === "loading" ? <StatusLine>{t("state.decoding")}</StatusLine> : null}
       {state.kind === "pages" && state.pages.length > 1 ? (
         <div className="preview-more-toolbar">
           <button
@@ -253,7 +254,7 @@ export function Body(props: NativeBodyProps): React.ReactElement {
     );
   }
   if (bytes === null || absolutePath === undefined) {
-    return <p className="preview-more-status">{t("state.loading")}</p>;
+    return <StatusLine>{t("state.loading")}</StatusLine>;
   }
   return <RasterSurface bytes={bytes} path={absolutePath} t={t} onSettled={settle} />;
 }
@@ -268,7 +269,7 @@ export function Viewer(props: SidebarViewerProps): React.ReactElement {
   const bytes = customData?.bytes;
   const filePath = customData?.path ?? path;
   if (bytes === undefined) {
-    return <p className="preview-more-status">{t("state.loading")}</p>;
+    return <StatusLine>{t("state.loading")}</StatusLine>;
   }
   return <RasterSurface bytes={bytes} path={filePath} t={t} />;
 }

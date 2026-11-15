@@ -473,6 +473,19 @@ describe("panel lifecycle", () => {
     expect(h.store.getSnapshot().rows.map(row => row.label)).toContain("packages/");
   });
 
+  it("reads again after a keystroke instead of claiming no match before the host answers", async () => {
+    const h = harness();
+    runCommand(h, "command-panel.navigate");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+
+    h.verbs.setQuery("readme-that-only-the-host-knows");
+
+    // The local rank already dropped every cached row; the host has not been asked yet.
+    expect(h.store.getSnapshot().rows).toEqual([]);
+    expect(h.store.getSnapshot().status).toBe("loading");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+  });
+
   it("closes again when the same command runs while open", () => {
     const h = harness();
     runCommand(h, "command-panel.navigate");

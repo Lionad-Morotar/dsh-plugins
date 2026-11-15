@@ -16,7 +16,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_ACTIVITY_CONFIG, resolveConfig, type PaintedTier } from "../src/client/reading.ts";
 import { buildStylesheet, type RuleSet, type SessionRule, type WorkspaceRule } from "../src/client/rules.ts";
 
-/** The emphasis token; the strong tier is this colour undiluted. */
+/** The emphasis token; the strong tier keeps 80% of it, see contrast.test.ts. */
 const ACCENT = "var(--dsw-alias-state-business-primary)";
 
 /** The body colour the faint mix is pulled towards. */
@@ -32,7 +32,7 @@ function faint(percent = 55): string {
 
 /** The colour one painted tier carries. */
 function colorOf(tier: PaintedTier, percent = 55): string {
-  return tier === "strong" ? ACCENT : faint(percent);
+  return tier === "strong" ? faint(80) : faint(percent);
 }
 
 /** The title and icon rules one workspace contributes. */
@@ -121,7 +121,7 @@ describe("buildStylesheet", () => {
 
   it("colours both icon slots of a workspace, because hover swaps which one shows", () => {
     const stylesheet = sheet({ workspaces: [workspace("w1", "strong")] });
-    const slot = `[data-row-key="workspace:w1"] > .JoiKIa_slot{color:${ACCENT}}`;
+    const slot = `[data-row-key="workspace:w1"] > .JoiKIa_slot{color:${faint(80)}}`;
     expect(stylesheet.split("\n")).toContain(slot);
     // One rule covers the folder and the chevron: both are `.JoiKIa_slot` children
     // of the row, and the host toggles them with `display`, so colouring one and
@@ -192,7 +192,8 @@ describe("buildStylesheet", () => {
     expect(sheet({ sessions: [session("s1", "mid")] }, config)).toContain(
       `color-mix(in srgb, ${ACCENT} 40%, ${BODY})`,
     );
-    expect(sheet({ workspaces: [workspace("w1", "strong")] }, config)).not.toContain("color-mix");
+    // Strong's mix is fixed by contrast, not by the faint knob.
+    expect(sheet({ workspaces: [workspace("w1", "strong")] }, config)).toContain(faint(80));
   });
 
   it("orders workspaces then sessions, each by id rather than by arrival", () => {

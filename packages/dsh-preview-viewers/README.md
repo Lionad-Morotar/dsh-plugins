@@ -16,9 +16,11 @@
 | `src/address.ts` | `dsh-resource://file/session/<id>/<path>` 地址解析 |
 | `src/locale.ts` | `{name}` 占位符格式化；文案字典由注册方持有 |
 | `src/mount.ts` | 每个引擎面共享的挂载生命周期（重试、清理、结算守卫） |
+| `src/status-line.tsx` | 各面读取或解码中的状态行：`role=status` 加 `aria-live=polite`，失败仍走各自的 `role=alert` 容器，两者不嵌套 |
 | `src/styles.ts` | 三个面共用的最小样式表（画布盒模型、工具栏、状态行） |
 | `src/contracts.ts` | 两种挂载形态的宿主契约：原生 `Body` props 与 better-sidebar `Viewer` props |
 | `src/scene3d.ts` `src/cad.ts` `src/raster.ts` | 三个引擎：`scene3d` 触 WebGL，`cad` 把字节转成 blob URL 交给 dxf-viewer，`raster` 纯解码、无 DOM |
+| `src/scene3d-keyboard.ts` | 3D 画布的键盘路径：画布可 Tab 聚焦并带名称（键位提示加网格统计，文案键 `scene3d.label`），聚焦时方向键旋转、`+`/`=`/`-` 缩放，走 OrbitControls 公开的 `rotateLeft`/`rotateUp`/`dollyIn`/`dollyOut`；只监听画布本身，带 Cmd/Ctrl/Alt 的组合与 Tab、Escape、PageUp/PageDown 一律放行，视口销毁时解绑 |
 | `src/chunks/*.tsx` | 三个 React 面，每个面同时导出 `Body` 与 `Viewer` |
 | `build/draco-plugin.mjs` | esbuild 插件：把 Draco 解码器内联成 `virtual:draco-assets` |
 

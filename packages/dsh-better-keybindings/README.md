@@ -27,7 +27,7 @@ bare page 里的逐字复现（Chromium，一个 overflow 滚动容器套着 con
 | Shift+PageUp / Shift+PageDown | 翻左侧会话列表（半个视口），与指针和焦点无关；侧栏未挂载时按键被吞掉，不回落到对话区 |
 | Alt+PageUp / Alt+PageDown | 不处理 |
 
-富文本走 `Selection.modify(alter, direction, granularity)`——浏览器内部处理这些键时用的同一个原语。它是唯一能活过输入框那套节点树（Lexical 的 span、换行节点、零宽占位符）的做法，双向文本与软换行也是它对，手写的节点遍历做不到。纯文本字段则用字符串运算直接改选区。
+富文本走 `Selection.modify(alter, direction, granularity)`——浏览器内部处理这些键时用的同一个原语。它是唯一能活过输入框那套节点树（Lexical 的 span、换行节点、零宽占位符）的做法，双向文本与软换行也是它对，手写的节点遍历做不到。纯文本字段则用字符串运算直接改选区，只接管有选区接口的输入（textarea 与 text / search / url / tel / password）；email、number 没有 `setSelectionRange`，Home/End 留给浏览器。
 
 ## 为什么是半屏
 

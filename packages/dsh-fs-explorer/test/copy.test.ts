@@ -25,6 +25,7 @@ const SURFACE_KEYS = [
   "scene3d.reset",
   "scene3d.wireframe",
   "scene3d.facts",
+  "scene3d.label",
   "cad.fit",
   "cad.layers",
   "image.title",

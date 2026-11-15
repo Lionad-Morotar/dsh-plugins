@@ -60,13 +60,36 @@ describe("direct model settlement", () => {
 
     expect(events).toEqual(["select", "consume", "dismiss"]);
 
-    await expect(
-      settleDirectSelection(popup, async () => {
+    const originalError = console.error;
+    console.error = () => undefined;
+    try {
+      await settleDirectSelection(popup, async () => {
         throw new Error("selection failed");
-      }),
-    ).rejects.toThrow("selection failed");
+      });
+    } finally {
+      console.error = originalError;
+    }
     expect(consume).toHaveBeenCalledTimes(1);
-    expect(dismiss).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the picker open with the reason when a direct selection fails, like the native settlement", async () => {
+    const consume = vi.fn();
+    const dismiss = vi.fn();
+    const state = popupState();
+    const popup = { binding: { segment: { via: "enter", token: "/model" } }, state: state.store, deps: { consume }, dismiss };
+    const originalError = console.error;
+    console.error = () => undefined;
+    try {
+      await settleDirectSelection(popup, async () => {
+        throw new Error("UNSUPPORTED_REASONING_EFFORT");
+      });
+    } finally {
+      console.error = originalError;
+    }
+
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(consume).not.toHaveBeenCalled();
+    expect(state.snapshot()).toMatchObject({ open: true, submitting: false, error: "UNSUPPORTED_REASONING_EFFORT" });
   });
 
   it("keeps the command token when the directory selection entry is unavailable", async () => {

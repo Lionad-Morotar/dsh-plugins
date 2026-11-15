@@ -27,6 +27,10 @@ import type { PanelStore } from "./store.ts";
 /** The modal id this panel publishes to the shortcut service. */
 export const PANEL_MODAL = "command-panel";
 
+/** One panel is open at a time, so fixed ids cannot collide on the page. */
+const LIST_ID = "dcp-listbox";
+const optionId = (index: number): string => `dcp-option-${String(index)}`;
+
 /**
  * Everything the view may ask the runtime to do.
  *
@@ -91,6 +95,7 @@ const INPUT_PROPS = {
   spellCheck: false,
   autoComplete: "off",
   "data-dcp-query": "",
+  "data-testid": "command-panel-query",
   "data-modal-autofocus": "",
   // PageUp/PageDown move the list cursor here, not the scroll container. The
   // global page-key plugin respects this claim and leaves the stroke alone.
@@ -296,6 +301,7 @@ export function createPanelView(deps: PanelViewDeps): (props: unknown) => unknow
             "data-entry": workspace ? "workspace" : row.kind,
             "data-active": index === active ? "true" : undefined,
             "data-weight": row.weight,
+            id: optionId(index),
             role: "option",
             "aria-selected": index === active,
             title: fileMark !== undefined ? row.label : workspace ? row.alias : undefined,
@@ -351,12 +357,34 @@ export function createPanelView(deps: PanelViewDeps): (props: unknown) => unknow
           value: model.query,
           placeholder: crumb ?? modeText.placeholder,
           "aria-label": copy.title,
+          // Focus never leaves the field, so the highlighted row is announced
+          // through the combobox pointer rather than by moving focus onto it.
+          role: "combobox",
+          "aria-autocomplete": "list",
+          "aria-controls": LIST_ID,
+          "aria-expanded": rows.length > 0,
+          "aria-activedescendant": rows.length > 0 ? optionId(active) : undefined,
           onChange: (event: { currentTarget: HTMLInputElement }) => deps.setQuery(event.currentTarget.value),
         }),
       ),
       rows.length === 0
-        ? h("div", { "data-dcp-status": "", "aria-live": "polite" }, status)
-        : h("div", { "data-dcp-list": "", role: "listbox", "aria-label": copy.title }, ...list),
+        ? h(
+            "div",
+            {
+              "data-dcp-status": "",
+              "data-testid": "command-panel-status",
+              "data-tone": snapshot.status === "error" ? "error" : undefined,
+              // A failed read is the one state the reader must hear at once;
+              // reading and empty answers can wait for the next pause.
+              ...(snapshot.status === "error" ? { role: "alert" } : { "aria-live": "polite" }),
+            },
+            status,
+          )
+        : h(
+            "div",
+            { id: LIST_ID, "data-dcp-list": "", "data-testid": "command-panel-list", role: "listbox", "aria-label": copy.title },
+            ...list,
+          ),
       snapshot.notice === null
         ? null
         : h(
@@ -422,7 +450,7 @@ function statusLine(
   empty: string,
 ): string {
   if (status === "error") return message ?? copy.failed;
+  if (status === "loading" || status === "idle") return copy.loading;
   if (count === 0 && model.query !== "") return copy.noResults;
-  if (count === 0) return empty;
-  return copy.loading;
+  return empty;
 }

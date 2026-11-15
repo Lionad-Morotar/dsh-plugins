@@ -262,7 +262,9 @@ function UncommittedRow({
       data-cursor={cursor ? "true" : "false"}
       data-testid="git-uncommitted-row"
       title={t("uncommitted.hint")}
-      aria-label={t("uncommitted.hint")}
+      // No aria-label: it would replace the visible "Uncommitted changes (N)
+      // +A -D" as the accessible name, so screen readers and agents locating
+      // the row by its text would only ever find the generic hint.
       onClick={onSelect}
     >
       <svg

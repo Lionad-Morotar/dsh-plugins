@@ -181,8 +181,10 @@ export const MARKDOWN_STYLES = `
 .fmd-retry:focus-visible { outline: 2px solid var(--fmd-accent, currentColor); outline-offset: -2px; }
 /* A rendered table replaces its source lines as one block widget. The wrapper
    owns horizontal overflow so a wide table scrolls inside the reading column
-   instead of widening it, and the table keeps the chat renderer's table rhythm
-   (a size below the prose size) so Markdown reads the same in both surfaces. */
+   instead of widening it; the table itself is shrink-to-fit with no width cap,
+   since a cap only squeezes columns and never lets the wrapper scroll. The
+   table keeps the chat renderer's table rhythm (a size below the prose size)
+   so Markdown reads the same in both surfaces. */
 .fmd-table-block {
   padding: 2px 0 12px;
   overflow-x: auto;
@@ -192,17 +194,24 @@ export const MARKDOWN_STYLES = `
 .fmd-table {
   border-collapse: collapse;
   border-spacing: 0;
-  width: max-content;
-  max-width: 100%;
   font-size: var(--dsh-content-font-size-secondary, calc(var(--fmd-fs) - 1px));
   line-height: 1.55;
 }
 .fmd-table th,
 .fmd-table td {
+  /* The table sits inside CodeMirror's .cm-lineWrapping, whose
+     overflow-wrap: anywhere shrinks every column's min-content to a single
+     character; inheriting it is what shredded narrow panes one glyph per line.
+     Cells reset to word breaks and keep a floor (CJK may still break anywhere),
+     so a table wider than the pane scrolls inside the wrapper instead. */
+  min-width: 6em;
   padding: 5px 10px;
   border: 1px solid var(--fmd-border);
   vertical-align: top;
   text-align: left;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
 }
 .fmd-table th {
   background: var(--fmd-panel);

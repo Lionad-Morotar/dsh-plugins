@@ -18,6 +18,7 @@ import type { NativeBodyProps, SidebarViewerProps } from "../contracts.ts";
 import { formatMessage } from "../locale.ts";
 import type { ReportMark } from "../mount.ts";
 import { UNREPORTED, canAttempt, failureMessage, prepareAttempt, shouldSettle } from "../mount.ts";
+import { StatusLine } from "../status-line.tsx";
 
 /** One drawing's mount state. */
 type CadState =
@@ -110,7 +111,7 @@ function CadSurface(props: {
   return (
     <div className="preview-more-scene" data-testid="preview-more-cad">
       <div ref={containerRef} className="preview-more-canvas" />
-      {state.kind === "loading" ? <p className="preview-more-status">{t("state.loading")}</p> : null}
+      {state.kind === "loading" ? <StatusLine>{t("state.loading")}</StatusLine> : null}
       {state.kind === "ready" ? (
         <div className="preview-more-toolbar">
           <span className="preview-more-facts">{formatMessage(t("cad.layers"), { count: state.layers })}</span>
@@ -191,7 +192,7 @@ export function Body(props: NativeBodyProps): React.ReactElement {
     );
   }
   if (bytes === null || absolutePath === undefined) {
-    return <p className="preview-more-status">{t("state.loading")}</p>;
+    return <StatusLine>{t("state.loading")}</StatusLine>;
   }
   return <CadSurface bytes={bytes} t={t} onSettled={settle} visible={visible} />;
 }
@@ -205,7 +206,7 @@ export function Viewer(props: SidebarViewerProps): React.ReactElement {
   const { t, customData, visible = true } = props;
   const bytes = customData?.bytes;
   if (bytes === undefined) {
-    return <p className="preview-more-status">{t("state.loading")}</p>;
+    return <StatusLine>{t("state.loading")}</StatusLine>;
   }
   return <CadSurface bytes={bytes} t={t} visible={visible} />;
 }

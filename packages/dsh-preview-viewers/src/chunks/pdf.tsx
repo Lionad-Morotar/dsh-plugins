@@ -32,6 +32,7 @@ import { formatMessage } from "../locale.ts";
 import type { ReportMark } from "../mount.ts";
 import { UNREPORTED, failureMessage, shouldSettle } from "../mount.ts";
 import { canvasSize, clampPage, fitWidthScale, loadFailureKey, pageBounds, workerUrl } from "../pdf.ts";
+import { StatusLine } from "../status-line.tsx";
 
 /** How one document's load is going. */
 type LoadState =
@@ -254,7 +255,7 @@ function PdfSurface(props: {
   }
 
   if (state.kind === "loading") {
-    return <p className="preview-more-status">{t("state.loading")}</p>;
+    return <StatusLine>{t("state.loading")}</StatusLine>;
   }
 
   const total = state.doc.numPages;
@@ -364,7 +365,7 @@ export function Body(props: NativeBodyProps): React.ReactElement {
     );
   }
   if (bytes === null || absolutePath === undefined) {
-    return <p className="preview-more-status">{t("state.loading")}</p>;
+    return <StatusLine>{t("state.loading")}</StatusLine>;
   }
   return <PdfSurface bytes={bytes} t={t} onSettled={settle} visible={props.visible} />;
 }
@@ -378,7 +379,7 @@ export function Viewer(props: SidebarViewerProps): React.ReactElement {
   const { t, customData, visible } = props;
   const bytes = customData?.bytes;
   if (bytes === undefined) {
-    return <p className="preview-more-status">{t("state.loading")}</p>;
+    return <StatusLine>{t("state.loading")}</StatusLine>;
   }
   return <PdfSurface bytes={bytes} t={t} visible={visible} />;
 }

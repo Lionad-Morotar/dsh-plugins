@@ -200,6 +200,7 @@ export function apply(ctx: TestboardClientContext): () => void {
       empty: t("testboard.empty"),
       cases: t("testboard.cases"),
       detailEmpty: t("testboard.detailEmpty"),
+      detailFirstFailure: t("testboard.detailFirstFailure"),
       line: t("testboard.line"),
       sourceMissing: t("testboard.sourceMissing"),
       paneResize: t("testboard.paneResize"),

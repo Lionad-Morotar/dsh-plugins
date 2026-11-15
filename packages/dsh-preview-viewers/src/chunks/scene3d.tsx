@@ -31,6 +31,7 @@ import { formatMessage } from "../locale.ts";
 import type { ReportMark } from "../mount.ts";
 import { UNREPORTED, canAttempt, failureMessage, prepareAttempt, shouldSettle } from "../mount.ts";
 import { decodeUriPath, mountScene, type SceneFacts, type SceneHandle } from "../scene3d.ts";
+import { StatusLine } from "../status-line.tsx";
 
 export type { ReadFile } from "../contracts.ts";
 
@@ -112,6 +113,14 @@ function SceneSurface(props: {
     handleRef.current?.setWireframe(wireframe);
   }, [wireframe, state.kind]);
 
+  // Kept out of the mount effect so a locale switch renames the canvas without
+  // rebuilding the GL context.
+  useEffect(() => {
+    if (state.kind !== "ready") return;
+    const facts = formatMessage(t("scene3d.facts"), { meshes: state.facts.meshes, triangles: state.facts.triangles });
+    handleRef.current?.setLabel(formatMessage(t("scene3d.label"), { facts }));
+  }, [state, t]);
+
   // The hidden panel stays mounted, so the gate has to be a flag the loop reads
   // rather than an unmount: this effect only toggles it.
   useEffect(() => {
@@ -139,7 +148,7 @@ function SceneSurface(props: {
   return (
     <div className="preview-more-scene" data-testid="preview-more-scene">
       <div ref={containerRef} className="preview-more-canvas" />
-      {state.kind === "loading" ? <p className="preview-more-status">{t("state.loading")}</p> : null}
+      {state.kind === "loading" ? <StatusLine>{t("state.loading")}</StatusLine> : null}
       {state.kind === "ready" ? (
         <div className="preview-more-toolbar">
           <span className="preview-more-facts">
@@ -238,7 +247,7 @@ export function Body(props: NativeBodyProps): React.ReactElement {
     );
   }
   if (bytes === null || absolutePath === undefined) {
-    return <p className="preview-more-status">{t("state.loading")}</p>;
+    return <StatusLine>{t("state.loading")}</StatusLine>;
   }
   return <SceneSurface bytes={bytes} path={absolutePath} t={t} onSettled={settle} readSibling={readSibling} visible={visible} />;
 }
@@ -289,7 +298,7 @@ export function Viewer(props: SidebarViewerProps): React.ReactElement {
     [readFile, sessionId, filePath, signal],
   );
   if (bytes === undefined) {
-    return <p className="preview-more-status">{t("state.loading")}</p>;
+    return <StatusLine>{t("state.loading")}</StatusLine>;
   }
   return <SceneSurface bytes={bytes} path={filePath} t={t} readSibling={readSibling} visible={visible} />;
 }

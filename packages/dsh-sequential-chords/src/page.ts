@@ -70,10 +70,22 @@ export function createSettingsPage(deps: PageDeps): () => unknown {
     return node;
   };
 
-  /** 重画整个容器。 */
-  const paint = (): void => {
+  /**
+   * 重画整个容器。整块替换会把焦点所在的节点扔掉、焦点落回 body，所以按
+   * data-testid 把焦点交给新画出来的同名控件；那个控件已不存在（删掉了最后
+   * 一行）时交给 fallback。
+   */
+  const paint = (fallback = "record-first"): void => {
     if (host === null) return;
+    const active = doc.activeElement;
+    const focusedId =
+      active !== null && host.contains(active) ? active.getAttribute("data-testid") : null;
     host.replaceChildren(...build());
+    if (focusedId === null) return;
+    const next =
+      host.querySelector<HTMLElement>(`[data-testid="${focusedId}"]`) ??
+      host.querySelector<HTMLElement>(`[data-testid="${fallback}"]`);
+    next?.focus();
   };
 
   /** 录一段按键。合不合格由 store 决定，这里只负责把这一击交过去。 */
@@ -83,6 +95,12 @@ export function createSettingsPage(deps: PageDeps): () => unknown {
     if (MODIFIER_KEYS.has(key.key)) return;
     key.preventDefault();
     key.stopPropagation();
+    // 裸 Escape 本就不能当任何一段，借它做取消录制。
+    if (key.code === "Escape" && modifiersOf(key).length === 0) {
+      recording = null;
+      paint();
+      return;
+    }
 
     const chord: Chord = { code: key.code, modifiers: modifiersOf(key) };
     const accepted = slot === "first" ? store.captureFirst(chord) : store.captureSecond(chord);
@@ -99,8 +117,10 @@ export function createSettingsPage(deps: PageDeps): () => unknown {
         type: "button",
         "data-testid": `record-${slot}`,
         "data-recording": active ? "true" : "false",
-        onClick: () => {
+        onClick: (event: Event) => {
           recording = slot;
+          // Safari 点击按钮不给焦点，先聚焦，paint 才知道把焦点交还给谁。
+          (event.currentTarget as HTMLElement).focus();
           paint();
         },
         onKeyDown: (event: Event) => {
@@ -126,7 +146,7 @@ export function createSettingsPage(deps: PageDeps): () => unknown {
           "aria-label": `删除 ${describeChord(sequence.first)} 然后 ${describeChord(sequence.second)}`,
           onClick: () => {
             store.remove(sequence.id);
-            paint();
+            paint("sequence-add");
           },
         },
         ["删除"],
@@ -140,6 +160,7 @@ export function createSettingsPage(deps: PageDeps): () => unknown {
     const insertField = el("input", {
       type: "text",
       "data-testid": "insert-text",
+      "aria-label": "插入文本",
       placeholder: "命中后插入的文本，例如 /save ",
       value: draft.insert ?? "",
       onInput: (event: Event) => {

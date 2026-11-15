@@ -129,11 +129,11 @@ describe("client bundle", () => {
     expect(page.children).toHaveLength(1);
     expect(page.children[0]?.attributes.get("data-plugin-css")).toBe("dsh-session-activity/rows.css");
     const sheet = page.children[0]?.textContent ?? "";
-    expect(sheet).toContain('[data-row-key="workspace:w1"] .JoiKIa_title{color:var(--dsw-alias-state-business-primary);font-weight:600}');
-    expect(sheet).toContain('[data-row-key="workspace:w1"] > .JoiKIa_slot{color:var(--dsw-alias-state-business-primary)}');
+    expect(sheet).toContain('[data-row-key="workspace:w1"] .JoiKIa_title{color:color-mix(in srgb, var(--dsw-alias-state-business-primary) 80%, var(--dsw-alias-label-primary));font-weight:600}');
+    expect(sheet).toContain('[data-row-key="workspace:w1"] > .JoiKIa_slot{color:color-mix(in srgb, var(--dsw-alias-state-business-primary) 80%, var(--dsw-alias-label-primary))}');
     // A session row is selected by its own key, and the archived condition is a
     // zero-weight guard rather than a rule the plugin competes on.
-    expect(sheet).toContain('[data-row-key="session:s1"]:where(:not(.JoiKIa_archived)) .JoiKIa_title{color:var(--dsw-alias-state-business-primary)}');
+    expect(sheet).toContain('[data-row-key="session:s1"]:where(:not(.JoiKIa_archived)) .JoiKIa_title{color:color-mix(in srgb, var(--dsw-alias-state-business-primary) 80%, var(--dsw-alias-label-primary))}');
     expect(sheet).not.toContain(":has(");
     expect(sheet).not.toContain("opacity");
     expect(sheet).not.toContain("Kjh-qa_groupSection");

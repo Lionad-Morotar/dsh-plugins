@@ -46,6 +46,8 @@ export const ZH: Record<string, string> = {
   "review-map.listMetaBranch": "对比 {base}",
   "review-map.listSort": "按变更量排序",
   "review-map.listEmpty": "工作区没有变更",
+  "review-map.listEmptyBranch": "与基线没有差异",
+  "review-map.listEmptyToBranch": "查看分支对比",
   "review-map.renameHint": "原路径 {path}",
 
   // Churn labels, shown in place of line counts
@@ -75,6 +77,7 @@ export const ZH: Record<string, string> = {
   "review-map.detailBinary": "二进制文件 {size}",
   "review-map.detailUnknownSize": "未知大小",
   "review-map.detailEmpty": "该文件没有可显示的差异",
+  "review-map.detailUntrackedDir": "未跟踪目录：git 把整个目录折叠成一行，内容不逐文件列出",
   "review-map.detailErrorConflicted": "文件有未解决的冲突",
   "review-map.detailErrorTooLarge": "文件过大，已跳过",
   "review-map.detailErrorUnreadable": "读取失败",
@@ -124,6 +127,8 @@ export const EN: Record<string, string> = {
   "review-map.listMetaBranch": "Against {base}",
   "review-map.listSort": "Sorted by churn",
   "review-map.listEmpty": "No changes in this workspace",
+  "review-map.listEmptyBranch": "No difference from the base",
+  "review-map.listEmptyToBranch": "Compare the branch",
   "review-map.renameHint": "was {path}",
 
   // Churn labels, shown in place of line counts
@@ -153,6 +158,7 @@ export const EN: Record<string, string> = {
   "review-map.detailBinary": "Binary file, {size}",
   "review-map.detailUnknownSize": "size unknown",
   "review-map.detailEmpty": "This file has no diff to show",
+  "review-map.detailUntrackedDir": "Untracked directory: git folds it into one row and does not list its files",
   "review-map.detailErrorConflicted": "This file has an unresolved conflict",
   "review-map.detailErrorTooLarge": "This file is too large and was skipped",
   "review-map.detailErrorUnreadable": "The read failed",

@@ -1231,7 +1231,10 @@ export function createPrExplorerView({
             {empty ? <p data-rm="no-difference">{strings.noDifference}</p> : null}
 
             <div data-rm="split" data-open={detail.kind === "none" ? "false" : "true"}>
-              <div data-rm="list" role="listbox" aria-label={strings.title} data-page-keys="own">
+              {/* The scroller and the listbox are separate elements: a listbox may
+                  only own options, so the tablist sitting above the rows has to live
+                  outside it or assistive tech drops the tabs. */}
+              <div data-rm="list" data-page-keys="own">
                 <div data-rm="tabs" role="tablist">
                   <button
                     type="button"
@@ -1252,27 +1255,29 @@ export function createPrExplorerView({
                     {strings.tabFiles}
                   </button>
                 </div>
-                {tab === "commits"
-                  ? commits.map(commit => (
-                      <CommitRow
-                        key={commit.hash}
-                        commit={commit}
-                        selected={commit.hash === activeCommit}
-                        onSelect={hash => select("commits", hash)}
-                        onKey={onKey}
-                      />
-                    ))
-                  : files.map(file => (
-                      <FileRow
-                        key={file.path}
-                        file={file}
-                        strings={strings}
-                        selected={file.path === activeFile}
-                        onSelect={path => select("files", path)}
-                        onKey={onKey}
-                        {...(jumpToFiles === undefined ? {} : { onOpenInFiles: openInFiles })}
-                      />
-                    ))}
+                <div data-rm="rows" role="listbox" aria-label={tab === "commits" ? strings.tabCommits : strings.tabFiles}>
+                  {tab === "commits"
+                    ? commits.map(commit => (
+                        <CommitRow
+                          key={commit.hash}
+                          commit={commit}
+                          selected={commit.hash === activeCommit}
+                          onSelect={hash => select("commits", hash)}
+                          onKey={onKey}
+                        />
+                      ))
+                    : files.map(file => (
+                        <FileRow
+                          key={file.path}
+                          file={file}
+                          strings={strings}
+                          selected={file.path === activeFile}
+                          onSelect={path => select("files", path)}
+                          onKey={onKey}
+                          {...(jumpToFiles === undefined ? {} : { onOpenInFiles: openInFiles })}
+                        />
+                      ))}
+                </div>
               </div>
               <DetailPane
                 phase={detail}

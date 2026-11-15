@@ -29,6 +29,7 @@ import { TickMatrix } from "./tick-matrix.tsx";
 
 /** Strings the row renders. */
 export interface LaneRowStrings {
+  readonly passed: string;
   readonly failed: string;
   readonly runFile: string;
 }
@@ -114,7 +115,7 @@ export function LaneRow({
         {showDirectory ? <span data-tst="lane-dir">{directory}</span> : null}
       </span>
 
-      <TickMatrix cases={row.cases} />
+      <TickMatrix cases={row.cases} strings={{ passed: strings.passed, failed: strings.failed, skipped: "skipped" }} />
 
       {/* The row's own figures. A live row's numbers are what this run has
           reported so far, which is why the board never mixes them with the
