@@ -47,12 +47,12 @@ var __privateGet = (obj, member, getter) => (__accessCheck(obj, member, "read fr
 var __privateSet = (obj, member, value, setter) => (__accessCheck(obj, member, "write to private field"), setter ? setter.call(obj, value) : member.set(obj, value), value);
 var __privateMethod = (obj, member, method) => (__accessCheck(obj, member, "access private method"), method);
 
-// src/index.ts
+// packages/dsh-git-explorer/src/index.ts
 import { isAbsolute as isAbsolute2 } from "node:path";
 import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import Schema from "@deepseek-ai/schemastery";
 
-// src/host/failure.ts
+// packages/dsh-git-explorer/src/host/failure.ts
 var MAX_MESSAGE = 600;
 function fail(code, message) {
   return { ok: false, error: { code, message: message.slice(0, MAX_MESSAGE) } };
@@ -68,7 +68,7 @@ function runFailure(result) {
   return null;
 }
 
-// src/host/actions/names.ts
+// packages/dsh-git-explorer/src/host/actions/names.ts
 var REF_PREFIX = {
   branch: "refs/heads/",
   tag: "refs/tags/"
@@ -120,7 +120,7 @@ async function checkNewRefName(options, kind, name2, signal) {
   };
 }
 
-// src/host/actions/queue.ts
+// packages/dsh-git-explorer/src/host/actions/queue.ts
 var tails = /* @__PURE__ */ new Map();
 function enqueueGitAction(key, task) {
   const previous = tails.get(key) ?? Promise.resolve();
@@ -151,7 +151,7 @@ async function readWorktreeRoot(runner, cwd, signal) {
   return { ok: true, root };
 }
 
-// src/host/branches.ts
+// packages/dsh-git-explorer/src/host/branches.ts
 var HEADS_PREFIX = "refs/heads/";
 var REMOTES_PREFIX = "refs/remotes/";
 var BRANCH_FORMAT = "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(upstream)";
@@ -355,7 +355,7 @@ async function collectBranches(options, request = {}, signal) {
   };
 }
 
-// src/host/parse.ts
+// packages/dsh-git-explorer/src/host/parse.ts
 var LOG_FIELDS = 5;
 var MAX_REF_NAME = 512;
 function splitBounded(line, fieldCount) {
@@ -429,7 +429,9 @@ function parseRefListing(text) {
     if (line === "") continue;
     const parts = line.split("\0");
     const refname = parts[0] ?? "";
-    const hash = parts[1] ?? "";
+    const objectName = parts[1] ?? "";
+    const peeled = parts[3] ?? "";
+    const hash = peeled === "" ? objectName : peeled;
     if (refname === "" || hash === "") continue;
     const head = (parts[2] ?? "") === "*";
     if (refname.startsWith("refs/heads/")) {
@@ -684,7 +686,7 @@ function parseRemotes(text) {
   return [...chosen.entries()].map(([name2, entry]) => ({ name: name2, url: entry.url })).sort((left, right) => left.name.localeCompare(right.name));
 }
 
-// src/host/actions/stash.ts
+// packages/dsh-git-explorer/src/host/actions/stash.ts
 var STASH_TOP_ARGS = ["stash", "list", "--format=%H", "-1"];
 var STASH_POP_ARGS = ["stash", "pop", "stash@{0}"];
 var MAX_DETAIL_LINES = 3;
@@ -742,7 +744,7 @@ async function unmergedPaths(options) {
   return [...paths];
 }
 
-// src/host/switch.ts
+// packages/dsh-git-explorer/src/host/switch.ts
 var REF_FORMAT = "--format=%(refname)";
 var HEADS_PREFIX2 = "refs/heads/";
 var MAX_NAME_LENGTH2 = 255;
@@ -926,7 +928,7 @@ async function createBranchAndCheckout(options, request, signal) {
   return finishMove(options, parked.entry, "create-branch", request.hash);
 }
 
-// src/host/actions/state.ts
+// packages/dsh-git-explorer/src/host/actions/state.ts
 import { access } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 var HEAD_ARGS = ["rev-parse", "--verify", "--quiet", "HEAD"];
@@ -1006,7 +1008,7 @@ async function readActionState(options, signal) {
   };
 }
 
-// src/host/actions/history.ts
+// packages/dsh-git-explorer/src/host/actions/history.ts
 function refusal(code, message, repository = "unchanged") {
   return { ...fail(code, message), repository };
 }
@@ -1106,7 +1108,7 @@ async function replayCommit(options, request, signal) {
   };
 }
 
-// src/host/actions/integrate.ts
+// packages/dsh-git-explorer/src/host/actions/integrate.ts
 function refusal2(code, message, repository = "unchanged") {
   return { ...fail(code, message), repository };
 }
@@ -1183,7 +1185,7 @@ async function integrateBranch(options, request, signal) {
   };
 }
 
-// src/host/actions/refs.ts
+// packages/dsh-git-explorer/src/host/actions/refs.ts
 function success(operation, head) {
   return { ok: true, outcome: "success", operation, headBefore: head, headAfter: head, conflictedPaths: [] };
 }
@@ -1219,7 +1221,7 @@ async function createBranch(options, request, signal) {
   return success("create-branch", options.head);
 }
 
-// src/host/actions/reset.ts
+// packages/dsh-git-explorer/src/host/actions/reset.ts
 function refusal3(code, message, repository = "unchanged") {
   return { ...fail(code, message), repository };
 }
@@ -1272,7 +1274,7 @@ async function resetBranch(options, request, signal) {
   };
 }
 
-// src/host/actions/run.ts
+// packages/dsh-git-explorer/src/host/actions/run.ts
 var OPERATIONS = [
   "add-tag",
   "create-branch",
@@ -1463,7 +1465,7 @@ async function runGitAction(options, request, signal) {
   });
 }
 
-// src/host/detail.ts
+// packages/dsh-git-explorer/src/host/detail.ts
 var SAFE_HASH = /^[0-9a-fA-F]{4,64}$/u;
 var META_FORMAT = "--format=%H%x00%P%x00%an%x00%at%x00%s%x00%b";
 async function collectCommit(options, request, signal) {
@@ -1502,7 +1504,7 @@ async function collectCommit(options, request, signal) {
   return { ok: true, detail };
 }
 
-// src/host/git.ts
+// packages/dsh-git-explorer/src/host/git.ts
 import { readFile } from "node:fs/promises";
 var DEFAULT_TIMEOUT_MS = 2e4;
 var DEFAULT_MAX_BYTES = 4 * 1024 * 1024;
@@ -1588,7 +1590,7 @@ function createGitRunner(options) {
   };
 }
 
-// src/host/lanes.ts
+// packages/dsh-git-explorer/src/host/lanes.ts
 var LaneHeap = class {
   items = [];
   push(value) {
@@ -1714,7 +1716,7 @@ function assignLanes(commits) {
   return rows;
 }
 
-// src/host/query.ts
+// packages/dsh-git-explorer/src/host/query.ts
 var MAX_LIMIT = 5e3;
 var MAX_SKIP = 1e6;
 var LOG_FORMAT = "--pretty=format:%H|%P|%an|%at|%s";
@@ -1755,7 +1757,7 @@ async function collectQuery(options, request = {}, signal) {
   return { ok: true, page: { commits, lanes: assignLanes(commits), hasMore } };
 }
 
-// src/host/show.ts
+// packages/dsh-git-explorer/src/host/show.ts
 var SAFE_HASH2 = /^[0-9a-fA-F]{4,64}$/u;
 var DEFAULT_LIMIT = 200;
 var MAX_LIMIT2 = 5e3;
@@ -1912,9 +1914,9 @@ async function collectShow(options, request, signal) {
   };
 }
 
-// src/host/snapshot.ts
+// packages/dsh-git-explorer/src/host/snapshot.ts
 var MAX_SNAPSHOT_COMMITS = 5e3;
-var REF_FORMAT2 = "--format=%(refname)%00%(objectname)%00%(HEAD)";
+var REF_FORMAT2 = "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(*objectname)";
 var LOG_FORMAT2 = "--pretty=format:%H|%P|%an|%at|%s";
 function emptySnapshot(root) {
   return {
@@ -2046,11 +2048,11 @@ async function collectSnapshot(options, request = {}, signal) {
   };
 }
 
-// src/shared.ts
+// packages/dsh-git-explorer/src/shared.ts
 var PACKAGE_NAME = "dsh-git-explorer";
 var GIT_SERVICE = "gitExplorer";
 
-// src/index.ts
+// packages/dsh-git-explorer/src/index.ts
 var name = PACKAGE_NAME;
 var inject = ["subprocess", "sessions", "sessionPersistence"];
 var DEFAULT_CONFIG = {
