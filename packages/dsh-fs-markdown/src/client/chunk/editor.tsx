@@ -36,10 +36,11 @@ import { BLOCK_ASSIGNMENT } from "dsh-text-languages/catalog.ts";
 import { EDITABLE_LANG_CHUNKS } from "../../shared.ts";
 import type { EditableHandle } from "../contracts.ts";
 import { boot as bootChunkLoader, loadEditableLangChunk, type LoaderRequire } from "../chunk-loader.ts";
-import { ExternalChange, EDITOR_HIGHLIGHT_STYLE } from "./editor-kit.tsx";
+import { ExternalChange, EDITOR_HIGHLIGHT_STYLE, quoteFaceOf } from "./editor-kit.tsx";
 import { languageOf, type EditorLanguage } from "../language.ts";
 import { ImageWidget } from "../image-widget.ts";
 import { imageIntersects, planImages, type ImageBlock } from "../images.ts";
+import { attachQuoteMenu, createQuoteSource } from "../quote.ts";
 import { caretPointAt, followTargetAt, hasFollowModifier } from "../references.ts";
 import { TableWidget } from "../table-widget.ts";
 import { planTables, tableIntersects } from "../tables.ts";
@@ -376,6 +377,32 @@ function DelegatedBody(props: EditorBodyProps & { readonly block: string }): Rea
     return () => find.register(null);
   }, [props.find, ready]);
 
+  // The quote channel waits for the same readiness as find: a source published
+  // before the block arrives would report an empty selection for every
+  // right-click. The handle is read per call, so a later external setText is
+  // quoted against the text actually on screen.
+  useEffect(() => {
+    const quote = props.quote;
+    const element = host.current;
+    if (quote === undefined || element === null || !ready) return;
+    const source = createQuoteSource(() => {
+      const current = handle.current;
+      if (current === null) return null;
+      return {
+        getText: () => current.getText(),
+        getSelection: () => current.selection?.() ?? { from: 0, to: 0 },
+        revealRange: (from, to) => current.revealRange(from, to),
+        insert: text => current.insert?.(text),
+      };
+    });
+    quote.register(source);
+    const detach = attachQuoteMenu(element, source, quote);
+    return () => {
+      detach();
+      quote.register(null);
+    };
+  }, [props.quote, ready]);
+
   if (failed) {
     // The shell's own editor, with no grammar for this language: monochrome but
     // fully editable, which is what the file had before this slice existed.
@@ -563,6 +590,25 @@ function ShellEditorBody(props: EditorBodyProps): ReactElement {
     });
     return () => find.register(null);
   }, [find]);
+
+  // The quote channel rides the same lifecycle as find: publish once the view
+  // exists, withdraw on unmount. The face reads the live view per call, so a
+  // mode switch or an external write is quoted against the current document.
+  const quote = props.quote;
+  useEffect(() => {
+    const element = host.current;
+    if (quote === undefined || element === null) return;
+    const source = createQuoteSource(() => {
+      const current = view.current;
+      return current === null ? null : quoteFaceOf(current);
+    });
+    quote.register(source);
+    const detach = attachQuoteMenu(element, source, quote);
+    return () => {
+      detach();
+      quote.register(null);
+    };
+  }, [quote]);
 
   useEffect(() => {
     const current = view.current;
