@@ -105,6 +105,10 @@ export function liveSnapshotOf(run: RunProgress, settled: TestSnapshot | undefin
       line: lineOf(event.path, event.name),
       status: event.status,
       durationMs: event.durationMs,
+      // The run lasts tens of seconds and the message is the only thing that
+      // says why a case went red; dropping it would leave the detail pane
+      // showing a made-up line until the settled result replaced the board.
+      ...(event.message === undefined ? {} : { message: event.message }),
     };
     const bucket = byPath.get(event.path);
     if (bucket === undefined) byPath.set(event.path, [entry]);

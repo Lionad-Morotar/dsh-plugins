@@ -93,6 +93,31 @@ describe("liveSnapshotOf", () => {
     ]);
   });
 
+  it("carries a failed case's message, so the pane can show it while the run is still going", () => {
+    const live = liveSnapshotOf(
+      runOf({ kind: "all" }, [
+        { path: "packages/beta/test/two.test.ts", name: "mounts", status: "passed", durationMs: 1, atMs: 10 },
+        {
+          path: "packages/beta/test/two.test.ts",
+          name: "paints",
+          status: "failed",
+          durationMs: 11,
+          atMs: 20,
+          message: "Error: STACK_TRACE_ERROR at task",
+        },
+      ]),
+      undefined,
+    );
+
+    // A run takes tens of seconds; a reader who opens the red case mid-run is
+    // staring at this message, and the one-line synthetic fallback would lie
+    // about what failed until the settled result replaced the board.
+    expect(casesOf(live, "packages/beta/test/two.test.ts").find(entry => entry.name === "paints")?.message).toBe(
+      "Error: STACK_TRACE_ERROR at task",
+    );
+    expect(casesOf(live, "packages/beta/test/two.test.ts").find(entry => entry.name === "mounts")?.message).toBeUndefined();
+  });
+
   it("drops the settled board entirely on a full run", () => {
     // The settled board's failure belongs to the previous run, and this run has
     // not produced one: showing it is exactly the stale red the live board exists
