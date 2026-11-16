@@ -66,7 +66,8 @@ import { CompactionStat } from "./compaction-stat.tsx";
 import { COMPACTION_ID, COMPACTION_ORDER, COMPACTION_SLOT } from "./compaction-registration.ts";
 import { installCompactionStyles } from "./compaction-styles.ts";
 import { ContinueButton } from "./continue-button.tsx";
-import { CONTINUE_ID, CONTINUE_ORDER, CONTINUE_SLOT } from "./continue-turn.ts";
+import { submitScheduledContinue, type ScheduleRemoteLike } from "./continue-schedule.ts";
+import { CONTINUE_ID, CONTINUE_ORDER, CONTINUE_SLOT, quotaRetrySeconds } from "./continue-turn.ts";
 import { installContinueStyles } from "./continue-styles.ts";
 import { installSettingsSurfaceStyles } from "./settings-surface.ts";
 import { absoluteFileAddress, installImageReference } from "./image-reference.ts";
@@ -467,6 +468,18 @@ export interface WorkspaceFilesScopeLike {
 }
 
 /**
+ * The scope the `remote` soft probe hands back.
+ *
+ * `remote.schedule` is mounted during host assembly and can be absent on an
+ * older host. The probe keeps the live scope rather than the namespace itself,
+ * so a late mount can never be frozen as an absent one.
+ */
+export interface ScheduleScopeLike {
+  readonly remote?: { readonly schedule?: ScheduleRemoteLike | undefined } | undefined;
+  effect(callback: () => () => void, label?: string): void;
+}
+
+/**
  * Find the shell's own picker among the entries sharing the popup cell.
  *
  * The shadowed entry is still on the ledger, so it can be read back and rendered
@@ -650,6 +663,28 @@ export const clientPlugin = {
       "dsh-better: compaction count",
     );
 
+    // The schedule namespace is mounted during host assembly. Holding the live
+    // scope rather than the namespace keeps an older host's absence from being
+    // frozen into the slot's per-session injection.
+    let scheduleScope: ScheduleScopeLike | undefined;
+    ctx.inject?.<ScheduleScopeLike>(["remote"], scope => {
+      scheduleScope = scope;
+      scope.effect(
+        () => () => {
+          scheduleScope = undefined;
+        },
+        "dsh-better: schedule remote reader",
+      );
+    });
+    const readSchedule = (): ScheduleRemoteLike | undefined => {
+      const candidate = scheduleScope?.remote?.schedule;
+      return typeof candidate?.create === "function" ? candidate : undefined;
+    };
+    const taskTitle = (): string => {
+      const title = ctx.locale.bind?.(NS)?.("continue.taskTitle")?.trim();
+      return title !== undefined && title !== "" ? title : "继续任务 / Resume this conversation";
+    };
+
     // The continue button under a stopped turn. The send action is injected
     // rather than imported by the component: the slot hands every entry the
     // owner's position value and the standard kit, and the one thing it cannot
@@ -666,8 +701,20 @@ export const clientPlugin = {
               id: CONTINUE_ID,
               order: CONTINUE_ORDER,
               locale: NS,
-              inject: (sessionId) => ({
+              inject: (_sessionId: string, ...rest: unknown[]) => ({
                 submitContinue: (target: string) => submitContinue(ctx, target),
+                // A getter keeps the dropdown tied to the live remote: the slot
+                // caches one injection per session, so a captured absence would
+                // hide the arrow even after the host mounts its schedule service.
+                get scheduleContinue() {
+                  if (readSchedule() === undefined) return undefined;
+                  return (target: string, delaySeconds: number): Promise<void> => {
+                    const remote = readSchedule();
+                    if (remote === undefined) return Promise.reject(new Error("schedule remote unavailable"));
+                    return submitScheduledContinue(remote, target, delaySeconds, taskTitle());
+                  };
+                },
+                retryAfterSeconds: retrySecondsOfOwner(rest[0]),
               }),
             },
             ContinueButton,
@@ -1293,6 +1340,31 @@ function registerPlain(
 ): () => void {
   const register = slots.registerUntyped ?? (slots.register as (options: SlotRegistration, component: () => unknown) => () => void);
   return register.call(slots, options, component);
+}
+
+/** Narrow an unknown host value to its readable object face. */
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
+}
+
+/**
+ * Read the provider's suggested wait from a turn-tail owner.
+ *
+ * The owner may be the full `{ turn, seq, openFile }` shape or a bare turn
+ * location. Anything else means the host moved the seam, and a quiet null keeps
+ * the immediate continue intact instead of guessing a delay.
+ */
+function retrySecondsOfOwner(owner: unknown): number | null {
+  const root = asRecord(owner);
+  if (root === undefined) return null;
+  const turn = asRecord(root.turn) ?? root;
+  const end = asRecord(turn.end);
+  const data = asRecord(end?.data);
+  const reason = asRecord(data?.reason);
+  const error = asRecord(reason?.error);
+  const ms = error?.providerRetryAfterMs;
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return null;
+  return quotaRetrySeconds({ reason: { error: { providerRetryAfterMs: ms } } });
 }
 
 /**

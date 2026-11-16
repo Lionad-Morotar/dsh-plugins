@@ -16,11 +16,27 @@
 /** Stable id so a second mount does not add a second copy. */
 const STYLE_ID = "dsh-better-continue";
 
-/** The button's class, exported so the component and tests share one spelling. */
+/** The main action's class, exported so the component and tests share one spelling. */
 export const CONTINUE_BUTTON_CLASS = "dshBetter_continue";
+
+/** The split button's positioning row. */
+export const CONTINUE_CONTAINER_CLASS = "dshBetter_continueRow";
+
+/** The arrow that opens the delayed-resume form. */
+export const CONTINUE_MENU_CLASS = "dshBetter_continueMenu";
 
 /** The failure line's class, exported for the same reason. */
 export const CONTINUE_ERROR_CLASS = "dshBetter_continueError";
+
+/** The delayed-resume panel and its children. */
+export const CONTINUE_SCHEDULE_PANEL_CLASS = "dshBetter_continueSchedule";
+export const CONTINUE_SCHEDULE_FIELDS_CLASS = "dshBetter_continueScheduleFields";
+export const CONTINUE_SCHEDULE_FIELD_CLASS = "dshBetter_continueScheduleField";
+export const CONTINUE_SCHEDULE_INPUT_CLASS = "dshBetter_continueScheduleInput";
+export const CONTINUE_SCHEDULE_ACTIONS_CLASS = "dshBetter_continueScheduleActions";
+export const CONTINUE_SCHEDULE_ACTION_CLASS = "dshBetter_continueScheduleAction";
+export const CONTINUE_SCHEDULE_ERROR_CLASS = "dshBetter_continueScheduleError";
+export const CONTINUE_SCHEDULE_STATUS_CLASS = "dshBetter_continueScheduleStatus";
 
 /**
  * The rules.
@@ -31,12 +47,21 @@ export const CONTINUE_ERROR_CLASS = "dshBetter_continueError";
  * an interruption that is usually not true; most of the time the user reads what
  * the model said and stops.
  *
- * `align-self` rather than a wrapper: the tail is already a flex column, so the
- * item can place itself and no extra box is needed between the host's children.
+ * The row is a flex item of the turn tail and the containing block of the
+ * dropdown, so the two halves can align as one control without owning layout.
  */
 const CSS = `
-.${CONTINUE_BUTTON_CLASS} {
+.${CONTINUE_CONTAINER_CLASS} {
+  position: relative;
   align-self: flex-end;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+}
+
+.${CONTINUE_BUTTON_CLASS} {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -48,7 +73,7 @@ const CSS = `
   color: var(--dsw-alias-label-secondary);
   background: transparent;
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-sm, 6px);
+  border-radius: var(--dsw-radius-sm, 6px) 0 0 var(--dsw-radius-sm, 6px);
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
@@ -72,11 +97,156 @@ const CSS = `
   opacity: 0.6;
 }
 
+.${CONTINUE_MENU_CLASS} {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 8px;
+  margin-left: -1px;
+  font: inherit;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 0 var(--dsw-radius-sm, 6px) var(--dsw-radius-sm, 6px) 0;
+  cursor: pointer;
+}
+
+.${CONTINUE_MENU_CLASS}:hover:not(:disabled),
+.${CONTINUE_MENU_CLASS}[aria-expanded="true"] {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  border-color: var(--dsw-alias-border-l1);
+}
+
+.${CONTINUE_MENU_CLASS}:focus-visible {
+  outline: 1px solid var(--dsw-alias-border-l1);
+  outline-offset: 1px;
+}
+
+.${CONTINUE_MENU_CLASS}:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
 /* The failure line sits under the button in the same column. It is a sibling
    rather than a wrapper so the button keeps its own alignment. */
 .${CONTINUE_ERROR_CLASS} {
-  align-self: flex-end;
+  flex-basis: 100%;
+  text-align: right;
   color: var(--dsw-alias-state-business-primary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+}
+
+/* Opaque on purpose: the panel floats over arbitrary transcript content. The
+   skin may publish layer-2 as a translucent ground colour, so the solid twin
+   pins alpha 1 while keeping the hue the skin chose. */
+.${CONTINUE_SCHEDULE_PANEL_CLASS} {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 60;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 220px;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-layer-2);
+  background: rgb(from var(--dsw-alias-bg-layer-2) r g b / 1);
+  box-shadow: var(--dsw-elevation-prominent);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 18px;
+  animation: dshBetterContinuePanelIn 120ms ease-out;
+}
+
+@keyframes dshBetterContinuePanelIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .${CONTINUE_SCHEDULE_PANEL_CLASS} {
+    animation: none;
+  }
+}
+
+.${CONTINUE_SCHEDULE_FIELDS_CLASS} {
+  display: flex;
+  gap: 8px;
+}
+
+.${CONTINUE_SCHEDULE_FIELD_CLASS} {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.${CONTINUE_SCHEDULE_INPUT_CLASS} {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 2px 6px;
+  font: inherit;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm, 6px);
+}
+
+.${CONTINUE_SCHEDULE_INPUT_CLASS}:focus-visible {
+  outline: 1px solid var(--dsw-alias-border-l1);
+  outline-offset: 1px;
+}
+
+.${CONTINUE_SCHEDULE_ACTIONS_CLASS} {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.${CONTINUE_SCHEDULE_ACTION_CLASS} {
+  padding: 2px 8px;
+  font: inherit;
+  color: var(--dsw-alias-label-primary);
+  background: transparent;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-sm, 6px);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.${CONTINUE_SCHEDULE_ACTION_CLASS}:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.${CONTINUE_SCHEDULE_ACTION_CLASS}:focus-visible {
+  outline: 1px solid var(--dsw-alias-border-l1);
+  outline-offset: 1px;
+}
+
+.${CONTINUE_SCHEDULE_ACTION_CLASS}:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.${CONTINUE_SCHEDULE_ERROR_CLASS} {
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.${CONTINUE_SCHEDULE_STATUS_CLASS} {
+  flex-basis: 100%;
+  text-align: right;
+  color: var(--dsw-alias-label-secondary);
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
 }
