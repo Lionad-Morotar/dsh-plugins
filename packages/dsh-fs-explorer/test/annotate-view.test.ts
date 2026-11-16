@@ -14,6 +14,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SidebarViewerProps } from "dsh-preview-viewers/contracts.ts";
+import { mimeFor } from "dsh-preview-viewers/image.ts";
 
 import { ANNOTATE_MEMORY_KEY } from "../src/client/annotate-memory.ts";
 import { AnnotateSurface } from "../src/client/chunks/annotate.tsx";
@@ -86,6 +87,8 @@ function makeFakeCtx(): FakeCtx {
 let contexts: FakeCtx[] = [];
 /** One context per canvas, the way a real canvas answers getContext. */
 let ctxByCanvas = new WeakMap<HTMLCanvasElement, FakeCtx>();
+/** The first-frame bitmaps the fake decoder answered with, in decode order. */
+let bitmaps: { width: number; height: number; close: ReturnType<typeof vi.fn> }[] = [];
 /** What the next toBlob answers; null exercises the export failure path. */
 let blobResult: Blob | null = new Blob(["png"], { type: "image/png" });
 /** The stubbed image measurements: element box and natural size. */
@@ -125,6 +128,7 @@ let root: Root;
 beforeEach(() => {
   contexts = [];
   ctxByCanvas = new WeakMap();
+  bitmaps = [];
   blobResult = new Blob(["png"], { type: "image/png" });
   boxW = 400;
   boxH = 300;
@@ -132,6 +136,17 @@ beforeEach(() => {
   naturalH = 600;
   FakeResizeObserver.instances = [];
   localStorage.clear();
+
+  // The first-frame decoder answers with the stubbed natural size; each call
+  // is recorded so a test can tell one decode from a per-stroke re-decode.
+  vi.stubGlobal(
+    "createImageBitmap",
+    vi.fn(async () => {
+      const bitmap = { width: naturalW, height: naturalH, close: vi.fn() };
+      bitmaps.push(bitmap);
+      return bitmap;
+    }),
+  );
 
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement, kind: string) {
     if (kind !== "2d") return null;
@@ -153,6 +168,9 @@ beforeEach(() => {
   Object.defineProperty(HTMLImageElement.prototype, "clientHeight", { configurable: true, get: () => boxH });
   Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", { configurable: true, get: () => naturalW });
   Object.defineProperty(HTMLImageElement.prototype, "naturalHeight", { configurable: true, get: () => naturalH });
+  // Without an img the stage div is the letterbox box the canvas follows.
+  Object.defineProperty(HTMLDivElement.prototype, "clientWidth", { configurable: true, get: () => boxW });
+  Object.defineProperty(HTMLDivElement.prototype, "clientHeight", { configurable: true, get: () => boxH });
   Element.prototype.setPointerCapture = vi.fn();
   Element.prototype.releasePointerCapture = vi.fn();
 
@@ -192,7 +210,7 @@ async function gesture(points: readonly (readonly [number, number])[]): Promise<
   }
 }
 
-/** Mount the real surface and settle the image load with the stubbed natural size. */
+/** Mount the real surface and settle its decode with the stubbed natural size. */
 async function mountSurface(props: Partial<AnnotateSurfaceProps> = {}): Promise<AnnotateSurfaceProps> {
   const full: AnnotateSurfaceProps = {
     bytes: new Uint8Array([1, 2, 3]),
@@ -204,11 +222,18 @@ async function mountSurface(props: Partial<AnnotateSurfaceProps> = {}): Promise<
   await act(async () => {
     root.render(createElement(AnnotateSurface, full));
   });
-  const img = host.querySelector("img");
-  expect(img, "missing surface img").not.toBeNull();
-  await act(async () => {
-    img?.dispatchEvent(new Event("load"));
-  });
+  const mime = mimeFor(full.path);
+  if (mime === "image/gif" || mime === "image/x-icon") {
+    // An animated source has no img to settle: its first frame decodes from
+    // the bytes, and the decode promise lands in the act flush.
+    await act(async () => {});
+  } else {
+    const img = host.querySelector("img");
+    expect(img, "missing surface img").not.toBeNull();
+    await act(async () => {
+      img?.dispatchEvent(new Event("load"));
+    });
+  }
   return full;
 }
 
@@ -446,6 +471,84 @@ describe("annotate surface", () => {
     expect(host.querySelector('[data-testid="fs-annotate-error"]')).not.toBeNull();
     await click("fs-annotate-cancel");
     expect(onExit).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * Animated sources are edited as their first frame, and the frame must not
+ * keep moving under the strokes: the surface draws the decoded frame as the
+ * canvas's own base instead of rendering an animating img. What is pinned here
+ * is the DOM contract (no img while editing) and the one-decode identity;
+ * pixel fidelity of the first frame is browser acceptance.
+ */
+describe("annotate animated sources", () => {
+  it("edits a gif without an img: the canvas draws the decoded first frame as its base", async () => {
+    await mountSurface({ path: "art/a.gif" });
+    expect(host.querySelector("img")).toBeNull();
+    const canvas = host.querySelector("canvas");
+    expect(canvas?.getAttribute("width")).toBe("800");
+    expect(canvas?.getAttribute("height")).toBe("600");
+    const ctx = contexts[0] as FakeCtx;
+    const base = ctx.calls.filter(call => call.method === "drawImage");
+    expect(base.length).toBeGreaterThan(0);
+    expect(base[0]?.args[0]).toBe(bitmaps[0]);
+    expect(host.querySelector('[data-testid="fs-annotate-hint"]')?.textContent).toBe("动图按首帧编辑");
+  });
+
+  it("replays strokes over the same frozen frame, never a fresh decode", async () => {
+    await mountSurface({ path: "art/a.gif" });
+    await click("fs-annotate-tool-serial");
+    const ctx = contexts[0] as FakeCtx;
+    await gesture([[100, 80]]);
+    const draws = ctx.calls.filter(call => call.method === "drawImage");
+    expect(draws.length).toBeGreaterThanOrEqual(2);
+    expect(draws.every(call => call.args[0] === bitmaps[0])).toBe(true);
+    expect(fillTexts(ctx, "1")).toBe(1);
+    expect(bitmaps).toHaveLength(1);
+  });
+
+  it("exports the displayed first frame without decoding again", async () => {
+    const onFinish = vi.fn();
+    await mountSurface({ path: "art/a.gif", onFinish });
+    await click("fs-annotate-tool-serial");
+    await gesture([[100, 80]]);
+    await click("fs-annotate-finish");
+    await act(async () => {});
+    expect(onFinish).toHaveBeenCalledTimes(1);
+    const exportCtx = contexts[1] as FakeCtx;
+    const draw = exportCtx.calls.find(call => call.method === "drawImage");
+    expect(draw?.args[0]).toBe(bitmaps[0]);
+    expect(fillTexts(exportCtx, "1")).toBe(1);
+    expect(bitmaps).toHaveLength(1);
+    // The displayed base outlives the export; only unmount may close it.
+    expect(bitmaps[0]?.close).not.toHaveBeenCalled();
+  });
+
+  it("a failed first-frame decode offers the exit instead of an animating img", async () => {
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => {
+        throw new Error("bad gif");
+      }),
+    );
+    const onExit = vi.fn();
+    await mountSurface({ path: "art/a.gif", onExit });
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.querySelector("canvas")).toBeNull();
+    expect(host.querySelector('[data-testid="fs-annotate-error"]')?.textContent).toBe("图片解码失败");
+    await click("fs-annotate-cancel");
+    expect(onExit).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses an oversized gif before any canvas is allocated", async () => {
+    naturalW = 8000;
+    naturalH = 6000;
+    const onRefuse = vi.fn();
+    await mountSurface({ path: "art/a.gif", onRefuse });
+    expect(onRefuse).toHaveBeenCalledTimes(1);
+    expect(String(onRefuse.mock.calls[0]?.[0])).toContain("4000 万");
+    expect(host.querySelector("canvas")).toBeNull();
+    expect(contexts).toHaveLength(0);
   });
 });
 

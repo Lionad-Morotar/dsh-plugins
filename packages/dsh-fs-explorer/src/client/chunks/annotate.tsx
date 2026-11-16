@@ -1,14 +1,20 @@
 /**
  * The annotation tool surface: five tools over one image, drawn on a canvas
- * overlay and committed as immutable strokes.
+ * and committed as immutable strokes.
  *
- * The surface owns its img (the same classes the shared image viewer uses, so
- * the layout does not change when editing starts) and a canvas positioned by
- * the contain rectangle: an `object-fit: contain` img letterboxes its picture,
- * so the overlay must follow the drawn rectangle, not the element box. The
- * backing store is the image's natural size — what is drawn is what the export
- * shows at full resolution — and pointer coordinates are mapped back through
- * the same rectangle.
+ * A static source keeps the shared viewer's img (the same classes, so the
+ * layout does not change when editing starts) with a transparent stroke canvas
+ * over it. An animated source renders no img at all: its first frame is
+ * decoded once from the bytes and drawn as the canvas's own base, because an
+ * img would keep animating under strokes committed against frame one, and the
+ * export would composite a different picture than the reader drew over.
+ *
+ * Either way the canvas is positioned by the contain rectangle: the letterbox
+ * box is the img for a static source and the stage itself for an animated one,
+ * and the drawn rectangle, not the element box, is what the overlay follows.
+ * The backing store is the image's natural size — what is drawn is what the
+ * export shows at full resolution — and pointer coordinates are mapped back
+ * through the same rectangle.
  *
  * Strokes are never edited after commit (a product decision): there is no
  * hit-test, undo/redo replays the op stacks, and the serial counter falls back
@@ -295,14 +301,17 @@ function dragGeom(tool: AnnotateTool, style: ToolStyle, start: Point, current: P
 /**
  * The editing surface over one image.
  * @param props - the bytes, the path that picks their MIME, and the pane's callbacks.
- * @returns the tool row, the letterboxed image with its canvas overlay, and the text input.
+ * @returns the tool row, the letterboxed picture with its stroke canvas, and the text input.
  */
 export function AnnotateSurface({ bytes, path, t, onExit, onFinish, onRefuse }: AnnotateSurfaceProps): ReactElement {
   const mime = useMemo(() => mimeFor(path), [path]);
+  const animated = mime === "image/gif" || mime === "image/x-icon";
+  // An animated source decodes its base straight from the bytes; a blob URL
+  // would only feed an img this mode must not render.
   const blobUrl = useMemo(() => {
-    if (mime === null) return null;
+    if (mime === null || animated) return null;
     return URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: mime }));
-  }, [mime, bytes]);
+  }, [mime, animated, bytes]);
   useEffect(() => () => {
     if (blobUrl !== null) URL.revokeObjectURL(blobUrl);
   }, [blobUrl]);
@@ -318,9 +327,13 @@ export function AnnotateSurface({ bytes, path, t, onExit, onFinish, onRefuse }: 
   const [finishing, setFinishing] = useState(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // The decoded first frame an animated source is edited over; null for a
+  // static source, whose base is the img itself.
+  const baseRef = useRef<ImageBitmap | null>(null);
   // The drawing handlers run between renders and must read the current state,
   // not the closure of the render that attached them.
   const historyRef = useRef(history);
@@ -339,7 +352,6 @@ export function AnnotateSurface({ bytes, path, t, onExit, onFinish, onRefuse }: 
 
   const tooLarge = natural !== null && natural.w * natural.h > MAX_PIXELS;
   const failed = decodeFailed || mime === null;
-  const animated = mime === "image/gif" || mime === "image/x-icon";
   const rect = containRect(natural ?? { w: 0, h: 0 }, box);
   const scale = natural !== null && natural.w > 0 ? rect.w / natural.w : 0;
 
@@ -359,19 +371,51 @@ export function AnnotateSurface({ bytes, path, t, onExit, onFinish, onRefuse }: 
     }
   }, [natural, onRefuse, t]);
 
-  // The overlay follows the img's element box: a panel resize changes the
-  // contain rectangle, and the canvas must move with it or every stroke lands
-  // offset. The backing store never changes, so this is a reposition, not a redraw.
+  // An animated source is edited as its first frame: decode it once from the
+  // bytes and let the canvas draw it as the base. A decoder that cannot answer
+  // (absent API, corrupt bytes) leaves the error row rather than an animating
+  // surface, because strokes committed against a moving picture would export
+  // misaligned.
   useEffect(() => {
-    const img = imgRef.current;
-    if (img === null || natural === null || tooLarge || failed) return undefined;
-    const measure = (): void => setBox({ w: img.clientWidth, h: img.clientHeight });
+    if (!animated || failed) return undefined;
+    let disposed = false;
+    let decoded: ImageBitmap | null = null;
+    void (async () => {
+      try {
+        if (typeof createImageBitmap !== "function") throw new Error("annotate: no first-frame decoder");
+        decoded = await createImageBitmap(new Blob([bytes as unknown as BlobPart], { type: mime ?? "image/png" }));
+        if (disposed) {
+          decoded.close();
+          return;
+        }
+        baseRef.current = decoded;
+        setNatural({ w: decoded.width, h: decoded.height });
+      } catch {
+        if (!disposed) setDecodeFailed(true);
+      }
+    })();
+    return () => {
+      disposed = true;
+      if (baseRef.current === decoded) baseRef.current = null;
+      decoded?.close();
+    };
+  }, [animated, failed, bytes, mime]);
+
+  // The canvas follows the letterbox box: a panel resize changes the contain
+  // rectangle, and the canvas must move with it or every stroke lands offset.
+  // A static source's box is the img (the shared viewer classes fill the
+  // stage); an animated source has no img, so the stage itself is the box. The
+  // backing store never changes, so this is a reposition, not a redraw.
+  useEffect(() => {
+    const el = animated ? stageRef.current : imgRef.current;
+    if (el === null || natural === null || tooLarge || failed) return undefined;
+    const measure = (): void => setBox({ w: el.clientWidth, h: el.clientHeight });
     measure();
     if (typeof ResizeObserver === "undefined") return undefined;
     const observer = new ResizeObserver(measure);
-    observer.observe(img);
+    observer.observe(el);
     return () => observer.disconnect();
-  }, [natural, tooLarge, failed]);
+  }, [animated, natural, tooLarge, failed]);
 
   const redraw = useCallback((): void => {
     const canvas = canvasRef.current;
@@ -380,6 +424,8 @@ export function AnnotateSurface({ bytes, path, t, onExit, onFinish, onRefuse }: 
     const ctx = canvas.getContext("2d");
     if (ctx === null) return;
     ctx.clearRect(0, 0, size.w, size.h);
+    const base = baseRef.current;
+    if (base !== null) ctx.drawImage(base, 0, 0, size.w, size.h);
     for (const op of historyRef.current.ops) drawOp(ctx, op.tool, op.style, op.geom);
     const preview = previewRef.current;
     if (preview !== null) drawOp(ctx, preview.tool, preview.style, preview.geom);
@@ -543,9 +589,12 @@ export function AnnotateSurface({ bytes, path, t, onExit, onFinish, onRefuse }: 
   /** Composite the photo and the strokes at natural resolution and hand the PNG up. */
   const finish = (): void => {
     if (onFinish === undefined || finishing) return;
-    const img = imgRef.current;
     const size = naturalRef.current;
-    if (img === null || size === null) return;
+    // The export composites the same base the surface displays: the decoded
+    // first frame for an animated source, the img itself for a static one.
+    // What the reader drew over is exactly what the PNG carries.
+    const source: CanvasImageSource | null = animated ? baseRef.current : imgRef.current;
+    if (size === null || source === null) return;
     setFinishing(true);
     setExportError(null);
     void (async () => {
@@ -555,20 +604,7 @@ export function AnnotateSurface({ bytes, path, t, onExit, onFinish, onRefuse }: 
         out.height = size.h;
         const ctx = out.getContext("2d");
         if (ctx === null) throw new Error("annotate: no 2d context for the export");
-        // An animated <img> shows whichever frame is current; the export must
-        // take frame one, which createImageBitmap decodes from the bytes.
-        let source: CanvasImageSource = img;
-        let bitmap: ImageBitmap | null = null;
-        if (animated && typeof createImageBitmap === "function") {
-          try {
-            bitmap = await createImageBitmap(new Blob([bytes as unknown as BlobPart], { type: mime ?? "image/png" }));
-            source = bitmap;
-          } catch {
-            bitmap = null;
-          }
-        }
         ctx.drawImage(source, 0, 0, size.w, size.h);
-        bitmap?.close();
         for (const op of historyRef.current.ops) drawOp(ctx, op.tool, op.style, op.geom);
         const blob = await new Promise<Blob | null>(resolve => out.toBlob(resolve, "image/png"));
         if (blob === null) {
@@ -656,15 +692,17 @@ export function AnnotateSurface({ bytes, path, t, onExit, onFinish, onRefuse }: 
           {t("annotate.decodeFailed")}
         </div>
       ) : (
-        <div className="fx-annotate-stage preview-more-image-surface">
-          <img
-            ref={imgRef}
-            className="preview-more-image"
-            src={blobUrl ?? undefined}
-            alt={t("preview.surface.image.title")}
-            onLoad={event => setNatural({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })}
-            onError={() => setDecodeFailed(true)}
-          />
+        <div className="fx-annotate-stage preview-more-image-surface" ref={stageRef}>
+          {!animated ? (
+            <img
+              ref={imgRef}
+              className="preview-more-image"
+              src={blobUrl ?? undefined}
+              alt={t("preview.surface.image.title")}
+              onLoad={event => setNatural({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })}
+              onError={() => setDecodeFailed(true)}
+            />
+          ) : null}
           {natural !== null ? (
             <canvas
               ref={canvasRef}
@@ -673,6 +711,8 @@ export function AnnotateSurface({ bytes, path, t, onExit, onFinish, onRefuse }: 
               width={natural.w}
               height={natural.h}
               tabIndex={0}
+              role={animated ? "img" : undefined}
+              aria-label={animated ? t("preview.surface.image.title") : undefined}
               style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
               onPointerDown={onPointerDown}
               onPointerMove={onPointerMove}
