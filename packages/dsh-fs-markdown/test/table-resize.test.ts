@@ -124,6 +124,49 @@ describe("TableWidget column resizing", () => {
     expect(a.eq(new TableWidget(table, DOC))).toBe(false);
   });
 
+  it("leaves the store alone when a press never moved the edge", () => {
+    const { wrap, onWidthChange } = mount();
+    handleOf(wrap, 0).dispatchEvent(mouse("mousedown", 100));
+    document.dispatchEvent(mouse("mouseup", 100));
+    expect(onWidthChange).not.toHaveBeenCalled();
+    expect(colsOf(wrap)[0]?.style.width).toBe("");
+  });
+
+  it("keeps an injected width through a zero-delta click", () => {
+    const { wrap, onWidthChange } = mount({ 0: 200 });
+    handleOf(wrap, 0).dispatchEvent(mouse("mousedown", 90));
+    document.dispatchEvent(mouse("mouseup", 90));
+    expect(onWidthChange).not.toHaveBeenCalled();
+    expect(colsOf(wrap)[0]?.style.width).toBe("200px");
+  });
+
+  it("rests on the width the browser actually renders, syncing the inline rule", () => {
+    const { wrap, onWidthChange } = mount({ 0: 120 });
+    const col = colsOf(wrap)[0];
+    if (col === undefined) throw new Error("no col");
+    // The CSS floor can hold a column wider than the gesture asked. jsdom
+    // measures 0, so the rendered width is stubbed to the floored value the
+    // real browser would report.
+    vi.spyOn(col, "getBoundingClientRect").mockReturnValue({ width: 99 } as DOMRect);
+    handleOf(wrap, 0).dispatchEvent(mouse("mousedown", 100));
+    document.dispatchEvent(mouse("mousemove", 60));
+    expect(col.style.width).toBe("80px");
+    document.dispatchEvent(mouse("mouseup", 60));
+    expect(onWidthChange).toHaveBeenCalledWith(0, 99);
+    expect(col.style.width).toBe("99px");
+    expect(handleOf(wrap, 0).getAttribute("aria-valuenow")).toBe("99");
+  });
+
+  it("rests a keyboard nudge on the rendered width too", () => {
+    const { wrap, onWidthChange } = mount({ 0: 120 });
+    const col = colsOf(wrap)[0];
+    if (col === undefined) throw new Error("no col");
+    vi.spyOn(col, "getBoundingClientRect").mockReturnValue({ width: 99 } as DOMRect);
+    handleOf(wrap, 0).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(onWidthChange).toHaveBeenCalledWith(0, 99);
+    expect(col.style.width).toBe("99px");
+  });
+
   it("keeps a handle press out of the editor while a cell press still reveals source", () => {
     const { wrap, dispatch } = mount();
     handleOf(wrap, 0).dispatchEvent(mouse("mousedown", 10));
@@ -182,6 +225,9 @@ describe("TableWidget column resizing", () => {
     handleOf(wrap, 0).dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
     expect(onWidthChange).toHaveBeenCalledWith(0, null);
     expect(colsOf(wrap)[0]?.style.width).toBe("");
+    // A reset column has no width of its own; announcing a stale one would
+    // lie, so the value reads as unknown until the next gesture.
+    expect(handleOf(wrap, 0).getAttribute("aria-valuenow")).toBeNull();
   });
 
   it("leaves modifier chords with the host", () => {

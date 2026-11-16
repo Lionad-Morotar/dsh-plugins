@@ -81,6 +81,14 @@ function widthsFingerprint(widths: Readonly<Record<number, number>>): string {
     .join("|");
 }
 
+/** One draggable column edge: the strip, its column, and the cell it sits in. */
+interface ColumnEdge {
+  readonly index: number;
+  readonly handle: HTMLDivElement;
+  readonly col: HTMLTableColElement;
+  readonly cell: HTMLTableCellElement;
+}
+
 export class TableWidget extends WidgetType {
   /** Identity fingerprint: the table's source plus the widths injected this build. */
   private readonly key: string;
@@ -205,7 +213,7 @@ export class TableWidget extends WidgetType {
       const col = cols[index];
       const cell = headerRow.cells[index];
       if (col === undefined || cell === undefined) continue;
-      cell.append(this.buildHandle(index, col, cell));
+      cell.append(this.buildHandle({ index, col, cell }));
     }
   }
 
@@ -214,7 +222,8 @@ export class TableWidget extends WidgetType {
    * press: its mousedown is stopped here and at the wrapper, so the table
    * opens for editing only from its cells.
    */
-  private buildHandle(index: number, col: HTMLTableColElement, cell: HTMLTableCellElement): HTMLDivElement {
+  private buildHandle(edge: Omit<ColumnEdge, "handle">): HTMLDivElement {
+    const { index, col, cell } = edge;
     const handle = document.createElement("div");
     handle.className = "fmd-table-col-handle";
     handle.dataset.testid = "fs-md-col-handle";
@@ -235,14 +244,17 @@ export class TableWidget extends WidgetType {
       event.preventDefault();
       event.stopPropagation();
       if (event.button !== 0) return;
-      this.beginColumnDrag(index, col, cell, event);
+      this.beginColumnDrag({ ...edge, handle }, event);
     });
     handle.addEventListener("dblclick", () => {
       col.style.width = "";
+      // A dropped width leaves the column to the content's own layout, which
+      // is no width of its own to announce.
+      handle.removeAttribute("aria-valuenow");
       this.options.onWidthChange(index, null);
     });
     handle.addEventListener("keydown", event => {
-      this.applyColumnKey(index, col, cell, event);
+      this.applyColumnKey({ ...edge, handle }, event);
     });
     return handle;
   }
@@ -263,10 +275,12 @@ export class TableWidget extends WidgetType {
    *
    * Only the resting width is reported: the moves paint the drag, and the
    * gesture ends on mouseup or when the window loses focus, which is a
-   * pointer stranded outside the document. A drag that never moved still
-   * reports; what a zero delta means is the host's to interpret.
+   * pointer stranded outside the document. A press that never moved the
+   * edge rests where it started and reports nothing: pinning the width a
+   * click happened on is not an intent the reader expressed.
    */
-  private beginColumnDrag(index: number, col: HTMLTableColElement, cell: HTMLTableCellElement, start: MouseEvent): void {
+  private beginColumnDrag(edge: ColumnEdge, start: MouseEvent): void {
+    const { col, cell } = edge;
     const base = this.currentWidth(col, cell);
     let width = clampTableColumnWidth(base);
     const onMove = (event: MouseEvent): void => {
@@ -278,7 +292,8 @@ export class TableWidget extends WidgetType {
       document.removeEventListener("mouseup", end);
       window.removeEventListener("blur", end);
       document.body.classList.remove("fmd-col-resizing");
-      this.options.onWidthChange(index, width);
+      if (Math.round(width) === Math.round(base)) return;
+      this.reportWidth(edge, width);
     };
     document.body.classList.add("fmd-col-resizing");
     document.addEventListener("mousemove", onMove);
@@ -287,11 +302,29 @@ export class TableWidget extends WidgetType {
   }
 
   /**
+   * Rest a finished gesture on the width the browser actually renders.
+   *
+   * The cells keep a CSS floor wider than a small ask, so storing the ask
+   * would fork the store from the layout and leave a dead zone a later drag
+   * could not leave. A measured width (rounded) wins and is written back
+   * into the inline rule, keeping the DOM, the store and the next read on
+   * one number; a layout-less host measures 0 and keeps the gesture's value.
+   */
+  private reportWidth(edge: ColumnEdge, candidate: number): void {
+    const rendered = Math.round(edge.col.getBoundingClientRect().width);
+    const width = rendered > 0 ? rendered : candidate;
+    edge.col.style.width = `${width}px`;
+    edge.handle.setAttribute("aria-valuenow", String(width));
+    this.options.onWidthChange(edge.index, width);
+  }
+
+  /**
    * One keydown on a focused edge. The translator hands back null for a chord
    * carrying a modifier; those stay with the host, so nothing is prevented
    * and the event keeps bubbling to the editor's own keymap.
    */
-  private applyColumnKey(index: number, col: HTMLTableColElement, cell: HTMLTableCellElement, event: KeyboardEvent): void {
+  private applyColumnKey(edge: ColumnEdge, event: KeyboardEvent): void {
+    const { index, col, cell } = edge;
     const modifierHeld = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey;
     const action = columnKeyAction(event.key, modifierHeld);
     if (action === null) return;
@@ -299,6 +332,7 @@ export class TableWidget extends WidgetType {
     event.stopPropagation();
     if (action.kind === "reset") {
       col.style.width = "";
+      edge.handle.removeAttribute("aria-valuenow");
       this.options.onWidthChange(index, null);
       return;
     }
@@ -308,7 +342,7 @@ export class TableWidget extends WidgetType {
       : MAX_TABLE_COLUMN_WIDTH;
     const width = clampTableColumnWidth(next);
     col.style.width = `${width}px`;
-    this.options.onWidthChange(index, width);
+    this.reportWidth(edge, width);
   }
 
   /**

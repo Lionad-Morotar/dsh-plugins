@@ -157,6 +157,14 @@ describe("EditorBody table column persistence", () => {
     expect(cols()[0]?.style.width).toBe("");
   });
 
+  it("stores nothing when a drag never moved", async () => {
+    await mountBody();
+
+    dragColumn(0, 100, 100);
+
+    expect(widthsDoc(storage)).toEqual({});
+  });
+
   it("drops the stored entry when the handle is double-clicked", async () => {
     await mountBody();
     dragColumn(0, 100, 140);
