@@ -26,6 +26,7 @@
  * wrapper beside it keeps working exactly as before.
  */
 
+import { closestFrom, isOutsideFloats, readFloatDismiss } from "./float-dismiss.ts";
 import { readSidebarFloat, type SidebarFloatStorage } from "./sidebar-float.ts";
 
 /** The right column: its parent is the frame that owns the grid. */
@@ -39,6 +40,11 @@ const FRAME_MARK = "data-better-floatbar";
 
 /** The sheet id, so a reload replaces rather than stacks it. */
 const FLOAT_SHEET_ID = "dsh-better-sidebar-float";
+
+/** The panel's collapse control, and the marker the dismissal rule reads. */
+const TOGGLE_CONTROL = "[data-sidebar-right-toggle]";
+const SURFACE_MARK = "data-dsh-float-surface";
+const SURFACE_SELECTOR = "[data-sidebar-right-panel][" + SURFACE_MARK + "]";
 
 /**
  * The floating card.
@@ -93,6 +99,7 @@ export interface SidebarFloatElementFace {
   getAttribute?(name: string): string | null;
   setAttribute?(name: string, value: string): void;
   removeAttribute?(name: string): void;
+  click?(): void;
   readonly parentElement?: SidebarFloatElementFace | null;
 }
 
@@ -102,6 +109,8 @@ export interface SidebarFloatDocumentFace {
   createElement?(tag: string): { id: string; textContent: string | null };
   head?: { appendChild(node: unknown): void };
   getElementById?(id: string): unknown;
+  addEventListener?(type: "pointerdown", listener: (event: { target: EventTarget | null }) => void, capture?: boolean): void;
+  removeEventListener?(type: "pointerdown", listener: (event: { target: EventTarget | null }) => void, capture?: boolean): void;
 }
 
 /** Everything one installation needs; the host supplies these, the tests fake them. */
@@ -130,6 +139,27 @@ export function installSidebarFloat(deps: SidebarFloatDeps): () => void {
   const previousOpen = layout.openRightbar;
   const previousClose = layout.closeRightbar;
   let disposed = false;
+
+  /**
+   * The dismissal rule.
+   *
+   * A pointer press outside every floating surface collapses the panel through
+   * its own control (`data-sidebar-right-toggle`), not by calling layout: the
+   * expanded flag is per-Session state owned by the sidebar package, and its
+   * button is the gesture a reader would use. The preference is read at press
+   * time, so the settings switch applies to the next click without a reload.
+   */
+  const onPointerDown = (event: { target: EventTarget | null }): void => {
+    // A docked panel is part of the frame: a press in the conversation is the
+    // reader using the page, not a gesture against the panel.
+    if (!readSidebarFloat(storage).float) return;
+    if (!readFloatDismiss(storage).dismissOnOutsideClick) return;
+    if (doc.querySelector(OPEN_PANEL) === null) return;
+    if (closestFrom(event.target, "[data-sidebar-right-expand]")) return;
+    if (!isOutsideFloats(event.target)) return;
+    doc.querySelector(TOGGLE_CONTROL)?.click?.();
+  };
+  doc.addEventListener?.("pointerdown", onPointerDown, true);
 
   const openRightbar = (track: boolean, fullscreen: boolean): void => {
     const floating = readSidebarFloat(storage).float;
@@ -161,6 +191,7 @@ export function installSidebarFloat(deps: SidebarFloatDeps): () => void {
     if (disposed) return;
     disposed = true;
     unmarkFrame(doc);
+    doc.removeEventListener?.("pointerdown", onPointerDown, true);
     if (layout.openRightbar === openRightbar) layout.openRightbar = previousOpen;
     if (layout.closeRightbar === closeRightbar) layout.closeRightbar = previousClose;
     if (installationOf(layout)?.open === openRightbar) Reflect.deleteProperty(layout, INSTALLED);
@@ -182,11 +213,15 @@ function markFrame(doc: SidebarFloatDocumentFace): void {
   if (frame === undefined || frame === null) return;
   installSheet(doc);
   frame.setAttribute?.(FRAME_MARK, "");
+  // The dismissal rule treats every float as "inside", so the panel has to
+  // carry the marker its sibling (the terminal card) carries too.
+  doc.querySelector(OPEN_PANEL)?.setAttribute?.(SURFACE_MARK, "");
 }
 
 /** Drop the mark; the sheet stays installed for the next open. */
 function unmarkFrame(doc: SidebarFloatDocumentFace): void {
   doc.querySelector(RIGHTBAR_COLUMN)?.parentElement?.removeAttribute?.(FRAME_MARK);
+  doc.querySelector(SURFACE_SELECTOR)?.removeAttribute?.(SURFACE_MARK);
 }
 
 /** Put the sheet in the document once; a second install reuses the same tag. */

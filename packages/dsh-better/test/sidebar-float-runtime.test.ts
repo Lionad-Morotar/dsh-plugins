@@ -10,6 +10,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 
+import { FLOAT_DISMISS_STORAGE_KEY, FLOAT_SURFACE_SELECTOR } from "../src/client/float-dismiss.ts";
 import { SIDEBAR_FLOAT_STORAGE_KEY, type SidebarFloatStorage } from "../src/client/sidebar-float.ts";
 import {
   installSidebarFloat,
@@ -17,9 +18,10 @@ import {
   type SidebarFloatLayoutFace,
 } from "../src/client/sidebar-float-runtime.ts";
 
-/** Storage holding one document. */
-function storageWith(float: boolean): SidebarFloatStorage {
-  const entries = new Map([[SIDEBAR_FLOAT_STORAGE_KEY, JSON.stringify({ float })]]);
+/** Storage holding the float document, plus an optional dismissal document. */
+function storageWith(float: boolean, dismiss?: boolean): SidebarFloatStorage {
+  const entries = new Map<string, string>([[SIDEBAR_FLOAT_STORAGE_KEY, JSON.stringify({ float })]]);
+  if (dismiss !== undefined) entries.set(FLOAT_DISMISS_STORAGE_KEY, JSON.stringify({ dismissOnOutsideClick: dismiss }));
   return {
     getItem: (key) => entries.get(key) ?? null,
     setItem: (key, value) => {
@@ -50,10 +52,19 @@ function fakeFrame(): { attributes: Map<string, string>; setAttribute: (n: strin
 function fakeDocument(openPanel: { getAttribute(name: string): string | null } | null = null) {
   const frame = fakeFrame();
   const styles: { id: string; textContent: string | null }[] = [];
+  const listeners: { type: string; listener: (event: { target: EventTarget | null }) => void }[] = [];
+  const controls: { clicked: number } = { clicked: 0 };
   const doc: SidebarFloatDocumentFace = {
     querySelector: (selector) => {
       if (selector === "[data-rightbar-col]") return { parentElement: frame };
       if (selector === "[data-sidebar-right-panel][data-sidebar-right-open]") return openPanel;
+      if (selector === "[data-sidebar-right-toggle]") {
+        return {
+          click: () => {
+            controls.clicked += 1;
+          },
+        };
+      }
       return null;
     },
     createElement: () => {
@@ -65,8 +76,20 @@ function fakeDocument(openPanel: { getAttribute(name: string): string | null } |
       appendChild: () => undefined,
     },
     getElementById: (id) => styles.find((style) => style.id === id) ?? null,
+    addEventListener: (type, listener) => {
+      listeners.push({ type, listener });
+    },
+    removeEventListener: (type, listener) => {
+      const index = listeners.findIndex(entry => entry.type === type && entry.listener === listener);
+      if (index >= 0) listeners.splice(index, 1);
+    },
   };
-  return { doc, frame, styles };
+  /** Press somewhere: the runtime's one document listener decides. */
+  const press = (selectorHit: string | null): void => {
+    const element = { closest: (value: string) => (selectorHit === value ? {} : null) } as unknown as EventTarget;
+    for (const entry of [...listeners]) entry.listener({ target: element });
+  };
+  return { doc, frame, styles, press, controls, listeners };
 }
 
 /** A layout service whose two actions are spies. */
@@ -156,5 +179,64 @@ describe("sidebar float runtime", () => {
     expect(styles).toHaveLength(1);
     expect(styles[0]?.id).toBe("dsh-better-sidebar-float");
     expect(styles[0]?.textContent).toContain("data-better-floatbar");
+  });
+});
+
+describe("sidebar float outside click", () => {
+  it("collapses the panel when the press lands outside every float", () => {
+    const layout = fakeLayout();
+    const { doc, press, controls } = fakeDocument({ getAttribute: () => "push" });
+    installSidebarFloat({ layout, document: doc, storage: storageWith(true) });
+
+    press(null);
+    expect(controls.clicked).toBe(1);
+  });
+
+  it("keeps the panel alive for a press inside a float or on the opener", () => {
+    const layout = fakeLayout();
+    const { doc, press, controls } = fakeDocument({ getAttribute: () => "push" });
+    installSidebarFloat({ layout, document: doc, storage: storageWith(true) });
+
+    press(FLOAT_SURFACE_SELECTOR);
+    press("[data-sidebar-right-expand]");
+    expect(controls.clicked).toBe(0);
+  });
+
+  it("does nothing while the panel is docked", () => {
+    const layout = fakeLayout();
+    const { doc, press, controls } = fakeDocument({ getAttribute: () => "push" });
+    installSidebarFloat({ layout, document: doc, storage: storageWith(false) });
+
+    press(null);
+    expect(controls.clicked).toBe(0);
+  });
+
+  it("does nothing when the reader turned the rule off", () => {
+    const layout = fakeLayout();
+    const { doc, press, controls } = fakeDocument({ getAttribute: () => "push" });
+    installSidebarFloat({ layout, document: doc, storage: storageWith(true, false) });
+
+    press(null);
+    expect(controls.clicked).toBe(0);
+  });
+
+  it("does nothing while the panel is closed", () => {
+    const layout = fakeLayout();
+    const { doc, press, controls } = fakeDocument(null);
+    installSidebarFloat({ layout, document: doc, storage: storageWith(true) });
+
+    press(null);
+    expect(controls.clicked).toBe(0);
+  });
+
+  it("stops listening after the disposer runs", () => {
+    const layout = fakeLayout();
+    const { doc, press, controls, listeners } = fakeDocument({ getAttribute: () => "push" });
+    const remove = installSidebarFloat({ layout, document: doc, storage: storageWith(true) });
+    expect(listeners).toHaveLength(1);
+    remove();
+    expect(listeners).toHaveLength(0);
+    press(null);
+    expect(controls.clicked).toBe(0);
   });
 });

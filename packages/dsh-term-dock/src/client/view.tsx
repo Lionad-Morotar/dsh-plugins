@@ -20,6 +20,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, typ
 
 import { createTerminalPanel } from "./terminal-panel.tsx";
 import { pickColumn } from "./column.ts";
+import { isOutsideFloats, readDismissOutside } from "./dismiss.ts";
 import { dockFrame, type DockFrame } from "./frame.ts";
 import { createDockController, type DockVisibilitySource } from "./dock-controller.ts";
 import { CLOSE_ARM_MS, IDLE_ARM, isArmed, pressClose, reconcileArm, type CloseArm } from "./close-arm.ts";
@@ -106,6 +107,20 @@ const DOCK_TOP_INSET = 24;
 
 /** Narrower than this and the card stops following the column. */
 const DOCK_MIN_WIDTH = 420;
+
+/**
+ * The window-local document the dismissal preference lives in.
+ *
+ * Read when a press arrives rather than captured at mount, so a settings switch
+ * applies to the next click without reloading the card.
+ */
+function deviceStorage(): { getItem(key: string): string | null } | undefined {
+  try {
+    return typeof localStorage === "undefined" ? undefined : localStorage;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * The custom property the dock publishes for its surface.
@@ -688,6 +703,21 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
       return () => root.removeEventListener("focusout", disarm);
     }, []);
     useEffect(() => {
+      if (!visible) return undefined;
+      // The dismissal rule, shared with the floating right panel: a press that
+      // lands outside every float collapses the dock through the core's own
+      // switch, which is the same transition the keyboard command publishes, so
+      // the processes stay alive exactly as a manual collapse leaves them.
+      const onPointerDown = (event: PointerEvent): void => {
+        if (!readDismissOutside(deviceStorage())) return;
+        if (!isOutsideFloats(event.target)) return;
+        visibility.set?.(false);
+      };
+      document.addEventListener("pointerdown", onPointerDown, true);
+      return () => document.removeEventListener("pointerdown", onPointerDown, true);
+    }, [visible, visibility]);
+
+    useEffect(() => {
       const root = rootRef.current;
       if (root === null) return undefined;
       // Wheel isolation: the dock sits inside the conversation's scroll body, so a
@@ -718,6 +748,7 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
       <section
         aria-label={t("dock.title")}
         data-workbench-dock="term-dock"
+        data-dsh-float-surface
         data-dock-mode={snapshot.mode}
         data-dock-visible={visible ? "true" : "false"}
         data-panel-count={panels.length}

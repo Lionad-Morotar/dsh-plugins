@@ -59,6 +59,7 @@ import { readLayoutWidths } from "./layout-widths.ts";
 import { readPanelGrow, writePanelGrow } from "./panel-grow.ts";
 import { insertLayoutPageStyles, LayoutSettingsPage } from "./layout-page.tsx";
 import { installPanelGrow, type PanelGrowLayoutFace } from "./panel-grow-runtime.ts";
+import { readFloatDismiss, writeFloatDismiss } from "./float-dismiss.ts";
 import { readSidebarFloat, writeSidebarFloat } from "./sidebar-float.ts";
 import { installSidebarFloat } from "./sidebar-float-runtime.ts";
 import { CompactionStat } from "./compaction-stat.tsx";
@@ -1072,6 +1073,8 @@ export const clientPlugin = {
               LayoutSettingsPage({
                 float: () => readSidebarFloat(storage),
                 saveFloat: next => writeSidebarFloat(storage, next),
+                dismiss: () => readFloatDismiss(storage),
+                saveDismiss: next => writeFloatDismiss(storage, next),
                 grow: () => readPanelGrow(storage),
                 saveGrow: next => writePanelGrow(storage, next),
                 translate: aliasText,

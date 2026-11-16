@@ -106,6 +106,8 @@ export const DICTIONARIES: Readonly<Record<string, Readonly<Record<string, strin
     "layout.heading": "布局",
     "layout.float": "右侧栏以浮窗打开",
     "layout.floatHint": "浮在对话之上，不挤压正文，也不改变窗口大小。关掉后回到原生分栏。",
+    "layout.dismiss": "点击浮窗外部收起",
+    "layout.dismissHint": "右侧栏与终端共用这条规则；点进另一个浮窗不算外部。",
     "layout.expandWindow": "打开右侧栏时窗口向右扩展",
     "layout.expandWindowHint":
       "只在浮窗关闭时生效；需要桌面端、右侧栏以普通方式打开，且屏幕右侧有空间。",
@@ -178,6 +180,8 @@ export const DICTIONARIES: Readonly<Record<string, Readonly<Record<string, strin
     "layout.heading": "Layout",
     "layout.float": "Open the right panel as a floating card",
     "layout.floatHint": "Floats over the conversation: the transcript keeps its width and the window keeps its size. Turn it off to return to the native column.",
+    "layout.dismiss": "Collapse a floating window on an outside click",
+    "layout.dismissHint": "Shared by the right panel and the terminal; clicking another floating window does not count as outside.",
     "layout.expandWindow": "Expand the window when the right panel opens",
     "layout.expandWindowHint":
       "Applies only while the floating card is off: desktop, normal panel presentation, and room on the right of the screen.",

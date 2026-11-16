@@ -324,7 +324,9 @@ pnpm --filter dsh-better build      # 产出 lib/
 
 视觉上是卡片而不是贴边栏。frame 上打 `data-better-floatbar` 标记，配一张 sheet：面板本体放开 `overflow`，面板体留 10px 外边距、16px 圆角、描边加 `--dsw-elevation-prominent` 阴影；停靠包里第一栏（`[data-dockkit-pane][data-dockkit-column='0']`）的 1px 左边线在浮窗里会把卡片切成双层框，标记生效期间置 `border-left: none`，分栏之间的线不受影响。内缩放在面板体而不是面板本身，是因为宿主用 `translateX(var(--dsh-sidebar-width))` 做入场滑动，面板宽度与滑动距离必须是同一个数；内缩加在外层会让收起状态在屏幕右缘留 10px 边。标记随开合增删，关闭即撤，面板滑出时不留下空卡片。全屏呈现不进这套样式（它本来就覆盖 frame），窄窗的自动全屏也照旧。
 
-偏好是 `localStorage` 的 `dsh-better.sidebar-float`，`{ "float": true }`，默认开，设置页「布局」第一行。关掉回到宿主原生分栏，桌面端的窗口外扩重新可用；两行互斥，浮窗开着时外扩那行禁用并写明原因。
+偏好是 `localStorage` 的 `dsh-better.sidebar-float`，`{ "float": true }`，默认开，设置页「布局」第一行。
+
+第三行「点击浮窗外部收起」写的是另一份文档 `dsh.float-dismiss`（`{ "dismissOnOutsideClick": true }`，默认开）。它不是本包私有：`dsh-term-dock` 读同一个键，两扇浮窗共用一条规则，点进另一扇浮窗不算「外部」（两扇窗的根都带 `data-dsh-float-surface`），菜单、选择器、对话框也不算（它们 portal 到 body，但仍属于打开它们的浮窗）。收起右侧栏走面板自己的收起按钮 `[data-sidebar-right-toggle]`，展开按钮的点击被排除，否则一次点击会先关再开。关掉回到宿主原生分栏，桌面端的窗口外扩重新可用；两行互斥，浮窗开着时外扩那行禁用并写明原因。
 
 写进 `test/sidebar-float.test.ts` 的只有偏好文档的四种坏形态，`test/sidebar-float-runtime.test.ts` 钉住三件事：浮窗开时上报 `track: false` 且 `fullscreen` 不变、关掉时原样透传、标记只在面板在屏上时存在；`test/layout-page.test.tsx` 钉住两行开关的默认值与互斥。真机验收（桌面端 1600×1225 窗口）：⌘⌥B 打开右栏，窗口尺寸不变、正文左缘不动，面板以 10px 内缩的圆角卡片盖在右侧；再点面板头的收起按钮，面板滑出、卡片边缘不残留。
 

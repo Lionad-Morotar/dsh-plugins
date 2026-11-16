@@ -22,6 +22,7 @@
  */
 import { useState, type ReactElement } from "react";
 
+import type { FloatDismissPreference } from "./float-dismiss.ts";
 import type { PanelGrowPreference } from "./panel-grow.ts";
 import type { SidebarFloatPreference } from "./sidebar-float.ts";
 
@@ -31,6 +32,10 @@ export interface LayoutPageProps {
   readonly float: () => SidebarFloatPreference;
   /** Persist the next floating preference; the runtime re-reads it on the next open. */
   readonly saveFloat: (next: SidebarFloatPreference) => void;
+  /** The persisted outside-click preference shared with the terminal card. */
+  readonly dismiss: () => FloatDismissPreference;
+  /** Persist the next outside-click preference. */
+  readonly saveDismiss: (next: FloatDismissPreference) => void;
   /** The persisted window-growth preference. */
   readonly grow: () => PanelGrowPreference;
   /** Persist the next window-growth preference. */
@@ -44,6 +49,8 @@ export interface LayoutPageCopy {
   readonly heading: string;
   readonly floatRow: string;
   readonly floatHint: string;
+  readonly dismissRow: string;
+  readonly dismissHint: string;
   readonly growRow: string;
   readonly growHint: string;
 }
@@ -62,6 +69,8 @@ export function layoutCopy(translate: (key: string) => string): LayoutPageCopy {
     heading: translate("layout.heading"),
     floatRow: translate("layout.float"),
     floatHint: translate("layout.floatHint"),
+    dismissRow: translate("layout.dismiss"),
+    dismissHint: translate("layout.dismissHint"),
     growRow: translate("layout.expandWindow"),
     growHint: translate("layout.expandWindowHint"),
   };
@@ -77,6 +86,7 @@ export function LayoutSettingsPage(props: LayoutPageProps): ReactElement {
   // Lazy so each document is read once, for the state its switch starts on; the
   // setters own every value after that.
   const [float, setFloat] = useState(() => props.float().float);
+  const [dismiss, setDismiss] = useState(() => props.dismiss().dismissOnOutsideClick);
   const [expand, setExpand] = useState(() => props.grow().expandWindow);
 
   return (
@@ -100,6 +110,26 @@ export function LayoutSettingsPage(props: LayoutPageProps): ReactElement {
       </label>
       <p className="dsh-better-layout-hint" data-testid="sidebar-float-hint">
         {copy.floatHint}
+      </p>
+      <label className="dsh-better-layout-row" data-disabled={float ? undefined : true}>
+        <span className="dsh-better-layout-title">{copy.dismissRow}</span>
+        <input
+          type="checkbox"
+          className="dsh-better-layout-switch"
+          data-testid="float-dismiss-switch"
+          // Only meaningful while a surface floats: a docked panel is part of
+          // the frame, and a click in the conversation must not close it.
+          disabled={!float}
+          checked={dismiss}
+          onChange={(event) => {
+            const next = event.target.checked;
+            setDismiss(next);
+            props.saveDismiss({ dismissOnOutsideClick: next });
+          }}
+        />
+      </label>
+      <p className="dsh-better-layout-hint" data-testid="float-dismiss-hint">
+        {copy.dismissHint}
       </p>
       <label className="dsh-better-layout-row" data-disabled={float ? undefined : true}>
         <span className="dsh-better-layout-title">{copy.growRow}</span>
