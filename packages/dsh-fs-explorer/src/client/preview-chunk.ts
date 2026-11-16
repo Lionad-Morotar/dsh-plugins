@@ -132,6 +132,13 @@ export interface FamilyViewProps {
    * host with a single always-on panel provides.
    */
   readonly visible?: boolean;
+  /**
+   * The annotation channel, present only while the pane is editing this image.
+   *
+   * Only the image family consumes it; the other families never receive one,
+   * so their previews are untouched by the editing half's existence.
+   */
+  readonly annotate?: AnnotateChannel;
 }
 
 /** Everything one family chunk exports. */
@@ -139,6 +146,50 @@ export interface FamilyChunkModule {
   /** Diagnostic marker: which family this chunk draws. Asserted by the build. */
   readonly renderer: PreviewFamily;
   readonly FamilyView: ComponentType<FamilyViewProps>;
+}
+
+/**
+ * What the annotation surface needs to draw over one image.
+ *
+ * The bytes are the family adapter's own read, handed straight through: the
+ * surface owns its blob URL and its canvas, and the adapter never learns what
+ * a stroke is. `onFinish` is the save channel's seam — absent, the surface's
+ * finish action stays disabled with its reason rather than pretending to save.
+ */
+export interface AnnotateSurfaceProps {
+  readonly bytes: Uint8Array;
+  readonly path: string;
+  readonly t: Translate;
+  /** Leave editing; the ops are scene state and go away with the surface. */
+  readonly onExit: () => void;
+  /** Receive the exported full-resolution PNG; wired by the save flow. */
+  readonly onFinish?: (png: Uint8Array) => void | Promise<void>;
+  /** Report a refusal the surface cannot recover from (an over-size decode). */
+  readonly onRefuse?: (reason: string) => void;
+}
+
+/**
+ * The annotate channel the pane hands the image family's body.
+ *
+ * Same shape as the find and quote channels — the pane owns the state and the
+ * callbacks, the body owns the pixels — plus the surface itself: the tool face
+ * lives in its own lazy chunk, so the component arrives here once the fetch
+ * lands and the body keeps the plain preview until then.
+ */
+export interface AnnotateChannel {
+  readonly active: boolean;
+  readonly onExit: () => void;
+  readonly onFinish?: (png: Uint8Array) => void | Promise<void>;
+  readonly onRefuse?: (reason: string) => void;
+  /** The tool surface from the lazy chunk; absent while it is still in flight. */
+  readonly surface?: ComponentType<AnnotateSurfaceProps>;
+}
+
+/** Everything the annotation chunk exports. */
+export interface AnnotateChunkModule {
+  /** Diagnostic marker: which surface this chunk draws. Asserted by the build. */
+  readonly renderer: "annotate";
+  readonly AnnotateSurface: ComponentType<AnnotateSurfaceProps>;
 }
 
 /**
@@ -167,9 +218,26 @@ const ROUTE: PreviewChunkRoute = Object.freeze({
   id: `${PACKAGE_NAME}/${PREVIEW_CHUNK.chunk}`,
 });
 
+/**
+ * The chunk the annotation tool surface lives in.
+ *
+ * Named here rather than beside the other chunk constants in `shared.ts`
+ * because the editing half is the pane's own affordance, not a preview family:
+ * the family table stays the catalogue's five. The same three-way agreement
+ * holds — this route, the `chunk:` field the build registers, and the file
+ * `scripts/build.mjs` emits.
+ */
+export const ANNOTATE_CHUNK = { chunk: "client.annotate.js" } as const;
+
+const ANNOTATE_ROUTE: PreviewChunkRoute = Object.freeze({
+  chunk: ANNOTATE_CHUNK.chunk,
+  id: `${PACKAGE_NAME}/${ANNOTATE_CHUNK.chunk}`,
+});
+
 let loaderRequire: LoaderRequire | null = null;
 let pending: Promise<PreviewChunkModule> | null = null;
 const familyPending = new Map<PreviewFamily, Promise<FamilyChunkModule>>();
+let annotatePending: Promise<AnnotateChunkModule> | null = null;
 
 /** This package's handle on the shared language chunks. */
 const languageRouter = createLanguageRouter(PACKAGE_NAME);
@@ -310,6 +378,40 @@ export function loadFamilyChunk(family: PreviewFamily): Promise<FamilyChunkModul
   familyPending.set(family, request);
   request.catch(() => {
     if (familyPending.get(family) === request) familyPending.delete(family);
+  });
+  return request;
+}
+
+/** The chunk the annotation tool surface lives in, for diagnostics and the build. */
+export function annotateChunkRoute(): PreviewChunkRoute {
+  return ANNOTATE_ROUTE;
+}
+
+/**
+ * Resolve the annotation tool surface chunk.
+ *
+ * Fetched only when the reader actually enters editing: a pane that merely
+ * shows the edit button pays nothing for the canvas half. The marker check and
+ * the uncached-rejection rule are the other loaders': a chunk fetched under the
+ * wrong name must not mount, and a failed fetch must stay retryable.
+ * @returns the chunk module.
+ */
+export function loadAnnotateChunk(): Promise<AnnotateChunkModule> {
+  if (annotatePending !== null) return annotatePending;
+  const active = loaderRequire;
+  if (active === null || typeof active.async !== "function") {
+    return Promise.reject(new Error(`${PACKAGE_NAME}: the loader require was not handed over`));
+  }
+  const request = active.async(`./${ANNOTATE_ROUTE.chunk}`).then(module => {
+    const chunk = module as Partial<AnnotateChunkModule> | null;
+    if (chunk === null || typeof chunk.AnnotateSurface !== "function" || chunk.renderer !== "annotate") {
+      throw new Error(`${PACKAGE_NAME}: chunk ${ANNOTATE_ROUTE.id} is not the annotate surface`);
+    }
+    return chunk as AnnotateChunkModule;
+  });
+  annotatePending = request;
+  request.catch(() => {
+    if (annotatePending === request) annotatePending = null;
   });
   return request;
 }

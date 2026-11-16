@@ -75,6 +75,17 @@ const PREVIEW_CHUNK = "client.preview.js";
 const MERMAID_CHUNK = "client.mermaid.js";
 
 /**
+ * The annotation tool surface's chunk; must match `ANNOTATE_CHUNK.chunk` in
+ * src/client/preview-chunk.ts (the editing half is the pane's affordance, not
+ * a preview family, so its name lives with the pane's route table).
+ *
+ * Its own file rather than part of the image chunk: a reader who only looks at
+ * pictures must not pay for the canvas tool face, and the image chunk's
+ * baseline budget would not absorb it anyway.
+ */
+const ANNOTATE_CHUNK = "client.annotate.js";
+
+/**
  * Where the language chunk entries live.
  *
  * They come from `dsh-text-highlight`, the package this one shares with the
@@ -141,6 +152,13 @@ const HOST_EXTERNALS = ["@deepseek-ai/*"];
 const STARTUP_BANNED = ["@codemirror", "codemirror", "react-markdown", "remark-gfm", "marked"];
 
 /**
+ * The canvas tool surface's own API vocabulary, which only the annotate chunk
+ * may carry. The entry names the chunk's file and paints its button, but the
+ * drawing half stays lazy; these property names survive minification.
+ */
+const ANNOTATE_MARKERS = ["getContext", "toBlob", "roundRect", "createImageBitmap"];
+
+/**
  * Marks that must be present in the text chunk for it to be the renderer it
  * claims. The first is the diagnostic marker the chunk exports (`renderer`); the
  * second is the GFM pipeline's own vocabulary, which survives minification in
@@ -173,6 +191,9 @@ const SIZE_BUDGETS = {
   "client.cad.js": 560 * 1024,
   // No engine: the browser decodes these itself, so the chunk is the surface.
   "client.image.js": 40 * 1024,
+  // Hand-written canvas tool face, no engine behind it; measured around 8 KB
+  // gzipped, the ceiling leaves room for the save flow's export half.
+  [ANNOTATE_CHUNK]: 40 * 1024,
   // pdf.js main library plus its inlined worker.
   "client.pdf.js": 600 * 1024,
   // mermaid 12 with every diagram type it ships, measured at about 1.54 MB
@@ -331,7 +352,11 @@ const FAMILY_BASELINE_GZIP = {
   "client.scene3d.js": 272836,
   "client.raster.js": 34156,
   "client.cad.js": 352493,
-  "client.image.js": 3693,
+  // Re-baselined from 3693 when the shared adapter gained the annotate branch
+  // (the editing surface mounts over the image family's own bytes): a feature
+  // of the adapter itself, not unrelated data, and the old ceiling had no
+  // headroom left for it.
+  "client.image.js": 3877,
   "client.pdf.js": 491681,
 };
 
@@ -364,7 +389,7 @@ const CATALOGUE_MARKERS = ["dockercompose", "jsx-tags", "markdown_latex_combined
  * @throws when a name, a boundary or an engine is wrong.
  */
 function assertArtifacts(entryText, texts) {
-  const names = [PREVIEW_CHUNK, ...Object.values(FAMILY_CHUNKS)];
+  const names = [PREVIEW_CHUNK, ANNOTATE_CHUNK, ...Object.values(FAMILY_CHUNKS)];
   for (const name of names) {
     if (!entryText.includes(`"${name}"`)) {
       throw new Error(`client.js no longer names its lazy chunk ${name}; the preview would fetch a file nobody built`);
@@ -372,6 +397,25 @@ function assertArtifacts(entryText, texts) {
   }
   for (const symbol of STARTUP_BANNED) {
     if (entryText.includes(symbol)) throw new Error(`client.js contains ${symbol}; it must stay in a lazy chunk`);
+  }
+  for (const marker of ANNOTATE_MARKERS) {
+    if (entryText.includes(marker)) throw new Error(`client.js contains ${marker}; the canvas tool face must stay in ${ANNOTATE_CHUNK}`);
+  }
+  // The tool surface must be the file it claims: the exported module object
+  // with the renderer constant folded in, and the canvas APIs it draws with.
+  // esbuild emits either a plain literal or sorted live-binding getters for
+  // the same two exports; both shapes prove the pair is present.
+  const annotateText = texts[ANNOTATE_CHUNK] ?? "";
+  if (!/\{(?:renderer:\w+,AnnotateSurface:\w+|AnnotateSurface:\(\)=>\w+,renderer:\(\)=>\w+)\}/u.test(annotateText)) {
+    throw new Error(`${ANNOTATE_CHUNK} does not export { renderer, AnnotateSurface }; it is not the annotate surface`);
+  }
+  for (const marker of ["getContext", "toBlob"]) {
+    if (!annotateText.includes(marker)) throw new Error(`${ANNOTATE_CHUNK} does not carry ${marker}; the tool face is missing`);
+  }
+  for (const catalogue of CATALOGUE_MARKERS) {
+    if (annotateText.includes(catalogue)) {
+      throw new Error(`${ANNOTATE_CHUNK} contains ${catalogue}; the tool face must not reach the language catalogue`);
+    }
   }
   for (const marker of Object.values(ENGINE_MARKERS)) {
     if (entryText.includes(marker)) throw new Error(`client.js contains ${marker}; it belongs to a family chunk`);
@@ -491,6 +535,15 @@ async function main(checkOnly) {
   const mermaidText = wrap(manifest.name, mermaidCode, { chunk: MERMAID_CHUNK });
   await emit(MERMAID_CHUNK, mermaidText);
 
+  // The annotation tool face: fetched on the first edit gesture, never on
+  // selection, so its canvas code stays out of both the entry and the image chunk.
+  const annotateCode = await bundle(join(packageRoot, "src", "client", "chunks", "annotate.tsx"), {
+    external: CLIENT_EXTERNALS,
+    minify: true,
+  });
+  const annotateText = wrap(manifest.name, annotateCode, { chunk: ANNOTATE_CHUNK });
+  await emit(ANNOTATE_CHUNK, annotateText);
+
   // The payloads are resolved through the shared package so the inlined decoder
   // matches the three version esbuild inlines from those same sources. A payload
   // resolved from this package would need a second three dependency here, and the
@@ -503,8 +556,8 @@ async function main(checkOnly) {
   // protocol cannot be allowed to drift apart at the next upgrade.
   const pdfWorker = await loadPdfWorkerPayload(specifier => viewersRequire.resolve(specifier));
 
-  const texts = { [PREVIEW_CHUNK]: chunkText, [MERMAID_CHUNK]: mermaidText };
-  const written = ["index.js", "client.js", PREVIEW_CHUNK, MERMAID_CHUNK];
+  const texts = { [PREVIEW_CHUNK]: chunkText, [MERMAID_CHUNK]: mermaidText, [ANNOTATE_CHUNK]: annotateText };
+  const written = ["index.js", "client.js", PREVIEW_CHUNK, MERMAID_CHUNK, ANNOTATE_CHUNK];
   for (const [family, file] of Object.entries(FAMILY_CHUNKS)) {
     const code = await bundle(join(packageRoot, "src", "client", "chunks", `${family}.tsx`), {
       external: CLIENT_EXTERNALS,

@@ -22,6 +22,7 @@ import type { ComponentType } from "react";
 import type { Translate } from "./copy.ts";
 import type { DocumentStore } from "./document-session.ts";
 import type { FindSourceSink } from "./find-surface.ts";
+import type { AnnotateChannel } from "./preview-chunk.ts";
 import { familyOf, type SymlinkLocator } from "./preview.ts";
 import type { QuoteSourceSink } from "./quote-surface.ts";
 import type { WorkspaceFilesFace } from "./wire.ts";
@@ -81,6 +82,14 @@ export interface RendererBodyProps {
    * rendered and plain-text fallbacks want, since they hold no editor instance.
    */
   readonly quote?: QuoteSourceSink;
+  /**
+   * The annotation channel, present only while the pane is editing an image.
+   *
+   * The image family's adapter mounts the tool surface over its own read of
+   * the bytes when this is active; every other body ignores it, and a preview
+   * that is not being edited never receives one.
+   */
+  readonly annotate?: AnnotateChannel;
   /**
    * Follow one reference the reader pointed at in this document.
    *

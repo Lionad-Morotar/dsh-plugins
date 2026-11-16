@@ -19,6 +19,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
 
+import { mimeFor } from "dsh-preview-viewers/image.ts";
 import { ALL_LANGUAGES, BY_ID } from "dsh-text-languages/catalog.ts";
 
 import { FAMILY_CHUNKS } from "../shared.ts";
@@ -43,9 +44,11 @@ import {
 } from "./preview.ts";
 import {
   hasLanguageChunk,
+  loadAnnotateChunk,
   loadFamilyChunk,
   loadLanguageChunk,
   loadPreviewChunk,
+  type AnnotateChunkModule,
   type CodePreviewHandle,
   type FamilyChunkModule,
   type PreviewChunkModule,
@@ -344,6 +347,23 @@ const SOURCE_RENDERER_PRIORITY = -1000;
  * reader is never overruled by it.
  */
 const SOURCE_RENDERER_ID = "builtin.source";
+
+/**
+ * The image types the editing entry accepts.
+ *
+ * Bitmaps only: svg is vector source, and rasterizing it to annotate would
+ * lose its semantics and its size, so the family's svg member stays read-only.
+ * The MIME spellings come from the shared image catalogue, the same source the
+ * family surface wraps its bytes in.
+ */
+const ANNOTATE_MIMES: ReadonlySet<string> = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+  "image/bmp",
+  "image/x-icon",
+]);
 
 /** The block every path paints when the reader for that path cannot read it. */
 function UnavailableBody({ t, revision }: { readonly t: Translate; readonly revision?: string }) {
@@ -749,6 +769,7 @@ function FamilyBody({
   t,
   visible,
   locate,
+  annotate,
 }: RendererBodyProps & { readonly chunk: FamilyChunkModule }) {
   const readFile = useMemo(() => {
     const reader = createByteReader(files);
@@ -762,7 +783,7 @@ function FamilyBody({
     };
   }, [files, sessionId, path, locate]);
   if (sessionId === undefined || readFile === undefined) return <UnavailableBody t={t} />;
-  return <chunk.FamilyView path={path} sessionId={sessionId} readFile={readFile} t={t} visible={visible} />;
+  return <chunk.FamilyView path={path} sessionId={sessionId} readFile={readFile} t={t} visible={visible} annotate={annotate} />;
 }
 
 /** The built-in body for one binary family. */
@@ -884,6 +905,14 @@ export function PreviewPane({
     revision === undefined && sessionId !== undefined && byteReader !== undefined
       ? { sessionId, readFile: byteReader }
       : null;
+  // Editing is offered only where it can actually run: a bitmap of the working
+  // tree (a commit version has no byte source) that the file service can read.
+  const annotateEligible =
+    family === "image" &&
+    revision === undefined &&
+    byteSource !== null &&
+    path !== undefined &&
+    ANNOTATE_MIMES.has(mimeFor(path) ?? "");
 
   const [loader, setLoader] = useState<PreviewLoader | null>(null);
   const [snapshot, setSnapshot] = useState<PreviewSnapshot>(IDLE_PREVIEW);
@@ -902,6 +931,11 @@ export function PreviewPane({
   const [discardArmed, setDiscardArmed] = useState(false);
   // The find bar is a transient surface: opening it is the only state it keeps.
   const [finding, setFinding] = useState(false);
+  // Editing is pane state, the strokes are the surface's: leaving edit mode
+  // unmounts the surface and the ops go with it (a disclosed v1 boundary).
+  const [annotating, setAnnotating] = useState(false);
+  const [annotateModule, setAnnotateModule] = useState<AnnotateChunkModule | null>(null);
+  const [annotateNotice, setAnnotateNotice] = useState<string | null>(null);
   const bodyHost = useRef<HTMLDivElement>(null);
   // Whichever body published a find source; null means the DOM reading of
   // `.fx-preview-body` is the answer, which is what the shipped fallback
@@ -1008,7 +1042,42 @@ export function PreviewPane({
     setMode("reading");
     setCopied(false);
     setDiscardArmed(false);
+    setAnnotating(false);
+    setAnnotateNotice(null);
   }, [path]);
+
+  // The tool surface is fetched on the first edit gesture, not on selection:
+  // a reader who never annotates pays nothing for the canvas half. A failed
+  // fetch exits editing with a reason; the loader does not cache rejections,
+  // so the next gesture tries again.
+  useEffect(() => {
+    if (!annotating || !annotateEligible || annotateModule !== null) return;
+    let alive = true;
+    loadAnnotateChunk().then(
+      module => {
+        if (alive) setAnnotateModule(module);
+      },
+      () => {
+        if (!alive) return;
+        setAnnotating(false);
+        setAnnotateNotice(t("preview.annotate.loadFailed"));
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [annotating, annotateEligible, annotateModule, t]);
+
+  const exitAnnotate = useCallback((): void => {
+    setAnnotating(false);
+  }, []);
+
+  // A refusal the surface cannot recover from (an over-size decode) ends the
+  // edit and keeps the reason on screen; the plain preview is already back.
+  const refuseAnnotate = useCallback((reason: string): void => {
+    setAnnotating(false);
+    setAnnotateNotice(reason);
+  }, []);
 
   useEffect(
     () => () => {
@@ -1407,6 +1476,18 @@ export function PreviewPane({
     ...(findable ? { find: findSourceSink, quote: quoteSink } : {}),
     ...(follow === undefined ? {} : { follow }),
     ...(imageLinks === undefined ? {} : { media: (target: string) => imageLinks.load(target) }),
+    // The save channel (onFinish) is wired by the save flow; until then the
+    // surface's finish action stays disabled with its reason.
+    ...(annotating && annotateEligible
+      ? {
+          annotate: {
+            active: true,
+            onExit: exitAnnotate,
+            onRefuse: refuseAnnotate,
+            ...(annotateModule === null ? {} : { surface: annotateModule.AnnotateSurface }),
+          },
+        }
+      : {}),
   };
 
   const copyPath = (): void => {
@@ -1580,6 +1661,21 @@ export function PreviewPane({
               {t("preview.find")}
             </button>
           ) : null}
+          {annotateEligible ? (
+            <button
+              type="button"
+              className="fx-pbtn"
+              data-testid="fs-preview-annotate"
+              data-open={annotating ? "true" : "false"}
+              aria-pressed={annotating}
+              onClick={() => {
+                setAnnotateNotice(null);
+                setAnnotating(value => !value);
+              }}
+            >
+              {annotating ? t("preview.annotate.exit") : t("preview.annotate")}
+            </button>
+          ) : null}
           <button type="button" className="fx-pbtn" onClick={copyPath} data-testid="fs-preview-copy">
             {copied ? t("preview.copied") : t("preview.copyPath")}
           </button>
@@ -1592,6 +1688,11 @@ export function PreviewPane({
       {snapshot.source === "first-parent" ? (
         <div className="fx-preview-notice" data-testid="fs-preview-deleted">
           {t("preview.deletedCommit")}
+        </div>
+      ) : null}
+      {annotateNotice !== null ? (
+        <div className="fx-preview-notice" role="alert" data-testid="fs-preview-annotate-notice">
+          {annotateNotice}
         </div>
       ) : null}
       {conflict || offerRestore ? (

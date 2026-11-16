@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 
+import { annotateChunkRoute } from "../src/client/preview-chunk.ts";
 import { FAMILY_CHUNKS, MERMAID_CHUNK, PREVIEW_CHUNK } from "../src/shared.ts";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -39,6 +40,13 @@ const ENGINE_MARKERS = ["THREE.WebGLRenderer", "UTIF", "_ProcessDxfEntity"];
 
 /** The editor and Markdown symbols the entry may not carry either. */
 const EDITOR_MARKERS = ["@codemirror", "codemirror", "react-markdown", "remark-gfm", "marked"];
+
+/**
+ * The canvas tool surface's own API vocabulary, which only the annotate chunk
+ * may carry. The entry names the chunk's file and paints its button, but the
+ * drawing half stays lazy; these property names survive minification.
+ */
+const ANNOTATE_MARKERS = ["getContext", "toBlob", "roundRect", "createImageBitmap"];
 
 /**
  * Symbols that only appear when mermaid is bundled.
@@ -84,7 +92,7 @@ const entryBundle = (() => {
 describe("client entry bundle", () => {
   it("names every lazy chunk it will fetch", async () => {
     const entry = await entryBundle();
-    for (const file of [PREVIEW_CHUNK.chunk, ...Object.values(FAMILY_CHUNKS)]) {
+    for (const file of [PREVIEW_CHUNK.chunk, ...Object.values(FAMILY_CHUNKS), annotateChunkRoute().chunk]) {
       expect(entry, file).toContain(`"${file}"`);
     }
   });
@@ -92,6 +100,15 @@ describe("client entry bundle", () => {
   it("carries no renderer engine or editor", async () => {
     const entry = await entryBundle();
     for (const marker of [...ENGINE_MARKERS, ...EDITOR_MARKERS]) {
+      expect(entry.includes(marker), `${marker} leaked into the entry`).toBe(false);
+    }
+  });
+
+  it("carries no canvas tool surface", async () => {
+    // The entry paints the edit button and names the chunk; the drawing half
+    // (canvas contexts, exports, the image decoders behind them) stays lazy.
+    const entry = await entryBundle();
+    for (const marker of ANNOTATE_MARKERS) {
       expect(entry.includes(marker), `${marker} leaked into the entry`).toBe(false);
     }
   });
@@ -143,13 +160,28 @@ describe("family chunk boundary", () => {
 describe("committed artifacts", () => {
   const libFiles = readdirSync(join(packageRoot, "lib")).sort();
 
-  it("emits 23 files: two host halves and 21 chunks", () => {
+  it("emits 24 files: two host halves and 22 chunks", () => {
     // 2 host files (index.js, client.js) plus the preview chunk, the diagram
-    // chunk, five family chunks and fourteen language chunks.
-    expect(libFiles).toHaveLength(23);
+    // chunk, the annotate chunk, five family chunks and fourteen language chunks.
+    expect(libFiles).toHaveLength(24);
     expect(libFiles).toContain("index.js");
     expect(libFiles).toContain("client.js");
     expect(libFiles).toContain(MERMAID_CHUNK.chunk);
+    expect(libFiles).toContain(annotateChunkRoute().chunk);
+  });
+
+  it("ships the annotate tool surface as its own chunk", () => {
+    const chunk = readFileSync(join(packageRoot, "lib", annotateChunkRoute().chunk), "utf8");
+    // The exported module object survives minification with the renderer
+    // constant folded in; esbuild emits a literal or sorted live-binding
+    // getters for the same pair, and both prove the exports are present.
+    expect(chunk).toMatch(/\{(?:renderer:\w+,AnnotateSurface:\w+|AnnotateSurface:\(\)=>\w+,renderer:\(\)=>\w+)\}/u);
+    for (const marker of ["getContext", "toBlob"]) {
+      expect(chunk.includes(marker), `${marker} is missing from ${annotateChunkRoute().chunk}`).toBe(true);
+    }
+    // The tool surface is hand-written canvas code with no engine behind it.
+    const gzipped = gzipSync(readFileSync(join(packageRoot, "lib", annotateChunkRoute().chunk))).length;
+    expect(gzipped).toBeLessThanOrEqual(40 * 1024);
   });
 
   it("ships the diagram chunk as its own file", () => {
