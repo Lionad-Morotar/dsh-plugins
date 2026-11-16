@@ -102,7 +102,15 @@ function extractTexts(events) {
 var MAX_HITS_PER_EVENT = 50;
 var DEFAULT_MAX_HITS = 1e3;
 var MAX_HITS_CEILING = 5e3;
-var MAX_SCAN_CHARS = 8 * 1024 * 1024;
+var DEFAULT_SCAN_BUDGET_BYTES = 32 * 1024 * 1024;
+var DEFAULT_SCAN_BUDGET_MS = 4e3;
+function resolveScanBudget(budget) {
+  const usable = (value, fallback) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+  return {
+    bytes: usable(budget?.bytes, DEFAULT_SCAN_BUDGET_BYTES),
+    ms: usable(budget?.ms, DEFAULT_SCAN_BUDGET_MS)
+  };
+}
 var SNIPPET_CONTEXT = 40;
 var SNIPPET_MAX_CHARS = 120;
 function escapeLiteral(value) {
@@ -155,36 +163,50 @@ function scanUnit(state, unit) {
       });
       perEvent += 1;
     } else if (state.hits.length >= state.maxHits) {
-      state.truncated = true;
+      state.hitCapReached = true;
     }
     if (match[0].length === 0) regex.lastIndex = advancePastZeroWidth(unit.text, regex.lastIndex);
     if (regex.lastIndex > unit.text.length) break;
   }
 }
 function scanTexts(units, query) {
+  const budget = resolveScanBudget(query.budget);
+  const now = query.now ?? Date.now;
+  const startedAt = now();
   const state = {
     regex: query.regex,
     maxHits: query.maxHits,
     hits: [],
     total: 0,
-    truncated: false,
+    stopReason: null,
+    hitCapReached: false,
     scannedChars: 0,
     scannedEvents: 0
   };
+  let totalChars = 0;
+  for (const unit of units) totalChars += unit.text.length;
   for (const unit of units) {
-    if (state.scannedChars + unit.text.length > MAX_SCAN_CHARS) {
-      state.truncated = true;
+    if (state.scannedChars + unit.text.length > budget.bytes) {
+      state.stopReason ??= "char-budget";
+      break;
+    }
+    if (now() - startedAt >= budget.ms) {
+      state.stopReason ??= "time-budget";
       break;
     }
     state.scannedChars += unit.text.length;
     state.scannedEvents += 1;
     scanUnit(state, unit);
   }
+  const stopReason = state.stopReason ?? (state.hitCapReached ? "max-hits" : null);
   return {
     total: state.total,
-    truncated: state.truncated,
+    truncated: stopReason !== null,
     hits: state.hits,
-    scannedEvents: state.scannedEvents
+    scannedEvents: state.scannedEvents,
+    scannedChars: state.scannedChars,
+    totalChars,
+    stopReason
   };
 }
 function searchEvents(events, query) {
@@ -256,11 +278,19 @@ async function handleSearchRequest(deps, request) {
         truncated: false,
         hits: [],
         scannedEvents: 0,
+        scannedChars: 0,
+        totalChars: 0,
+        stopReason: null,
         degraded: true
       }
     };
   }
-  const result = searchEvents(events, { regex: compiled.regex, maxHits: maxHitsOf(record) });
+  const result = searchEvents(events, {
+    regex: compiled.regex,
+    maxHits: maxHitsOf(record),
+    ...deps.budget === void 0 ? {} : { budget: deps.budget },
+    ...deps.now === void 0 ? {} : { now: deps.now }
+  });
   return {
     status: 200,
     body: {
@@ -268,6 +298,9 @@ async function handleSearchRequest(deps, request) {
       truncated: result.truncated,
       hits: result.hits,
       scannedEvents: result.scannedEvents,
+      scannedChars: result.scannedChars,
+      totalChars: result.totalChars,
+      stopReason: result.stopReason,
       degraded: false
     }
   };
@@ -303,13 +336,23 @@ function registerSearchRoutes(webServer, deps) {
 // src/index.ts
 var name = "dsh-chat-search";
 var inject = [];
+function usableBudget(value) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : void 0;
+}
 var Config = {
   "~standard": {
     version: 1,
     vendor: "dsh-chat-search",
-    validate: (value) => ({
-      value: typeof value === "object" && value !== null ? value : {}
-    })
+    validate: (value) => {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) return { value: {} };
+      const record = value;
+      const config = {};
+      const bytes = usableBudget(record["scanBudgetBytes"]);
+      if (bytes !== void 0) config.scanBudgetBytes = bytes;
+      const ms = usableBudget(record["scanBudgetMs"]);
+      if (ms !== void 0) config.scanBudgetMs = ms;
+      return { value: config };
+    }
   }
 };
 var WEB_SERVER_POLL_MS = 250;
@@ -343,7 +386,7 @@ function whenWebServer(read, mount) {
 function readService(ctx, service) {
   return ctx.get?.(service);
 }
-function apply(ctx, _config) {
+function apply(ctx, config) {
   const sessionQuery = readService(ctx, "sessionQuery");
   if (sessionQuery === void 0 || typeof sessionQuery.readSession !== "function") {
     ctx.logger?.warn?.(
@@ -355,6 +398,12 @@ function apply(ctx, _config) {
     readSessionEvents: async (sessionId) => {
       const snapshot = await sessionQuery.readSession(sessionId);
       return snapshot.events;
+    },
+    ...config?.scanBudgetBytes === void 0 && config?.scanBudgetMs === void 0 ? {} : {
+      budget: {
+        ...config.scanBudgetBytes === void 0 ? {} : { bytes: config.scanBudgetBytes },
+        ...config.scanBudgetMs === void 0 ? {} : { ms: config.scanBudgetMs }
+      }
     }
   };
   ctx.effect(

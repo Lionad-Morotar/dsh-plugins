@@ -11,11 +11,14 @@ import { describe, expect, it } from "vitest";
 import { extractTexts } from "../src/host/extract.ts";
 import {
   DEFAULT_MAX_HITS,
+  DEFAULT_SCAN_BUDGET_BYTES,
+  DEFAULT_SCAN_BUDGET_MS,
   MAX_HITS_CEILING,
   MAX_HITS_PER_EVENT,
   SNIPPET_MAX_CHARS,
   compilePattern,
   escapeLiteral,
+  resolveScanBudget,
   scanTexts,
   snippetOf,
   type CompiledQuery,
@@ -269,5 +272,79 @@ describe("snippets", () => {
     const snippet = snippetOf("before needle after", 7, 13);
     expect(snippet).toContain("before");
     expect(snippet).toContain("after");
+  });
+});
+
+describe("scan budgets", () => {
+  it("defaults the budgets to 32 MiB and 4 seconds", () => {
+    expect(DEFAULT_SCAN_BUDGET_BYTES).toBe(32 * 1024 * 1024);
+    expect(DEFAULT_SCAN_BUDGET_MS).toBe(4000);
+  });
+
+  it("stops on the character budget and names it as the reason", () => {
+    // Two units of 17 MiB exceed the 32 MiB default, so the second is never
+    // walked. The pattern matches nothing, keeping the cost to the scan itself.
+    const half = "x".repeat(17 * 1024 * 1024);
+    const result = scanTexts(extractTexts([userEvent(1, half), userEvent(2, half)]), query("needle"));
+    expect(result.truncated).toBe(true);
+    expect(result.stopReason).toBe("char-budget");
+    expect(result.scannedEvents).toBe(1);
+  }, 30000);
+
+  it("reports the full text volume even when the scan is cut", () => {
+    // The panel has to say "scanned 0.1 of 0.2 MiB", so the total is measured
+    // over every unit regardless of where the scan stopped.
+    const units = extractTexts([userEvent(1, "a".repeat(100)), userEvent(2, "b".repeat(100))]);
+    const result = scanTexts(units, { ...query("a"), budget: { bytes: 120 } });
+    expect(result.totalChars).toBe(200);
+    expect(result.scannedChars).toBe(100);
+    expect(result.stopReason).toBe("char-budget");
+  });
+
+  it("stops on the wall clock budget and names it as the reason", () => {
+    // The clock is injected so the assertion does not depend on machine speed.
+    // The first two reads are the start stamp and the first unit's checkpoint,
+    // so the first unit really is walked; everything after has jumped 5s.
+    let calls = 0;
+    const now = (): number => (calls++ < 2 ? 0 : 5000);
+    const units = extractTexts([userEvent(1, "alpha"), userEvent(2, "alpha")]);
+    const result = scanTexts(units, { ...query("alpha"), budget: { ms: 4000 }, now });
+    expect(result.stopReason).toBe("time-budget");
+    expect(result.truncated).toBe(true);
+    expect(result.scannedEvents).toBe(1);
+  });
+
+  it("leaves the reason null when neither budget is reached", () => {
+    const result = scanTexts(extractTexts([userEvent(1, "alpha")]), query("alpha"));
+    expect(result.stopReason).toBeNull();
+    expect(result.truncated).toBe(false);
+  });
+
+  it("names max-hits when only the hit list was capped", () => {
+    const result = scanTexts(extractTexts([userEvent(1, "hit hit hit")]), query("hit", "literal", 2));
+    expect(result.stopReason).toBe("max-hits");
+    expect(result.total).toBe(3);
+  });
+
+  it("reports the budget, not the hit cap, when both bounds fire", () => {
+    // The two reasons mean different things to the panel: max-hits says "the
+    // count is complete, only the list is short", while a budget says "the count
+    // is short too". Reporting max-hits here would tell the reader the search
+    // covered text it never walked, which is the bug this whole change fixes.
+    const units = extractTexts([userEvent(1, "hit ".repeat(10)), userEvent(2, "b".repeat(100))]);
+    const result = scanTexts(units, { ...query("hit", "literal", 2), budget: { bytes: 50 } });
+    expect(result.stopReason).toBe("char-budget");
+    expect(result.total).toBe(10);
+    expect(result.scannedEvents).toBe(1);
+  });
+
+  it("falls back to the defaults for an unusable budget override", () => {
+    for (const bad of [-1, 0, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(resolveScanBudget({ bytes: bad, ms: bad })).toEqual({
+        bytes: DEFAULT_SCAN_BUDGET_BYTES,
+        ms: DEFAULT_SCAN_BUDGET_MS,
+      });
+    }
+    expect(resolveScanBudget({ bytes: 1024, ms: 50 })).toEqual({ bytes: 1024, ms: 50 });
   });
 });

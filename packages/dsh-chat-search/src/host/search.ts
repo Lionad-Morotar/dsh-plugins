@@ -37,14 +37,66 @@ export const DEFAULT_MAX_HITS = 1000;
 export const MAX_HITS_CEILING = 5000;
 
 /**
- * Total characters of event text one request may scan.
+ * Default ceiling on characters of event text one request may scan.
  *
- * 8 MiB is about two million CJK characters or eight million ASCII ones, which
- * covers a long session's visible text several times over. Past it the scan
- * stops and reports `truncated`, because the alternative is a request whose cost
- * is set by the size of the session rather than by the pattern.
+ * The product contract is that the panel's total equals the session's real hit
+ * count, so this budget is a safety valve, not a working limit: it has to sit
+ * above a long session's whole visible text rather than above a typical one. A
+ * 29 MiB session is real (measured on this machine), and 32 MiB clears it with
+ * room to spare while still bounding a pathological log. When it does fire, the
+ * response says so through `stopReason` and `totalChars`, so the panel can
+ * report "scanned 8.2 of 29.4 MiB" instead of an unexplained shortfall.
  */
-export const MAX_SCAN_CHARS = 8 * 1024 * 1024;
+export const DEFAULT_SCAN_BUDGET_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Default ceiling on wall-clock time one request may spend scanning.
+ *
+ * The character budget cannot see a slow pattern: catastrophic backtracking on
+ * a few short units costs seconds while consuming almost no text, so a
+ * byte-only bound lets one request pin a core. This is the budget that actually
+ * bounds latency, and 4000ms is chosen to stay under the client's own request
+ * timeout while being far longer than any healthy scan (a 29 MiB session scans
+ * in about 200ms).
+ */
+export const DEFAULT_SCAN_BUDGET_MS = 4000;
+
+/** Why a scan stopped before walking every unit. */
+export type StopReason = "char-budget" | "time-budget" | "max-hits";
+
+/** The two budgets a scan runs under. */
+export interface ScanBudget {
+  /** Characters of event text the scan may walk. */
+  readonly bytes?: number;
+  /** Wall-clock milliseconds the scan may spend. */
+  readonly ms?: number;
+}
+
+/** A budget with both fields resolved to usable numbers. */
+export interface ResolvedScanBudget {
+  readonly bytes: number;
+  readonly ms: number;
+}
+
+/**
+ * Resolve a partial budget, falling back per field.
+ *
+ * A budget arrives from a hand-edited `cordis.patch.yml`, so an unusable value
+ * has to degrade to the default rather than throw: the row is loaded before
+ * anyone can read a log explaining why it did not mount. Zero and negatives are
+ * refused along with non-numbers because either would stop every scan at the
+ * first unit, which looks like a broken search rather than a configured bound.
+ * @param budget - the caller's overrides, possibly partial or absent.
+ * @returns both budgets as usable numbers.
+ */
+export function resolveScanBudget(budget?: ScanBudget): ResolvedScanBudget {
+  const usable = (value: number | undefined, fallback: number): number =>
+    typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+  return {
+    bytes: usable(budget?.bytes, DEFAULT_SCAN_BUDGET_BYTES),
+    ms: usable(budget?.ms, DEFAULT_SCAN_BUDGET_MS),
+  };
+}
 
 /** Characters of context kept on each side of a hit. */
 export const SNIPPET_CONTEXT = 40;
@@ -69,6 +121,15 @@ export interface SearchHit {
 export interface CompiledQuery {
   readonly regex: RegExp;
   readonly maxHits: number;
+  /** Overrides for the two scan budgets; absent means the defaults. */
+  readonly budget?: ScanBudget;
+  /**
+   * Clock used for the wall-clock budget.
+   *
+   * Injected so the budget is testable without depending on machine speed: a
+   * test can make the scan believe it has already run out of time.
+   */
+  readonly now?: () => number;
 }
 
 /** The scan's answer, before it becomes a wire body. */
@@ -77,6 +138,16 @@ export interface ScanResult {
   readonly truncated: boolean;
   readonly hits: SearchHit[];
   readonly scannedEvents: number;
+  /** Characters of text actually walked. */
+  readonly scannedChars: number;
+  /**
+   * Characters of text the session has in total, measured over every unit
+   * regardless of where the scan stopped. The panel needs both numbers to say
+   * how much of the conversation the count covers.
+   */
+  readonly totalChars: number;
+  /** Which bound cut the scan, or null when it walked everything. */
+  readonly stopReason: StopReason | null;
 }
 
 /** Why a pattern could not be compiled. */
@@ -157,7 +228,16 @@ interface ScanState {
   readonly hits: SearchHit[];
   /** True hits found, including those past the per-event and total caps. */
   total: number;
-  truncated: boolean;
+  /**
+   * Why the scan stopped, or null while it is still walking everything.
+   *
+   * A single reason rather than a set of flags: the panel shows one sentence,
+   * and a scan that ran out of text budget never gets far enough to also run out
+   * of time, so the first bound to fire is the only one worth reporting.
+   */
+  stopReason: StopReason | null;
+  /** Set once the hit list is full; only becomes the reason if nothing else fires. */
+  hitCapReached: boolean;
   scannedChars: number;
   scannedEvents: number;
 }
@@ -221,7 +301,10 @@ function scanUnit(state: ScanState, unit: ExtractedText): void {
       });
       perEvent += 1;
     } else if (state.hits.length >= state.maxHits) {
-      state.truncated = true;
+      // The list is full but the scan keeps counting, so the total stays true.
+      // Recorded as the weakest reason: a budget found later is the more
+      // important thing to report, because it also shortens the total.
+      state.hitCapReached = true;
     }
 
     // A zero-width match leaves `lastIndex` where it was, so the next `exec`
@@ -237,26 +320,47 @@ function scanUnit(state: ScanState, unit: ExtractedText): void {
  * `scannedEvents` counts the events whose text was actually walked, not the
  * events in the log: the client reconciles its DOM count against this number,
  * and the difference between "not loaded" and "not scanned" has to stay visible.
+ *
+ * Both budgets are checked at unit boundaries rather than inside the match loop.
+ * That is the only granularity that can refuse work without corrupting it: a
+ * unit is either walked whole or not at all, so `scannedChars` always describes
+ * text that was really searched. The cost of the checkpoint is one subtraction
+ * per unit, and a unit is a message body (typically well under 100 KB), so the
+ * check is far cheaper than the scan it guards.
  * @param units - text units from {@link extractTexts}.
- * @param query - the compiled pattern and the caller's hit cap.
- * @returns totals, the capped hit list, and whether anything was cut.
+ * @param query - the compiled pattern, the caller's hit cap and the budgets.
+ * @returns totals, the capped hit list, and which bound cut the scan.
  */
 export function scanTexts(units: readonly ExtractedText[], query: CompiledQuery): ScanResult {
+  const budget = resolveScanBudget(query.budget);
+  const now = query.now ?? Date.now;
+  const startedAt = now();
   const state: ScanState = {
     regex: query.regex,
     maxHits: query.maxHits,
     hits: [],
     total: 0,
-    truncated: false,
+    stopReason: null,
+    hitCapReached: false,
     scannedChars: 0,
     scannedEvents: 0,
   };
 
+  // Measured over every unit up front, because the panel reports coverage as
+  // "scanned of total" and the total must not shrink with the scan.
+  let totalChars = 0;
+  for (const unit of units) totalChars += unit.text.length;
+
   for (const unit of units) {
-    // Checked per unit rather than per character: the budget exists to bound the
-    // request, and one event is the smallest unit that can be skipped whole.
-    if (state.scannedChars + unit.text.length > MAX_SCAN_CHARS) {
-      state.truncated = true;
+    if (state.scannedChars + unit.text.length > budget.bytes) {
+      state.stopReason ??= "char-budget";
+      break;
+    }
+    // Checked before the unit rather than after: the budget is a promise about
+    // how long the request may take, and a unit already in progress cannot be
+    // abandoned halfway without leaving the offsets meaningless.
+    if (now() - startedAt >= budget.ms) {
+      state.stopReason ??= "time-budget";
       break;
     }
     state.scannedChars += unit.text.length;
@@ -264,11 +368,19 @@ export function scanTexts(units: readonly ExtractedText[], query: CompiledQuery)
     scanUnit(state, unit);
   }
 
+  // A budget outranks the hit cap: it shortens the total as well as the list, so
+  // reporting the cap instead would tell the panel the count is complete when it
+  // is not. The cap only stands as the reason when the walk covered everything.
+  const stopReason: StopReason | null = state.stopReason ?? (state.hitCapReached ? "max-hits" : null);
+
   return {
     total: state.total,
-    truncated: state.truncated,
+    truncated: stopReason !== null,
     hits: state.hits,
     scannedEvents: state.scannedEvents,
+    scannedChars: state.scannedChars,
+    totalChars,
+    stopReason,
   };
 }
 

@@ -32,8 +32,34 @@ export const name = "dsh-chat-search";
  */
 export const inject: string[] = [];
 
-/** Loader-row config; nothing to configure until the scan needs a knob. */
-export interface ChatSearchConfig {}
+/**
+ * Loader-row config.
+ *
+ * Both budgets are optional and absent means "use the built-in default", so a
+ * row that configures nothing behaves exactly like one that spells the defaults
+ * out. They exist for the operator who has a session the defaults do not fit.
+ */
+export interface ChatSearchConfig {
+  /** Characters of event text one scan may walk; default 32 MiB. */
+  scanBudgetBytes?: number;
+  /** Wall-clock milliseconds one scan may spend; default 4000. */
+  scanBudgetMs?: number;
+}
+
+/**
+ * Keep a budget override only when it is a usable positive finite number.
+ *
+ * An unusable value is dropped rather than rejected or clamped to the default:
+ * dropping leaves the field absent, which `resolveScanBudget` already reads as
+ * "use the default", and it keeps one bad field from discarding its neighbour.
+ * Throwing is not an option here, because this runs while the row is loading and
+ * a rejected config would take the whole plugin down over a typo in a YAML file.
+ * @param value - the raw field.
+ * @returns the number, or undefined when the field should be ignored.
+ */
+function usableBudget(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
 
 /**
  * Loader-row schema.
@@ -41,15 +67,22 @@ export interface ChatSearchConfig {}
  * Written against the Standard Schema interface rather than schemastery:
  * `validate` under `~standard` is the only member the Loader reads
  * (`fiber.resolveConfig`), so this is the whole contract, and it holds without
- * pulling a schema library into a package that has no config to check.
+ * pulling a schema library into a package that has two numeric fields to check.
  */
 export const Config = {
   "~standard": {
     version: 1,
     vendor: "dsh-chat-search",
-    validate: (value: unknown): { value: ChatSearchConfig } => ({
-      value: (typeof value === "object" && value !== null ? value : {}) as ChatSearchConfig,
-    }),
+    validate: (value: unknown): { value: ChatSearchConfig } => {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) return { value: {} };
+      const record = value as Record<string, unknown>;
+      const config: ChatSearchConfig = {};
+      const bytes = usableBudget(record["scanBudgetBytes"]);
+      if (bytes !== undefined) config.scanBudgetBytes = bytes;
+      const ms = usableBudget(record["scanBudgetMs"]);
+      if (ms !== undefined) config.scanBudgetMs = ms;
+      return { value: config };
+    },
   },
 };
 
@@ -133,9 +166,9 @@ function readService(ctx: Context, service: string): unknown {
  * a route left behind would keep answering searches for a plugin the user
  * disabled, and the client would never learn that its panel is orphaned.
  * @param ctx - host context.
- * @param _config - loader-row config, unused in this slice.
+ * @param config - loader-row config; only the two scan budgets are read.
  */
-export function apply(ctx: Context, _config?: ChatSearchConfig): void {
+export function apply(ctx: Context, config?: ChatSearchConfig): void {
   const sessionQuery = readService(ctx, "sessionQuery") as SessionQueryFace | undefined;
   if (sessionQuery === undefined || typeof sessionQuery.readSession !== "function") {
     ctx.logger?.warn?.(
@@ -149,6 +182,14 @@ export function apply(ctx: Context, _config?: ChatSearchConfig): void {
       const snapshot = await sessionQuery.readSession(sessionId);
       return snapshot.events;
     },
+    ...(config?.scanBudgetBytes === undefined && config?.scanBudgetMs === undefined
+      ? {}
+      : {
+          budget: {
+            ...(config.scanBudgetBytes === undefined ? {} : { bytes: config.scanBudgetBytes }),
+            ...(config.scanBudgetMs === undefined ? {} : { ms: config.scanBudgetMs }),
+          },
+        }),
   };
 
   ctx.effect(

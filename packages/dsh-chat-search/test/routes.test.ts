@@ -9,7 +9,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 
-import { apply, whenWebServer, type SessionQueryFace } from "../src/index.ts";
+import { Config, apply, whenWebServer, type SessionQueryFace } from "../src/index.ts";
 import {
   ROUTE_PREFIX,
   SEARCH_SUFFIX,
@@ -270,5 +270,92 @@ describe("the bounded web server wait", () => {
     }, mount);
     expect(mount).not.toHaveBeenCalled();
     stop();
+  });
+});
+
+describe("budget fields on the wire", () => {
+  it("reports totalChars and a null stopReason when nothing was cut", async () => {
+    const response = await handleSearchRequest(deps([userEvent(1, "alpha beta")]), {
+      method: "POST",
+      url: URL_OF_SEARCH,
+      body: body({ sessionId: "s", pattern: "alpha" }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      total: 1,
+      truncated: false,
+      stopReason: null,
+      totalChars: "alpha beta".length,
+      degraded: false,
+    });
+  });
+
+  it("reports max-hits when the caller's cap cut the list", async () => {
+    const response = await handleSearchRequest(deps([userEvent(1, "hit hit hit")]), {
+      method: "POST",
+      url: URL_OF_SEARCH,
+      body: body({ sessionId: "s", pattern: "hit", maxHits: 2 }),
+    });
+    expect(response.body).toMatchObject({ stopReason: "max-hits", truncated: true, total: 3 });
+  });
+
+  it("carries the configured budget through to the scan", async () => {
+    // A 1ms clock budget with a clock that has already moved on: the first unit
+    // is scanned, the second is refused, and the reason says which budget did it.
+    let calls = 0;
+    const now = (): number => (calls++ < 2 ? 0 : 5000);
+    const response = await handleSearchRequest(
+      { ...deps([userEvent(1, "alpha"), userEvent(2, "alpha")]), budget: { ms: 1 }, now },
+      { method: "POST", url: URL_OF_SEARCH, body: body({ sessionId: "s", pattern: "alpha" }) },
+    );
+    expect(response.body).toMatchObject({ stopReason: "time-budget", truncated: true, scannedEvents: 1 });
+  });
+
+  it("reports zero text volume for a degraded read", async () => {
+    const failing: SearchRouteDeps = {
+      readSessionEvents: async () => {
+        throw new Error("no such session");
+      },
+    };
+    const response = await handleSearchRequest(failing, {
+      method: "POST",
+      url: URL_OF_SEARCH,
+      body: body({ sessionId: "nope", pattern: "alpha" }),
+    });
+    expect(response.body).toMatchObject({ totalChars: 0, stopReason: null, degraded: true });
+  });
+});
+
+describe("the loader-row config", () => {
+  /** Validate a raw config the way the Loader does. */
+  function validate(value: unknown): Record<string, unknown> {
+    return Config["~standard"].validate(value).value as Record<string, unknown>;
+  }
+
+  it("passes usable budget overrides through", () => {
+    expect(validate({ scanBudgetBytes: 1024, scanBudgetMs: 50 })).toEqual({
+      scanBudgetBytes: 1024,
+      scanBudgetMs: 50,
+    });
+  });
+
+  it("drops unusable overrides instead of throwing", () => {
+    // A hand-edited cordis.patch.yml must degrade to the defaults, never to a
+    // boot failure: the row is loaded before anyone can read a log about it.
+    for (const bad of [-1, 0, "1024", null, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const value = validate({ scanBudgetBytes: bad, scanBudgetMs: bad });
+      expect(value["scanBudgetBytes"]).toBeUndefined();
+      expect(value["scanBudgetMs"]).toBeUndefined();
+    }
+  });
+
+  it("keeps one bad field from discarding a good one", () => {
+    expect(validate({ scanBudgetBytes: 2048, scanBudgetMs: "soon" })).toEqual({ scanBudgetBytes: 2048 });
+  });
+
+  it("treats a non-object config as empty", () => {
+    for (const bad of [null, 42, "text", undefined]) {
+      expect(validate(bad)).toEqual({});
+    }
   });
 });

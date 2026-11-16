@@ -24,8 +24,10 @@ import {
   MAX_HITS_CEILING,
   compilePattern,
   searchEvents,
+  type ScanBudget,
   type SearchHit,
   type SearchMode,
+  type StopReason,
 } from "./search.ts";
 
 /** Prefix the host registers; the suffix is dispatched inside the handler. */
@@ -55,6 +57,10 @@ export interface SearchRouteDeps {
    * @returns the raw event log.
    */
   readSessionEvents(sessionId: string): Promise<readonly unknown[]>;
+  /** Budget overrides from the loader row; absent means the built-in defaults. */
+  readonly budget?: ScanBudget;
+  /** Clock for the wall-clock budget, injected so tests need no real waiting. */
+  readonly now?: () => number;
 }
 
 /** One request, as the pure handler sees it. */
@@ -76,6 +82,18 @@ export interface SearchResponseBody {
   readonly truncated: boolean;
   readonly hits: SearchHit[];
   readonly scannedEvents: number;
+  /** Characters of text actually searched. */
+  readonly scannedChars: number;
+  /**
+   * Characters of text the session holds in total.
+   *
+   * Sent alongside `scannedChars` so the panel can state coverage ("searched
+   * 8.2 of 29.4 MiB") instead of leaving a short count unexplained. Without it a
+   * budgeted scan is indistinguishable from a session that simply has few hits.
+   */
+  readonly totalChars: number;
+  /** Which bound cut the scan, or null when the whole log was searched. */
+  readonly stopReason: StopReason | null;
   readonly degraded: boolean;
 }
 
@@ -195,12 +213,20 @@ export async function handleSearchRequest(
         truncated: false,
         hits: [],
         scannedEvents: 0,
+        scannedChars: 0,
+        totalChars: 0,
+        stopReason: null,
         degraded: true,
       } satisfies SearchResponseBody,
     };
   }
 
-  const result = searchEvents(events, { regex: compiled.regex, maxHits: maxHitsOf(record) });
+  const result = searchEvents(events, {
+    regex: compiled.regex,
+    maxHits: maxHitsOf(record),
+    ...(deps.budget === undefined ? {} : { budget: deps.budget }),
+    ...(deps.now === undefined ? {} : { now: deps.now }),
+  });
   return {
     status: 200,
     body: {
@@ -208,6 +234,9 @@ export async function handleSearchRequest(
       truncated: result.truncated,
       hits: result.hits,
       scannedEvents: result.scannedEvents,
+      scannedChars: result.scannedChars,
+      totalChars: result.totalChars,
+      stopReason: result.stopReason,
       degraded: false,
     } satisfies SearchResponseBody,
   };
