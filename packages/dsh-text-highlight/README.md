@@ -23,7 +23,7 @@
 | `src/palette.ts` | 十个语法角色与它们的 CSS 变量名；`syntaxStyles(root, prefix)` 生成 `<root> { --<prefix>-syn-*: … }` 与 `.hl-syn-*` 的类规则 |
 | `src/style.ts` | 角色到 lezer tag 的映射，以及共用的 `SYNTAX_HIGHLIGHT`（class-based，不内联颜色） |
 | `src/lines.ts` | `highlightLines(text, grammar)`：`EditorState` 解析一段文本，返回每行的 `TokenSpan[]`，不需要 DOM |
-| `src/mount.tsx` | `mountReadOnly`（带语法）与 `mountPlain`（单色），只读编辑器、行号、选区、查找高亮 |
+| `src/mount.tsx` | `mountReadOnly`（带语法）与 `mountPlain`（单色），只读编辑器、行号、选区、查找高亮，可选右键引用通道 |
 | `src/router.ts` | `createLanguageRouter(packageName)`：语言 id → 块文件 → 懒加载，按产物缓存、失败不缓存、marker 校验 |
 | `src/chunks/*.tsx` | 14 个语言块的入口，每个同时导出 `renderer`、`mount`、`tokenize` |
 
@@ -49,6 +49,16 @@
 | --- | --- |
 | `dsh-fs-explorer` | `mountReadOnly` / `mountPlain` 挂编辑器；`createLanguageRouter` 取块；构建时从 `src/chunks` 产出自己的 14 个块 |
 | `dsh-review-map` | `createLanguageRouter` 的目录在 `client.highlight.js` 懒 chunk 里；`chunks/*.tsx` 的 `tokenize` 产出每行区间，视图把区间画成 span |
+
+## 右键引用通道（可选）
+
+只读编辑器可以把右键交给消费面，用来把选区引用进会话输入框。通道是可选的，按 mount 逐个开通：
+
+- `LanguageMountOptions.quote.menu(anchor, facts)`：给了它，mount 在 `contextmenu` 时拦下原生菜单，把指针位置与当前选区的行事实（`QuoteSelection`）上报给消费面，由消费面自绘菜单（文件面板据此画「引用到输入框」一行）。不给，原生菜单原样保留——评审 diff 从不传这个选项，行为零变化。
+- `LanguageHandle.selection()`：返回当前选区的整篇文档行事实（`fromLine` / `toLine` 为 1-based、已加页偏移，`empty` 表示光标无选区）。声明成可选是为了兼容引用通道之前构建的语言块：缺席时消费面读作「页首行的空选区」，而不是拒绝挂载那个块。
+- `LanguageHandle.revealRange(from, to)`：把页内偏移区间恢复成选区并滚动到可见。只 dispatch 选区，不改只读文档，所以引用回跳与查找定位都不会把草稿标脏。
+
+行事实有一处口径与引用行锚对齐：选区终点恰好落在某行起点时，算到上一行为止（半开区间），免得「选到第 7 行开头」被报成含第 7 行。
 
 ## 开发
 
