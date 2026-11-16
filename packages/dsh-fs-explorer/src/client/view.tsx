@@ -38,6 +38,7 @@ import {
   referenceLabel,
   type FsInsertionResult,
   type FsReferenceInsert,
+  type FsReferenceOptions,
   type FsReferenceSpan,
   type ReferenceTargetFacts,
 } from "./reference.ts";
@@ -83,7 +84,8 @@ import {
   type PaneWidthStorage,
 } from "./pane-width.ts";
 import { CloseConfirm, PanelEmpty, PanelTabs } from "./panel-tabs.tsx";
-import { closeBatch, consumeViewRequest, createPanelStackRegistry, panelTitle } from "./panels.ts";
+import { closeBatch, consumeViewRequest, createPanelStackRegistry, panelKeyFor, panelTitle } from "./panels.ts";
+import type { QuoteRequest } from "./quote-surface.ts";
 import { createFsViewMemoryRegistry } from "./view-memory.ts";
 import type { PreviewScrollMemory } from "./preview-scroll.ts";
 import { headLabel, joinChangeStats, parseStatusZ, type FsGitHead, type StatusMap } from "./status.ts";
@@ -650,6 +652,11 @@ export function createFsExplorerView({
     const [reloadToken, setReloadToken] = useState(0);
     const controllers = useRef<Map<string, AbortController>>(new Map());
     const handledRequest = useRef<string | undefined>(undefined);
+    // The selection-restore request one focus carried, addressed at the panel
+    // it names. The nonce makes a repeated chip click a fresh request; the pane
+    // consumes each once, after its quote source can answer.
+    const [quoteRequest, setQuoteRequest] = useState<QuoteRequest | null>(null);
+    const quoteNonce = useRef(0);
 
     // The paths git ignores, as the host lists them. Kept as raw entries rather
     // than as the index so a reload that returns the same list does not rebuild
@@ -695,11 +702,21 @@ export function createFsExplorerView({
      *
      * Opening only changes the stack's active panel; the reveal effect below
      * watches that change, so no reveal state needs to travel with the
-     * request.
+     * request. A focus that names a line or a range additionally queues a
+     * selection restore for the pane: the line alone used to be written to a
+     * data attribute nobody read, and the quote chain is its first consumer.
      */
     const openRequest = useCallback(
-      (path: string, line: number, absolute: boolean, revision?: string): void => {
-        stack.open(path, line, absolute, revision);
+      (path: string, line: number, absolute: boolean, revision?: string, lineEnd?: number): void => {
+        stack.open(path, line, absolute, revision, lineEnd);
+        // Line 1 without a range is the default position, not a gesture: a
+        // line-less focus keeps the panel's remembered page instead of yanking
+        // the reader to the top.
+        if (line <= 1 && lineEnd === undefined) return;
+        const key = panelKeyFor(path, absolute, revision);
+        if (key === undefined) return;
+        quoteNonce.current += 1;
+        setQuoteRequest({ key, from: line, to: lineEnd ?? line, nonce: quoteNonce.current });
       },
       [stack],
     );
@@ -1906,17 +1923,19 @@ export function createFsExplorerView({
      * facade, and plain text is the last resort. The facade is resolved per
      * click rather than per mount because it throws once the session's
      * generation is released, and a stale closure would keep throwing at a
-     * composer that no longer exists.
+     * composer that no longer exists. The optional facts carry a quote's line
+     * range and the absolute spelling, which keeps the leading slash the
+     * workspace normalizer would otherwise strip.
      */
     const insertReferenceFor = useCallback(
-      (path: string, name: string, kind: "file" | "directory"): void => {
+      (path: string, name: string, kind: "file" | "directory", options?: FsReferenceOptions): void => {
         const actions = props.inputActions;
         if (sessionId === undefined || actions === undefined) {
           announce(t("notice.referenceFailed"), "error");
           return;
         }
         const facade = resolveReference?.(sessionId);
-        const payload = fsReferencePayload(path, name, kind);
+        const payload = fsReferencePayload(path, name, kind, options);
         const result: FsInsertionResult = insertFsReference(
           {
             captureSpan: () => {
@@ -2497,6 +2516,15 @@ export function createFsExplorerView({
                             onScrollChange={next => {
                               (memory.previews ??= {})[panel.key] = next;
                             }}
+                            quoteRequest={quoteRequest !== null && quoteRequest.key === panel.key ? quoteRequest : undefined}
+                            onQuoteReference={facts =>
+                              insertReferenceFor(panel.path, referenceLabel(panel.path), "file", {
+                                lines: [facts.fromLine, facts.toLine],
+                                absolute: isAbsolutePath(panel.path),
+                              })
+                            }
+                            quoteInputTarget={referenceTarget}
+                            onQuotePasteFailure={() => announce(t("notice.pasteFailed"), "error")}
                           />
                         </div>
                       );

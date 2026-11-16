@@ -17,7 +17,7 @@
  * nothing else; the text pager never sees a binary file, and a family renderer
  * never sees a page.
  */
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
 
 import { ALL_LANGUAGES, BY_ID } from "dsh-text-languages/catalog.ts";
 
@@ -56,6 +56,18 @@ import {
   type FindSourceSink,
   type FindSurface,
 } from "./find-surface.ts";
+import {
+  QUOTE_MENU_ACTION,
+  buildQuoteMenu,
+  lineRangeOffsets,
+  type QuoteMenuInput,
+  type QuoteRequest,
+  type QuoteSelection,
+  type QuoteSourceFace,
+  type QuoteSourceSink,
+} from "./quote-surface.ts";
+import { ContextMenu } from "./context-menu-view.tsx";
+import type { ReferenceTargetFacts } from "./reference.ts";
 import { PreviewFailureView, PreviewLoadingView } from "./preview-failure.tsx";
 import { PreviewFindBar } from "./preview-find.tsx";
 import { PREVIEW_CRUMBS_COPY, PreviewCrumbs } from "./preview-crumbs.tsx";
@@ -152,6 +164,26 @@ export interface PreviewPaneProps {
   readonly initialScroll?: PreviewScrollMemory;
   /** Reports a changed place so the next mount of this panel can hand it back. */
   readonly onScrollChange?: (memory: PreviewScrollMemory) => void;
+  /**
+   * One selection-restore request, delivered once per nonce.
+   *
+   * The view hands it to the pane whose key it names; the pane waits for the
+   * body's quote source, turns to the page containing `from` when the source
+   * is paged, and restores the range exactly once.
+   */
+  readonly quoteRequest?: QuoteRequest;
+  /**
+   * Write the quoted selection into the composer, the view's half of the menu.
+   *
+   * The pane reports the facts; the view owns the composer facade and decides
+   * the record's path and absoluteness, because it holds the panel the body
+   * belongs to.
+   */
+  readonly onQuoteReference?: (facts: QuoteSelection) => void;
+  /** What the composer can take, read when the quote menu opens. */
+  readonly quoteInputTarget?: () => ReferenceTargetFacts | undefined;
+  /** A paste the clipboard refused; the view says so in its notice bar. */
+  readonly onQuotePasteFailure?: () => void;
 }
 
 /** Copy this pane owns; the entry merges it into the package namespace. */
@@ -200,6 +232,22 @@ const NO_SUBSCRIBE = (): (() => void) => () => undefined;
 const NO_DRAFT = (): undefined => undefined;
 /** A pane mounted without a stack still renders the crumb row; it just cannot act. */
 const noopOpenPeer = (): void => undefined;
+
+/**
+ * Whether the clipboard can be read at all right now.
+ *
+ * Only the API's presence is knowable before a gesture; a permission refusal
+ * surfaces on the first read and is remembered afterwards, so the menu's paste
+ * row degrades from enabled to explained rather than promising and failing.
+ * @returns whether `readText` exists to call.
+ */
+function clipboardReadAvailable(): boolean {
+  return (
+    typeof navigator !== "undefined" &&
+    navigator.clipboard !== undefined &&
+    typeof navigator.clipboard.readText === "function"
+  );
+}
 
 /**
  * The human half of a refused save, without the sentence it is embedded in.
@@ -342,6 +390,7 @@ function CodeSurface({
   path,
   offset,
   find,
+  quote,
 }: {
   /** The monochrome editor, or null while it is still loading. */
   readonly chunk: PreviewChunkModule | null;
@@ -349,6 +398,7 @@ function CodeSurface({
   readonly path: string;
   readonly offset: number;
   readonly find?: FindSourceSink;
+  readonly quote?: QuoteSourceSink;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const handle = useRef<CodePreviewHandle | null>(null);
@@ -360,6 +410,36 @@ function CodeSurface({
   const pageOffset = useRef(offset);
   pageOffset.current = offset;
   const [failed, setFailed] = useState(false);
+
+  // The quote channel is read through a ref so the mount effects keep their
+  // dependency lists: a menu report must reach the current sink even though
+  // the editor is not rebuilt when the channel identity changes.
+  const quoteRef = useRef(quote);
+  quoteRef.current = quote;
+  const quoteOption = useMemo(
+    () =>
+      quote === undefined
+        ? undefined
+        : { menu: (anchor: { x: number; y: number }, facts: QuoteSelection) => quoteRef.current?.menu(anchor, facts) },
+    [quote],
+  );
+
+  // A restore that arrives before the editor can answer waits here: the
+  // language chunk mounts asynchronously, and the page a quote names may still
+  // be in flight. Applied on the next update or mount, whichever lands first.
+  const pendingQuote = useRef<{ from: number; to: number } | null>(null);
+  const applyPendingQuote = (): void => {
+    const pending = pendingQuote.current;
+    const current = handle.current;
+    if (pending === null || current === null) return;
+    pendingQuote.current = null;
+    // Whole-document lines become page-local lines, then page-text offsets.
+    // The clamp is lineRangeOffsets': a range that ran past the page selects
+    // what the page holds rather than throwing.
+    const base = pageOffset.current;
+    const { from, to } = lineRangeOffsets(pageText.current, pending.from - base + 1, pending.to - base + 1);
+    current.revealRange(from, to);
+  };
   // A language chunk may be the only editor this file ever gets, so the surface
   // must be able to draw without the preview chunk having arrived.
   //
@@ -382,8 +462,14 @@ function CodeSurface({
     const element = host.current;
     if (chunk === null || element === null || languageChunked) return;
     try {
-      const created = chunk.mountCodePreview(element, { text, path, offset });
+      const created = chunk.mountCodePreview(element, {
+        text,
+        path,
+        offset,
+        ...(quoteOption === undefined ? {} : { quote: quoteOption }),
+      });
       handle.current = created;
+      applyPendingQuote();
       return () => {
         created.destroy();
         // Only drop the handle if it is still this editor: a language chunk may
@@ -423,12 +509,13 @@ function CodeSurface({
           // that was showing when the fetch started would show stale text.
           const created = module.mount(
             element,
-            { text: pageText.current, path, offset: pageOffset.current },
+            { text: pageText.current, path, offset: pageOffset.current, ...(quoteOption === undefined ? {} : { quote: quoteOption }) },
             languageId,
           );
           mine = created;
           handle.current?.destroy();
           handle.current = created;
+          applyPendingQuote();
         } catch {
           // A chunk that cannot mount leaves the page to the plain-text fallback,
           // which is a readable page; the reader is not told about a failure that
@@ -456,6 +543,10 @@ function CodeSurface({
 
   useEffect(() => {
     handle.current?.update(text, offset);
+    // A quote may have been waiting for this page: the pane turns to the page
+    // the range names, and the selection lands once the editor holds it.
+    applyPendingQuote();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text, offset, chunk]);
 
   // The editor answers in page-text offsets because its document is that text:
@@ -472,6 +563,36 @@ function CodeSurface({
     });
     return () => find.register(null);
   }, [find, failed]);
+
+  // Publish the quote source. Registration does not wait for the editor: the
+  // menu must be reportable as soon as the body is on screen, and a restore
+  // that arrives early waits in pendingQuote until the handle can answer.
+  useEffect(() => {
+    if (quote === undefined || failed) return;
+    const factsOf = (): QuoteSelection =>
+      handle.current?.selection?.() ?? { fromLine: pageOffset.current, toLine: pageOffset.current, empty: true };
+    quote.register({
+      scope: "page",
+      selection: factsOf,
+      copy: () => {
+        // Line-granular, the same unit the quote anchors: this surface holds a
+        // page and reports lines, so the copy names the lines the menu showed.
+        const facts = factsOf();
+        const lines = pageText.current.split("\n");
+        const base = pageOffset.current;
+        const from = Math.min(Math.max(1, facts.fromLine - base + 1), lines.length);
+        const to = Math.min(Math.max(from, facts.toLine - base + 1), lines.length);
+        void writeClipboard(lines.slice(from - 1, to).join("\n"));
+      },
+      selectAll: () => handle.current?.revealRange(0, pageText.current.length),
+      revealLines: (from, to) => {
+        pendingQuote.current = { from, to };
+        applyPendingQuote();
+      },
+    });
+    return () => quote.register(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quote, failed]);
 
   // No editor and no pending fetch means nothing would ever mount, so the page
   // itself is the body. This is the state the surface used to render as an empty
@@ -521,7 +642,7 @@ function FallbackTextBody({ page, path, mode }: RendererBodyProps) {
 
 /** The built-in Markdown body: reading mode upgrades to GFM once the chunk is in. */
 function createMarkdownRenderer(chunk: PreviewChunkModule): RendererModule {
-  function MarkdownBody({ page, path, mode, find, t }: RendererBodyProps) {
+  function MarkdownBody({ page, path, mode, find, quote, t }: RendererBodyProps) {
     if (mode === "reading") {
       return (
         <div className="fx-preview-read" data-testid="fs-preview-markdown" data-renderer="gfm">
@@ -529,7 +650,7 @@ function createMarkdownRenderer(chunk: PreviewChunkModule): RendererModule {
         </div>
       );
     }
-    return <CodeSurface chunk={chunk} text={page?.text ?? ""} path={path} offset={page?.offset ?? 1} find={find} />;
+    return <CodeSurface chunk={chunk} text={page?.text ?? ""} path={path} offset={page?.offset ?? 1} find={find} quote={quote} />;
   }
   return { Body: MarkdownBody, renderer: chunk.renderer };
 }
@@ -589,8 +710,8 @@ function createPlaintextRenderer(): RendererModule {
 
 /** The built-in source body: read-only CodeMirror over the held page. */
 function createSourceRenderer(chunk: PreviewChunkModule): RendererModule {
-  function SourceBody({ page, path, find }: RendererBodyProps) {
-    return <CodeSurface chunk={chunk} text={page?.text ?? ""} path={path} offset={page?.offset ?? 1} find={find} />;
+  function SourceBody({ page, path, find, quote }: RendererBodyProps) {
+    return <CodeSurface chunk={chunk} text={page?.text ?? ""} path={path} offset={page?.offset ?? 1} find={find} quote={quote} />;
   }
   return { Body: SourceBody, renderer: chunk.renderer };
 }
@@ -604,8 +725,8 @@ function createSourceRenderer(chunk: PreviewChunkModule): RendererModule {
  * editor to hand over; `CodeSurface` takes the language branch from the path.
  */
 const MONOCHROME_MODULE: RendererModule = {
-  Body: ({ page, path, find }: RendererBodyProps) => (
-    <CodeSurface chunk={null} text={page?.text ?? ""} path={path} offset={page?.offset ?? 1} find={find} />
+  Body: ({ page, path, find, quote }: RendererBodyProps) => (
+    <CodeSurface chunk={null} text={page?.text ?? ""} path={path} offset={page?.offset ?? 1} find={find} quote={quote} />
   ),
   // Named for what it is rather than for the engine: the entry bundle must not
   // contain the string "codemirror" at all, because that is how the build proves
@@ -735,6 +856,10 @@ export function PreviewPane({
   onOpenReference,
   initialScroll,
   onScrollChange,
+  quoteRequest,
+  onQuoteReference,
+  quoteInputTarget,
+  onQuotePasteFailure,
 }: PreviewPaneProps) {
   const reader = useMemo(() => {
     const base =
@@ -1091,6 +1216,127 @@ export function PreviewPane({
   // to search and no way to say so honestly.
   const findable = !binary && textReady;
 
+  // The quote channel: whichever body published a source answers the menu's
+  // gestures; null means no body can quote, and the native menu stays.
+  const quoteSource = useRef<QuoteSourceFace | null>(null);
+  const [quoteRevision, setQuoteRevision] = useState(0);
+  const [quoteMenu, setQuoteMenu] = useState<{ anchor: { x: number; y: number }; facts: QuoteSelection } | null>(null);
+  // A clipboard refusal is remembered: the next menu says why instead of
+  // offering a row that cannot run again.
+  const pasteDenied = useRef(false);
+  const quoteSink = useMemo<QuoteSourceSink>(
+    () => ({
+      register: source => {
+        quoteSource.current = source;
+        setQuoteRevision(value => value + 1);
+      },
+      menu: (anchor, facts) => setQuoteMenu({ anchor, facts }),
+    }),
+    [],
+  );
+
+  // A menu belongs to the page it opened over: a file swap or a mode switch
+  // closes it, the way the tree's menu closes when its row goes away.
+  useEffect(() => {
+    setQuoteMenu(null);
+  }, [path, mode]);
+
+  // The selection-restore chain. One nonce restores exactly once, and only
+  // when a source can answer: a request that lands before the body registers
+  // waits for the registration bump, and a paged source gets its page turned
+  // first. The page-start arithmetic assumes pages of `maxLines` from line 1,
+  // which is how the loader's own open seeds them; a host that answers shorter
+  // pages lands the request on a nearby page, and the body's clamp selects what
+  // that page holds rather than pretending to an offset it does not have.
+  const consumedQuote = useRef(0);
+  const turningQuote = useRef(0);
+  useEffect(() => {
+    const request = quoteRequest;
+    if (request === undefined || request.nonce <= consumedQuote.current) return;
+    const source = quoteSource.current;
+    if (source === null) return;
+    if (binary || path === undefined) {
+      consumedQuote.current = request.nonce;
+      return;
+    }
+    if (source.scope === "document") {
+      consumedQuote.current = request.nonce;
+      source.revealLines(request.from, request.to);
+      return;
+    }
+    if (loader === null || snapshot.status === "loading" || snapshot.status === "idle") return;
+    if (snapshot.status === "failed") {
+      consumedQuote.current = request.nonce;
+      return;
+    }
+    const pageEnd = snapshot.offset + Math.max(snapshot.lines, 1) - 1;
+    const holds = snapshot.path === path && request.from >= snapshot.offset && request.from <= pageEnd;
+    // Past the last line the final page is the honest destination: the clamp
+    // in the body selects its end instead of turning forever.
+    const pastEnd = snapshot.path === path && snapshot.eof && request.from > pageEnd;
+    if (holds || pastEnd) {
+      consumedQuote.current = request.nonce;
+      source.revealLines(request.from, request.to);
+      return;
+    }
+    if (turningQuote.current !== request.nonce) {
+      turningQuote.current = request.nonce;
+      const start = Math.floor((request.from - 1) / loader.maxLines) * loader.maxLines + 1;
+      void loader.open(path, start);
+    }
+  }, [quoteRequest, quoteRevision, binary, path, loader, snapshot]);
+
+  /**
+   * Run one quote menu row.
+   *
+   * The menu closes first, so a gesture that opens something else (a paste
+   * into the editor, a reference into the composer) does not leave a card
+   * floating over the result. Copy and select-all go straight to the source;
+   * paste reads the clipboard and inserts, and a refusal is both remembered
+   * and reported, because a row that silently does nothing teaches distrust.
+   * @param id - the row's action id.
+   */
+  const runQuoteMenuAction = useCallback(
+    (id: string): void => {
+      const menu = quoteMenu;
+      setQuoteMenu(null);
+      if (menu === null) return;
+      const source = quoteSource.current;
+      if (id === QUOTE_MENU_ACTION.copy) {
+        source?.copy();
+        return;
+      }
+      if (id === QUOTE_MENU_ACTION.selectAll) {
+        source?.selectAll();
+        return;
+      }
+      if (id === QUOTE_MENU_ACTION.paste) {
+        if (!clipboardReadAvailable()) return;
+        void navigator.clipboard.readText().then(
+          text => source?.insert?.(text),
+          () => {
+            pasteDenied.current = true;
+            onQuotePasteFailure?.();
+          },
+        );
+        return;
+      }
+      if (id === QUOTE_MENU_ACTION.reference) onQuoteReference?.(menu.facts);
+    },
+    [quoteMenu, onQuoteReference, onQuotePasteFailure],
+  );
+
+  const quoteMenuInput: QuoteMenuInput | null =
+    quoteMenu === null
+      ? null
+      : {
+          facts: quoteMenu.facts,
+          canInsert: quoteSource.current?.insert !== undefined,
+          canPaste: clipboardReadAvailable() && !pasteDenied.current,
+          revision: revision !== undefined,
+          inputTarget: quoteInputTarget?.(),
+        };
+
   /**
    * Follow one reference written in the document on screen.
    *
@@ -1158,7 +1404,7 @@ export function PreviewPane({
     mode,
     ...(binary ? {} : { page: { text: snapshot.text, offset: snapshot.offset } }),
     ...(locate === undefined ? {} : { locate }),
-    ...(findable ? { find: findSourceSink } : {}),
+    ...(findable ? { find: findSourceSink, quote: quoteSink } : {}),
     ...(follow === undefined ? {} : { follow }),
     ...(imageLinks === undefined ? {} : { media: (target: string) => imageLinks.load(target) }),
   };
@@ -1409,6 +1655,14 @@ export function PreviewPane({
       <div className="fx-preview-body" data-scroll={reading ? "y" : "none"} ref={bodyHost}>
         {body}
       </div>
+      {quoteMenu === null || quoteMenuInput === null ? null : (
+        <ContextMenu
+          entries={buildQuoteMenu(quoteMenuInput, t)}
+          anchor={quoteMenu.anchor}
+          onSelect={runQuoteMenuAction}
+          onClose={() => setQuoteMenu(null)}
+        />
+      )}
     </section>
   );
 }

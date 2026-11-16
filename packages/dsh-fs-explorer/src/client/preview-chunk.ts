@@ -51,6 +51,19 @@ export interface CodePreviewOptions {
   readonly path: string;
   /** First line of the page; the gutter starts numbering here. */
   readonly offset: number;
+  /**
+   * The optional quote channel, handed straight to the shared mount.
+   *
+   * Present, the editor claims right-clicks and reports whole-document line
+   * facts; absent, the native menu stays. Structural mirror of the mount's own
+   * option, so this module never imports the editor half into the entry.
+   */
+  readonly quote?: {
+    menu(
+      anchor: { readonly x: number; readonly y: number },
+      facts: { readonly fromLine: number; readonly toLine: number; readonly empty: boolean },
+    ): void;
+  };
 }
 
 /** The handle the pane keeps while one editor is mounted. */
@@ -66,6 +79,13 @@ export interface CodePreviewHandle {
   revealRange(from: number, to: number): void;
   /** Collapse the selection in place, without moving the viewport. */
   clearSelection(): void;
+  /**
+   * The current selection as whole-document line facts.
+   *
+   * Optional so a chunk built before the quote channel still mounts; the pane
+   * reads its absence as an empty selection at the page's first line.
+   */
+  selection?(): { readonly fromLine: number; readonly toLine: number; readonly empty: boolean };
   destroy(): void;
 }
 

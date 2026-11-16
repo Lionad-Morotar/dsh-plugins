@@ -38,12 +38,26 @@ interface FsRefRecord {
   readonly path: string;
   readonly label: string;
   readonly kind: FsReferenceKind;
+  /**
+   * The quoted line range, 1-based and inclusive; a single line repeats it.
+   *
+   * An anchor, not the text: the model reads the lines itself, and the chip
+   * stays clickable back to the selection. Absent on a plain path reference.
+   */
+  readonly lines?: readonly [number, number];
+  /**
+   * Whether {@link path} is a filesystem path rather than a workspace one.
+   *
+   * Absolute records skip the workspace normalizer, which strips the leading
+   * slash that tells `/Users/x/a.png` from a workspace-relative `Users/x/a.png`.
+   */
+  readonly absolute?: boolean;
 }
 
 /** Everything one file reference needs, in the three spellings the host uses. */
 export interface FsReferencePayload {
   readonly kind: "fs.file" | "fs.directory";
-  /** Workspace-relative path, without a trailing slash. */
+  /** Workspace-relative path, or a filesystem path when the record is absolute. */
   readonly path: string;
   /** Chip text: the entry's own name. */
   readonly label: string;
@@ -124,26 +138,78 @@ export function referenceLabel(path: string): string {
  *
  * A directory keeps its trailing slash: that is how the host's own file
  * reference tells a folder from a file, and dropping it would make the two
- * indistinguishable to the model.
+ * indistinguishable to the model. A quoted file appends its line anchor
+ * (`#L3-L5`, or `#L7` for one line), the spelling the harness reads as a
+ * position inside the file rather than as part of its name.
  * @param record - the reference facts.
- * @returns `@<path>`, with a trailing slash on a directory.
+ * @returns `@<path>`, with a trailing slash on a directory and a line anchor on a quote.
  */
 function referenceTextOf(record: FsRefRecord): string {
   const suffix = record.kind === "directory" ? "/" : "";
-  return `@${record.path}${suffix}`;
+  const lines = record.kind === "directory" ? undefined : record.lines;
+  const anchor =
+    lines === undefined
+      ? ""
+      : lines[0] === lines[1]
+        ? `#L${String(lines[0])}`
+        : `#L${String(lines[0])}-L${String(lines[1])}`;
+  return `@${record.path}${suffix}${anchor}`;
+}
+
+/**
+ * The optional facts a quote adds to a plain path reference.
+ */
+export interface FsReferenceOptions {
+  /** The quoted line range, 1-based and inclusive; a single line repeats it. */
+  readonly lines?: readonly [number, number];
+  /** Whether the path is a filesystem path outside the workspace. */
+  readonly absolute?: boolean;
+}
+
+/**
+ * Validate a line range read from a chip's ref or handed by a caller.
+ *
+ * Malformed facts are dropped rather than thrown: a chip the reader can no
+ * longer explain must still send as a plain path. A reversed range is ordered,
+ * because the anchor names the same lines either way.
+ * @param value - the raw lines field.
+ * @returns the ordered range, or undefined when the facts are not a range.
+ */
+function normalizeLines(value: unknown): readonly [number, number] | undefined {
+  if (!Array.isArray(value) || value.length !== 2) return undefined;
+  const [a, b] = value as [unknown, unknown];
+  if (typeof a !== "number" || typeof b !== "number") return undefined;
+  if (!Number.isInteger(a) || !Number.isInteger(b) || a < 1 || b < 1) return undefined;
+  return a <= b ? [a, b] : [b, a];
 }
 
 /**
  * Build the three spellings of one file reference.
- * @param path - the workspace-relative path.
+ * @param path - the workspace-relative path, or a filesystem path when absolute.
  * @param name - the entry's display name; falls back to the path's last segment.
  * @param kind - whether the entry is a file or a directory.
+ * @param options - the quote's line range and whether the path is absolute.
  * @returns the payload; the draft and model text are the same string.
  */
-export function fsReferencePayload(path: string, name: string, kind: FsReferenceKind): FsReferencePayload {
-  const clean = normalizeReferencePath(path);
+export function fsReferencePayload(
+  path: string,
+  name: string,
+  kind: FsReferenceKind,
+  options: FsReferenceOptions = {},
+): FsReferencePayload {
+  const absolute = options.absolute === true;
+  // The workspace normalizer strips leading slashes; an absolute record keeps
+  // them, so it takes its own path here rather than going through that one.
+  const clean = absolute ? path.replace(/\\/gu, "/").trim().replace(/\/+$/u, "") : normalizeReferencePath(path);
   const label = name.trim() === "" ? referenceLabel(clean) : name.trim();
-  const record: FsRefRecord = { path: clean, label, kind };
+  const lines = kind === "file" ? normalizeLines(options.lines) : undefined;
+  const record: FsRefRecord = {
+    path: clean,
+    label,
+    kind,
+    ...(lines === undefined ? {} : { lines }),
+    ...(absolute ? { absolute: true } : {}),
+  };
   const text = referenceTextOf(record);
   return {
     kind: kind === "directory" ? "fs.directory" : "fs.file",
@@ -174,10 +240,13 @@ function decodeRef(ref: string): FsRefRecord | undefined {
   if (parsed === null || typeof parsed !== "object") return undefined;
   const fields = parsed as Partial<Record<keyof FsRefRecord, unknown>>;
   if (typeof fields.path !== "string" || fields.path === "") return undefined;
+  const lines = normalizeLines(fields.lines);
   return {
     path: fields.path,
     label: typeof fields.label === "string" ? fields.label : referenceLabel(fields.path),
     kind: fields.kind === "directory" ? "directory" : "file",
+    ...(lines === undefined ? {} : { lines }),
+    ...(fields.absolute === true ? { absolute: true } : {}),
   };
 }
 
@@ -370,12 +439,42 @@ function sessionIdOf(session: unknown): string | undefined {
 }
 
 /**
+ * The focus string one record opens with.
+ *
+ * Three branches, and the absolute one comes first on purpose: the workspace
+ * normalizer strips the leading slash that makes a path absolute, so an
+ * absolute record must be spelled before normalization ever touches it. A
+ * quoted file opens at its lines (`path:` or `abs:` with a line suffix); a
+ * plain record keeps `reveal:`, which selects the row without opening a panel.
+ * @param record - the decoded reference facts.
+ * @returns the focus string, or undefined when the record names no path.
+ */
+function referenceFocusOf(record: FsRefRecord): string | undefined {
+  const lines = record.kind === "directory" ? undefined : record.lines;
+  const suffix =
+    lines === undefined
+      ? ""
+      : lines[0] === lines[1]
+        ? `:${String(lines[0])}`
+        : `:${String(lines[0])}-${String(lines[1])}`;
+  if (record.absolute === true) {
+    const path = record.path.replace(/\\/gu, "/").trim();
+    return path === "" ? undefined : `abs:${path}${suffix}`;
+  }
+  const path = normalizeReferencePath(record.path);
+  if (path === "") return undefined;
+  return lines === undefined ? `reveal:${path}` : `path:${path}${suffix}`;
+}
+
+/**
  * Bring the file view forward and put the tree cursor on one path.
  *
- * The reveal spelling is deliberate: a chip names a file or a directory, not a
- * line, and opening a directory as a panel would trade whatever the reader was
- * looking at for an empty tab. `reveal:` expands the ancestor chain and selects
- * the row without opening anything.
+ * The reveal spelling is deliberate for a plain record: a chip names a file or
+ * a directory, not a line, and opening a directory as a panel would trade
+ * whatever the reader was looking at for an empty tab. `reveal:` expands the
+ * ancestor chain and selects the row without opening anything. A quoted record
+ * instead opens the file at its lines, and an absolute one opens the absolute
+ * panel, because neither has a workspace row to reveal.
  *
  * The three paths are tried in order of how much they can deliver. The
  * session-addressed seam carries the focus itself. Failing that, the focus is
@@ -393,14 +492,13 @@ function sessionIdOf(session: unknown): string | undefined {
 export function openFsReference(seam: FsReferenceSeam, sessionId: string | undefined, ref: string): boolean {
   const record = decodeRef(ref);
   if (record === undefined) return false;
-  const path = normalizeReferencePath(record.path);
-  if (path === "") return false;
   if (sessionId === undefined || sessionId === "") return false;
   const current = seam.currentSessionId?.();
   // A chip from another session names a path in a workspace this view is not
   // showing; revealing it would point the tree at a file that is not there.
   if (current !== undefined && current !== sessionId) return false;
-  const focus = `reveal:${path}`;
+  const focus = referenceFocusOf(record);
+  if (focus === undefined) return false;
   if (seam.openView?.(sessionId, VIEW_ID, focus) === true) return true;
   if (seam.requestFocus !== undefined) {
     seam.requestFocus(VIEW_ID, focus);

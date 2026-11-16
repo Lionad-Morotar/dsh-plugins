@@ -52,7 +52,8 @@ export const renderer = "codemirror" as const;
  * that should be coloured is drawn by its language chunk, which mounts its own
  * editor over the same shared mount.
  * @param host - the element the editor fills.
- * @param options - page text, path and first line.
+ * @param options - page text, path, first line, and the optional quote channel
+ * the shared mount claims right-clicks through.
  * @returns the update/destroy handle.
  */
 export function mountCodePreview(host: HTMLElement, options: CodePreviewOptions): CodePreviewHandle {

@@ -446,6 +446,14 @@ export interface FocusTarget {
   readonly path: string;
   readonly line: number;
   /**
+   * Last line of a quoted range, when the focus carried `<a>-<b>`.
+   *
+   * Absent for a single line: the pane then restores a caret rather than a
+   * selection. A degenerate range (`4-4`) reads as a single line too, so the
+   * two spellings of one line cannot disagree downstream.
+   */
+  readonly lineEnd?: number;
+  /**
    * Whether {@link path} is a filesystem path rather than a workspace one.
    *
    * An absolute target skips the tree reveal (no row can match a path outside
@@ -485,6 +493,24 @@ function lineOf(raw: string | undefined): number {
 }
 
 /**
+ * Parse the optional `:<a>[-<b>]` suffix into a line and an optional range end.
+ *
+ * A reversed range is ordered and a degenerate one collapses to a single line,
+ * so every consumer downstream sees `lineEnd` only when there is a real range.
+ * @param from - the first line segment, or undefined when the suffix is absent.
+ * @param to - the range end segment, or undefined for a single line.
+ * @returns the line, plus the end when the suffix named a range.
+ */
+function lineRangeOf(from: string | undefined, to: string | undefined): { line: number; lineEnd?: number } {
+  const start = lineOf(from);
+  if (to === undefined) return { line: start };
+  const rawEnd = Math.max(1, Number.parseInt(to, 10));
+  const line = Math.min(start, rawEnd);
+  const end = Math.max(start, rawEnd);
+  return end === line ? { line } : { line, lineEnd: end };
+}
+
+/**
  * Parse the focus string a caller hands this view.
  *
  * Five spellings travel. `path:<workspace path>[:<line>]` comes from the Git
@@ -502,8 +528,10 @@ function lineOf(raw: string | undefined): number {
  * itself: the path may be absolute because the prose wrote it in full, so its
  * leading slash is kept the way `abs:` keeps it.
  *
- * The line suffix is optional in the first two spellings. Backslashes are
- * normalized because the same jump is produced on Windows hosts.
+ * The line suffix is optional in the first two spellings and may name a range
+ * (`:<a>-<b>`, what a quote chip carries); a single line keeps the old `:<n>`
+ * shape. Backslashes are normalized because the same jump is produced on
+ * Windows hosts.
  * @param focus - the raw focus string, or undefined when the tab was opened directly.
  * @returns the normalized target, or undefined when the focus is not a path.
  */
@@ -539,19 +567,19 @@ export function parseFocus(focus: string | undefined): FocusTarget | undefined {
     return { path: raw.replace(/^\/+/u, ""), line: 1, absolute: false, enter: true };
   }
 
-  const absoluteMatch = /^abs:(.+?)(?::(\d+))?$/u.exec(trimmed);
+  const absoluteMatch = /^abs:(.+?)(?::(\d+)(?:-(\d+))?)?$/u.exec(trimmed);
   if (absoluteMatch !== null) {
     const path = (absoluteMatch[1] ?? "").replace(/\\/gu, "/").replace(/^(?:\.\/)+/u, "");
     if (path === "") return undefined;
-    return { path, line: lineOf(absoluteMatch[2]), absolute: true };
+    return { path, ...lineRangeOf(absoluteMatch[2], absoluteMatch[3]), absolute: true };
   }
 
-  const match = /^path:(.+?)(?::(\d+))?$/u.exec(trimmed);
+  const match = /^path:(.+?)(?::(\d+)(?:-(\d+))?)?$/u.exec(trimmed);
   if (match === null) return undefined;
   const raw = match[1] ?? "";
   const path = raw.replace(/\\/gu, "/").replace(/^\.\//u, "").replace(/^\/+/u, "");
   if (path === "") return undefined;
-  return { path, line: lineOf(match[2]), absolute: false };
+  return { path, ...lineRangeOf(match[2], match[3]), absolute: false };
 }
 
 /**
