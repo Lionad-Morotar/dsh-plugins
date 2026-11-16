@@ -383,7 +383,45 @@ async function collectTextDiff(
   const hunks = parseHunks(text);
   const lineCount = hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
   const truncated = Buffer.byteLength(text, "utf8") > MAX_DIFF_BYTES || lineCount > MAX_DIFF_LINES;
-  return { ok: true, diff: { kind: "text", path, hunks: truncated ? clampHunks(hunks) : hunks, truncated } };
+  const kept = truncated ? clampHunks(hunks) : hunks;
+  // Only an untruncated hunk list may be widened into the whole file: a prefix
+  // of the diff plus the whole text would present every line past the cut as
+  // unchanged, including the ones the cut removed.
+  const full = truncated ? undefined : await readNewSide(runner, root, resolved, path, signal);
+  return {
+    ok: true,
+    diff: { kind: "text", path, hunks: kept, truncated, ...(full === undefined ? {} : { full }) },
+  };
+}
+
+/**
+ * Read the new side of a comparison, when it fits the panel's budget.
+ *
+ * The new side is the working tree for a worktree review and the pinned head
+ * revision otherwise. A file past either budget answers undefined rather than a
+ * partial list: half a file presented as the file would put the reader in front
+ * of a document that quietly stops.
+ * @param runner - the argv-only runner.
+ * @param root - the repository top level.
+ * @param resolved - the pinned comparison.
+ * @param path - the repository-relative path on the new side.
+ * @param signal - cancellation for the whole read.
+ * @returns the lines, or undefined when the file is unreadable or too large.
+ */
+async function readNewSide(
+  runner: GitRunner,
+  root: string,
+  resolved: ResolvedScope,
+  path: string,
+  signal?: AbortSignal,
+): Promise<readonly string[] | undefined> {
+  const text = resolved.kind === "worktree"
+    ? await readFromWorktree(root, path)
+    : await readFromRevision(runner, root, resolved.headRef, path, signal);
+  if (text === null) return undefined;
+  if (Buffer.byteLength(text, "utf8") > MAX_DIFF_BYTES) return undefined;
+  const lines = splitLines(text);
+  return lines.length > MAX_DIFF_LINES ? undefined : lines;
 }
 
 /**

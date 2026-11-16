@@ -331,12 +331,20 @@ export interface DiffHighlightLayout {
 /**
  * How the detail panel should draw this file.
  *
- * `diff` is the two-sided table. `file` is the whole file as a file: one line
- * number per line, no sign column, no add tint, no hunk headers. It is used when
- * the change *is* the file (an addition), because there the diff's two columns
- * and red/green backgrounds are noise over a document the reader wants to read.
+ * `diff` is the hunk table: only the changed regions, which is all a file past
+ * the read budget can offer.
+ *
+ * `full` is the whole file with the changes still marked in place: every line of
+ * the new side, the deleted lines where they used to sit, no hunk headers. This
+ * is what a reviewer reads, because "what changed" is a question about a file
+ * they have not seen.
+ *
+ * `file` is the whole file as a file: one line number per line, no sign column,
+ * no tint. It is used when the change *is* the file (a new or a deleted one), so
+ * there is no second position to compare against and every line would otherwise
+ * carry the same mark.
  */
-export type DiffMode = "diff" | "file";
+export type DiffMode = "diff" | "file" | "full";
 
 /** One file's detail, flattened once for both the renderer and the tokenizer. */
 export interface DiffLayout {
@@ -369,6 +377,67 @@ export function isWholeFileAddition(diff: FileDiff): boolean {
     }
   }
   return true;
+}
+
+/**
+ * Lay one two-sided diff over the file it changed.
+ *
+ * The hunk list says where the edits are, the new side says what the file looks
+ * like around them. Everything between two hunks is a plain line, and its old
+ * number is the new one shifted by how many lines the edits so far added or
+ * removed: a deletion moves every later line down by one, an addition up.
+ *
+ * The whole new side is one tokenizing block, because that is what it is: one
+ * document. A hunk's deleted lines are tokenized from that hunk's own old side,
+ * where they are contiguous; they have no position in the new file to borrow.
+ * @param diff - the text diff, with the new side attached.
+ * @param full - the new side, line for line.
+ * @returns the rows and the plan that colours them.
+ */
+function wholeFileLayout(
+  diff: Extract<FileDiff, { kind: "text" }>,
+  full: readonly string[],
+): DiffLayout {
+  const rows: DiffRow[] = [];
+  const blocks: DiffHighlightBlock[] = [{ old: "", new: full.join("\n") }];
+  const plans: DiffHighlightLine[] = [];
+  // Line numbers: old = new + shift, where shift counts deletions minus additions.
+  let shift = 0;
+  let emitted = 0;
+  const plain = (newLine: number): void => {
+    const row = lineRow("context", newLine + shift, newLine, full[newLine - 1] ?? "");
+    rows.push(row);
+    plans.push({ key: row.key, block: 0, side: "new", line: newLine - 1 });
+    emitted = newLine;
+  };
+
+  for (const hunk of diff.hunks) {
+    const firstNew = hunk.lines.find(line => line.newLine !== null)?.newLine ?? hunk.newStart + 1;
+    for (let line = emitted + 1; line < firstNew; line += 1) plain(line);
+    const deleted = hunk.lines.some(line => line.kind === "del");
+    const oldBlock = deleted
+      ? blocks.push({ old: hunk.lines.filter(line => line.kind !== "add").map(line => line.text).join("\n"), new: "" }) - 1
+      : 0;
+    let oldIndex = 0;
+    for (const line of hunk.lines) {
+      const row = lineRow(line.kind, line.oldLine, line.newLine, line.text);
+      rows.push(row);
+      if (line.kind === "del") {
+        plans.push({ key: row.key, block: oldBlock, side: "old", line: oldIndex });
+        oldIndex += 1;
+        shift += 1;
+      } else {
+        plans.push({ key: row.key, block: 0, side: "new", line: (line.newLine ?? 1) - 1 });
+        // A context line is on both sides; an added one only on the new side,
+        // which is why it moves every later old number up by one.
+        if (line.kind === "context") oldIndex += 1;
+        else shift -= 1;
+        emitted = line.newLine ?? emitted;
+      }
+    }
+  }
+  for (let line = emitted + 1; line <= full.length; line += 1) plain(line);
+  return { mode: "full", rows, highlight: { blocks, lines: plans, firstLine: full[0] } };
 }
 
 /**
@@ -459,6 +528,14 @@ export function diffLayout(diff: FileDiff): DiffLayout {
       },
     };
   }
+  // A file that changed between the diff and the read of it would leave the last
+  // hunks pointing past the end of the text; the hunk view is still honest, a
+  // whole-file view built from a shorter file is not.
+  const full = diff.full;
+  const covers = full !== undefined && !diff.truncated && diff.hunks.every(hunk =>
+    hunk.newLines === 0 || hunk.newStart + hunk.newLines - 1 <= full.length,
+  );
+  if (covers && full !== undefined) return wholeFileLayout(diff, full);
   return { mode: "diff", rows, highlight: { blocks, lines, firstLine } };
 }
 

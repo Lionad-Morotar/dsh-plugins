@@ -188,7 +188,22 @@ export interface DiffHunk {
  * the reader's own tooling work to recover what it already had.
  */
 export type FileDiff =
-  | { readonly kind: "text"; readonly path: string; readonly hunks: readonly DiffHunk[]; readonly truncated: boolean }
+  | {
+      readonly kind: "text";
+      readonly path: string;
+      readonly hunks: readonly DiffHunk[];
+      readonly truncated: boolean;
+      /**
+       * The new side, line for line, when it fits the read budget.
+       *
+       * Hunks answer "what changed"; a reviewer also asks "what does the file
+       * look like now", and the unchanged lines between hunks are part of that
+       * answer. It is optional because a file past the budget would cost more
+       * than the panel is worth: the hunk list still renders, without the
+       * surrounding file.
+       */
+      readonly full?: readonly string[];
+    }
   | { readonly kind: "deleted"; readonly path: string; readonly lines: readonly string[] }
   | { readonly kind: "untracked"; readonly path: string; readonly lines: readonly string[] }
   | { readonly kind: "binary"; readonly path: string; readonly bytes: number | null };

@@ -35,7 +35,17 @@
  * keys on to give the conversation view a definite height and to float the
  * composer over it. Without it the panel collapses to its content height.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 
 import type { TokenSpan } from "dsh-text-highlight/contract.ts";
 
@@ -415,7 +425,7 @@ function DetailPanel({ path, file, phase, strings, highlighter, onClose, bodyRef
         {phase.kind === "loading" ? <p data-rm="detail-loading">{strings.loading}</p> : null}
         {phase.kind === "error" ? <p data-rm="detail-error">{detailErrorText(phase.code, strings)}</p> : null}
         {phase.kind === "ready" ? (
-          <DetailBody diff={phase.diff} path={path} strings={strings} highlighter={highlighter} />
+          <DetailBody diff={phase.diff} path={path} strings={strings} highlighter={highlighter} bodyRef={bodyRef} />
         ) : null}
       </div>
     </div>
@@ -469,15 +479,38 @@ function DetailBody({
   path,
   strings,
   highlighter,
+  bodyRef,
 }: {
   readonly diff: FileDiff;
   readonly path: string;
   readonly strings: ReviewMapViewStrings;
   readonly highlighter: DiffHighlighter;
+  readonly bodyRef: { current: HTMLDivElement | null };
 }): ReactElement {
   const layout = useMemo(() => diffLayout(diff), [diff]);
   const plan = layout.highlight;
   const [tokens, setTokens] = useState<DiffHighlight>(NO_HIGHLIGHT);
+  // Land on the change. A whole-file view of a 2000-line file would otherwise
+  // open at line 1 and leave the reader scrolling to find what the review is
+  // about. Three rows of context above the first change is enough to read the
+  // surroundings; when everything changed, or nothing did, the top is already
+  // the answer.
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (body === null) return;
+    // Only a whole-file view needs hunting: a hunk list already starts at the
+    // first change, and a one-sided file starts at its first line.
+    const changed = layout.mode === "full"
+      ? body.querySelector<HTMLElement>('[data-rm=diff-line][data-kind=add],[data-rm=diff-line][data-kind=del]')
+      : null;
+    if (changed === null) {
+      body.scrollTop = 0;
+      return;
+    }
+    const offset = changed.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    body.scrollTop = Math.max(0, body.scrollTop + offset - 60);
+  }, [layout, bodyRef]);
+
   useEffect(() => {
     if (plan === null) return;
     let live = true;
@@ -501,6 +534,7 @@ function DetailBody({
   }
   const rows = layout.rows;
   if (rows.length === 0) return <p data-rm="detail-empty">{strings.detailEmpty}</p>;
+  const singleGutter = layout.mode !== "diff";
   return (
     <>
       {diff.kind === "text" && diff.truncated ? <p data-rm="detail-truncated">{strings.detailTruncated}</p> : null}
@@ -512,8 +546,10 @@ function DetailBody({
             </div>
           ) : (
             <div key={row.key} data-rm="diff-line" data-kind={row.lineKind}>
-              {layout.mode === "file" ? null : <span data-rm="diff-old">{row.oldLine ?? ""}</span>}
-              <span data-rm="diff-new">{row.newLine ?? ""}</span>
+              {singleGutter ? null : <span data-rm="diff-old">{row.oldLine ?? ""}</span>}
+              {/* One gutter in the file-shaped views: the new side's number, or
+                  the old one for a line that no longer exists. */}
+              <span data-rm="diff-new">{singleGutter ? row.newLine ?? row.oldLine : row.newLine}</span>
               {layout.mode === "file" ? null : <span data-rm="diff-sign">{row.sign}</span>}
               <span data-rm="diff-text">
                 <DiffText text={row.text} spans={tokens.get(row.key)} />
@@ -773,13 +809,6 @@ export function createReviewMapView({
       if (target.path === openPath) return;
       openDetail(sessionId, scopeRef.current, target.path);
     }, [pendingPath, phase, sessionId, openPath, openDetail]);
-
-    // A new file starts at its first line. Doing it in an effect rather than in
-    // the click handler keeps it tied to the render that actually changed the
-    // panel's content.
-    useEffect(() => {
-      if (detailBody.current !== null) detailBody.current.scrollTop = 0;
-    }, [openPath, detailPhase?.kind === "ready" ? detailPhase.diff.path : ""]);
 
     // The index copy, with the dictionary's own wording as the fallback.
     const indexCopy = useMemo(() => ({
