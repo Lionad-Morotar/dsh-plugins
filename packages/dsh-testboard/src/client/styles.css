@@ -509,6 +509,13 @@ body.tst-pane-resizing {
   padding: 8px 10px;
   border: 1px solid var(--tst-rule);
   border-radius: 6px;
+  /* A failed case's log can be dozens of frames tall. Without the shrink
+     permission the case keeps its content height, the log spills past the
+     pane's hidden overflow — unreadable, unscrollable — and the code pane
+     below collapses to nothing. */
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: hidden;
 }
 
 [data-tst="detail-case-name"] {
@@ -518,10 +525,30 @@ body.tst-pane-resizing {
 
 [data-tst="detail-case-meta"] {display: flex;align-items: baseline;gap: 12px;color: var(--tst-ink-dim)}
 
-[data-tst="detail-case-error"] {color: var(--tst-fail)}
+/* The log scrolls inside its own box: a stack trace is long enough to push the
+   source off the pane, and the pane deliberately has one scroller per region
+   rather than a whole-pane scroll that would carry the case header away. The
+   cap is generous — around twenty code lines — so short failures look
+   unchanged and only genuinely long traces start scrolling; the floor keeps a
+   squeezed window from hiding the log entirely. */
+[data-tst="detail-case-error"] {
+  color: var(--tst-fail);
+  flex: 0 1 auto;
+  min-height: 4rem;
+  max-height: 16rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 
+/* The source pane shrinks before the case block does: flex distributes
+   shrinkage weighted by shrink × basis, and this pane's basis is the whole
+   file's height — orders of magnitude above the log's — so an equal shrink
+   factor would let the file's own size squeeze the failure log down to
+   nothing. The raised shrink factor is what says "the code gives way first";
+   the log only shrinks once the source has reached zero and the pane is still
+   too short. */
 [data-tst="detail-code"] {
-  flex: 1 1 auto;
+  flex: 1 64 auto;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
