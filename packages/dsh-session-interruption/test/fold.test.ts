@@ -46,6 +46,43 @@ describe("session interruption fold", () => {
     expect(value.turnStartSeq).toBe(start.seq);
   });
 
+  it("keeps the interrupted reading through the host's synthetic interrupted closer", () => {
+    // A cold observation (projection read without opening the session) balances
+    // the log with an in-memory `turn/end` whose reason.kind is "interrupted".
+    // That closer is the interruption fact itself, not a real close: folding it
+    // as one is what made the marker light for a second and then clear.
+    const start = event(1_000, "turn/start", { turn: 1 });
+    const value = view([
+      start,
+      event(1_100, "tool/call", { callId: "call-1" }),
+      event(1_200, "turn/end", { turn: 1, reason: { kind: "interrupted" } }),
+    ]);
+    expect(value.interrupted).toBe(true);
+    expect(value.since).toBe(1_000);
+    expect(value.turnStartSeq).toBe(start.seq);
+  });
+
+  it("keeps the interrupted reading through the host's synthetic forked closer", () => {
+    // A fork seed cut inside the source's open turn gets the same shape of
+    // synthetic closer with reason.kind "forked"; the inherited prefix's turn
+    // is still an open turn worth resuming.
+    const value = view([
+      event(1_000, "turn/start", { turn: 1 }),
+      event(2_000, "turn/end", { turn: 1, reason: { kind: "forked" } }),
+    ]);
+    expect(value.interrupted).toBe(true);
+  });
+
+  it("reads a real aborted turn/end as closed", () => {
+    // The agent loop lands this one in a `finally` on user cancel; it is a
+    // genuine close and must keep reading healthy.
+    const value = view([
+      event(1_000, "turn/start", { turn: 1 }),
+      event(1_600, "turn/end", { turn: 1, reason: { kind: "aborted", reason: { kind: "user" } } }),
+    ]);
+    expect(value.interrupted).toBe(false);
+  });
+
   it("reads a user-cancelled turn as not interrupted, because the loop still lands turn/end", () => {
     const value = view([
       event(1_000, "turn/start", { turn: 1 }),
