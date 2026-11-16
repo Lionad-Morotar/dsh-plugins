@@ -18,6 +18,15 @@ import type { PanelKindDescriptor } from "./panel-body.ts";
 /** The host service that owns browser terminal views. */
 export interface WebTerminalsFace {
   view(sessionId: string, key: string, contentId: string, terminalId?: string, shellPath?: string): TerminalViewLike;
+  /**
+   * Drop a saved association and release the view.
+   *
+   * Absent on older hosts. Present from the version that persists bindings by
+   * content id, which is also the version whose saved id can outlive its
+   * process: a restart keeps the association and loses the terminal, and this is
+   * the only call that clears the stale half so the next `view` allocates.
+   */
+  close?(sessionId: string, key: string, contentId: string, terminalId?: string): void;
 }
 
 /** The core service members this package reads. */

@@ -253,6 +253,23 @@ function memoryDoc(): { tool: string; styles: Record<string, Record<string, unkn
 }
 
 describe("annotate surface", () => {
+  it("letterbox padding and stroke canvas refuse the browser's native image drag", async () => {
+    await mountSurface();
+    const img = host.querySelector("img");
+    const canvas = host.querySelector("canvas");
+    expect(img, "missing surface img").not.toBeNull();
+    expect(canvas, "missing overlay canvas").not.toBeNull();
+    for (const node of [img, canvas]) {
+      const event = new Event("dragstart", { bubbles: true, cancelable: true });
+      await act(async () => {
+        node?.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented, `${node?.tagName} dragstart must be prevented`).toBe(true);
+    }
+    expect(img?.draggable, "surface img must not be a drag source").toBe(false);
+    expect(canvas?.draggable, "stroke canvas must not be a drag source").toBe(false);
+  });
+
   it("mounts five tools over a natural-size canvas and restores the remembered tool", async () => {
     localStorage.setItem(
       ANNOTATE_MEMORY_KEY,

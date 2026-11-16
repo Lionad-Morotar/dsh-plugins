@@ -49,6 +49,20 @@ export interface TerminalRack {
   open(scopeKey: string, panelId: string, sessionId: string): TerminalBinding | undefined;
   /** Drop one panel's view, terminating its process. */
   release(scopeKey: string, panelId: string): void;
+  /**
+   * Replace a panel's dead process with a fresh one.
+   *
+   * A host restart keeps the persisted association but not the process; the
+   * saved id then resolves to nothing and the view can never spawn, because it
+   * was created in "restore, do not allocate" mode. Clearing the association is
+   * the only way to get an allocating view back, and it is why this exists
+   * instead of a plain `refresh`.
+   * @param scopeKey - workspace-branch scope the panel belongs to.
+   * @param panelId - panel identity inside the dock.
+   * @param sessionId - scope anchor that owns the host terminal.
+   * @returns the new binding, or undefined when this host cannot drop bindings.
+   */
+  restart(scopeKey: string, panelId: string, sessionId: string): TerminalBinding | undefined;
   /** Terminate every view the plugin created. */
   closeAll(): void;
   /** Number of live views; diagnostics and tests only. */
@@ -88,6 +102,27 @@ export function createTerminalRack({ host }: { host: Pick<DockHost, "terminals">
       const binding = createTerminalBinding({ view: () => view, key: `${scopeKey}:${panelId}` });
       entries.set(key, { scopeKey, panelId, sessionId, binding });
       return binding;
+    },
+    restart(scopeKey, panelId, sessionId) {
+      const key = keyOf(scopeKey, panelId);
+      const terminals: WebTerminalsFace | undefined = host.terminals();
+      if (terminals?.close === undefined) return undefined;
+      const existing = entries.get(key);
+      if (existing !== undefined) {
+        // Detach without closing: the process is already gone, and the host's
+        // close path is what clears the association in the next step.
+        existing.binding.dispose();
+        entries.delete(key);
+      }
+      try {
+        terminals.close(sessionId, panelId, `${CONTENT_ID_PREFIX}:${scopeKey}:${panelId}`);
+        const view = terminals.view(sessionId, panelId, `${CONTENT_ID_PREFIX}:${scopeKey}:${panelId}`);
+        const binding = createTerminalBinding({ view: () => view, key: `${scopeKey}:${panelId}` });
+        entries.set(key, { scopeKey, panelId, sessionId, binding });
+        return binding;
+      } catch {
+        return undefined;
+      }
     },
     release(scopeKey, panelId) {
       const key = keyOf(scopeKey, panelId);
