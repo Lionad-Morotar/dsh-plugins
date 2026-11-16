@@ -20,7 +20,7 @@ import { TABLE_COLUMN_WIDTHS_KEY } from "../src/client/table-widths.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-/** A three-column table: edges 0 and 1 carry handles, the last edge is bare. */
+/** A three-column table: three edges, each carrying a handle. */
 const DOC = "# t\n\n| a | b | c |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n";
 
 function props(overrides: Partial<EditorBodyProps> = {}): EditorBodyProps {

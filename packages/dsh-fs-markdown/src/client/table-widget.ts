@@ -12,8 +12,8 @@
  * with the same marks in a paragraph.
  *
  * Besides painting, the widget carries the column-width gesture: the colgroup
- * applies the widths the host injected, and each header edge but the last is
- * a strip a reader can drag or key. The widget owns the gesture's DOM only;
+ * applies the widths the host injected, and every header edge carries a strip
+ * a reader can drag or key. The widget owns the gesture's DOM only;
  * persistence is the host's, through the `onWidthChange` callback.
  */
 import { WidgetType, type EditorView } from "@codemirror/view";
@@ -172,14 +172,16 @@ export class TableWidget extends WidgetType {
   }
 
   /**
-   * Put a resize handle on every header edge but the last: the table's own
-   * right edge has no neighbour to give or take from.
+   * Put a resize handle on every header edge, the table's own right edge
+   * included: the last edge has no neighbour to give to or take from, so
+   * moving it is the table's own width that follows, which shrink-to-fit
+   * renders without touching any other column.
    */
   private mountHandles(table: HTMLTableElement, headerRow: HTMLTableRowElement): void {
     const columns = this.table.header.cells.length;
-    if (columns < 2) return;
+    if (columns < 1) return;
     const cols = table.querySelectorAll<HTMLTableColElement>("colgroup col");
-    for (let index = 0; index < columns - 1; index += 1) {
+    for (let index = 0; index < columns; index += 1) {
       const col = cols[index];
       const cell = headerRow.cells[index];
       if (col === undefined || cell === undefined) continue;

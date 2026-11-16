@@ -16,7 +16,7 @@ import { MARKDOWN_STYLES } from "../src/client/styles.ts";
 import { TableWidget } from "../src/client/table-widget.ts";
 import { planTables, type TableBlock } from "../src/client/tables.ts";
 
-/** A three-column table: handles on edges 0 and 1, the last edge left bare. */
+/** A three-column table: every header edge carries a handle, the last included. */
 const DOC = "| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n";
 
 function firstTable(): TableBlock {
@@ -78,15 +78,25 @@ describe("TableWidget column resizing", () => {
     expect(cols[1]?.style.width).toBe("");
   });
 
-  it("puts a keyboard-reachable handle on every header edge but the last", () => {
+  it("puts a keyboard-reachable handle on every header edge, the last included", () => {
     const { wrap } = mount();
     const handles = wrap.querySelectorAll('[data-testid="fs-md-col-handle"]');
-    expect(handles).toHaveLength(2);
+    expect(handles).toHaveLength(3);
     expect(handles[0]?.getAttribute("data-col-index")).toBe("0");
     expect(handles[1]?.getAttribute("data-col-index")).toBe("1");
+    expect(handles[2]?.getAttribute("data-col-index")).toBe("2");
     expect(handles[0]?.getAttribute("role")).toBe("separator");
     expect(handles[0]?.getAttribute("aria-orientation")).toBe("vertical");
     expect(handles[0]?.getAttribute("tabindex")).toBe("0");
+  });
+
+  it("drags the last column's edge, so the table's own width follows it", () => {
+    const { wrap, onWidthChange } = mount({ 2: 100 });
+    handleOf(wrap, 2).dispatchEvent(mouse("mousedown", 200));
+    document.dispatchEvent(mouse("mousemove", 240));
+    expect(colsOf(wrap)[2]?.style.width).toBe("140px");
+    document.dispatchEvent(mouse("mouseup", 240));
+    expect(onWidthChange).toHaveBeenCalledWith(2, 140);
   });
 
   it("keeps a handle press out of the editor while a cell press still reveals source", () => {
