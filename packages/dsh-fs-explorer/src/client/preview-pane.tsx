@@ -462,6 +462,12 @@ function CodeSurface({
   // on every page turn would refetch a chunk that is already in flight.
   const pageOffset = useRef(offset);
   pageOffset.current = offset;
+  const pagePath = useRef(path);
+  pagePath.current = path;
+  // The page the handle's document actually holds, which lags the page on
+  // screen while a chunk is still mounting or an update has not run yet. A
+  // restore may only be spent once the two agree.
+  const handlePage = useRef<number | null>(null);
   const [failed, setFailed] = useState(false);
 
   // The quote channel is read through a ref so the mount effects keep their
@@ -479,17 +485,25 @@ function CodeSurface({
 
   // A restore that arrives before the editor can answer waits here: the
   // language chunk mounts asynchronously, and the page a quote names may still
-  // be in flight. Applied on the next update or mount, whichever lands first.
-  const pendingQuote = useRef<{ from: number; to: number } | null>(null);
+  // be in flight. It carries the page and path it was asked for, and is spent
+  // only when that exact page is on screen AND the handle's document is that
+  // page — a mount or update still in flight must not consume it against the
+  // wrong page, and a file swap drops it rather than selecting a stranger.
+  const pendingQuote = useRef<{ from: number; to: number; offset: number; path: string } | null>(null);
   const applyPendingQuote = (): void => {
     const pending = pendingQuote.current;
+    if (pending === null) return;
+    if (pending.path !== pagePath.current) {
+      pendingQuote.current = null;
+      return;
+    }
     const current = handle.current;
-    if (pending === null || current === null) return;
+    if (current === null || pageOffset.current !== pending.offset || handlePage.current !== pending.offset) return;
     pendingQuote.current = null;
     // Whole-document lines become page-local lines, then page-text offsets.
     // The clamp is lineRangeOffsets': a range that ran past the page selects
     // what the page holds rather than throwing.
-    const base = pageOffset.current;
+    const base = pending.offset;
     const { from, to } = lineRangeOffsets(pageText.current, pending.from - base + 1, pending.to - base + 1);
     current.revealRange(from, to);
   };
@@ -522,12 +536,16 @@ function CodeSurface({
         ...(quoteOption === undefined ? {} : { quote: quoteOption }),
       });
       handle.current = created;
+      handlePage.current = offset;
       applyPendingQuote();
       return () => {
         created.destroy();
         // Only drop the handle if it is still this editor: a language chunk may
         // have replaced it already, and clearing it here would orphan that one.
-        if (handle.current === created) handle.current = null;
+        if (handle.current === created) {
+          handle.current = null;
+          handlePage.current = null;
+        }
       };
     } catch {
       setFailed(true);
@@ -568,6 +586,7 @@ function CodeSurface({
           mine = created;
           handle.current?.destroy();
           handle.current = created;
+          handlePage.current = pageOffset.current;
           applyPendingQuote();
         } catch {
           // A chunk that cannot mount leaves the page to the plain-text fallback,
@@ -589,13 +608,20 @@ function CodeSurface({
       // mounts a monochrome editor into the same host, and leaving this one alive
       // would stack two editors and orphan this handle.
       mine?.destroy();
-      if (handle.current === mine) handle.current = null;
+      if (handle.current === mine) {
+        handle.current = null;
+        handlePage.current = null;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [languageChunked, languageId, path]);
 
   useEffect(() => {
-    handle.current?.update(text, offset);
+    const current = handle.current;
+    if (current !== null) {
+      current.update(text, offset);
+      handlePage.current = offset;
+    }
     // A quote may have been waiting for this page: the pane turns to the page
     // the range names, and the selection lands once the editor holds it.
     applyPendingQuote();
@@ -639,7 +665,10 @@ function CodeSurface({
       },
       selectAll: () => handle.current?.revealRange(0, pageText.current.length),
       revealLines: (from, to) => {
-        pendingQuote.current = { from, to };
+        // The pane only asks once the snapshot holds the target page, so the
+        // page on screen now is the page this restore is for; the wait is for
+        // the editor to catch up to it, not for another turn.
+        pendingQuote.current = { from, to, offset: pageOffset.current, path: pagePath.current };
         applyPendingQuote();
       },
     });
@@ -954,6 +983,14 @@ export function PreviewPane({
   const [rendererState, setRendererState] = useState<RendererState>(IDLE_RENDERER);
   const [rendererRevision, setRendererRevision] = useState(0);
   const [rendererAttempt, setRendererAttempt] = useState(0);
+  // One module promise per contribution object. The resolution effect re-runs
+  // whenever the page's first-line evidence changes — every turn past page one
+  // drops it — and a freshly built module carries a new Body identity: React
+  // would remount the body and destroy the editor (with a quote selection
+  // already restored into it) although the winner never changed. Keyed by the
+  // contribution object, so a re-registration loads again; rejections are
+  // dropped, so a retry does the same.
+  const rendererModules = useRef(new Map<RendererContribution, Promise<RendererModule>>());
   // Bumped whenever a body changes what it can answer for, so a query typed
   // before the answer existed is counted again instead of staying stale.
   const [findRevision, setFindRevision] = useState(0);
@@ -1228,19 +1265,32 @@ export function PreviewPane({
       setRendererState({ status: "ready", contribution: winner, module: MONOCHROME_MODULE });
       return;
     }
-    const selection = loadRenderer(registry, { path, pageOnly });
-    if (selection === undefined) {
+    const contribution = winner;
+    if (contribution === undefined) {
       setRendererState(IDLE_RENDERER);
       return;
     }
-    const { contribution } = selection;
+    let modulePromise = rendererModules.current.get(contribution);
+    if (modulePromise === undefined) {
+      const selection = loadRenderer(registry, { path, pageOnly });
+      if (selection === undefined) {
+        setRendererState(IDLE_RENDERER);
+        return;
+      }
+      const loaded = selection.module;
+      rendererModules.current.set(contribution, loaded);
+      loaded.catch(() => {
+        if (rendererModules.current.get(contribution) === loaded) rendererModules.current.delete(contribution);
+      });
+      modulePromise = loaded;
+    }
     let alive = true;
     setRendererState(current =>
       current.status === "ready" && current.contribution.id === contribution.id
         ? current
         : { status: "loading", contribution },
     );
-    selection.module.then(
+    modulePromise.then(
       module => {
         if (alive) setRendererState({ status: "ready", contribution, module });
       },
