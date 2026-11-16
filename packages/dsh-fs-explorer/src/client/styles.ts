@@ -468,6 +468,21 @@ div[role="alert"][style*="--dsh-toast-hold"] {
   white-space: nowrap;
 }
 .fx-search-count[data-state="empty"] { color: var(--fx-modified); }
+/* The pane-parked affordances (the sidebar collapse button) keep the bar's
+   right end as their anchor: the field keeps its width, the buttons stay
+   one gesture from the tree they act on. */
+.fx-search-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+/* The strip the tree leaves behind when it is collapsed. It exists to keep the
+   expand button where the collapse button was — the edge the eye already
+   learned — and nothing else. */
+.fx-sidebar-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 0 0 22px;
+  padding-top: 3px;
+  border-right: 1px solid var(--fx-border-soft);
+}
 .fx-pane-handle {
   position: relative;
   z-index: 1;
@@ -1249,6 +1264,16 @@ ${syntaxStyles(".fx-root", "fx")}
      persisted width (the media rule above wins the cascade over the variable)
      both go inert. */
   .fx-pane-handle { display: none; }
+  /* The collapsed rail follows the stack: a thin band on top of the editor
+     rather than a sliver beside it. */
+  .fx-sidebar-rail {
+    flex: 0 0 auto;
+    flex-direction: row;
+    align-items: center;
+    padding: 2px 6px;
+    border-right: 0;
+    border-bottom: 1px solid var(--fx-border-soft);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

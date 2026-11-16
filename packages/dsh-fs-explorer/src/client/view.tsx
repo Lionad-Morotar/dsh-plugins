@@ -82,6 +82,7 @@ import {
   saveTreePaneWidth,
   type PaneWidthStorage,
 } from "./pane-width.ts";
+import { readSidebarCollapsed, writeSidebarCollapsed } from "dsh-workbench-core/sidebar-collapse.ts";
 import { CloseConfirm, PanelEmpty, PanelTabs } from "./panel-tabs.tsx";
 import { closeBatch, consumeViewRequest, createPanelStackRegistry, panelTitle } from "./panels.ts";
 import { createFsViewMemoryRegistry } from "./view-memory.ts";
@@ -687,6 +688,26 @@ export function createFsExplorerView({
       null,
     );
 
+    // The tree column's collapse, remembered per workspace. The workspace key
+    // is the repository root the status snapshot reports; until that snapshot
+    // settles, a click changes the screen but writes nothing, because landing
+    // it under the no-repository bucket would let a repository's choice leak
+    // into every workspace no repo answers for.
+    const workspaceKey = gitRoot ?? "";
+    const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+    // True once this mount applied the stored choice for the workspace it is
+    // showing, so a re-render never re-applies what the reader may since have
+    // changed on screen.
+    const appliedCollapseKey = useRef<string | null>(null);
+    // True once the reader toggled the sidebar in this mount: their gesture
+    // outranks whatever a later-arriving identity would restore.
+    const collapseTouched = useRef(false);
+    // True once a reveal or an enter asked for the tree this mount. The stored
+    // collapse can arrive after that ask (the workspace key resolves async), and
+    // re-folding the tree under a jump the reader just made would hide the very
+    // row the jump was about.
+    const treeDemanded = useRef(false);
+
     const rootLevel = levels.get("");
     const rootReady = rootLevel?.status === "ready";
 
@@ -944,12 +965,20 @@ export function createFsExplorerView({
     // snapshot is capped at one commit to keep the history read off the mount
     // path. The same response also carries the line counts and HEAD summary;
     // both are optional members, so a host that predates them decorates nothing.
+    //
+    // The settle flag is for the sidebar collapse: it says the workspace key
+    // (the repository root) is now the answer rather than a pending question,
+    // which is what keeps an early click from writing the wrong bucket.
+    const [statusSettled, setStatusSettled] = useState(false);
     useEffect(() => {
+      setStatusSettled(false);
+      const settle = (): void => setStatusSettled(true);
       if (sessionId === undefined || statusFace === undefined) {
         setStatuses(undefined);
         setHead(undefined);
         setGitRoot(undefined);
         setRemotes(undefined);
+        settle();
         return;
       }
       let alive = true;
@@ -962,6 +991,7 @@ export function createFsExplorerView({
         .then(() => statusFace.snapshot({ sessionId, maxCommits: 1 }, controller.signal))
         .then(response => {
           if (!alive) return;
+          settle();
           const normalized = normalizeStatusSnapshot(response);
           if (!normalized.ok) {
             setStatuses(undefined);
@@ -977,6 +1007,7 @@ export function createFsExplorerView({
         })
         .catch(() => {
           if (alive) {
+            settle();
             setStatuses(undefined);
             setHead(undefined);
             setGitRoot(undefined);
@@ -988,6 +1019,46 @@ export function createFsExplorerView({
         controller.abort();
       };
     }, [sessionId, statusFace, reloadToken]);
+
+    // The stored collapse for the workspace this view is showing. Applied once
+    // per workspace key — unless the reader already moved the sidebar (a click,
+    // or a reveal that needs the tree): their on-screen state is then the newer
+    // intent, so once the key is known it is what the store learns.
+    useEffect(() => {
+      if (!statusSettled) return;
+      if (appliedCollapseKey.current === workspaceKey) return;
+      appliedCollapseKey.current = workspaceKey;
+      if (collapseTouched.current || treeDemanded.current) {
+        writeSidebarCollapsed(paneStorage, VIEW_ID, workspaceKey, sidebarCollapsed);
+        return;
+      }
+      setSidebarCollapsed(readSidebarCollapsed(paneStorage, VIEW_ID, workspaceKey));
+    }, [statusSettled, workspaceKey, paneStorage, sidebarCollapsed]);
+
+    /** Toggle the tree column away or back, remembering the choice per workspace. */
+    const toggleSidebar = useCallback((): void => {
+      collapseTouched.current = true;
+      const next = !sidebarCollapsed;
+      if (statusSettled) writeSidebarCollapsed(paneStorage, VIEW_ID, workspaceKey, next);
+      setSidebarCollapsed(next);
+    }, [paneStorage, sidebarCollapsed, statusSettled, workspaceKey]);
+
+    /**
+     * Put the tree back on screen for a gesture that needs it.
+     *
+     * A reveal or an enter names a row the tree must show; answering it with
+     * the tree folded away would select a row nobody can see. The ask also
+     * outranks a remembered collapse that has not been applied yet, and the
+     * choice is persisted like a click, because the next jump wants the same
+     * courtesy.
+     */
+    const expandSidebar = useCallback((): void => {
+      treeDemanded.current = true;
+      if (!sidebarCollapsed) return;
+      collapseTouched.current = true;
+      if (statusSettled) writeSidebarCollapsed(paneStorage, VIEW_ID, workspaceKey, false);
+      setSidebarCollapsed(false);
+    }, [paneStorage, sidebarCollapsed, statusSettled, workspaceKey]);
 
     // Directory identity is an enhancement over the plain tree: an unreadable,
     // absent or unparseable manifest reads as "no badge" and never fails the
@@ -1095,6 +1166,8 @@ export function createFsExplorerView({
      */
     const revealRequest = useCallback(
       (path: string): void => {
+        // A reveal names a tree row, so the tree has to be on screen first.
+        expandSidebar();
         const entry = listedEntries(levelsRef.current).find(candidate => candidate.path === path);
         revealAncestors(path, entry?.kind);
         if (entry?.kind === "directory") setExpanded(previous => new Set(previous).add(path));
@@ -1109,7 +1182,7 @@ export function createFsExplorerView({
         }
         askCursor(path, undefined, true);
       },
-      [askCursor, revealAncestors],
+      [askCursor, expandSidebar, revealAncestors],
     );
 
     /**
@@ -2377,66 +2450,97 @@ export function createFsExplorerView({
             />
           ) : (
             <>
-              <div
-                className="fx-tree-pane"
-                style={treeWidth === null ? undefined : ({ "--fx-tree-width": `${treeWidth}px` } as CSSProperties)}
-              >
-                <TreeSearchBox
-                  t={t}
-                  value={search}
-                  origin={searchOrigin}
-                  count={searchResults.length}
-                  busy={searchBusy}
-                  onChange={setSearch}
-                  onStep={delta => askCursor(undefined, delta, false)}
-                  onActivate={activateSearchRow}
-                  onClose={clearSearch}
-                  focusSignal={focusSignal}
+              {sidebarCollapsed ? (
+                <div className="fx-sidebar-rail" data-testid="fs-sidebar-rail">
+                  <button
+                    type="button"
+                    className="fx-btn"
+                    data-testid="fs-sidebar-expand"
+                    title={t("sidebar.expand")}
+                    aria-label={t("sidebar.expand")}
+                    aria-expanded="false"
+                    onClick={toggleSidebar}
+                  >
+                    »
+                  </button>
+                </div>
+              ) : (
+                <div
+                  className="fx-tree-pane"
+                  style={treeWidth === null ? undefined : ({ "--fx-tree-width": `${treeWidth}px` } as CSSProperties)}
+                >
+                  <TreeSearchBox
+                    t={t}
+                    value={search}
+                    origin={searchOrigin}
+                    count={searchResults.length}
+                    busy={searchBusy}
+                    onChange={setSearch}
+                    onStep={delta => askCursor(undefined, delta, false)}
+                    onActivate={activateSearchRow}
+                    onClose={clearSearch}
+                    focusSignal={focusSignal}
+                    actions={
+                      <button
+                        type="button"
+                        className="fx-btn"
+                        data-testid="fs-sidebar-collapse"
+                        title={t("sidebar.collapse")}
+                        aria-label={t("sidebar.collapse")}
+                        aria-expanded="true"
+                        onClick={toggleSidebar}
+                      >
+                        «
+                      </button>
+                    }
+                  />
+                  <TreeBody
+                    key={sessionId ?? ""}
+                    rows={shownRows}
+                    selectedPath={activeRevision === undefined ? activePath : undefined}
+                    entryFocus={searching ? undefined : entryFocus}
+                    t={t}
+                    onToggle={toggleDirectory}
+                    onSelect={path => (searching ? openSearchResult(path) : stack.open(path))}
+                    onRetry={retryDirectory}
+                    onEntryFocusSettled={releaseEntryFocus}
+                    onContextMenu={openContextMenu}
+                    cursorRequest={cursorRequest}
+                    initialCursorPath={memory.cursor}
+                    initialScrollTop={memory.scrollTop}
+                    onCursorMove={path => {
+                      cursorPath.current = path;
+                      if (path === undefined) delete memory.cursor;
+                      else memory.cursor = path;
+                    }}
+                    onScrollTopChange={top => {
+                      memory.scrollTop = top;
+                    }}
+                  />
+                </div>
+              )}
+              {sidebarCollapsed ? null : (
+                <div
+                  ref={handleRef}
+                  className="fx-pane-handle"
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label={t("pane.resize")}
+                  aria-valuemin={TREE_PANE_MIN_WIDTH}
+                  aria-valuemax={TREE_PANE_MAX_WIDTH}
+                  aria-valuenow={treeWidth ?? undefined}
+                  title={t("pane.resizeHint")}
+                  tabIndex={0}
+                  data-testid="fs-pane-handle"
+                  onPointerDown={beginPaneDrag}
+                  onPointerMove={movePaneDrag}
+                  onPointerUp={endPaneDrag}
+                  onPointerCancel={endPaneDrag}
+                  onLostPointerCapture={endPaneDrag}
+                  onKeyDown={onPaneHandleKeyDown}
+                  onDoubleClick={resetPaneWidth}
                 />
-                <TreeBody
-                  key={sessionId ?? ""}
-                  rows={shownRows}
-                  selectedPath={activeRevision === undefined ? activePath : undefined}
-                  entryFocus={searching ? undefined : entryFocus}
-                  t={t}
-                  onToggle={toggleDirectory}
-                  onSelect={path => (searching ? openSearchResult(path) : stack.open(path))}
-                  onRetry={retryDirectory}
-                  onEntryFocusSettled={releaseEntryFocus}
-                  onContextMenu={openContextMenu}
-                  cursorRequest={cursorRequest}
-                  initialCursorPath={memory.cursor}
-                  initialScrollTop={memory.scrollTop}
-                  onCursorMove={path => {
-                    cursorPath.current = path;
-                    if (path === undefined) delete memory.cursor;
-                    else memory.cursor = path;
-                  }}
-                  onScrollTopChange={top => {
-                    memory.scrollTop = top;
-                  }}
-                />
-              </div>
-              <div
-                ref={handleRef}
-                className="fx-pane-handle"
-                role="separator"
-                aria-orientation="vertical"
-                aria-label={t("pane.resize")}
-                aria-valuemin={TREE_PANE_MIN_WIDTH}
-                aria-valuemax={TREE_PANE_MAX_WIDTH}
-                aria-valuenow={treeWidth ?? undefined}
-                title={t("pane.resizeHint")}
-                tabIndex={0}
-                data-testid="fs-pane-handle"
-                onPointerDown={beginPaneDrag}
-                onPointerMove={movePaneDrag}
-                onPointerUp={endPaneDrag}
-                onPointerCancel={endPaneDrag}
-                onLostPointerCapture={endPaneDrag}
-                onKeyDown={onPaneHandleKeyDown}
-                onDoubleClick={resetPaneWidth}
-              />
+              )}
               <div className="fx-editor">
                 <PanelTabs
                   panels={panels.panels}
