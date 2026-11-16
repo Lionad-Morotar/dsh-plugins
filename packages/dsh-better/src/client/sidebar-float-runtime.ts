@@ -62,6 +62,12 @@ const FLOAT_SHEET = `
   box-shadow: var(--dsw-elevation-prominent);
   overflow: hidden;
 }
+/* The docking kit draws a 1px left border on the first pane: in the native
+   column that edge is the panel's own edge, but inside the card it reads as a
+   second frame 10px in. The card already draws that edge. */
+[${FRAME_MARK}] [data-sidebar-right-panel]:not([data-sidebar-right-panel='fullscreen']) [data-dockkit-pane][data-dockkit-column='0'] {
+  border-left: none;
+}
 `.trim();
 
 /**

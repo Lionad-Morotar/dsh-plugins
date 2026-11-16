@@ -231,14 +231,15 @@ const rootStyle: CSSProperties = {
   border: "1px solid color-mix(in srgb, currentColor 14%, transparent)",
   borderRadius: 14,
   boxShadow: "var(--dsw-elevation-prominent)",
-  // Children paint to the rounded edge so the card reads as one surface.
-  clipPath: "inset(0 round 14px)",
+  // Children paint to the rounded edge so the card reads as one surface. Not a
+  // clip-path: an inset round() clips the border stroke itself, and the four
+  // corners lose their line.
+  overflow: "hidden",
   // Solid, not a wash: the dock can hang over a skin's moving background, and a
   // terminal needs one stable ground. `--dsh-dock-surface` is the token with its
   // alpha stripped; the token itself is only the first-frame fallback.
   background: `var(${SURFACE_PANEL}, var(--dsw-alias-bg-layer-1))`,
   boxSizing: "border-box",
-  overflow: "hidden",
   // The dock body owns its scrolling; a wheel at an end must not chain into the
   // conversation scroller this panel is nested in.
   overscrollBehavior: "contain",

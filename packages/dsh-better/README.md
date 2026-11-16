@@ -322,7 +322,7 @@ pnpm --filter dsh-better build      # 产出 lib/
 
 右侧栏默认不再从正文里扣一条栏。宿主的上报契约里 `track`（中列让位）与 `fullscreen`（覆盖整个 frame）是两个独立事实，浮窗就是「显示但没有 track」那一态：面板照旧画在 frame 右缘、按自己的宽度向左铺开，中列一像素都不让，桌面窗口也就不用加宽。接缝还是 `ctx.layout.openRightbar(track, fullscreen)`——把 `track` 报成 `false`、`fullscreen` 原样透传，其余仍由宿主完成，关闭则原样转交再撤标记。
 
-视觉上是卡片而不是贴边栏。frame 上打 `data-better-floatbar` 标记，配一张 sheet：面板本体放开 `overflow`，面板体留 10px 外边距、16px 圆角、描边加 `--dsw-elevation-prominent` 阴影。内缩放在面板体而不是面板本身，是因为宿主用 `translateX(var(--dsh-sidebar-width))` 做入场滑动，面板宽度与滑动距离必须是同一个数；内缩加在外层会让收起状态在屏幕右缘留 10px 边。标记随开合增删，关闭即撤，面板滑出时不留下空卡片。全屏呈现不进这套样式（它本来就覆盖 frame），窄窗的自动全屏也照旧。
+视觉上是卡片而不是贴边栏。frame 上打 `data-better-floatbar` 标记，配一张 sheet：面板本体放开 `overflow`，面板体留 10px 外边距、16px 圆角、描边加 `--dsw-elevation-prominent` 阴影；停靠包里第一栏（`[data-dockkit-pane][data-dockkit-column='0']`）的 1px 左边线在浮窗里会把卡片切成双层框，标记生效期间置 `border-left: none`，分栏之间的线不受影响。内缩放在面板体而不是面板本身，是因为宿主用 `translateX(var(--dsh-sidebar-width))` 做入场滑动，面板宽度与滑动距离必须是同一个数；内缩加在外层会让收起状态在屏幕右缘留 10px 边。标记随开合增删，关闭即撤，面板滑出时不留下空卡片。全屏呈现不进这套样式（它本来就覆盖 frame），窄窗的自动全屏也照旧。
 
 偏好是 `localStorage` 的 `dsh-better.sidebar-float`，`{ "float": true }`，默认开，设置页「布局」第一行。关掉回到宿主原生分栏，桌面端的窗口外扩重新可用；两行互斥，浮窗开着时外扩那行禁用并写明原因。
 
