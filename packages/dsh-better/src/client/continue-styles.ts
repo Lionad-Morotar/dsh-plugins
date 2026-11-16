@@ -19,6 +19,9 @@ const STYLE_ID = "dsh-better-continue";
 /** The main action's class, exported so the component and tests share one spelling. */
 export const CONTINUE_BUTTON_CLASS = "dshBetter_continue";
 
+/** The main action's standalone shape, when no arrow shares the row. */
+export const CONTINUE_BUTTON_STANDALONE_CLASS = "dshBetter_continueStandalone";
+
 /** The split button's positioning row. */
 export const CONTINUE_CONTAINER_CLASS = "dshBetter_continueRow";
 
@@ -77,6 +80,13 @@ const CSS = `
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+/* The left-only radius above exists to meet the arrow. On hosts without a
+   schedule action the button stands alone, so every corner rounds off. It sits
+   after the paired-shape rule because the two selectors share specificity. */
+.${CONTINUE_BUTTON_STANDALONE_CLASS} {
+  border-radius: var(--dsw-radius-sm, 6px);
 }
 
 .${CONTINUE_BUTTON_CLASS}:hover:not(:disabled) {

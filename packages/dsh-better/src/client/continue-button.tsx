@@ -21,6 +21,7 @@ import { delaySecondsOf } from "./continue-schedule.ts";
 import { quotaRetrySeconds, shouldOfferContinue, type ContinueOfferInput } from "./continue-turn.ts";
 import {
   CONTINUE_BUTTON_CLASS,
+  CONTINUE_BUTTON_STANDALONE_CLASS,
   CONTINUE_CONTAINER_CLASS,
   CONTINUE_ERROR_CLASS,
   CONTINUE_MENU_CLASS,
@@ -313,6 +314,12 @@ export function ContinueButton({
   const waiting = retryAfterSeconds ?? quotaRetrySeconds(turn.end?.data);
   const suggested = typeof waiting === "number" && Number.isFinite(waiting) && waiting > 0 ? waiting : null;
   const schedule = scheduleContinue;
+  // The arrow joins the main button into one control; without it the main
+  // button needs the standalone shape so its right corners are rounded too.
+  const buttonClass =
+    schedule === undefined
+      ? `${CONTINUE_BUTTON_CLASS} ${CONTINUE_BUTTON_STANDALONE_CLASS}`
+      : CONTINUE_BUTTON_CLASS;
 
   const send = (): void => {
     setSending(true);
@@ -362,7 +369,7 @@ export function ContinueButton({
     <div className={CONTINUE_CONTAINER_CLASS} ref={root}>
       <button
         type="button"
-        className={CONTINUE_BUTTON_CLASS}
+        className={buttonClass}
         data-testid="better-continue"
         disabled={sending}
         onClick={send}

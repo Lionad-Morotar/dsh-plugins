@@ -31,11 +31,15 @@ import {
 import { DICTIONARIES } from "../src/client/dictionaries.ts";
 import {
   CONTINUE_BUTTON_CLASS,
+  CONTINUE_BUTTON_STANDALONE_CLASS,
   CONTINUE_CONTAINER_CLASS,
   CONTINUE_CSS,
   CONTINUE_SCHEDULE_PANEL_CLASS,
   installContinueStyles,
 } from "../src/client/continue-styles.ts";
+
+/** The standalone shape's public class name, pinned independently of the export. */
+const STANDALONE_BUTTON_CLASS = "dshBetter_continueStandalone";
 
 /** Translation keys resolve to readable sentinels, so a missing key is visible. */
 const STRINGS: Readonly<Record<string, string>> = {
@@ -92,6 +96,12 @@ function props(overrides: Partial<ContinueButtonProps> = {}): ContinueButtonProp
 /** Render the button for one prop set. */
 function render(overrides: Partial<ContinueButtonProps> = {}): string {
   return renderToStaticMarkup(createElement(ContinueButton, props(overrides)));
+}
+
+/** The main button's class tokens in one static render. */
+function mainButtonClasses(overrides: Partial<ContinueButtonProps> = {}): readonly string[] {
+  const tag = /<button\b[^>]*data-testid="better-continue"[^>]*>/u.exec(render(overrides))?.[0] ?? "";
+  return (/class="([^"]*)"/u.exec(tag)?.[1] ?? "").split(/\s+/u);
 }
 
 /** Static markup for the pure panel, with only its required inputs. */
@@ -270,6 +280,14 @@ describe("ContinueButton", () => {
     const html = render();
     expect(html).not.toContain('data-testid="better-continue-menu"');
     expect(html).not.toContain('data-testid="better-continue-schedule"');
+  });
+
+  it("rounds the standalone main button when the host has no schedule action", () => {
+    const standalone = mainButtonClasses();
+    const paired = mainButtonClasses({ scheduleContinue: async () => {} });
+    expect(standalone).toContain(STANDALONE_BUTTON_CLASS);
+    expect(paired).not.toContain(STANDALONE_BUTTON_CLASS);
+    expect(CONTINUE_BUTTON_STANDALONE_CLASS).toBe(STANDALONE_BUTTON_CLASS);
   });
 
   it("does not paint the panel until the arrow opens it", () => {
