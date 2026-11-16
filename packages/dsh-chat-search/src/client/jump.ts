@@ -72,8 +72,15 @@ export interface JumperDeps {
   readonly cancel?: (handle: ReturnType<typeof setTimeout>) => void;
 }
 
-/** Frames to wait for a row to mount after paging history. */
-const MOUNT_FRAMES = 10;
+/**
+ * Frames to wait for a row to mount after paging history.
+ *
+ * Paging pulls a batch of events through the session controller and then waits
+ * for React to render the new rows; ten frames (about 160ms) was shorter than a
+ * long conversation's first page, which made the arrow report "unreachable" on a
+ * row that was about to appear. Forty frames stays bounded at roughly 0.7s.
+ */
+const MOUNT_FRAMES = 40;
 
 /** Ancestors to inspect when centring by hand. */
 const MAX_SCROLL_ANCESTORS = 8;
