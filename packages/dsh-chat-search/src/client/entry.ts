@@ -16,7 +16,7 @@
  */
 
 import { HIGHLIGHT_ACTIVE, HIGHLIGHT_ALL } from "./highlight.ts";
-import { createPanel, type PanelHandle } from "./panel.ts";
+import { createPanel, sessionIdFromDocument, type PanelHandle } from "./panel.ts";
 import { installPanelStyles } from "./styles.ts";
 import { ChatSearchTrigger, type ChatSearchTriggerProps } from "./trigger.tsx";
 
@@ -102,9 +102,17 @@ export interface SlotRegistryLike {
 }
 
 /** The client context slice this half reads. */
+/** The slice of the session service stepping needs. */
+export interface SessionsFace {
+  binding?(sessionId: string): {
+    readonly session?: { loadThrough?(seq: number): Promise<void> };
+  } | undefined;
+}
+
 export interface ClientContextLike {
   readonly shortcuts?: ShortcutRegistryLike;
   readonly slots?: SlotRegistryLike;
+  readonly sessions?: SessionsFace;
   effect?(setup: () => (() => void) | void, label?: string): unknown;
   get?(name: string): unknown;
 }
@@ -215,6 +223,38 @@ export function clearPaintLayers(doc: Document): void {
 }
 
 /**
+ * Build the paging seam the jumper needs.
+ *
+ * Without this the arrows can only reach rows that happen to be rendered: a hit
+ * in unloaded history would answer "unreachable" forever, which is exactly what
+ * a reader sees as a broken search. The service is read through `ctx.get` so a
+ * host without sessions still mounts, and the session id is read at call time
+ * because the panel can outlive a session switch.
+ * @param ctx - client context.
+ * @param doc - the document the panel lives in.
+ * @returns the jumper dependencies; empty when the service is absent.
+ */
+export function jumperDeps(
+  ctx: ClientContextLike,
+  doc: Document,
+): { loadThrough?: (seq: number) => Promise<void> } {
+  let sessions: SessionsFace | undefined;
+  try {
+    sessions = (ctx.get?.("sessions") ?? ctx.sessions) as SessionsFace | undefined;
+  } catch {
+    sessions = ctx.sessions;
+  }
+  if (sessions === undefined || typeof sessions.binding !== "function") return {};
+  return {
+    loadThrough: async (seq: number): Promise<void> => {
+      const sessionId = sessionIdFromDocument(doc);
+      if (sessionId === null) throw new Error("dsh-chat-search: no session to page");
+      await sessions?.binding?.(sessionId)?.session?.loadThrough?.(seq);
+    },
+  };
+}
+
+/**
  * Mount the client half.
  *
  * The panel and the stylesheet live inside `ctx.effect`, so unloading the row
@@ -227,7 +267,7 @@ export function apply(ctx: ClientContextLike): void {
   const doc: Document | undefined = (globalThis as { document?: Document }).document;
   if (doc === undefined) return;
 
-  const panel: PanelHandle = createPanel();
+  const panel: PanelHandle = createPanel({ jumper: jumperDeps(ctx, doc) });
   const open = (): void => panel.open();
   const label = (): string => "Search this conversation";
 

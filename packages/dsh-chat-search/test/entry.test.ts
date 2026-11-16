@@ -20,6 +20,7 @@ import {
   TRIGGER_SLOT,
   apply,
   commandSpec,
+  jumperDeps,
   registerCommand,
 } from "../src/client/entry.ts";
 import { HIGHLIGHT_ACTIVE, HIGHLIGHT_ALL } from "../src/client/highlight.ts";
@@ -439,5 +440,48 @@ describe("unmounting", () => {
         scope["Highlight"] = undefined;
       }
     });
+  });
+});
+
+/** A document carrying the session id the host exposes on its shell. */
+function docWithSession(sessionId: string): Document {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>");
+  const marker = dom.window.document.createElement("div");
+  marker.setAttribute("data-conversation-session", sessionId);
+  dom.window.document.body.append(marker);
+  return dom.window.document;
+}
+
+describe("paging into unloaded history", () => {
+  it("hands the jumper a loader that pages the session in view", async () => {
+    // The failure this guards: the jumper was built with no loader, so every hit
+    // outside the rendered window answered "unreachable" and the arrows looked
+    // broken on any long conversation.
+    const paged: number[] = [];
+    const deps = jumperDeps(
+      {
+        get: (name: string) =>
+          name === "sessions"
+            ? {
+                binding: () => ({
+                  session: {
+                    loadThrough: async (seq: number) => {
+                      paged.push(seq);
+                    },
+                  },
+                }),
+              }
+            : undefined,
+      },
+      docWithSession("session-42"),
+    );
+
+    expect(deps.loadThrough).toBeDefined();
+    await deps.loadThrough?.(1234);
+    expect(paged).toEqual([1234]);
+  });
+
+  it("omits the loader when the host has no session service", () => {
+    expect(jumperDeps({}, docWithSession("session-42")).loadThrough).toBeUndefined();
   });
 });

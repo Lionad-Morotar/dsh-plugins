@@ -90,7 +90,7 @@ export interface PanelHandle {
 }
 
 /** Read the host's session id from the DOM, if the shell exposes one. */
-function sessionIdFromDocument(doc: Document): string | null {
+export function sessionIdFromDocument(doc: Document): string | null {
   const holder = doc.querySelector("[data-conversation-session]");
   return holder?.getAttribute("data-conversation-session") ?? null;
 }
@@ -579,12 +579,18 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     // active layer would otherwise point at a range that no longer exists.
     const refreshed = ensureHighlighter().apply(built.pattern, current);
     domTotal = refreshed.total;
-    renderCounts();
-    if (outcome.status !== "landed") {
+    if (outcome.status === "landed") {
+      // A previous failure belongs to a previous attempt; leaving it under a
+      // match that did land would describe the wrong state.
+      errorText = "";
+    } else {
       showError(
-        outcome.status === "unreachable" ? "hit is outside loaded history" : "could not scroll to hit",
+        outcome.status === "unreachable"
+          ? "Can't reach this match, the message it belongs to is not loaded"
+          : "Couldn't scroll to this match",
       );
     }
+    renderCounts();
   }
 
   /**
