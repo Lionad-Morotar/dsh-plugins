@@ -39,6 +39,7 @@ interface HostAnswer {
   readonly scannedChars: number;
   readonly totalChars: number;
   readonly stopReason: string | null;
+  readonly degraded?: boolean;
 }
 
 /**
@@ -76,6 +77,14 @@ export interface PanelHandle {
   close(): void;
   /** Whether the panel is currently mounted. */
   isOpen(): boolean;
+  /**
+   * Step to the next (+1) or previous (-1) hit.
+   *
+   * Exposed so the chord handlers can drive the panel without reaching into its
+   * DOM; the panel stays the only thing that knows what "current" means.
+   * @param delta - +1 for next, -1 for previous.
+   */
+  step(delta: 1 | -1): void;
   /** Remove the panel and release every listener. */
   dispose(): void;
 }
@@ -136,10 +145,30 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
   let domTotal = 0;
   /** The last host answer, kept so a step can re-render the coverage note. */
   let lastAnswer: HostAnswer | null = null;
+  /**
+   * False when the whole-session count cannot be trusted.
+   *
+   * Set when the host reports a degraded read or when there is no session to ask
+   * about. The panel then shows the local count and says so, rather than
+   * presenting a number that silently covers less than it claims.
+   */
+  let hostCountUsable = true;
+  /**
+   * False when the current view has no chat flow to scan.
+   *
+   * A file or Git view still renders the header, so the chord opens the panel
+   * there; reporting zero would claim a search ran and found nothing, when in
+   * fact there was nothing to search.
+   */
+  let transcriptMissing = false;
 
   /** The transcript root, resolved fresh because the shell remounts it. */
   function transcript(): HTMLElement | null {
-    return deps.transcript?.() ?? transcriptFromDocument(doc);
+    // The injected seam wins even when it answers null: null is a real answer
+    // ("this view has no chat flow"), not a missing one, and falling back to the
+    // document would hide exactly the case the panel needs to report.
+    if (deps.transcript !== undefined) return deps.transcript();
+    return transcriptFromDocument(doc);
   }
 
   /**
@@ -191,12 +220,23 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     }
     if (noteLabel === null) return;
     const notes: string[] = [];
+    if (transcriptMissing) {
+      notes.push("no conversation content in this view, switch back to the chat view to search");
+    }
+    if (!hostCountUsable) {
+      // One line, not two: "the whole-session count is unavailable" and "this
+      // only covers loaded content" are the same caveat from the reader's side.
+      notes.push("loaded content only, whole-session count unavailable");
+    }
     if (answer !== null) {
       const budgeted = answer.stopReason === "char-budget" || answer.stopReason === "time-budget";
       if (budgeted) {
         const scanned = (answer.scannedChars / (1024 * 1024)).toFixed(1);
         const total = (answer.totalChars / (1024 * 1024)).toFixed(1);
         notes.push(`scanned ${scanned}/${total} MiB`);
+      }
+      if (answer.stopReason === "event-hit-cap") {
+        notes.push("some hits in one message are not listed");
       }
       if (domTotal < hostTotal) {
         // The gap is explainable, so it is explained rather than left to look
@@ -242,11 +282,28 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     }
     if (errorLabel !== null) errorLabel.textContent = "";
 
+    transcriptMissing = transcript() === null;
+    if (transcriptMissing) {
+      // Nothing to scan, so nothing to count: clear the stale result and say why
+      // rather than leaving the previous view's hits on screen. The highlighter
+      // is only touched when one already exists, because creating it here would
+      // need a transcript root that this branch has just established is absent.
+      highlighter?.clear();
+      hostHits = [];
+      hostTotal = 0;
+      domTotal = 0;
+      lastAnswer = null;
+      hostCountUsable = true;
+      renderCounts();
+      return;
+    }
+
     const dom = ensureHighlighter().apply(built.pattern, 0);
     current = 0;
     domTotal = dom.total;
     hostTotal = dom.total;
     lastAnswer = null;
+    hostCountUsable = true;
     renderCounts();
 
     const sessionId = deps.sessionId?.() ?? sessionIdFromDocument(doc);
@@ -254,6 +311,7 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
       // Without a session there is no host half to ask; the DOM count is all
       // there is, and the panel stays usable.
       hostHits = [];
+      hostCountUsable = false;
       renderCounts();
       return;
     }
@@ -280,10 +338,22 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
       if (controller.signal.aborted) return;
       const answer = (await response.json()) as HostAnswer;
       if (controller.signal.aborted) return;
+      if (answer.degraded === true) {
+        // A degraded read says nothing about what is already rendered, so the
+        // local count and ranges stand: overwriting them with the host's zero
+        // would tell the reader their visible hit does not exist. Jumps keep
+        // using the local ranges, which is why `hostHits` stays empty here.
+        hostHits = [];
+        hostCountUsable = false;
+        lastAnswer = null;
+        renderCounts();
+        return;
+      }
       hostHits = answer.hits ?? [];
       current = 0;
       hostTotal = answer.total;
       lastAnswer = answer;
+      hostCountUsable = true;
       renderCounts();
       if (hostHits.length > 0) ensureHighlighter().setActive(0);
     } catch (error) {
@@ -494,14 +564,22 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     hostTotal = 0;
     domTotal = 0;
     lastAnswer = null;
+    hostCountUsable = true;
+    transcriptMissing = false;
   }
 
   return {
     open,
     close,
     isOpen: () => root !== null,
+    step(delta: 1 | -1): void {
+      void step(delta);
+    },
     dispose(): void {
       close();
+      // The jumper owns a flash timer; dropping it here is what keeps a disposed
+      // panel from leaving a row marked after the plugin is gone.
+      jumper?.dispose();
       highlighter = null;
       jumper = null;
     },

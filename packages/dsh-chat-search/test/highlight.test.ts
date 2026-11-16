@@ -20,6 +20,8 @@ import {
   HIGHLIGHT_STYLE_VARS,
   createHighlighter,
 } from "../src/client/highlight.ts";
+import { extractTexts } from "../src/host/extract.ts";
+import { compilePattern, scanTexts } from "../src/host/search.ts";
 
 /**
  * jsdom, loaded through `require` because the package ships no declarations.
@@ -215,6 +217,36 @@ describe("repeated applies", () => {
   });
 });
 
+describe("line-anchored matching", () => {
+  it("treats ^ as line start, matching the host's per-line scan", () => {
+    // The host scans each event line by line, so `^foo` matches at the start of
+    // every line. A single haystack over the whole transcript would match only
+    // once, and the panel would show a total it cannot reach.
+    const { highlighter } = surface("<p>foo</p><p>foo</p>");
+    const result = highlighter.apply(/^foo/g, 0);
+    expect(result.total).toBe(2);
+  });
+
+  it("treats $ as line end", () => {
+    const { highlighter } = surface("<p>foo</p><p>bar</p>");
+    expect(highlighter.apply(/^bar$/g, 0).total).toBe(1);
+  });
+
+  it("does not let a pattern span two rows", () => {
+    const { highlighter } = surface("<p>foo</p><p>bar</p>");
+    expect(highlighter.apply(/foo.bar/g, 0).total).toBe(0);
+  });
+
+  it("still crosses inline elements inside one row", () => {
+    // Per-row haystacks must not break the cross-node case: a `<strong>` is
+    // inline, so its text belongs to the same row.
+    const { highlighter } = surface("<p>foo <strong>bar</strong></p>");
+    const result = highlighter.apply(/^foo bar$/g, 0);
+    expect(result.total).toBe(1);
+    expect(result.ranges[0]?.toString()).toBe("foo bar");
+  });
+});
+
 describe("skipped subtrees", () => {
   const cases: Array<{ name: string; html: string }> = [
     { name: "hidden", html: '<p>visible</p><p hidden>needle</p>' },
@@ -388,4 +420,40 @@ describe("the exported style contract", () => {
     expect(HIGHLIGHT_STYLE_VARS.all).toBe("--dsh-chat-search-all");
     expect(HIGHLIGHT_STYLE_VARS.active).toBe("--dsh-chat-search-active");
   });
+});
+
+describe("agreement with the host's count", () => {
+  /** Scan the same two-line text on the host side. */
+  function hostTotal(pattern: string, lines: readonly string[]): number {
+    const events = lines.map((text, index) => ({
+      type: "user/message",
+      seq: index + 1,
+      time: 0,
+      data: { content: [{ type: "text", text }], role: "user" },
+    }));
+    const compiled = compilePattern(pattern, "regex", false, false);
+    if ("error" in compiled) throw new Error("pattern did not compile");
+    return scanTexts(extractTexts(events), { regex: compiled.regex, maxHits: 1000 }).total;
+  }
+
+  /** Scan the same two rows on the client side. */
+  function clientTotal(pattern: string, lines: readonly string[]): number {
+    const { highlighter } = surface(lines.map(line => `<p>${line}</p>`).join(""));
+    return highlighter.apply(new RegExp(pattern, "gu"), 0).total;
+  }
+
+  const cases: Array<{ pattern: string; lines: string[] }> = [
+    { pattern: "^foo", lines: ["foo", "foo"] },
+    { pattern: "^foo$", lines: ["foo", "bar"] },
+    { pattern: "foo", lines: ["foo foo", "foo"] },
+    { pattern: "foo.bar", lines: ["foo", "bar"] },
+  ];
+
+  for (const { pattern, lines } of cases) {
+    it(`counts ${pattern} the same on both sides`, () => {
+      // The panel shows the host count and the reader jumps through client
+      // ranges, so any disagreement is a hit with nothing to jump to.
+      expect(clientTotal(pattern, lines)).toBe(hostTotal(pattern, lines));
+    });
+  }
 });

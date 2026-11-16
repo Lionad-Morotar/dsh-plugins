@@ -61,6 +61,8 @@ export interface SearchRouteDeps {
   readonly budget?: ScanBudget;
   /** Clock for the wall-clock budget, injected so tests need no real waiting. */
   readonly now?: () => number;
+  /** Override for the per-unit text ceiling; absent means the built-in default. */
+  readonly maxUnitChars?: number;
 }
 
 /** One request, as the pure handler sees it. */
@@ -94,6 +96,8 @@ export interface SearchResponseBody {
   readonly totalChars: number;
   /** Which bound cut the scan, or null when the whole log was searched. */
   readonly stopReason: StopReason | null;
+  /** True when at least one message was longer than the per-unit ceiling. */
+  readonly unitTruncated: boolean;
   readonly degraded: boolean;
 }
 
@@ -216,6 +220,7 @@ export async function handleSearchRequest(
         scannedChars: 0,
         totalChars: 0,
         stopReason: null,
+        unitTruncated: false,
         degraded: true,
       } satisfies SearchResponseBody,
     };
@@ -226,6 +231,7 @@ export async function handleSearchRequest(
     maxHits: maxHitsOf(record),
     ...(deps.budget === undefined ? {} : { budget: deps.budget }),
     ...(deps.now === undefined ? {} : { now: deps.now }),
+    ...(deps.maxUnitChars === undefined ? {} : { maxUnitChars: deps.maxUnitChars }),
   });
   return {
     status: 200,
@@ -237,6 +243,7 @@ export async function handleSearchRequest(
       scannedChars: result.scannedChars,
       totalChars: result.totalChars,
       stopReason: result.stopReason,
+      unitTruncated: result.unitTruncated,
       degraded: false,
     } satisfies SearchResponseBody,
   };

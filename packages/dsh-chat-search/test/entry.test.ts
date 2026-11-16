@@ -194,6 +194,47 @@ describe("the shortcut command", () => {
   });
 });
 
+describe("the next and previous commands", () => {
+  it("binds primary+G and primary+shift+G on all six profiles", () => {
+    // The requirement's keyboard loop is open, close, next and previous. Without
+    // these two the reader can only step with Enter while the input has focus.
+    const next = commandSpec(() => undefined, () => "Next hit", "next");
+    const previous = commandSpec(() => undefined, () => "Previous hit", "previous");
+
+    for (const profile of PROFILES) {
+      expect(next.defaults[profile]).toEqual({ code: "KeyG", modifiers: ["primary"] });
+      expect(previous.defaults[profile]).toEqual({ code: "KeyG", modifiers: ["primary", "shift"] });
+    }
+    expect(next.id).toBe("chat-search.next");
+    expect(previous.id).toBe("chat-search.prev");
+  });
+
+  it("declares the page region and no modal allowance", () => {
+    for (const spec of [
+      commandSpec(() => undefined, () => "Next", "next"),
+      commandSpec(() => undefined, () => "Previous", "previous"),
+    ]) {
+      expect(spec.regions).toEqual(["page"]);
+      expect(spec.modals).toEqual([]);
+    }
+  });
+
+  it("passes the chord through when a modal owns the keyboard", () => {
+    const spec = commandSpec(() => undefined, () => "Next", "next");
+    expect(spec.resolve({ modal: "settings" })).toEqual({ status: "pass" });
+  });
+
+  it("runs the action when no modal is up", () => {
+    const run = vi.fn();
+    const spec = commandSpec(run, () => "Next", "next");
+    const resolution = spec.resolve({ modal: null });
+    expect(resolution.status).toBe("handled");
+    if (resolution.status !== "handled") return;
+    resolution.run();
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("the header trigger", () => {
   it("renders markup the host can mount in a list slot", () => {
     // The utilities band is a list of React children, so the contribution has to
@@ -254,7 +295,10 @@ describe("mounting", () => {
         },
       });
 
-      expect(shortcuts.register).toHaveBeenCalledTimes(1);
+      // Open, next and previous: the requirement's keyboard loop needs all three.
+      expect(shortcuts.register).toHaveBeenCalledTimes(3);
+      const ids = (shortcuts.specs as Array<{ id: string }>).map(spec => spec.id);
+      expect(ids).toEqual(["chat-search.open", "chat-search.next", "chat-search.prev"]);
       expect(slots.inject).toHaveBeenCalledWith(TRIGGER_SLOT, expect.any(Function));
       expect(slots.contributions).toHaveLength(1);
       expect(slots.contributions[0]).toMatchObject({
@@ -384,7 +428,7 @@ describe("unmounting", () => {
         expect(doc.querySelector(`style[${STYLE_ATTR}="${STYLE_TAG}"]`)).toBeNull();
         expect(registry.has(HIGHLIGHT_ALL)).toBe(false);
         expect(registry.has(HIGHLIGHT_ACTIVE)).toBe(false);
-        expect(shortcuts.released).toBe(1);
+        expect(shortcuts.released).toBe(3);
       } finally {
         scope["CSS"] = undefined;
         scope["Highlight"] = undefined;

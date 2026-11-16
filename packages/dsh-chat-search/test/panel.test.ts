@@ -18,7 +18,10 @@ import { createPanel, type TimerHandle } from "../src/client/panel.ts";
 
 /** jsdom, loaded through `require` because the package ships no declarations. */
 interface JsdomInstance {
-  readonly window: { readonly document: Document };
+  readonly window: {
+    readonly document: Document;
+    readonly Event: typeof Event;
+  };
 }
 
 type JsdomConstructor = new (html: string) => JsdomInstance;
@@ -74,7 +77,7 @@ function answer(fields: Partial<Record<string, unknown>> = {}): Response {
 }
 
 /** One panel over a fresh document, with the seams a test needs to observe. */
-function surface(options: { fetch?: typeof fetch } = {}): {
+function surface(options: { fetch?: typeof fetch; transcript?: () => HTMLElement } = {}): {
   doc: Document;
   panel: ReturnType<typeof createPanel>;
   scheduler: ReturnType<typeof manualScheduler>;
@@ -93,7 +96,7 @@ function surface(options: { fetch?: typeof fetch } = {}): {
     cancel: scheduler.cancel,
     fetch: fetchSpy as unknown as typeof fetch,
     sessionId: () => "session-1",
-    transcript: () => doc.body,
+    transcript: options.transcript ?? (() => doc.body),
   });
   // The panel reads `document` at construction; restore so suites stay isolated.
   scope["document"] = previous;
@@ -234,6 +237,148 @@ describe("the counter", () => {
     await Promise.resolve();
 
     expect(doc.querySelector("[data-chat-search-note]")?.textContent).toContain("scanned 8.0/29.0 MiB");
+  });
+});
+
+describe("a degraded host answer", () => {
+  it("keeps the local count instead of overwriting it with zero", async () => {
+    // The host answers 200 + degraded when it cannot read the log. That says
+    // nothing about what is already rendered, so overwriting the local count
+    // would tell the reader their visible hit does not exist.
+    const { doc, panel, scheduler } = surface({
+      fetch: (async () =>
+        answer({ total: 0, hits: [], degraded: true })) as unknown as typeof fetch,
+      transcript: () => {
+        const host = doc.createElement("div");
+        const row = doc.createElement("p");
+        row.textContent = "alpha";
+        host.append(row);
+        return host;
+      },
+    });
+    panel.open();
+
+    typeInto(doc, scheduler, "alpha");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const count = doc.querySelector("[data-chat-search-count]");
+    expect(count?.textContent).toBe("1/1");
+    expect(doc.querySelector("[data-chat-search-note]")?.textContent).toContain(
+      "whole-session count unavailable",
+    );
+  });
+
+  it("says the search covers only loaded content", async () => {
+    // One note, not two: the coverage caveat and the unavailable-count caveat
+    // are the same fact from the reader's side.
+    const { doc, panel, scheduler } = surface({
+      fetch: (async () => answer({ total: 0, hits: [], degraded: true })) as unknown as typeof fetch,
+    });
+    panel.open();
+    typeInto(doc, scheduler, "alpha");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const note = doc.querySelector("[data-chat-search-note]")?.textContent ?? "";
+    expect(note).toContain("loaded content only");
+    expect(note.match(/unavailable/gu)?.length).toBe(1);
+  });
+});
+
+describe("switching sessions", () => {
+  it("re-queries when the session changes under an open panel", async () => {
+    // The panel outlives a session switch, so a count left over from the previous
+    // session would describe a conversation the reader is no longer looking at.
+    let session = "session-a";
+    const dom = new JSDOM("<!doctype html><body></body>");
+    const doc = dom.window.document;
+    const scope = globalThis as unknown as Record<string, unknown>;
+    const previous = scope["document"];
+    scope["document"] = doc;
+
+    const queue = new Map<number, () => void>();
+    let next = 1;
+    const fetchSpy = vi.fn(async (_url: string, _init?: RequestInit) =>
+      answer({ total: 1, hits: [{ seq: 1, turn: 1 }] }),
+    );
+    const panel = createPanel({
+      schedule: (run) => {
+        const id = next++;
+        queue.set(id, run);
+        return id as unknown as TimerHandle;
+      },
+      cancel: (handle) => {
+        queue.delete(handle as unknown as number);
+      },
+      fetch: fetchSpy as unknown as typeof fetch,
+      sessionId: () => session,
+      transcript: () => doc.body,
+    });
+    scope["document"] = previous;
+
+    panel.open();
+    const input = doc.querySelector<HTMLInputElement>("[data-chat-search-input]");
+    input!.value = "alpha";
+    input!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    [...queue.values()].forEach(run => run());
+    queue.clear();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // A second keystroke after the switch must query the new session.
+    session = "session-b";
+    input!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    [...queue.values()].forEach(run => run());
+    queue.clear();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    const secondInit = fetchSpy.mock.calls[1]?.[1];
+    const body = JSON.parse(String(secondInit?.body)) as { sessionId: string };
+    expect(body.sessionId).toBe("session-b");
+  });
+});
+
+describe("a view with no transcript", () => {
+  it("says so instead of reporting zero hits", async () => {
+    // In a file or Git view there is no chat flow to scan, so zero would claim a
+    // search ran and found nothing when in fact there was nothing to search.
+    const dom = new JSDOM("<!doctype html><body></body>");
+    const doc = dom.window.document;
+    const scope = globalThis as unknown as Record<string, unknown>;
+    const previous = scope["document"];
+    scope["document"] = doc;
+
+    const queue = new Map<number, () => void>();
+    let next = 1;
+    const panel = createPanel({
+      schedule: (run) => {
+        const id = next++;
+        queue.set(id, run);
+        return id as unknown as TimerHandle;
+      },
+      cancel: (handle) => {
+        queue.delete(handle as unknown as number);
+      },
+      fetch: (async () => answer()) as unknown as typeof fetch,
+      sessionId: () => "session-a",
+      transcript: () => null,
+    });
+    scope["document"] = previous;
+
+    panel.open();
+    const input = doc.querySelector<HTMLInputElement>("[data-chat-search-input]");
+    input!.value = "alpha";
+    input!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    [...queue.values()].forEach(run => run());
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const note = doc.querySelector("[data-chat-search-note]")?.textContent ?? "";
+    expect(note).toContain("no conversation content in this view");
   });
 });
 

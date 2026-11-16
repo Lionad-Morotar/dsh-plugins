@@ -44,6 +44,14 @@ export interface ChatSearchConfig {
   scanBudgetBytes?: number;
   /** Wall-clock milliseconds one scan may spend; default 4000. */
   scanBudgetMs?: number;
+  /**
+   * Longest single message text one `exec` may be handed; default 128 KiB.
+   *
+   * A separate knob from the two budgets because it bounds a different thing:
+   * the budgets bound a whole request, while this bounds one call into the regex
+   * engine, which the wall clock cannot interrupt.
+   */
+  maxUnitBytes?: number;
 }
 
 /**
@@ -81,6 +89,8 @@ export const Config = {
       if (bytes !== undefined) config.scanBudgetBytes = bytes;
       const ms = usableBudget(record["scanBudgetMs"]);
       if (ms !== undefined) config.scanBudgetMs = ms;
+      const unit = usableBudget(record["maxUnitBytes"]);
+      if (unit !== undefined) config.maxUnitBytes = unit;
       return { value: config };
     },
   },
@@ -190,6 +200,7 @@ export function apply(ctx: Context, config?: ChatSearchConfig): void {
             ...(config.scanBudgetMs === undefined ? {} : { ms: config.scanBudgetMs }),
           },
         }),
+    ...(config?.maxUnitBytes === undefined ? {} : { maxUnitChars: config.maxUnitBytes }),
   };
 
   ctx.effect(

@@ -26,6 +26,15 @@ export const name = "dsh-chat-search";
 /** Shortcut command id, namespaced so a user override survives a reinstall. */
 export const COMMAND_ID = "chat-search.open";
 
+/** Step-forward command; the requirement's keyboard loop needs it. */
+export const NEXT_COMMAND_ID = "chat-search.next";
+
+/** Step-backward command. */
+export const PREV_COMMAND_ID = "chat-search.prev";
+
+/** Which command a spec is being built for. */
+export type CommandKind = "open" | "next" | "previous";
+
 /** Slot the trigger button is contributed to. */
 export const TRIGGER_SLOT = "conversation.session.header.utilities";
 
@@ -100,10 +109,31 @@ export interface ClientContextLike {
   get?(name: string): unknown;
 }
 
-/** `primary+F` on every profile: the host leaves plain primary+F unbound. */
-const DEFAULTS: Readonly<Partial<Record<(typeof PROFILES)[number], ShortcutBinding>>> = Object.freeze(
-  Object.fromEntries(PROFILES.map(profile => [profile, { code: "KeyF", modifiers: ["primary"] }])),
-);
+/**
+ * The chord each command ships on, per profile.
+ *
+ * `primary+F` is free on every surface (the host's only KeyF binding is
+ * `session.fork` with an extra modifier), and `primary+G` / `primary+shift+G` are
+ * the conventional find-next pair. All six profiles get the same chord because a
+ * profile left out would silently have no shortcut there.
+ */
+const BINDINGS: Readonly<Record<CommandKind, ShortcutBinding>> = Object.freeze({
+  open: { code: "KeyF", modifiers: ["primary"] },
+  next: { code: "KeyG", modifiers: ["primary"] },
+  previous: { code: "KeyG", modifiers: ["primary", "shift"] },
+});
+
+/** The command id for each kind. */
+const IDS: Readonly<Record<CommandKind, string>> = Object.freeze({
+  open: COMMAND_ID,
+  next: NEXT_COMMAND_ID,
+  previous: PREV_COMMAND_ID,
+});
+
+/** Build the six-profile defaults for one kind. */
+function defaultsFor(kind: CommandKind): Readonly<Partial<Record<(typeof PROFILES)[number], ShortcutBinding>>> {
+  return Object.freeze(Object.fromEntries(PROFILES.map(profile => [profile, BINDINGS[kind]])));
+}
 
 /** Search terms the settings catalog matches besides the localized label. */
 const ALIASES: readonly string[] = Object.freeze(["search conversation", "find in chat", "regex search"]);
@@ -117,18 +147,22 @@ const ALIASES: readonly string[] = Object.freeze(["search conversation", "find i
  * @param label - localized command label.
  * @returns the registration payload.
  */
-export function commandSpec(open: () => void, label: () => string): ShortcutCommandSpec {
+export function commandSpec(
+  run: () => void,
+  label: () => string,
+  kind: CommandKind = "open",
+): ShortcutCommandSpec {
   return {
-    id: COMMAND_ID,
+    id: IDS[kind],
     label,
     aliases: ALIASES,
-    defaults: DEFAULTS,
+    defaults: defaultsFor(kind),
     regions: ["page"],
     modals: [],
     resolve: (context: ShortcutContextLike): ShortcutResolution =>
       // A dialog owns the keyboard while it is up; stealing the chord from it
-      // would make the panel open behind a modal the reader is answering.
-      context.modal !== null ? { status: "pass" } : { status: "handled", run: open },
+      // would make the panel act behind a modal the reader is answering.
+      context.modal !== null ? { status: "pass" } : { status: "handled", run },
   };
 }
 
@@ -145,12 +179,13 @@ export function commandSpec(open: () => void, label: () => string): ShortcutComm
  */
 export function registerCommand(
   shortcuts: ShortcutRegistryLike | undefined,
-  open: () => void,
+  run: () => void,
   label: () => string,
+  kind: CommandKind = "open",
 ): () => void {
   if (shortcuts === undefined || typeof shortcuts.register !== "function") return () => undefined;
   try {
-    return shortcuts.register(commandSpec(open, label));
+    return shortcuts.register(commandSpec(run, label, kind));
   } catch {
     return () => undefined;
   }
@@ -198,6 +233,38 @@ export function apply(ctx: ClientContextLike): void {
 
   ctx.effect?.(() => installPanelStyles(doc), "dsh-chat-search: stylesheet");
   ctx.effect?.(() => registerCommand(ctx.shortcuts, open, label), "dsh-chat-search: shortcut");
+  // The requirement's keyboard loop is open, close, next and previous. Without
+  // these two the reader could only step while the input had focus, which is not
+  // a loop they can use with the panel scrolled away.
+  ctx.effect?.(
+    () =>
+      registerCommand(
+        ctx.shortcuts,
+        () => {
+          // Opening first keeps the chord useful from a cold start: a step with
+          // no panel has nothing to step through, and opening then stepping is
+          // what the reader meant by pressing it.
+          if (!panel.isOpen()) panel.open();
+          panel.step(1);
+        },
+        () => "Next match",
+        "next",
+      ),
+    "dsh-chat-search: next shortcut",
+  );
+  ctx.effect?.(
+    () =>
+      registerCommand(
+        ctx.shortcuts,
+        () => {
+          if (!panel.isOpen()) panel.open();
+          panel.step(-1);
+        },
+        () => "Previous match",
+        "previous",
+      ),
+    "dsh-chat-search: previous shortcut",
+  );
   ctx.effect?.(() => () => panel.dispose(), "dsh-chat-search: panel");
   // A second, independent sweep of the paint layers. The panel clears them on
   // close, but that path runs through the highlighter handle, which is created

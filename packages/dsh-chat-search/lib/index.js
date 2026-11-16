@@ -87,6 +87,13 @@ function extractTexts(events) {
       if (text !== void 0) out.push({ seq, turn, kind: "tool-call", text });
       continue;
     }
+    if (type === "tool/result") {
+      const message = asRecord(data["message"]);
+      if (message === void 0) continue;
+      const text = blockTexts(message["content"], ["text"]).join("\n");
+      if (text !== "") out.push({ seq, turn, kind: "tool-result", text });
+      continue;
+    }
     if (type === "command/run") {
       const commandName = data["name"];
       if (typeof commandName !== "string" || commandName === "") continue;
@@ -104,6 +111,10 @@ var DEFAULT_MAX_HITS = 1e3;
 var MAX_HITS_CEILING = 5e3;
 var DEFAULT_SCAN_BUDGET_BYTES = 32 * 1024 * 1024;
 var DEFAULT_SCAN_BUDGET_MS = 4e3;
+var MAX_UNIT_CHARS = 128 * 1024;
+function resolveUnitCeiling(value) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : MAX_UNIT_CHARS;
+}
 function resolveScanBudget(budget) {
   const usable = (value, fallback) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
   return {
@@ -141,32 +152,46 @@ function advancePastZeroWidth(text, lastIndex) {
 }
 function scanUnit(state, unit) {
   const { regex } = state;
-  regex.lastIndex = 0;
+  const ceiling = state.maxUnitChars;
+  const text = unit.text.length > ceiling ? unit.text.slice(0, ceiling) : unit.text;
+  if (unit.text.length > ceiling) state.unitTruncated = true;
   let perEvent = 0;
-  let previousIndex = -1;
+  let lineStart = 0;
   for (; ; ) {
-    const match = regex.exec(unit.text);
-    if (match === null) break;
-    if (match.index === previousIndex) break;
-    previousIndex = match.index;
-    state.total += 1;
-    if (perEvent < MAX_HITS_PER_EVENT && state.hits.length < state.maxHits) {
-      const start = match.index;
-      const end = start + match[0].length;
-      state.hits.push({
-        seq: unit.seq,
-        turn: unit.turn,
-        kind: unit.kind,
-        start,
-        end,
-        snippet: snippetOf(unit.text, start, end)
-      });
-      perEvent += 1;
-    } else if (state.hits.length >= state.maxHits) {
-      state.hitCapReached = true;
+    const newline = text.indexOf("\n", lineStart);
+    const lineEnd = newline === -1 ? text.length : newline;
+    const line = text.slice(lineStart, lineEnd);
+    regex.lastIndex = 0;
+    let previousIndex = -1;
+    for (; ; ) {
+      const match = regex.exec(line);
+      if (match === null) break;
+      if (match.index === previousIndex) break;
+      previousIndex = match.index;
+      state.total += 1;
+      if (perEvent < MAX_HITS_PER_EVENT && state.hits.length < state.maxHits) {
+        const start = lineStart + match.index;
+        const end = start + match[0].length;
+        state.hits.push({
+          seq: unit.seq,
+          turn: unit.turn,
+          kind: unit.kind,
+          start,
+          end,
+          snippet: snippetOf(text, start, end)
+        });
+        perEvent += 1;
+      } else if (perEvent >= MAX_HITS_PER_EVENT) {
+        state.eventHitCapReached = true;
+      } else {
+        state.hitCapReached = true;
+      }
+      if (match[0].length === 0) regex.lastIndex = advancePastZeroWidth(line, regex.lastIndex);
+      if (regex.lastIndex > line.length) break;
     }
-    if (match[0].length === 0) regex.lastIndex = advancePastZeroWidth(unit.text, regex.lastIndex);
-    if (regex.lastIndex > unit.text.length) break;
+    if (newline === -1) break;
+    lineStart = newline + 1;
+    if (lineStart > text.length) break;
   }
 }
 function scanTexts(units, query) {
@@ -180,6 +205,9 @@ function scanTexts(units, query) {
     total: 0,
     stopReason: null,
     hitCapReached: false,
+    eventHitCapReached: false,
+    unitTruncated: false,
+    maxUnitChars: resolveUnitCeiling(query.maxUnitChars),
     scannedChars: 0,
     scannedEvents: 0
   };
@@ -198,7 +226,7 @@ function scanTexts(units, query) {
     state.scannedEvents += 1;
     scanUnit(state, unit);
   }
-  const stopReason = state.stopReason ?? (state.hitCapReached ? "max-hits" : null);
+  const stopReason = state.stopReason ?? (state.hitCapReached ? "max-hits" : state.eventHitCapReached ? "event-hit-cap" : null);
   return {
     total: state.total,
     truncated: stopReason !== null,
@@ -206,7 +234,8 @@ function scanTexts(units, query) {
     scannedEvents: state.scannedEvents,
     scannedChars: state.scannedChars,
     totalChars,
-    stopReason
+    stopReason,
+    unitTruncated: state.unitTruncated
   };
 }
 function searchEvents(events, query) {
@@ -281,6 +310,7 @@ async function handleSearchRequest(deps, request) {
         scannedChars: 0,
         totalChars: 0,
         stopReason: null,
+        unitTruncated: false,
         degraded: true
       }
     };
@@ -289,7 +319,8 @@ async function handleSearchRequest(deps, request) {
     regex: compiled.regex,
     maxHits: maxHitsOf(record),
     ...deps.budget === void 0 ? {} : { budget: deps.budget },
-    ...deps.now === void 0 ? {} : { now: deps.now }
+    ...deps.now === void 0 ? {} : { now: deps.now },
+    ...deps.maxUnitChars === void 0 ? {} : { maxUnitChars: deps.maxUnitChars }
   });
   return {
     status: 200,
@@ -301,6 +332,7 @@ async function handleSearchRequest(deps, request) {
       scannedChars: result.scannedChars,
       totalChars: result.totalChars,
       stopReason: result.stopReason,
+      unitTruncated: result.unitTruncated,
       degraded: false
     }
   };
@@ -351,6 +383,8 @@ var Config = {
       if (bytes !== void 0) config.scanBudgetBytes = bytes;
       const ms = usableBudget(record["scanBudgetMs"]);
       if (ms !== void 0) config.scanBudgetMs = ms;
+      const unit = usableBudget(record["maxUnitBytes"]);
+      if (unit !== void 0) config.maxUnitBytes = unit;
       return { value: config };
     }
   }
@@ -404,7 +438,8 @@ function apply(ctx, config) {
         ...config.scanBudgetBytes === void 0 ? {} : { bytes: config.scanBudgetBytes },
         ...config.scanBudgetMs === void 0 ? {} : { ms: config.scanBudgetMs }
       }
-    }
+    },
+    ...config?.maxUnitBytes === void 0 ? {} : { maxUnitChars: config.maxUnitBytes }
   };
   ctx.effect(
     () => whenWebServer(() => readService(ctx, "webServer"), (webServer) => {

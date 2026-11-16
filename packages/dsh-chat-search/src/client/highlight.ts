@@ -218,14 +218,28 @@ function lineRootOf(node: Node, scope: Element): Element {
  * @param doc - the document that owns the walker.
  * @returns the haystack and its segment map.
  */
-function collectHaystack(scope: Element, doc: Document): Haystack {
+function collectHaystacks(scope: Element, doc: Document): Haystack[] {
   // 1 = SHOW_ELEMENT, 4 = SHOW_TEXT. Elements are visited only to notice `<br>`.
   const walker = doc.createTreeWalker(scope, 1 | 4);
-  const parts: string[] = [];
-  const segments: Segment[] = [];
+  // One haystack per rendered line, not one for the whole transcript. The host
+  // scans each event line by line, so `^` and `$` mean line start and line end
+  // there; a single global haystack would make them mean transcript start and
+  // end, and the two counts would disagree on any multi-line conversation.
+  const haystacks: Haystack[] = [];
+  let parts: string[] = [];
+  let segments: Segment[] = [];
   let offset = 0;
   let previousLine: Element | null = null;
   let pendingBreak = false;
+
+  /** Close the line being accumulated, if it holds any text. */
+  const flush = (): void => {
+    if (segments.length === 0) return;
+    haystacks.push({ text: parts.join(""), segments });
+    parts = [];
+    segments = [];
+    offset = 0;
+  };
 
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
     if (node.nodeType === 1) {
@@ -241,10 +255,9 @@ function collectHaystack(scope: Element, doc: Document): Haystack {
     if (value === "") continue;
 
     const line = lineRootOf(text, scope);
-    if (segments.length > 0 && (pendingBreak || line !== previousLine)) {
-      parts.push(SEPARATOR);
-      offset += SEPARATOR.length;
-    }
+    // A block boundary or a hard break ends the line. Inline elements
+    // (`<strong>`, `<code>`, links) do not, so a match may still cross them.
+    if (segments.length > 0 && (pendingBreak || line !== previousLine)) flush();
     pendingBreak = false;
 
     segments.push({ node: text, start: offset, end: offset + value.length });
@@ -253,7 +266,8 @@ function collectHaystack(scope: Element, doc: Document): Haystack {
     previousLine = line;
   }
 
-  return { text: parts.join(""), segments };
+  flush();
+  return haystacks;
 }
 
 /**
@@ -476,12 +490,15 @@ export function createHighlighter(root?: HTMLElement): HighlightHandle {
 
   return {
     apply(pattern: RegExp, index: number): { total: number; ranges: Range[] } {
-      const haystack = collectHaystack(scope, doc);
-      const offsets = matchOffsets(haystack.text, globalize(pattern));
+      const regex = globalize(pattern);
       const built: Range[] = [];
-      for (const [start, end] of offsets) {
-        const range = rangeFor(doc, haystack.segments, start, end);
-        if (range !== undefined) built.push(range);
+      // Line order is document order, so appending per line keeps the ranges in
+      // the order the reader sees them.
+      for (const haystack of collectHaystacks(scope, doc)) {
+        for (const [start, end] of matchOffsets(haystack.text, regex)) {
+          const range = rangeFor(doc, haystack.segments, start, end);
+          if (range !== undefined) built.push(range);
+        }
       }
       ranges = built;
       activeIndex = index >= 0 && index < ranges.length ? index : -1;

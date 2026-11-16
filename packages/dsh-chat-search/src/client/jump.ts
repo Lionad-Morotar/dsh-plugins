@@ -66,6 +66,10 @@ export interface JumperDeps {
   readonly nextFrame?: (run: () => void) => void;
   /** Landing retries after the first attempt; defaults to 2. */
   readonly maxRetries?: number;
+  /** Timer scheduling for the landing flash; defaults to `setTimeout`. */
+  readonly schedule?: (run: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  /** Cancel for the landing flash timer; defaults to `clearTimeout`. */
+  readonly cancel?: (handle: ReturnType<typeof setTimeout>) => void;
 }
 
 /** Frames to wait for a row to mount after paging history. */
@@ -76,6 +80,18 @@ const MAX_SCROLL_ANCESTORS = 8;
 
 /** Default retries; enough to outlast a streaming follow animation, not enough to spin. */
 const DEFAULT_MAX_RETRIES = 2;
+
+/**
+ * Attribute put on the row a jump landed on.
+ *
+ * A data attribute rather than a class: the host owns the row's class list and
+ * rewrites it on re-render, so a class would be dropped at unpredictable times.
+ * The stylesheet animates this attribute and honours reduced motion.
+ */
+export const LANDED_ATTRIBUTE = "data-chat-search-landed";
+
+/** How long the landing mark stays before it is removed. */
+export const LANDED_FLASH_MS = 1200;
 
 /** Attributes a row may carry to identify its Turn. */
 const TURN_ATTRIBUTE = "data-chat-turn";
@@ -165,9 +181,38 @@ function findRow(root: ParentNode, turn: number): HTMLElement | null {
  */
 export function createJumper(deps: JumperDeps = {}): {
   jump(target: JumpTarget): Promise<JumpOutcome>;
+  /** Drop pending flash timers; the panel calls this on teardown. */
+  dispose(): void;
 } {
   const maxRetries = deps.maxRetries ?? DEFAULT_MAX_RETRIES;
   const nextFrame = deps.nextFrame ?? ((run: () => void) => void requestAnimationFrame(run));
+  const schedule = deps.schedule ?? ((run: () => void, ms: number) => setTimeout(run, ms));
+  const cancel = deps.cancel ?? ((handle: ReturnType<typeof setTimeout>) => clearTimeout(handle));
+  /** Pending flash timers, cleared on teardown so a disposed jumper leaves none. */
+  const flashTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  /**
+   * Mark a row as the landing target for a moment.
+   *
+   * The mark is what tells the reader where the jump went; without it a landing
+   * on an already-visible row is indistinguishable from nothing happening. It is
+   * removed on a timer because a permanent mark would read as a selection.
+   * @param row - the row that was landed on.
+   */
+  function flash(row: HTMLElement): void {
+    row.setAttribute(LANDED_ATTRIBUTE, "");
+    const handle = schedule(() => {
+      flashTimers.delete(handle);
+      row.removeAttribute(LANDED_ATTRIBUTE);
+    }, LANDED_FLASH_MS);
+    flashTimers.add(handle);
+  }
+
+  /** Drop every pending flash timer and the marks they would have removed. */
+  function clearFlashes(): void {
+    for (const handle of flashTimers) cancel(handle);
+    flashTimers.clear();
+  }
 
   /**
    * Read the document, but only when a seam was not injected.
@@ -276,7 +321,12 @@ export function createJumper(deps: JumperDeps = {}): {
       }
 
       const result = await reveal(row);
+      if (result.landed) flash(row);
       return { status: result.landed ? "landed" : "failed", attempts: result.attempts };
+    },
+
+    dispose(): void {
+      clearFlashes();
     },
   };
 }

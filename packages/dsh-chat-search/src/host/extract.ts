@@ -16,7 +16,13 @@
  */
 
 /** Where a hit's text came from, as the panel labels it. */
-export type TextKind = "user-text" | "assistant-text" | "reasoning" | "tool-call" | "command";
+export type TextKind =
+  | "user-text"
+  | "assistant-text"
+  | "reasoning"
+  | "tool-call"
+  | "tool-result"
+  | "command";
 
 /** One searchable text unit, already attributed to its event and turn. */
 export interface ExtractedText {
@@ -169,6 +175,18 @@ export function extractTexts(events: readonly unknown[]): ExtractedText[] {
     if (type === "tool/call") {
       const text = toolCallText(data);
       if (text !== undefined) out.push({ seq, turn, kind: "tool-call", text });
+      continue;
+    }
+
+    if (type === "tool/result") {
+      // Tool output is a visible row in the transcript, so a scan that skips it
+      // reports zero for text the reader can plainly see. The payload sits where
+      // an assistant message's does (`data.message.content`), which is why this
+      // reuses the same block reader instead of walking the shape again.
+      const message = asRecord(data["message"]);
+      if (message === undefined) continue;
+      const text = blockTexts(message["content"], ["text"]).join("\n");
+      if (text !== "") out.push({ seq, turn, kind: "tool-result", text });
       continue;
     }
 

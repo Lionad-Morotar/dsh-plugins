@@ -213,6 +213,61 @@ describe("a row that is already loaded", () => {
   });
 });
 
+describe("the landing flash", () => {
+  it("marks the row it landed on and clears the mark afterwards", async () => {
+    // The requirement asks for the target to flash so the reader can see where
+    // the jump went. The mark is a data attribute plus a stylesheet animation,
+    // so it cannot disturb the host's keyed nodes.
+    const { doc, root, port } = surface();
+    const target = row(doc, 4, { top: 100, height: 40 });
+    root.append(target);
+    Object.defineProperty(target, "scrollIntoView", { value: () => undefined, configurable: true });
+
+    const timers: Array<() => void> = [];
+    const jumper = createJumper({
+      root: () => root,
+      scrollport: () => port,
+      nextFrame: syncFrame().nextFrame,
+      schedule: (run) => {
+        timers.push(run);
+        return timers.length as unknown as ReturnType<typeof setTimeout>;
+      },
+      cancel: () => undefined,
+    });
+    const outcome = await jumper.jump({ seq: 12, turn: 4 });
+
+    expect(outcome.status).toBe("landed");
+    expect(target.hasAttribute("data-chat-search-landed")).toBe(true);
+
+    // The mark is temporary: leaving it on would keep the row looking selected.
+    for (const run of timers) run();
+    expect(target.hasAttribute("data-chat-search-landed")).toBe(false);
+  });
+
+  it("does not mark a row it failed to land on", async () => {
+    const { doc, root, port } = surface();
+    const target = row(doc, 4, { top: 500, height: 40 });
+    root.append(target);
+    Object.defineProperty(target, "scrollIntoView", { value: () => undefined, configurable: true });
+
+    const jumper = createJumper({
+      root: () => root,
+      scrollport: () => port,
+      nextFrame: syncFrame().nextFrame,
+      maxRetries: 0,
+      schedule: (run) => {
+        run();
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      },
+      cancel: () => undefined,
+    });
+    const outcome = await jumper.jump({ seq: 12, turn: 4 });
+
+    expect(outcome.status).toBe("failed");
+    expect(target.hasAttribute("data-chat-search-landed")).toBe(false);
+  });
+});
+
 describe("a row that is not loaded yet", () => {
   it("pages history to the hit's seq and lands once the row mounts", async () => {
     const { doc, root, port } = surface();

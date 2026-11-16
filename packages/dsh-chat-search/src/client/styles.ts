@@ -121,6 +121,34 @@ const CSS = `
   cursor: default;
 }
 
+/*
+ * The landing flash. A data attribute rather than a class because the host owns
+ * the row's class list and rewrites it on re-render. Reduced motion keeps a
+ * static outline: the point is to show where the jump went, and that survives
+ * without the animation.
+ */
+[data-chat-search-landed] {
+  animation: dsh-chat-search-landed 600ms ease-out;
+  outline: 2px solid var(--dsw-alias-state-warn-primary, #f59e0b);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+@keyframes dsh-chat-search-landed {
+  from {
+    background-color: color-mix(in oklab, var(--dsw-alias-state-warn-primary, #f59e0b) 22%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-chat-search-landed] {
+    animation: none;
+  }
+}
+
 ::highlight(${HIGHLIGHT_ALL}) {
   background-color: var(${HIGHLIGHT_STYLE_VARS.all}, color-mix(in oklab, var(--dsw-alias-state-warn-primary, #f59e0b) 32%, transparent));
 }

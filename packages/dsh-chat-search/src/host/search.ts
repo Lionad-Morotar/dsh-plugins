@@ -61,8 +61,36 @@ export const DEFAULT_SCAN_BUDGET_BYTES = 32 * 1024 * 1024;
  */
 export const DEFAULT_SCAN_BUDGET_MS = 4000;
 
-/** Why a scan stopped before walking every unit. */
-export type StopReason = "char-budget" | "time-budget" | "max-hits";
+/**
+ * Why a scan stopped before walking every unit.
+ *
+ * `event-hit-cap` is separate from `max-hits` because they mean different things
+ * to the panel: `max-hits` is the caller's own budget on the list, while
+ * `event-hit-cap` means one event alone held more hits than are storable, so the
+ * total is right but some hits have no entry to jump to.
+ */
+export type StopReason = "char-budget" | "time-budget" | "max-hits" | "event-hit-cap";
+
+/**
+ * Longest text one `exec` is ever handed.
+ *
+ * The wall clock cannot bound a single `exec`: a catastrophically backtracking
+ * pattern on one long input blocks the event loop for as long as it likes, and
+ * Node is single-threaded, so the whole host goes unresponsive. The only bound
+ * that actually holds is on the input size, because the worst-case blocking time
+ * is a function of how much text the engine is given. 128 KiB is far above any
+ * ordinary message body and far below anything that can stall the process.
+ */
+export const MAX_UNIT_CHARS = 128 * 1024;
+
+/**
+ * Resolve the per-unit ceiling, falling back when the override is unusable.
+ * @param value - the configured value, if any.
+ * @returns a positive finite ceiling.
+ */
+export function resolveUnitCeiling(value?: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : MAX_UNIT_CHARS;
+}
 
 /** The two budgets a scan runs under. */
 export interface ScanBudget {
@@ -123,6 +151,8 @@ export interface CompiledQuery {
   readonly maxHits: number;
   /** Overrides for the two scan budgets; absent means the defaults. */
   readonly budget?: ScanBudget;
+  /** Override for the per-unit text ceiling; absent means the default. */
+  readonly maxUnitChars?: number;
   /**
    * Clock used for the wall-clock budget.
    *
@@ -148,6 +178,12 @@ export interface ScanResult {
   readonly totalChars: number;
   /** Which bound cut the scan, or null when it walked everything. */
   readonly stopReason: StopReason | null;
+  /**
+   * True when at least one unit was longer than the per-unit ceiling and only
+   * its first slice was searched. Separate from `stopReason` because the scan
+   * keeps going afterwards: this is a hole in one unit, not a stop.
+   */
+  readonly unitTruncated: boolean;
 }
 
 /** Why a pattern could not be compiled. */
@@ -238,6 +274,12 @@ interface ScanState {
   stopReason: StopReason | null;
   /** Set once the hit list is full; only becomes the reason if nothing else fires. */
   hitCapReached: boolean;
+  /** Set once one event held more hits than the per-event cap allows storing. */
+  eventHitCapReached: boolean;
+  /** Set once any unit was cut to the per-unit ceiling. */
+  unitTruncated: boolean;
+  /** The ceiling one unit's text is cut to before the engine sees it. */
+  readonly maxUnitChars: number;
   scannedChars: number;
   scannedEvents: number;
 }
@@ -273,44 +315,71 @@ function advancePastZeroWidth(text: string, lastIndex: number): number {
  */
 function scanUnit(state: ScanState, unit: ExtractedText): void {
   const { regex } = state;
-  regex.lastIndex = 0;
+  // Cut before the engine ever sees it: the ceiling exists to bound one `exec`,
+  // so it has to be applied to the input rather than to the elapsed time.
+  const ceiling = state.maxUnitChars;
+  const text = unit.text.length > ceiling ? unit.text.slice(0, ceiling) : unit.text;
+  if (unit.text.length > ceiling) state.unitTruncated = true;
+
   let perEvent = 0;
-  let previousIndex = -1;
-
+  // Scanned line by line so `^` and `$` mean line start and line end, which is
+  // what the client's per-line scan already means. One pass over the whole unit
+  // would make `^` match only at the unit's start and the two counts would
+  // disagree on any multi-line message.
+  let lineStart = 0;
   for (;;) {
-    const match = regex.exec(unit.text);
-    if (match === null) break;
+    const newline = text.indexOf("\n", lineStart);
+    const lineEnd = newline === -1 ? text.length : newline;
+    const line = text.slice(lineStart, lineEnd);
 
-    // Belt and braces for the surrogate case above: whatever the engine does
-    // with `lastIndex`, a scan that stops moving is over. This cannot fire on a
-    // consuming match, because those always advance the index.
-    if (match.index === previousIndex) break;
-    previousIndex = match.index;
+    regex.lastIndex = 0;
+    let previousIndex = -1;
+    for (;;) {
+      const match = regex.exec(line);
+      if (match === null) break;
 
-    state.total += 1;
-    if (perEvent < MAX_HITS_PER_EVENT && state.hits.length < state.maxHits) {
-      const start = match.index;
-      const end = start + match[0].length;
-      state.hits.push({
-        seq: unit.seq,
-        turn: unit.turn,
-        kind: unit.kind,
-        start,
-        end,
-        snippet: snippetOf(unit.text, start, end),
-      });
-      perEvent += 1;
-    } else if (state.hits.length >= state.maxHits) {
-      // The list is full but the scan keeps counting, so the total stays true.
-      // Recorded as the weakest reason: a budget found later is the more
-      // important thing to report, because it also shortens the total.
-      state.hitCapReached = true;
+      // Belt and braces for the surrogate case above: whatever the engine does
+      // with `lastIndex`, a scan that stops moving is over. This cannot fire on a
+      // consuming match, because those always advance the index.
+      if (match.index === previousIndex) break;
+      previousIndex = match.index;
+
+      state.total += 1;
+      if (perEvent < MAX_HITS_PER_EVENT && state.hits.length < state.maxHits) {
+        // Offsets are reported in unit coordinates, so the line's own start has
+        // to be added back before the client can slice the text.
+        const start = lineStart + match.index;
+        const end = start + match[0].length;
+        state.hits.push({
+          seq: unit.seq,
+          turn: unit.turn,
+          kind: unit.kind,
+          start,
+          end,
+          snippet: snippetOf(text, start, end),
+        });
+        perEvent += 1;
+      } else if (perEvent >= MAX_HITS_PER_EVENT) {
+        // This event alone holds more hits than are storable. Recorded apart
+        // from the caller's own cap: the total stays true, but some hits have no
+        // entry to jump to, and the panel has to be able to say so.
+        state.eventHitCapReached = true;
+      } else {
+        // The list is full but the scan keeps counting, so the total stays true.
+        // Recorded as the weakest reason: a budget found later is the more
+        // important thing to report, because it also shortens the total.
+        state.hitCapReached = true;
+      }
+
+      // A zero-width match leaves `lastIndex` where it was, so the next `exec`
+      // would return the same match. Step past it by hand.
+      if (match[0].length === 0) regex.lastIndex = advancePastZeroWidth(line, regex.lastIndex);
+      if (regex.lastIndex > line.length) break;
     }
 
-    // A zero-width match leaves `lastIndex` where it was, so the next `exec`
-    // would return the same match. Step past it by hand.
-    if (match[0].length === 0) regex.lastIndex = advancePastZeroWidth(unit.text, regex.lastIndex);
-    if (regex.lastIndex > unit.text.length) break;
+    if (newline === -1) break;
+    lineStart = newline + 1;
+    if (lineStart > text.length) break;
   }
 }
 
@@ -342,6 +411,9 @@ export function scanTexts(units: readonly ExtractedText[], query: CompiledQuery)
     total: 0,
     stopReason: null,
     hitCapReached: false,
+    eventHitCapReached: false,
+    unitTruncated: false,
+    maxUnitChars: resolveUnitCeiling(query.maxUnitChars),
     scannedChars: 0,
     scannedEvents: 0,
   };
@@ -371,7 +443,8 @@ export function scanTexts(units: readonly ExtractedText[], query: CompiledQuery)
   // A budget outranks the hit cap: it shortens the total as well as the list, so
   // reporting the cap instead would tell the panel the count is complete when it
   // is not. The cap only stands as the reason when the walk covered everything.
-  const stopReason: StopReason | null = state.stopReason ?? (state.hitCapReached ? "max-hits" : null);
+  const stopReason: StopReason | null =
+    state.stopReason ?? (state.hitCapReached ? "max-hits" : state.eventHitCapReached ? "event-hit-cap" : null);
 
   return {
     total: state.total,
@@ -381,6 +454,7 @@ export function scanTexts(units: readonly ExtractedText[], query: CompiledQuery)
     scannedChars: state.scannedChars,
     totalChars,
     stopReason,
+    unitTruncated: state.unitTruncated,
   };
 }
 

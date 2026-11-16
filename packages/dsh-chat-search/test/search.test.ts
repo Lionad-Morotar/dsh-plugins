@@ -15,10 +15,12 @@ import {
   DEFAULT_SCAN_BUDGET_MS,
   MAX_HITS_CEILING,
   MAX_HITS_PER_EVENT,
+  MAX_UNIT_CHARS,
   SNIPPET_MAX_CHARS,
   compilePattern,
   escapeLiteral,
   resolveScanBudget,
+  resolveUnitCeiling,
   scanTexts,
   snippetOf,
   type CompiledQuery,
@@ -346,5 +348,133 @@ describe("scan budgets", () => {
       });
     }
     expect(resolveScanBudget({ bytes: 1024, ms: 50 })).toEqual({ bytes: 1024, ms: 50 });
+  });
+});
+
+describe("line-anchored scanning", () => {
+  it("treats ^ as line start, matching the client's per-line scan", () => {
+    // The host used to run the pattern once per event text, so `^foo` matched at
+    // the start of every event. The client scans per rendered line, so it matched
+    // once. Both now scan per line, which is the only way the two counts agree.
+    const units = extractTexts([userEvent(1, "foo"), userEvent(2, "foo")]);
+    const result = scanTexts(units, query("^foo", "regex"));
+    expect(result.total).toBe(2);
+  });
+
+  it("treats $ as line end inside a multi-line unit", () => {
+    const units = extractTexts([userEvent(1, "foo\nbar")]);
+    const result = scanTexts(units, query("^bar$", "regex"));
+    expect(result.total).toBe(1);
+    const hit = result.hits[0];
+    expect(hit).toBeDefined();
+    if (hit === undefined) return;
+    // The offset must be absolute in the unit, not relative to the line.
+    expect("foo\nbar".slice(hit.start, hit.end)).toBe("bar");
+  });
+
+  it("does not let a pattern span two lines", () => {
+    const units = extractTexts([userEvent(1, "foo\nbar")]);
+    expect(scanTexts(units, query("foo.bar", "regex")).total).toBe(0);
+  });
+
+  it("keeps absolute offsets for hits on later lines", () => {
+    const units = extractTexts([userEvent(1, "aa\nbb\ncc")]);
+    const result = scanTexts(units, query("cc"));
+    const hit = result.hits[0];
+    expect(hit).toBeDefined();
+    if (hit === undefined) return;
+    expect("aa\nbb\ncc".slice(hit.start, hit.end)).toBe("cc");
+    expect(hit.start).toBe(6);
+  });
+});
+
+describe("the per-event hit cap", () => {
+  it("reports a distinguishable reason when one event overflows its cap", () => {
+    // 51 hits in one event with a 1000-hit budget stores 50. Without a reason the
+    // panel shows 1/51 and can only cycle through 50, with no way to explain the
+    // hit it cannot reach.
+    const text = "hit ".repeat(MAX_HITS_PER_EVENT + 1).trim();
+    const result = scanTexts(extractTexts([userEvent(1, text)]), query("hit"));
+    expect(result.total).toBe(MAX_HITS_PER_EVENT + 1);
+    expect(result.hits).toHaveLength(MAX_HITS_PER_EVENT);
+    expect(result.stopReason).toBe("event-hit-cap");
+    expect(result.truncated).toBe(true);
+  });
+
+  it("does not report the cap when the event fits", () => {
+    const text = "hit ".repeat(MAX_HITS_PER_EVENT).trim();
+    const result = scanTexts(extractTexts([userEvent(1, text)]), query("hit"));
+    expect(result.hits).toHaveLength(MAX_HITS_PER_EVENT);
+    expect(result.stopReason).toBeNull();
+  });
+
+  it("still lets a budget outrank the per-event cap", () => {
+    const text = "hit ".repeat(MAX_HITS_PER_EVENT + 1).trim();
+    const result = scanTexts(extractTexts([userEvent(1, text), userEvent(2, "x".repeat(200))]), {
+      ...query("hit"),
+      budget: { bytes: 50 },
+    });
+    expect(result.stopReason).toBe("char-budget");
+  });
+});
+
+describe("the per-unit text ceiling", () => {
+  it("scans only the first slice of an oversized unit and says so", () => {
+    // One `exec` on a huge input can block the event loop for minutes, and the
+    // wall clock cannot interrupt it. The only bound that works is on the input
+    // size, so an oversized unit is cut before it reaches the engine.
+    const oversized = `${"a".repeat(MAX_UNIT_CHARS)}needle`;
+    const result = scanTexts(extractTexts([userEvent(1, oversized)]), query("needle"));
+    expect(result.total).toBe(0);
+    expect(result.unitTruncated).toBe(true);
+  });
+
+  it("still finds hits inside the scanned slice", () => {
+    const oversized = `needle${"a".repeat(MAX_UNIT_CHARS)}`;
+    const result = scanTexts(extractTexts([userEvent(1, oversized)]), query("needle"));
+    expect(result.total).toBe(1);
+    expect(result.unitTruncated).toBe(true);
+  });
+
+  it("leaves the flag false for a unit that fits", () => {
+    const result = scanTexts(extractTexts([userEvent(1, "needle")]), query("needle"));
+    expect(result.unitTruncated).toBe(false);
+  });
+
+  it("honours a configured ceiling and falls back on an unusable one", () => {
+    expect(resolveUnitCeiling(undefined)).toBe(MAX_UNIT_CHARS);
+    expect(resolveUnitCeiling(1024)).toBe(1024);
+    for (const bad of [-1, 0, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(resolveUnitCeiling(bad)).toBe(MAX_UNIT_CHARS);
+    }
+  });
+});
+
+describe("tool results", () => {
+  it("extracts the visible text of a tool result", () => {
+    // Tool output is a visible line in the transcript, so a search that skips it
+    // reports zero for text the reader can plainly see.
+    const event = {
+      type: "tool/result",
+      seq: 5,
+      time: 0,
+      data: {
+        turn: 2,
+        step: 1,
+        message: { role: "tool", toolCallId: "c", content: [{ type: "text", text: "needle" }] },
+      },
+    };
+    const units = extractTexts([event]);
+    expect(units).toHaveLength(1);
+    expect(units[0]).toMatchObject({ seq: 5, turn: 2, kind: "tool-result", text: "needle" });
+  });
+
+  it("returns nothing for a tool result with no text blocks", () => {
+    const event = { type: "tool/result", seq: 1, time: 0, data: { turn: 1, message: { content: [] } } };
+    expect(extractTexts([event])).toEqual([]);
+  });
+
+  it("does not throw on a malformed tool result", () => {
+    expect(extractTexts([{ type: "tool/result", seq: 1, time: 0, data: {} }])).toEqual([]);
   });
 });

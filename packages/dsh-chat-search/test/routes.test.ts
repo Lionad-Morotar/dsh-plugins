@@ -326,6 +326,29 @@ describe("budget fields on the wire", () => {
   });
 });
 
+describe("the per-unit ceiling on the wire", () => {
+  it("reports unitTruncated when one message exceeds the ceiling", async () => {
+    // The panel needs to know a message was only partly searched, otherwise a
+    // short count on a huge message looks like the text simply is not there.
+    const huge = `${"a".repeat(200)}needle`;
+    const response = await handleSearchRequest(
+      { ...deps([userEvent(1, huge)]), maxUnitChars: 100 },
+      { method: "POST", url: URL_OF_SEARCH, body: body({ sessionId: "s", pattern: "needle" }) },
+    );
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ total: 0, unitTruncated: true });
+  });
+
+  it("leaves the flag false when every message fits", async () => {
+    const response = await handleSearchRequest(deps([userEvent(1, "needle")]), {
+      method: "POST",
+      url: URL_OF_SEARCH,
+      body: body({ sessionId: "s", pattern: "needle" }),
+    });
+    expect(response.body).toMatchObject({ total: 1, unitTruncated: false });
+  });
+});
+
 describe("the loader-row config", () => {
   /** Validate a raw config the way the Loader does. */
   function validate(value: unknown): Record<string, unknown> {
@@ -337,6 +360,13 @@ describe("the loader-row config", () => {
       scanBudgetBytes: 1024,
       scanBudgetMs: 50,
     });
+  });
+
+  it("passes a usable per-unit ceiling through and drops an unusable one", () => {
+    expect(validate({ maxUnitBytes: 4096 })).toEqual({ maxUnitBytes: 4096 });
+    for (const bad of [-1, 0, "4096", null, Number.NaN]) {
+      expect(validate({ maxUnitBytes: bad })).toEqual({});
+    }
   });
 
   it("drops unusable overrides instead of throwing", () => {
