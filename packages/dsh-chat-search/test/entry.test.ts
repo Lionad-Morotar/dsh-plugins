@@ -248,7 +248,12 @@ describe("the header trigger", () => {
       expect(html).toContain("<button");
       expect(html).toContain('type="button"');
       expect(html).toContain("aria-label");
-      expect(html).toContain("⌕");
+      // The icon is an inline SVG with its own 16px box: a text glyph inherits
+      // the surrounding font's metrics and rendered visibly larger than the
+      // line icons beside it in the header.
+      expect(html).toContain("<svg");
+      expect(html).toContain('width="16"');
+      expect(html).toContain('height="16"');
     });
   });
 

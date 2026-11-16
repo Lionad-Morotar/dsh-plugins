@@ -1,37 +1,26 @@
 /**
- * The session-header trigger for in-conversation search.
+ * Session-header search action.
  *
- * Why this is a React component and not a DOM node: the header utilities band is
- * a list slot, and the host renders every entry as a React child. Handing it an
- * `HTMLButtonElement` makes React reject the value ("Objects are not valid as a
- * React child") and the whole utilities band fails to paint, which is worse than
- * the button simply being absent. The sibling header action in `dsh-repo-tasks`
- * is registered the same way, for the same reason.
+ * The glyph is an inline SVG rather than a text character because a character's
+ * visual size follows the surrounding font metrics: `⌕` rendered several pixels
+ * larger than the line icons beside it, and no font-size value makes two
+ * different fonts agree. An SVG carries its own 16px box, which is the size the
+ * neighbouring header actions use.
  *
- * React itself is never bundled: the loader seeds the page's copy for every
- * client bundle, and a second React would break hooks across the plugin
- * boundary. That is why `react` is a build external and stays out of
- * `package.json`'s dependencies.
- *
- * @module dsh-chat-search/trigger
+ * Styling lives in the shared sheet (`[data-chat-search-trigger]`) rather than
+ * inline: hover and focus-visible states need pseudo-classes, which an inline
+ * style object cannot express.
  */
-
 import type { ReactElement } from "react";
 
-/** What the slot hands the component. */
+/** Props of the trigger; the header slot injects the opener. */
 export interface ChatSearchTriggerProps {
-  /** Opens the search panel; the entry owns the panel instance. */
-  readonly open: () => void;
+  /** Opens the search panel. */
+  readonly open: () => void
 }
 
 /**
- * The button that opens the search panel.
- *
- * The glyph is a text character rather than an icon from the primitives kit: the
- * kit is a platform module the host seeds, and importing it would add a second
- * dependency surface to this bundle for one glyph. Colours come from the host's
- * alias tokens so the button matches the neighbouring header actions in either
- * theme instead of carrying a palette of its own.
+ * Render the header button.
  * @param props - the open callback.
  * @returns the trigger button.
  */
@@ -43,23 +32,20 @@ export function ChatSearchTrigger({ open }: ChatSearchTriggerProps): ReactElemen
       aria-label="Search this conversation"
       title="Search this conversation"
       onClick={open}
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        width: 28,
-        height: 28,
-        padding: 0,
-        border: "none",
-        borderRadius: 6,
-        background: "transparent",
-        color: "var(--dsw-alias-label-secondary, currentColor)",
-        font: "inherit",
-        lineHeight: 1,
-        cursor: "pointer",
-      }}
     >
-      ⌕
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 16 16"
+        width="16"
+        height="16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      >
+        <circle cx="7" cy="7" r="4.25" />
+        <path d="M10.2 10.2 13.5 13.5" />
+      </svg>
     </button>
   );
 }

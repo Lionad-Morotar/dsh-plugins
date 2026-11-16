@@ -39,6 +39,34 @@ export const PANEL_ROOT_ATTR = "data-chat-search-panel";
  * make the transcript unreadable while the reader steps through matches.
  */
 const CSS = `
+[data-chat-search-trigger] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #6b6b76);
+  cursor: pointer;
+}
+
+[data-chat-search-trigger]:hover {
+  background: var(--dsw-alias-bg-layer-1, rgba(0, 0, 0, 0.04));
+  color: var(--dsw-alias-label-primary, #1b1b1f);
+}
+
+[data-chat-search-trigger]:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, #4d6bfe);
+  outline-offset: 1px;
+}
+
+[data-chat-search-trigger] > svg {
+  display: block;
+}
+
 [${PANEL_ROOT_ATTR}] {
   position: fixed;
   z-index: 1000;

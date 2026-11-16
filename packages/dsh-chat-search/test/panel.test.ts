@@ -14,7 +14,7 @@ import { createRequire } from "node:module";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { createPanel, type TimerHandle } from "../src/client/panel.ts";
+import { createPanel, readAnswer, type TimerHandle } from "../src/client/panel.ts";
 
 /** jsdom, loaded through `require` because the package ships no declarations. */
 interface JsdomInstance {
@@ -59,10 +59,27 @@ function manualScheduler(): {
   };
 }
 
-/** A host answer in the shape the route returns. */
-function answer(fields: Partial<Record<string, unknown>> = {}): Response {
+/**
+ * A response object faithful enough that the panel cannot tell it from fetch.
+ *
+ * `ok`, `status`, `text` and a `json` that really throws on an empty body are
+ * all modelled on purpose: the panel used to call `json()` on whatever came
+ * back, and a mock that only offered `json()` is why a 405 with no body reached
+ * production as "Unexpected end of JSON input" instead of a failing test.
+ */
+function response(body: string, status = 200): Response {
   return {
-    json: async () => ({
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => body,
+    json: async () => JSON.parse(body) as unknown,
+  } as unknown as Response;
+}
+
+/** A host answer in the shape the route returns. */
+function answer(fields: Partial<Record<string, unknown>> = {}, status = 200): Response {
+  return response(
+    JSON.stringify({
       total: 0,
       truncated: false,
       hits: [],
@@ -73,7 +90,8 @@ function answer(fields: Partial<Record<string, unknown>> = {}): Response {
       degraded: false,
       ...fields,
     }),
-  } as unknown as Response;
+    status,
+  );
 }
 
 /** One panel over a fresh document, with the seams a test needs to observe. */
@@ -110,6 +128,18 @@ function typeInto(doc: Document, scheduler: ReturnType<typeof manualScheduler>, 
   input.value = value;
   input.dispatchEvent(new doc.defaultView!.Event("input", { bubbles: true }));
   scheduler.flush();
+}
+
+/**
+ * Let a queried answer land.
+ *
+ * The panel now reads the body as text and parses it itself, which costs one
+ * more microtask than `response.json()` did. Yielding to the macrotask queue
+ * drains whatever the answer still needs instead of pinning tests to a tick
+ * count that shifts whenever the read path changes.
+ */
+async function settle(): Promise<void> {
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
 }
 
 describe("opening the panel", () => {
@@ -210,8 +240,7 @@ describe("the counter", () => {
     panel.open();
 
     typeInto(doc, scheduler, "alpha");
-    await Promise.resolve();
-    await Promise.resolve();
+    await settle();
 
     const count = doc.querySelector("[data-chat-search-count]");
     expect(count?.textContent).toBe("1/9");
@@ -233,8 +262,7 @@ describe("the counter", () => {
     panel.open();
 
     typeInto(doc, scheduler, "alpha");
-    await Promise.resolve();
-    await Promise.resolve();
+    await settle();
 
     expect(doc.querySelector("[data-chat-search-note]")?.textContent).toContain("scanned 8.0/29.0 MiB");
   });
@@ -259,8 +287,7 @@ describe("a degraded host answer", () => {
     panel.open();
 
     typeInto(doc, scheduler, "alpha");
-    await Promise.resolve();
-    await Promise.resolve();
+    await settle();
 
     const count = doc.querySelector("[data-chat-search-count]");
     expect(count?.textContent).toBe("1/1");
@@ -277,12 +304,74 @@ describe("a degraded host answer", () => {
     });
     panel.open();
     typeInto(doc, scheduler, "alpha");
-    await Promise.resolve();
-    await Promise.resolve();
+    await settle();
 
     const note = doc.querySelector("[data-chat-search-note]")?.textContent ?? "";
     expect(note).toContain("loaded content only");
     expect(note.match(/unavailable/gu)?.length).toBe(1);
+  });
+});
+
+describe("a host that is not there", () => {
+  it("shows no error when the route is absent", async () => {
+    // The static file server answers an unregistered path with an empty 405.
+    // That is how a profile without the session-query backend looks, and the
+    // reader must not see a JSON parse error for it.
+    const { doc, panel, scheduler } = surface({
+      fetch: (async () => response("", 405)) as unknown as typeof fetch,
+      transcript: () => {
+        const host = doc.createElement("div");
+        const row = doc.createElement("p");
+        row.textContent = "alpha";
+        host.append(row);
+        return host;
+      },
+    });
+    panel.open();
+    typeInto(doc, scheduler, "alpha");
+    await settle();
+
+    expect(doc.querySelector("[data-chat-search-error]")?.textContent).toBe("");
+    expect(doc.querySelector("[data-chat-search-count]")?.textContent).toBe("1/1");
+    expect(doc.querySelector("[data-chat-search-note]")?.textContent).toContain(
+      "whole-session count unavailable",
+    );
+  });
+
+  it("shows no error when the answer is not JSON", async () => {
+    const { doc, panel, scheduler } = surface({
+      fetch: (async () => response("<html>not here</html>", 404)) as unknown as typeof fetch,
+    });
+    panel.open();
+    typeInto(doc, scheduler, "alpha");
+    await settle();
+
+    expect(doc.querySelector("[data-chat-search-error]")?.textContent).toBe("");
+  });
+
+});
+
+describe("readAnswer", () => {
+  it("treats an empty body as an unavailable host, not an answer", async () => {
+    await expect(readAnswer(response("", 405))).resolves.toEqual({ kind: "unavailable" });
+  });
+
+  it("treats a body without a numeric total as unavailable", async () => {
+    await expect(readAnswer(response(JSON.stringify({ hits: [] })))).resolves.toEqual({
+      kind: "unavailable",
+    });
+  });
+
+  it("reads a well-formed answer", async () => {
+    const reading = await readAnswer(answer({ total: 3 }));
+    expect(reading.kind).toBe("answer");
+    if (reading.kind === "answer") expect(reading.answer.total).toBe(3);
+  });
+
+  it("keeps the host's message for a refused pattern", async () => {
+    await expect(
+      readAnswer(response(JSON.stringify({ error: "bad-pattern", message: "closing ) without (" }), 400)),
+    ).resolves.toEqual({ kind: "rejected", message: "closing ) without (" });
   });
 });
 
@@ -323,8 +412,7 @@ describe("switching sessions", () => {
     input!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
     [...queue.values()].forEach(run => run());
     queue.clear();
-    await Promise.resolve();
-    await Promise.resolve();
+    await settle();
     expect(fetchSpy).toHaveBeenCalledTimes(1);
 
     // A second keystroke after the switch must query the new session.
@@ -332,8 +420,7 @@ describe("switching sessions", () => {
     input!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
     [...queue.values()].forEach(run => run());
     queue.clear();
-    await Promise.resolve();
-    await Promise.resolve();
+    await settle();
 
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     const secondInit = fetchSpy.mock.calls[1]?.[1];
@@ -374,8 +461,7 @@ describe("a view with no transcript", () => {
     input!.value = "alpha";
     input!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
     [...queue.values()].forEach(run => run());
-    await Promise.resolve();
-    await Promise.resolve();
+    await settle();
 
     const note = doc.querySelector("[data-chat-search-note]")?.textContent ?? "";
     expect(note).toContain("no conversation content in this view");
@@ -402,8 +488,7 @@ describe("stepping between hits", () => {
     });
     built.panel.open();
     typeInto(built.doc, built.scheduler, "alpha");
-    await Promise.resolve();
-    await Promise.resolve();
+    await settle();
     return built;
   }
 
@@ -413,15 +498,13 @@ describe("stepping between hits", () => {
     const view = doc.defaultView!;
 
     input!.dispatchEvent(new view.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    await Promise.resolve();
-    await Promise.resolve();
+    await settle();
     expect(doc.querySelector("[data-chat-search-count]")?.textContent).toBe("2/3");
 
     input!.dispatchEvent(
       new view.KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true }),
     );
-    await Promise.resolve();
-    await Promise.resolve();
+    await settle();
     expect(doc.querySelector("[data-chat-search-count]")?.textContent).toBe("1/3");
     expect(panel.isOpen()).toBe(true);
   });
@@ -433,8 +516,7 @@ describe("stepping between hits", () => {
 
     for (let step = 0; step < 3; step += 1) {
       input!.dispatchEvent(new view.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      await Promise.resolve();
-      await Promise.resolve();
+      await settle();
     }
     expect(doc.querySelector("[data-chat-search-count]")?.textContent).toBe("1/3");
   });

@@ -101,6 +101,55 @@ function transcriptFromDocument(doc: Document): HTMLElement | null {
   return flow?.parentElement ?? null;
 }
 
+/** What one HTTP answer means to the panel. */
+export type AnswerReading =
+  | { readonly kind: "answer"; readonly answer: HostAnswer }
+  | { readonly kind: "rejected"; readonly message: string }
+  | { readonly kind: "unavailable" };
+
+/**
+ * Read the host's answer without letting an absent route look like a search bug.
+ *
+ * The body is taken as text and parsed by hand, because the two failure modes
+ * that actually occur here both break `response.json()`: a profile without the
+ * search route answers with the static file server's empty 405, and an empty
+ * body makes `json()` throw a parse error. Neither says anything about the
+ * pattern the reader typed, so neither belongs in the error line.
+ * @param response - the fetch result.
+ * @returns the parsed answer, a rejection worth showing, or "host unavailable".
+ */
+export async function readAnswer(response: Response): Promise<AnswerReading> {
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    return { kind: "unavailable" };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = text.trim() === "" ? undefined : JSON.parse(text);
+  } catch {
+    return { kind: "unavailable" };
+  }
+
+  const record = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : null;
+  if (!response.ok) {
+    // A 400 from the route carries `{ error, message? }`: the host understood
+    // the request and refused the pattern, which is the one case the reader
+    // needs spelled out.
+    const code = record?.["error"];
+    if (typeof code === "string") {
+      const detail = record?.["message"];
+      return { kind: "rejected", message: typeof detail === "string" ? detail : code };
+    }
+    return { kind: "unavailable" };
+  }
+
+  if (record === null || typeof record["total"] !== "number") return { kind: "unavailable" };
+  return { kind: "answer", answer: record as unknown as HostAnswer };
+}
+
 /**
  * Create the panel.
  *
@@ -336,8 +385,27 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
-      const answer = (await response.json()) as HostAnswer;
+      const reading = await readAnswer(response);
       if (controller.signal.aborted) return;
+      if (reading.kind === "unavailable") {
+        // The route can legitimately be absent (a profile without the session
+        // query backend). The loaded window was already scanned and painted, so
+        // the count stays; only the whole-session claim is withdrawn.
+        hostHits = [];
+        hostCountUsable = false;
+        lastAnswer = null;
+        renderCounts();
+        return;
+      }
+      if (reading.kind === "rejected") {
+        showError(reading.message);
+        hostHits = [];
+        hostCountUsable = false;
+        lastAnswer = null;
+        renderCounts();
+        return;
+      }
+      const answer = reading.answer;
       if (answer.degraded === true) {
         // A degraded read says nothing about what is already rendered, so the
         // local count and ranges stand: overwriting them with the host's zero
