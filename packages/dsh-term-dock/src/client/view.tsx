@@ -211,6 +211,38 @@ const SURFACE_PANEL = "--dsh-dock-surface";
  * @param visible - whether the card is on screen; a hidden card has no box.
  * @returns the frame to render, or undefined before the first measurement.
  */
+/**
+ * The top of the composer the card has to clear.
+ *
+ * `[data-composer-dock]` is only the slot row inside the composer. The usage
+ * strip and the input panel sit above it, inside one bottom-anchored stack whose
+ * own box starts higher: anchoring on the slot row put the card's bottom edge
+ * inside that stack, so the composer's opaque panel painted over the terminal.
+ * The stack has no stable class or attribute, so it is found by shape: climb
+ * while the ancestor still ends with the slot row at (about) the same bottom and
+ * stays too short to be the page's scroll body. The first box that fails is the
+ * page, and the last accepted top is the composer's.
+ * @param wrap - the dock slot row inside the composer.
+ * @returns the viewport y the card must end above.
+ */
+function composerTop(wrap: HTMLElement): number {
+  const slot = wrap.getBoundingClientRect();
+  const limit = window.innerHeight * 0.8;
+  let top = slot.top;
+  let node: Element | null = wrap.parentElement;
+  for (let hop = 0; hop < 6 && node !== null && node !== document.body; hop += 1) {
+    const box = node.getBoundingClientRect();
+    if (box.height === 0) {
+      node = node.parentElement;
+      continue;
+    }
+    if (Math.abs(box.bottom - slot.bottom) > 8 || box.height > limit) break;
+    top = box.top;
+    node = node.parentElement;
+  }
+  return top;
+}
+
 function useDockFrame(anchor: RefObject<HTMLElement | null>, visible: boolean): DockFrame | undefined {
   const [frame, setFrame] = useState<DockFrame | undefined>(undefined);
   useLayoutEffect(() => {
@@ -235,7 +267,7 @@ function useDockFrame(anchor: RefObject<HTMLElement | null>, visible: boolean): 
       if (column === undefined) return;
       const next = dockFrame({
         column: { left: column.left, width: column.right - column.left },
-        anchorTop: wrap.getBoundingClientRect().top,
+        anchorTop: composerTop(wrap),
         viewportHeight: window.innerHeight,
         inset: DOCK_INSET,
         gap: DOCK_GAP,

@@ -48,7 +48,7 @@
 - 滚动隔离：终端嵌套在对话的 scroll body 里。一条轮到自己滚动时不该把对话卷走，因此 xterm 视口、屏幕容器、dock 根都声明 `overscroll-behavior: contain`，根上再挂一个 `wheel` 兜底：只有事件没有被 xterm 消费（`defaultPrevented === false`）且不是 Ctrl/Cmd+滚轮缩放手势时才 `preventDefault`，让终端的 scrollback 仍然按 xterm 自己的路径滚，而对话区不动。
 - 头部只放控件：左侧页签与「+」，右侧最小化 / 全屏 / 分割 / 关闭四个图标按钮。标题与常驻提示行已移除，页签本身就是标识，键位写在本文档里而不是常驻在界面上；`section` 上留一个不可见的 `aria-label` 供读屏。关闭键的第一下会把当前页签的 × 标红，读屏文案同时改成「再按一次关闭当前终端」。
 - 浮在对话上，不吃高度：根元素 `position: fixed`，不再参与 composer 行与对话列的布局。终端因此盖在 transcript 上，正文高度、滚动位置与输入框位置都不动；`display:none` 收起时也不会在行里留下空隙。
-- 几何从两个盒子来：横向取对话列（`pickColumn` 取最宽的非 document 祖先），左右各留 16px；纵向锚在 composer dock 行（`[data-composer-dock]`）的 top，卡片底边压在这条线上方 8px，所以输入框永远在终端外面。窄窗口下宽度到底线 420px 就不再缩，宁可让卡片溢出对话列，也不压到读不出终端。
+- 几何从两个盒子来：横向取对话列（`pickColumn` 取最宽的非 document 祖先），左右各留 16px；纵向贴着 composer 整块的顶边，卡片底边压在那条线上方 8px。`[data-composer-dock]` 只是 composer 内部的插槽行，它上面还有占用环读数与输入面板，都在同一个底对齐的栈里；只锚插槽行时卡片的下沿会落进这个栈，composer 的不透明面板就盖在终端上。栈没有稳定的类名或属性，按形状认：从插槽行往上爬，只要祖先仍然与插槽行同底、高度又不像整页滚动区，就继续，最后接受的那层顶边就是 composer 的顶边。窄窗口下宽度到底线 420px 就不再缩，宁可让卡片溢出对话列，也不压到读不出终端。
 - 量一次不够：composer 会随草稿长高，窗口会 resize，祖先会换尺寸。`useDockFrame` 在挂载后的前三帧、行与祖先的 `ResizeObserver`、window `resize` 上都重算，算术在 `dockFrame()` 里，视图只把结果写进 style。
 - 渲染器懒加载：xterm 与 FitAddon 在 `client.terminal.js` 里，第一次有终端面板挂载时才取，取到后缓存在页面生命周期内；启动包不含任何 xterm 符号。
 - 背压泵：宿主按 revision 发 `snapshot` / `output` / `state` 帧，只有等模拟器把这一帧写进屏幕后才 `acknowledge`，不会因为渲染慢把终端刷爆。
