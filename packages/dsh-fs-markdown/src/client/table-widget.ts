@@ -85,7 +85,6 @@ export class TableWidget extends WidgetType {
   ) {
     super();
     this.options = {
-      path: options.path ?? "",
       widths: options.widths ?? {},
       onWidthChange: options.onWidthChange ?? (() => {}),
     };
@@ -342,8 +341,6 @@ export namespace TableWidget {
    * still a legitimate reading surface.
    */
   export interface Options {
-    /** The file the table lives in; read by the host, not by this widget. */
-    readonly path?: string;
     /** Injected column widths, sparse: a missing column follows the content. */
     readonly widths?: Readonly<Record<number, number>>;
     /**

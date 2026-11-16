@@ -516,7 +516,6 @@ function ShellEditorBody(props: EditorBodyProps): ReactElement {
       }),
     table: (block: TableBlock, text: string) =>
       new TableWidget(block, text, {
-        path,
         widths: readTableWidths(tableWidthStorage(), path),
         onWidthChange: (index, px) => {
           const storage = tableWidthStorage();
