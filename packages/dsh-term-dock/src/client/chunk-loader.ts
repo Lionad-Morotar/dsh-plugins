@@ -59,6 +59,24 @@ export function boot(require: LoaderRequire): void {
 }
 
 /**
+ * Read one platform module the host seeds into the loader.
+ *
+ * React and its DOM package are handed in by the host rather than bundled; a
+ * plugin that wants a portal asks for the module here instead of importing a
+ * second copy. A host that does not seed it returns undefined and the caller
+ * degrades, which is the same contract the chunk route follows.
+ * @param specifier - the module name, e.g. `react-dom`.
+ * @returns the module, or undefined when this host does not provide it.
+ */
+export function platformModule<T>(specifier: string): T | undefined {
+  try {
+    return loaderRequire?.(specifier) as T | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The chunk this package fetches, for diagnostics and for the build assertion.
  * @returns the route record.
  */

@@ -23,6 +23,7 @@ import { pickColumn } from "./column.ts";
 import { isOutsideFloats, POPUP_SELECTOR, readDismissOutside } from "./dismiss.ts";
 import { clampDockHeight, readDockHeight, writeDockHeight } from "./dock-height.ts";
 import { dockFrame, type DockFrame } from "./frame.ts";
+import { resolvePortal } from "./platform.ts";
 import { createDockController, type DockVisibilitySource } from "./dock-controller.ts";
 import { CLOSE_ARM_MS, IDLE_ARM, isArmed, pressClose, reconcileArm, type CloseArm } from "./close-arm.ts";
 import { clearFocus, focusTokenFor, initialFocusState, noteShown, requestFocus, type FocusState } from "./focus-request.ts";
@@ -165,6 +166,9 @@ function useDockPresence(visible: boolean, durationMs: number): DockPresence {
 }
 
 /** The grab band along the card's top edge, and the pill that shows it is there. */
+/** How many times one panel may be rebuilt before its error is shown for good. */
+const DOCK_RESTART_BUDGET = 2;
+
 const DOCK_GRIP_HEIGHT = 8;
 const DOCK_GRIP_PILL = { width: 40, height: 3 } as const;
 
@@ -203,16 +207,17 @@ const SURFACE_PANEL = "--dsh-dock-surface";
  * frames are re-read because the dock mounts while the session view is still
  * settling, and a single early reading can catch a column that has not finished
  * sizing.
- * @param ref - the card root, used to find the composer row it was placed in.
+ * @param anchor - the zero-size marker left in the composer row.
  * @param visible - whether the card is on screen; a hidden card has no box.
  * @returns the frame to render, or undefined before the first measurement.
  */
-function useDockFrame(ref: RefObject<HTMLDivElement | null>, visible: boolean): DockFrame | undefined {
+function useDockFrame(anchor: RefObject<HTMLElement | null>, visible: boolean): DockFrame | undefined {
   const [frame, setFrame] = useState<DockFrame | undefined>(undefined);
   useLayoutEffect(() => {
     if (!visible) return;
-    const element = ref.current;
-    const wrap = element?.closest("[data-composer-dock]");
+    // The card itself is portalled to `body`, so the row it belongs to is found
+    // through the marker that stays behind in the slot.
+    const wrap = anchor.current?.closest("[data-composer-dock]") ?? null;
     if (!(wrap instanceof HTMLElement)) return;
 
     const ancestors: Element[] = [];
@@ -261,7 +266,7 @@ function useDockFrame(ref: RefObject<HTMLDivElement | null>, visible: boolean): 
       observer?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [ref, visible]);
+  }, [anchor, visible]);
   return frame;
 }
 
@@ -590,10 +595,11 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
   }
 
   /** One panel body; owns the first `rack.open` for a terminal panel. */
-  function DockBody({ panel, label, focusToken }: {
+  function DockBody({ panel, label, focusToken, onRestart }: {
     panel: DockPanel;
     label: string;
     focusToken: number;
+    onRestart: () => void;
   }) {
     const plan = planPanelBody(panel.kind, host.panelKinds());
     if (plan.plan === "unknown") {
@@ -613,12 +619,24 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
         <div style={emptyStyle}>{t("dock.serviceMissing")}</div>
       );
     }
-    return <TerminalPanel binding={binding} label={label} focusToken={focusToken} />;
+    return <TerminalPanel binding={binding} label={label} focusToken={focusToken} onRestart={onRestart} />;
   }
 
   function TermDock() {
     const visible = useDockVisible(visibility);
     const snapshot = useSyncExternalStore(dock.subscribe, dock.snapshot);
+    // A restart replaces the panel's view, and a view is bound at mount, so the
+    // cell is keyed by attempt: bumping it is what mounts the new process. The
+    // count is capped because a shell that cannot spawn would otherwise be
+    // restarted by every fresh mount and never let its reason reach the reader.
+    const [attempts, setAttempts] = useState<Record<string, number>>({});
+    const restartPanel = (scopeKey: string, panelId: string, anchor: string | undefined): void => {
+      if (anchor === undefined) return;
+      const key = `${scopeKey}:${panelId}`;
+      if ((attempts[key] ?? 0) >= DOCK_RESTART_BUDGET) return;
+      if (rack.restart(scopeKey, panelId, anchor) === undefined) return;
+      setAttempts(current => ({ ...current, [key]: (current[key] ?? 0) + 1 }));
+    };
     const shown = visible && snapshot.mode !== "minimized";
     const [focusState, setFocusState] = useState<FocusState>(() => initialFocusState(shown));
     if (focusState.shown !== shown) setFocusState(noteShown(focusState, shown));
@@ -769,7 +787,10 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
     };
 
     const rootRef = useRef<HTMLDivElement | null>(null);
-    const frame = useDockFrame(rootRef, visible);
+    // The marker stays in the composer row; the card itself is portalled out of
+    // the conversation subtree so its fixed box keeps meaning the viewport.
+    const anchorRef = useRef<HTMLSpanElement | null>(null);
+    const frame = useDockFrame(anchorRef, visible);
     useDockSurface(rootRef, visible);
     const motion = prefersReducedMotion() ? 0 : DOCK_SLIDE_MS;
     const presence = useDockPresence(visible, motion);
@@ -913,7 +934,7 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
     // Hiding keeps the subtree mounted: display:none releases the height
     // without detaching a terminal or replaying its scrollback, which is what
     // "收起 dock" means for the processes living behind these panels.
-    return (
+    const card = (
       <section
         aria-label={t("dock.title")}
         data-workbench-dock="term-dock"
@@ -1060,7 +1081,7 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
           >
             {panels.map((panel: DockPanel, index: number) => (
               <div
-                key={`${panel.scopeKey}:${panel.id}`}
+                key={`${panel.scopeKey}:${panel.id}:${attempts[`${panel.scopeKey}:${panel.id}`] ?? 0}`}
                 data-dock-cell={panel.id}
                 style={index === 0
                   ? paneCellStyle
@@ -1070,12 +1091,20 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
                   panel={panel}
                   label={panelLabel(panel, index)}
                   focusToken={focusTokenFor(focusState, panel.id)}
+                  onRestart={() => restartPanel(panel.scopeKey, panel.id, panel.sessionId)}
                 />
               </div>
             ))}
           </div>
         )}
       </section>
+    );
+    const portal = resolvePortal();
+    return (
+      <>
+        <span ref={anchorRef} data-dock-anchor="" hidden />
+        {portal === undefined ? card : portal(card, document.body)}
+      </>
     );
   }
 

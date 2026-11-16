@@ -8,11 +8,12 @@
  * The renderer is behind `React.lazy`: this file is part of the startup bundle,
  * so the only thing it may know about xterm is that a chunk exports a component.
  */
-import { Suspense, lazy, useEffect, useSyncExternalStore, type ComponentType, type CSSProperties } from "react";
+import { Suspense, lazy, useEffect, useRef, useSyncExternalStore, type ComponentType, type CSSProperties } from "react";
 
 import type { TerminalBinding } from "./binding.ts";
 import type { Translate } from "./copy.ts";
 import { loadTerminalChunk } from "./chunk-loader.ts";
+import { createTerminalRecovery } from "./recovery.ts";
 import { describeTerminal, type StatusTone } from "./status.ts";
 
 /**
@@ -75,6 +76,14 @@ export interface TerminalPanelProps {
    * active one: the screen only acts on a change, so a stale token is inert.
    */
   readonly focusToken?: number;
+  /**
+   * Replace this panel's dead process with a fresh one.
+   *
+   * `retry` cannot do it: the view was created against a saved terminal id that
+   * no longer exists, so it refuses to allocate. Only the dock can drop that
+   * association and mount a new view, which is what this asks for.
+   */
+  readonly onRestart?: () => void;
 }
 
 /**
@@ -83,11 +92,21 @@ export interface TerminalPanelProps {
  * @returns the component the dock lays out per panel.
  */
 export function createTerminalPanel({ t }: { t: Translate }): ComponentType<TerminalPanelProps> {
-  function TerminalPanel({ binding, label, focusToken }: TerminalPanelProps) {
+  function TerminalPanel({ binding, label, focusToken, onRestart }: TerminalPanelProps) {
     const view = useSyncExternalStore(binding.state.subscribe, binding.state.getSnapshot);
     const status = describeTerminal(view, t);
+    const recovery = useRef(createTerminalRecovery());
 
     useEffect(() => binding.attach(), [binding]);
+
+    // A process that died with the host is restarted here rather than reported:
+    // the association survives the restart, so the dock would otherwise open on
+    // an error the reader did not cause and cannot fix.
+    useEffect(() => {
+      if (!recovery.current.observe(view)) return;
+      if (onRestart !== undefined) onRestart();
+      else binding.retry();
+    }, [binding, view, onRestart]);
 
     return (
       <div data-workbench-terminal-panel={label} data-terminal-phase={view.phase} style={panelStyle}>
