@@ -32,6 +32,7 @@ import {
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
+  type DragEvent as ReactDragEvent,
   type ReactElement,
 } from "react";
 
@@ -515,6 +516,13 @@ export function AnnotateSurface({ bytes, path, t, onExit, onFinish, onRefuse }: 
     commit(makeOp(nextId(), "text", { kind: "text", at: current.at, text: current.value }, memoryRef.current.styles.text));
   };
 
+  /** The letterbox padding belongs to the img box and the canvas is a replaced
+   * element too: without this the browser starts a native image drag there and
+   * the ghost replaces the stroke gesture. */
+  const refuseNativeDrag = (event: ReactDragEvent): void => {
+    event.preventDefault();
+  };
+
   const onPointerDown = (event: ReactPointerEvent<HTMLCanvasElement>): void => {
     const size = naturalRef.current;
     if (size === null || tooLarge || failed) return;
@@ -697,6 +705,8 @@ export function AnnotateSurface({ bytes, path, t, onExit, onFinish, onRefuse }: 
             <img
               ref={imgRef}
               className="preview-more-image"
+              draggable={false}
+              onDragStart={refuseNativeDrag}
               src={blobUrl ?? undefined}
               alt={t("preview.surface.image.title")}
               onLoad={event => setNatural({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })}
@@ -707,6 +717,8 @@ export function AnnotateSurface({ bytes, path, t, onExit, onFinish, onRefuse }: 
             <canvas
               ref={canvasRef}
               className="fx-annotate-canvas"
+              draggable={false}
+              onDragStart={refuseNativeDrag}
               data-testid="fs-annotate-canvas"
               width={natural.w}
               height={natural.h}
