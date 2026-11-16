@@ -25,3 +25,12 @@ zRefs/
 
 # repo-tasks 的本地任务文件，每人自用
 .dsh/repo-tasks/
+
+# dev workflow 产物目录（全局 gitignore 已覆盖 reports/thoughts）
+docs/plans/
+docs/tdd/
+docs/qa/
+docs/reviews/
+docs/research/
+docs/handoff/
+docs/share/
