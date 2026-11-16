@@ -73,6 +73,10 @@ describe("EditorBody table column persistence", () => {
     // the whole swap. Fresh per test: leftovers cannot leak across files.
     storage = new MemoryStorage();
     vi.stubGlobal("localStorage", storage);
+    // Pin the mouse gesture path: this suite drives MouseEvents, and the
+    // jsdom build carries a PointerEvent constructor the real browser match
+    // would route the drag through instead.
+    vi.stubGlobal("PointerEvent", undefined);
   });
 
   afterEach(async () => {

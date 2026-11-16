@@ -89,6 +89,51 @@ interface ColumnEdge {
   readonly cell: HTMLTableCellElement;
 }
 
+/** One platform's handle-gesture wiring: the same drag on its event set. */
+interface GestureEvents {
+  /** The press that starts the gesture, listened for on the handle. */
+  readonly start: string;
+  /** The moves that paint it, listened for on the document. */
+  readonly move: string;
+  /** The release that rests it. */
+  readonly end: string;
+  /** The platform's cancel signal, when it has one. */
+  readonly cancel: string | null;
+  /** Grab the pointer for the gesture's life, when the platform allows it. */
+  readonly capture: (handle: HTMLElement, event: PointerEvent) => void;
+}
+
+/**
+ * Pointer events with capture: a finger or a pen drags an edge as well as a
+ * mouse does, and capture keeps the gesture alive after the pointer leaves
+ * the strip. `setPointerCapture` is guarded because hosts exist that ship
+ * the event without the capture half of the API.
+ */
+const POINTER_GESTURE: GestureEvents = {
+  start: "pointerdown",
+  move: "pointermove",
+  end: "pointerup",
+  cancel: "pointercancel",
+  capture: (handle, event) => {
+    if (typeof handle.setPointerCapture !== "function") return;
+    try {
+      handle.setPointerCapture(event.pointerId);
+    } catch {
+      // A pointer already gone has nothing to capture; the document
+      // listeners still carry the gesture.
+    }
+  },
+};
+
+/** Mouse events: the whole gesture on the platform's baseline event set. */
+const MOUSE_GESTURE: GestureEvents = {
+  start: "mousedown",
+  move: "mousemove",
+  end: "mouseup",
+  cancel: null,
+  capture: () => {},
+};
+
 export class TableWidget extends WidgetType {
   /** Identity fingerprint: the table's source plus the widths injected this build. */
   private readonly key: string;
@@ -240,11 +285,16 @@ export class TableWidget extends WidgetType {
     handle.setAttribute("aria-valuemax", String(MAX_TABLE_COLUMN_WIDTH));
     handle.setAttribute("aria-valuenow", String(this.currentWidth(col, cell)));
     handle.title = label;
-    handle.addEventListener("mousedown", event => {
+    // Feature-detected at bind time: a gesture must not switch event sets
+    // mid-flight, and a host without the constructor keeps the mouse path.
+    const events = typeof PointerEvent === "function" ? POINTER_GESTURE : MOUSE_GESTURE;
+    handle.addEventListener(events.start, event => {
       event.preventDefault();
       event.stopPropagation();
-      if (event.button !== 0) return;
-      this.beginColumnDrag({ ...edge, handle }, event);
+      const press = event as MouseEvent;
+      if (press.button !== 0) return;
+      events.capture(handle, press as PointerEvent);
+      this.beginColumnDrag({ ...edge, handle }, press.clientX, events);
     });
     handle.addEventListener("dblclick", () => {
       col.style.width = "";
@@ -274,31 +324,39 @@ export class TableWidget extends WidgetType {
    * Drag one column's edge, writing the live width into this table's own col.
    *
    * Only the resting width is reported: the moves paint the drag, and the
-   * gesture ends on mouseup or when the window loses focus, which is a
-   * pointer stranded outside the document. A press that never moved the
-   * edge rests where it started and reports nothing: pinning the width a
-   * click happened on is not an intent the reader expressed.
+   * gesture ends on release or when the window loses focus, which is a
+   * pointer stranded outside the document. A cancel is the platform taking
+   * the gesture over, so it cleans up without storing a half drag. A press
+   * that never moved the edge rests where it started and reports nothing:
+   * pinning the width a click happened on is not an intent the reader
+   * expressed.
    */
-  private beginColumnDrag(edge: ColumnEdge, start: MouseEvent): void {
+  private beginColumnDrag(edge: ColumnEdge, startX: number, events: GestureEvents): void {
     const { col, cell } = edge;
     const base = this.currentWidth(col, cell);
     let width = clampTableColumnWidth(base);
-    const onMove = (event: MouseEvent): void => {
-      width = clampTableColumnWidth(base + event.clientX - start.clientX);
+    const onMove = (event: Event): void => {
+      width = clampTableColumnWidth(base + (event as MouseEvent).clientX - startX);
       col.style.width = `${width}px`;
     };
-    const end = (): void => {
-      document.removeEventListener("mousemove", onMove);
-      document.removeEventListener("mouseup", end);
-      window.removeEventListener("blur", end);
+    const onEnd = (): void => finish(true);
+    const onCancel = (): void => finish(false);
+    const onBlur = (): void => finish(true);
+    const finish = (store: boolean): void => {
+      document.removeEventListener(events.move, onMove);
+      document.removeEventListener(events.end, onEnd);
+      if (events.cancel !== null) document.removeEventListener(events.cancel, onCancel);
+      window.removeEventListener("blur", onBlur);
       document.body.classList.remove("fmd-col-resizing");
+      if (!store) return;
       if (Math.round(width) === Math.round(base)) return;
       this.reportWidth(edge, width);
     };
     document.body.classList.add("fmd-col-resizing");
-    document.addEventListener("mousemove", onMove);
-    document.addEventListener("mouseup", end);
-    window.addEventListener("blur", end);
+    document.addEventListener(events.move, onMove);
+    document.addEventListener(events.end, onEnd);
+    if (events.cancel !== null) document.addEventListener(events.cancel, onCancel);
+    window.addEventListener("blur", onBlur);
   }
 
   /**

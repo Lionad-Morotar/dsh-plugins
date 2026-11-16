@@ -10,7 +10,7 @@
  * the handle and the document.
  */
 import type { EditorView } from "@codemirror/view";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MARKDOWN_STYLES } from "../src/client/styles.ts";
 import { TableWidget } from "../src/client/table-widget.ts";
@@ -61,10 +61,54 @@ function rule(selector: string): Map<string, string> {
   return declarations;
 }
 
+// The default suites pin the mouse path by deleting the platform's
+// PointerEvent at bind time; the pointer suite below restores it.
+beforeEach(() => {
+  vi.stubGlobal("PointerEvent", undefined);
+});
+
 afterEach(() => {
   // Close any drag a test left live, so document-level listeners cannot leak.
   document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
   document.body.className = "";
+  vi.unstubAllGlobals();
+});
+
+describe("TableWidget pointer gestures", () => {
+  // The mouse suites above pin the baseline event set by deleting the
+  // platform's PointerEvent; this suite runs on the jsdom-native one.
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("drags an edge through pointer events where the platform has them", () => {
+    const { wrap, onWidthChange } = mount({ 0: 120 });
+    const handle = handleOf(wrap, 0);
+    handle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 100, pointerId: 1 }));
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 140, pointerId: 1 }));
+    expect(colsOf(wrap)[0]?.style.width).toBe("160px");
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX: 140, pointerId: 1 }));
+    expect(onWidthChange).toHaveBeenCalledWith(0, 160);
+  });
+
+  it("cleans up on pointercancel without storing the half gesture", () => {
+    const { wrap, onWidthChange } = mount({ 0: 120 });
+    const handle = handleOf(wrap, 0);
+    handle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 100, pointerId: 1 }));
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 140, pointerId: 1 }));
+    document.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: 1 }));
+    expect(onWidthChange).not.toHaveBeenCalled();
+    expect(document.body.classList.contains("fmd-col-resizing")).toBe(false);
+    // The listeners are gone: a stray late move no longer paints the drag.
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 200, pointerId: 1 }));
+    expect(colsOf(wrap)[0]?.style.width).toBe("160px");
+  });
+
+  it("nudges through the keyboard on the pointer platform unchanged", () => {
+    const { wrap, onWidthChange } = mount({ 0: 120 });
+    handleOf(wrap, 0).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(onWidthChange).toHaveBeenCalledWith(0, 136);
+  });
 });
 
 describe("TableWidget column resizing", () => {
