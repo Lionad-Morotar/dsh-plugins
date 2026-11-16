@@ -362,6 +362,12 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
       if (answer.total > domTotal) {
         notes.push(`${answer.total - domTotal} matches in older messages`);
       }
+      const listed = answer.hits?.length ?? 0;
+      if (answer.total > listed) {
+        // Beyond the host's listing ceiling the arrows cannot reach the rest;
+        // saying so is the difference between a limit and a bug.
+        notes.push(`${answer.total - listed} matches are past the listing limit`);
+      }
     }
 
     // An error outranks every caveat: while the pattern is refused or a jump
@@ -468,6 +474,11 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
           mode,
           caseSensitive,
           wholeWord,
+          // The host caps the list (default 1000) while still reporting the true
+          // total, so asking for its ceiling is what keeps "3 of 3248" reachable
+          // by the arrows instead of wrapping at a number the reader can never
+          // see.
+          maxHits: 5000,
         }),
         signal: controller.signal,
       });
