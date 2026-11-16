@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "In-conversation search",
+    "description": "Search the current conversation by regular expression, highlight every hit, and jump between them, including history that is not loaded yet."
+  }
+}

@@ -1,0 +1,4 @@
+# Enable dsh-chat-search by inserting its Loader row.
+- insert:
+    - id: chat-search
+      name: 'dsh-chat-search'
