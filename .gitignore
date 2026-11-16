@@ -22,3 +22,6 @@ zRefs/
 
 # dsh-testboard writes one directory per run here
 /logs/
+
+# repo-tasks 的本地任务文件，每人自用
+.dsh/repo-tasks/

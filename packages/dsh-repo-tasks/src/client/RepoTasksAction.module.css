@@ -1,0 +1,753 @@
+/*
+ * Repo tasks header action styles, translated from the jobs header list
+ * (trigger / rows / panel / 460px container breakpoint / two-press stop) with
+ * the same --dsw-alias-* token story. The sheet is injected once per document
+ * as plain text (see styles.ts), so every selector is scoped under the
+ * wrapper's data attribute to keep these class names from leaking into the
+ * host page or a sibling plugin.
+ */
+
+[data-repo-tasks] .trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 3px 2px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+[data-repo-tasks] .trigger:focus-visible {
+  color: var(--dsw-alias-label-secondary);
+}
+
+@media (hover: hover) {
+  [data-repo-tasks] .trigger:hover {
+    color: var(--dsw-alias-label-secondary);
+  }
+}
+
+[data-repo-tasks] .activitySlot {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
+[data-repo-tasks] .trigger .compactIcon {
+  display: none;
+}
+
+@container (max-width: 460px) {
+  [data-repo-tasks] .trigger .compactIcon {
+    display: block;
+  }
+
+  [data-repo-tasks] .trigger .textModeActivity {
+    display: none;
+  }
+
+  [data-repo-tasks] .trigger .count {
+    display: none;
+  }
+
+  [data-repo-tasks] .trigger {
+    box-sizing: border-box;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    justify-content: center;
+    color: var(--dsw-alias-label-secondary);
+  }
+
+  [data-repo-tasks] .trigger .activitySlot,
+  [data-repo-tasks] .trigger .activitySlot > svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  [data-repo-tasks] .trigger:focus-visible {
+    color: var(--dsw-alias-label-secondary);
+  }
+
+  [data-repo-tasks] .trigger:active {
+    background: var(--dsw-alias-interactive-bg-active);
+  }
+
+  @media (hover: hover) {
+    [data-repo-tasks] .trigger:hover {
+      color: var(--dsw-alias-label-secondary);
+      background: var(--dsw-alias-interactive-bg-hover);
+    }
+  }
+}
+
+/* Portaled above the right sidebar (at most 40) and below modal overlays (1000).
+   The surface is portaled to document.body, so the scope attribute rides on
+   this same element: write both the descendant and the same-element shape. */
+[data-repo-tasks] .menu,
+[data-repo-tasks].menu {
+  position: fixed;
+  z-index: 100;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 500px;
+  max-width: min(560px, calc(100vw - 32px));
+  max-height: min(480px, calc(100dvh - 140px));
+  overflow: hidden;
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
+  position-area: none;
+  top: max(12px, calc(anchor(bottom) + 5px));
+  bottom: 12px;
+  left: max(12px, anchor(left));
+  right: 12px;
+  position-try-fallbacks: --dsh-repo-tasks-window, --dsh-repo-tasks-opposite, --dsh-repo-tasks-wide-opposite, --dsh-repo-tasks-tall, --dsh-repo-tasks-viewport;
+  align-self: start;
+  justify-self: start;
+  height: fit-content;
+  min-height: 0;
+  margin: 0;
+}
+
+[data-repo-tasks] .menuBody {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  list-style: none;
+}
+
+/* Section labels over the live rows, the runnable scripts and the settled tail. */
+[data-repo-tasks] .sectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 4px 4px 1px;
+  padding: 4px 0 3px;
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+/* The leading section needs no divider above it. */
+[data-repo-tasks] .sectionHeader:first-child {
+  margin-top: 0;
+  border-top: 0;
+}
+
+/* Fold toggle and clear action on the settled section line. */
+[data-repo-tasks] .sectionToggle,
+[data-repo-tasks] .sectionClear {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+[data-repo-tasks] .sectionToggle:focus-visible,
+[data-repo-tasks] .sectionClear:focus-visible {
+  background: var(--dsw-alias-fill-l1);
+  color: var(--dsw-alias-label-secondary);
+}
+
+@media (hover: hover) {
+  [data-repo-tasks] .sectionToggle:hover,
+  [data-repo-tasks] .sectionClear:hover {
+    background: var(--dsw-alias-fill-l1);
+    color: var(--dsw-alias-label-secondary);
+  }
+}
+
+[data-repo-tasks] .sectionChevron {
+  transform: rotate(-90deg);
+  transition: transform 120ms ease;
+}
+
+[data-repo-tasks] .sectionChevronOpen {
+  transform: none;
+}
+
+[data-repo-tasks] .item {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Row plus its optional stop button; the row button keeps its full-width hit
+   area by flexing. */
+[data-repo-tasks] .rowLine {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+
+/* Live rows read as filled cards so running work outranks the settled tail. */
+[data-repo-tasks] .rowLineLive {
+  padding: 4px 8px 4px 2px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-fill-l2);
+}
+
+@media (hover: hover) {
+  [data-repo-tasks] .rowLineLive:hover {
+    background: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent);
+  }
+}
+
+[data-repo-tasks] .rowLine .row {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The card carries the hover wash; the inner row stays transparent so the
+   two washes never stack, keeping keyboard focus its own visible state. */
+@media (hover: hover) {
+  [data-repo-tasks] .rowLineLive .row:hover {
+    background: transparent;
+  }
+}
+
+[data-repo-tasks] .rowLineLive .row {
+  border-radius: var(--dsw-radius-sm);
+}
+
+[data-repo-tasks] .rowLineLive .row:focus-visible {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+}
+
+/* The expand affordance on observable rows: a persistent bordered square. */
+[data-repo-tasks] .chevronBox {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  align-self: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-specific-menu);
+}
+
+/* Two-press stop affordance on running rows: same persistent square. */
+[data-repo-tasks] .stop {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  align-self: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-specific-menu);
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+[data-repo-tasks] .stop:focus-visible {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+@media (hover: hover) {
+  [data-repo-tasks] .stop:hover {
+    border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent);
+    color: var(--dsw-alias-state-error-primary);
+  }
+}
+
+/* The armed press widens into a labeled danger pill so the confirm step is
+   legible without hover. */
+[data-repo-tasks] .stopArmed,
+[data-repo-tasks] .stopArmed:focus-visible {
+  gap: 4px;
+  width: auto;
+  padding: 0 7px;
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+@media (hover: hover) {
+  [data-repo-tasks] .stopArmed:hover {
+    gap: 4px;
+    width: auto;
+    padding: 0 7px;
+    border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent);
+    background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent);
+    color: var(--dsw-alias-state-error-primary);
+  }
+}
+
+[data-repo-tasks] .stopLabel {
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+[data-repo-tasks] .stopFailed {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+[data-repo-tasks] .row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 17px;
+  text-align: left;
+  cursor: pointer;
+}
+
+[data-repo-tasks] .row:focus-visible {
+  background: var(--dsw-alias-fill-l1);
+}
+
+@media (hover: hover) {
+  [data-repo-tasks] .row:hover {
+    background: var(--dsw-alias-fill-l1);
+  }
+}
+
+/* A row with no observable output offers no interaction. */
+[data-repo-tasks] .rowStatic {
+  cursor: default;
+}
+
+@media (hover: hover) {
+  [data-repo-tasks] .rowStatic:hover {
+    background: transparent;
+  }
+}
+
+[data-repo-tasks] .rowSettled {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* Live rows align the dot with the first text line, not the row center. */
+[data-repo-tasks] .row .rowDot {
+  flex: none;
+}
+
+[data-repo-tasks] .main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+[data-repo-tasks] .primary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+[data-repo-tasks] .secondary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Package directory badge in live rows; pops on the menu surface. */
+[data-repo-tasks] .kind {
+  flex: none;
+  padding: 0 5px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-fill-l2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+/* Collapsible package tree in the runnable section: repo root, submodules
+   and subpackages nest by directory ancestry; the fold state is a per-
+   workspace preference, so the header is a plain toggle row. */
+[data-repo-tasks] .treeNode {
+  display: flex;
+  flex-direction: column;
+}
+
+[data-repo-tasks] .treeHeader {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 24px;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: left;
+  cursor: pointer;
+}
+
+[data-repo-tasks] .treeHeader:focus-visible {
+  background: var(--dsw-alias-fill-l1);
+}
+
+@media (hover: hover) {
+  [data-repo-tasks] .treeHeader:hover {
+    background: var(--dsw-alias-fill-l1);
+  }
+}
+
+[data-repo-tasks] .treeLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--dsw-font-mono);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Submodule boundary badge; same chip story as the live-row package badge. */
+[data-repo-tasks] .treeBadge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-fill-l2);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+[data-repo-tasks] .treeRunning {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-repo-tasks] .treeChildren {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0 0 0 14px;
+  list-style: none;
+}
+
+/* Live search row pinned above the scrolling list. */
+[data-repo-tasks] .searchRow {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex: none;
+  box-sizing: border-box;
+  margin: 4px 4px 0;
+  padding: 4px 8px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-fill-l1);
+}
+
+[data-repo-tasks] .searchRow:focus-within {
+  border-color: var(--dsw-alias-border-l1);
+}
+
+[data-repo-tasks] .searchIcon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+[data-repo-tasks] .searchInput {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 18px;
+  outline: none;
+}
+
+[data-repo-tasks] .searchInput::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+[data-repo-tasks] .searchClear {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-xs);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  [data-repo-tasks] .searchClear:hover {
+    color: var(--dsw-alias-label-secondary);
+  }
+}
+
+[data-repo-tasks] .searchCount {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Query match highlight inside names, commands and tree labels. */
+[data-repo-tasks] .hit {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--dsw-alias-state-ongoing-primary, var(--dsw-alias-label-primary)) 22%, transparent);
+  color: inherit;
+}
+
+/* Pin affordance on runnable rows: neutral until pinned, then accent fill. */
+[data-repo-tasks] .pin {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  align-self: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  [data-repo-tasks] .pin:hover {
+    background: var(--dsw-alias-fill-l1);
+    color: var(--dsw-alias-label-secondary);
+  }
+}
+
+[data-repo-tasks] .pin:focus-visible {
+  background: var(--dsw-alias-fill-l1);
+  color: var(--dsw-alias-label-secondary);
+}
+
+[data-repo-tasks] .pinActive {
+  color: var(--dsw-alias-label-primary);
+}
+
+/* A stale pinned script cannot start. */
+[data-repo-tasks] .start:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+[data-repo-tasks] .label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--dsw-font-mono);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The command preview under a runnable script: one elided line, full text on title. */
+[data-repo-tasks] .command {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+  line-height: 16px;
+  font-family: var(--dsw-font-mono);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+[data-repo-tasks] .status {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+[data-repo-tasks] .duration {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-repo-tasks] .chevron {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+[data-repo-tasks] .chevronOpen {
+  transform: rotate(180deg);
+}
+
+/* The start affordance at the end of a runnable row. */
+[data-repo-tasks] .start {
+  flex: none;
+  align-self: center;
+  padding: 1px 8px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-specific-menu);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+[data-repo-tasks] .start:focus-visible {
+  color: var(--dsw-alias-label-primary);
+  border-color: var(--dsw-alias-border-l1);
+}
+
+@media (hover: hover) {
+  [data-repo-tasks] .start:hover {
+    color: var(--dsw-alias-label-primary);
+    border-color: var(--dsw-alias-border-l1);
+  }
+}
+
+[data-repo-tasks] .panel {
+  margin: 0 8px 8px;
+  /* Long commands and output lines wrap in full, and the output region scrolls
+     within a fixed height instead of folding its middle lines. */
+  --dsl-terminal-command-whitespace: pre-wrap;
+  --dsl-terminal-line-whitespace: pre-wrap;
+  --dsl-terminal-output-max-height: 288px;
+}
+
+/* The row carries the state dot, so the panel omits its own gutter. */
+[data-repo-tasks] .panel :global([data-terminal]) {
+  --dsl-terminal-gutter: 12px;
+}
+
+[data-repo-tasks] .notice {
+  margin: 0 8px 6px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+[data-repo-tasks] .noticeError {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/*
+ * Local task file rejected: one non-startable line carrying the reason. It sits
+ * under the local section header, so it needs the row's own left inset to line
+ * up with the task rows it stands in for.
+ */
+[data-repo-tasks] .localError {
+  margin: 0 4px;
+  padding: 6px 8px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-fill-l1);
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 11px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+/* Empty state: no workspace bound, or the scripts answer never arrived. */
+[data-repo-tasks] .empty {
+  padding: 18px 12px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
+@position-try --dsh-repo-tasks-window {
+  position-area: none;
+  top: max(12px, calc(anchor(bottom) + 5px));
+  bottom: 12px;
+  left: 12px;
+  right: 12px;
+  margin: 0;
+  align-self: safe start;
+  justify-self: safe end;
+}
+
+@position-try --dsh-repo-tasks-opposite {
+  top: max(12px, var(--dsh-frame-overlay-top, 12px));
+  bottom: max(12px, calc(anchor(top) + 5px));
+  align-self: end;
+}
+
+@position-try --dsh-repo-tasks-wide-opposite {
+  top: max(12px, var(--dsh-frame-overlay-top, 12px));
+  bottom: max(12px, calc(anchor(top) + 5px));
+  left: 12px;
+  right: 12px;
+  align-self: end;
+  justify-self: safe end;
+}
+
+@position-try --dsh-repo-tasks-tall {
+  position-area: none;
+  top: max(12px, var(--dsh-frame-overlay-top, 12px));
+  bottom: 12px;
+  left: max(12px, anchor(left));
+  right: 12px;
+  margin: 0;
+  align-self: safe start;
+  justify-self: start;
+}
+
+@position-try --dsh-repo-tasks-viewport {
+  position-area: none;
+  inset: max(12px, var(--dsh-frame-overlay-top, 12px)) 12px 12px;
+  margin: 0;
+  align-self: safe start;
+  justify-self: safe end;
+}
