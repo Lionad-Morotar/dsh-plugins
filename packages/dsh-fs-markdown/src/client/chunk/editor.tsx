@@ -43,7 +43,8 @@ import { imageIntersects, planImages, type ImageBlock } from "../images.ts";
 import { attachQuoteMenu, createQuoteSource } from "../quote.ts";
 import { caretPointAt, followTargetAt, hasFollowModifier } from "../references.ts";
 import { TableWidget } from "../table-widget.ts";
-import { planTables, tableIntersects } from "../tables.ts";
+import { readTableWidths, resetTableColumnWidth, saveTableColumnWidth, type TableWidthStorage } from "../table-widths.ts";
+import { planTables, tableIntersects, type TableBlock } from "../tables.ts";
 
 /**
  * The colour table and the external-write annotation come from the editor kit.
@@ -112,6 +113,8 @@ export function grammarFor(id: EditorLanguage): Extension {
 interface DecorationDeps {
   /** Build the widget for one block image; absent leaves the line as source. */
   readonly image?: (block: ImageBlock) => ImageWidget;
+  /** Build the widget for one table; absent paints a table nobody can resize. */
+  readonly table?: (block: TableBlock, text: string) => TableWidget;
 }
 
 /**
@@ -136,7 +139,8 @@ function decorationExtension(enabled: boolean, deps: DecorationDeps = {}): Exten
     // replacement and a mark can never overlap on the same line.
     for (const table of planTables(text)) {
       if (tableIntersects(table, selection)) continue;
-      ranges.push(Decoration.replace({ widget: new TableWidget(table, text), block: true }).range(table.from, table.to));
+      const widget = deps.table === undefined ? new TableWidget(table, text) : deps.table(table, text);
+      ranges.push(Decoration.replace({ widget, block: true }).range(table.from, table.to));
     }
     // An image alone on its line is painted the same way. A selection that
     // touches it keeps the source, so the picture never stands between the
@@ -452,6 +456,20 @@ export function EditorBody(props: EditorBodyProps): ReactElement {
   return <ShellEditorBody {...props} />;
 }
 
+/**
+ * localStorage for table column widths; null outside a browser or when access
+ * throws (private mode). Read fresh on every call and never cached: a store
+ * that appears or refuses mid-session is answered by the next gesture, not by
+ * a decision made when the view mounted.
+ */
+function tableWidthStorage(): TableWidthStorage | null {
+  try {
+    return document.defaultView?.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** The editor this shell has always been: ten grammars, one view. */
 function ShellEditorBody(props: EditorBodyProps): ReactElement {
   const { text, mode, visible, path } = props;
@@ -478,6 +496,9 @@ function ShellEditorBody(props: EditorBodyProps): ReactElement {
   // One builder for the whole editor instance: the widget reads the live media
   // sink through the ref, so a pane that hands a new one in does not cost a
   // rebuild of the view (and would be picked up by the next decoration pass).
+  // The table factory captures `path` for the same reason the effect above
+  // reads it: a panel is mounted per file, so the path cannot change under a
+  // live view and the closure stays the file on screen.
   const decorationDeps = useRef<DecorationDeps>({
     image: (block: ImageBlock) =>
       new ImageWidget(block, {
@@ -491,6 +512,16 @@ function ShellEditorBody(props: EditorBodyProps): ReactElement {
             // by falling back to the source line.
             return undefined;
           }
+        },
+      }),
+    table: (block: TableBlock, text: string) =>
+      new TableWidget(block, text, {
+        path,
+        widths: readTableWidths(tableWidthStorage(), path),
+        onWidthChange: (index, px) => {
+          const storage = tableWidthStorage();
+          if (px === null) resetTableColumnWidth(storage, path, index);
+          else saveTableColumnWidth(storage, path, index, px);
         },
       }),
   }).current;
