@@ -142,6 +142,18 @@ async function settle(): Promise<void> {
   await new Promise<void>(resolve => setTimeout(resolve, 0));
 }
 
+/**
+ * The status line, when it currently reports the given tone.
+ *
+ * The panel folded the old separate error and note rows into one line that shows
+ * the most important sentence; a test asking for the note must therefore say
+ * which tone it expects, otherwise it would read an error as a note.
+ */
+function statusLine(doc: Document, tone: "error" | "note"): Element | null {
+  const line = doc.querySelector("[data-chat-search-status]");
+  return line?.getAttribute("data-tone") === tone ? line : null;
+}
+
 describe("opening the panel", () => {
   it("mounts a panel with a page-key-owning search input", () => {
     const { doc, panel } = surface();
@@ -195,7 +207,7 @@ describe("querying", () => {
     // `(` is a literal in the default mode, so switch to regex first: that is
     // the mode in which the user's text is compiled as written.
     const regexToggle = [...doc.querySelectorAll("[data-chat-search-toggle]")].find(
-      element => element.textContent === "Regex",
+      element => element.getAttribute("aria-label") === "Use regular expression",
     );
     expect(regexToggle).toBeDefined();
     (regexToggle as HTMLElement).click();
@@ -203,10 +215,16 @@ describe("querying", () => {
     typeInto(doc, scheduler, "(");
     await Promise.resolve();
 
-    const error = doc.querySelector("[data-chat-search-error]");
-    expect(error?.textContent).not.toBe("");
+    const error = statusLine(doc, "error");
+    expect(error?.textContent).toContain("Invalid pattern");
+    // The engine's wrapper must not reach the reader.
+    expect(error?.textContent).not.toContain("Invalid regular expression:");
     // The panel must survive its own bad input.
     expect(doc.querySelector("[data-chat-search-panel]")).not.toBeNull();
+    // The error points at the field it belongs to.
+    expect(
+      doc.querySelector("[data-chat-search-input]")?.getAttribute("aria-invalid"),
+    ).toBe("true");
   });
 
   it("cancels the previous request when a new query starts", async () => {
@@ -244,8 +262,8 @@ describe("the counter", () => {
 
     const count = doc.querySelector("[data-chat-search-count]");
     expect(count?.textContent).toBe("1/9");
-    const note = doc.querySelector("[data-chat-search-note]");
-    expect(note?.textContent).toContain("outside the loaded window");
+    const note = statusLine(doc, "note");
+    expect(note?.textContent).toContain("matches in older messages");
   });
 
   it("reports scan coverage when the host ran out of budget", async () => {
@@ -264,7 +282,7 @@ describe("the counter", () => {
     typeInto(doc, scheduler, "alpha");
     await settle();
 
-    expect(doc.querySelector("[data-chat-search-note]")?.textContent).toContain("scanned 8.0/29.0 MiB");
+    expect(statusLine(doc, "note")?.textContent).toContain("of conversation searched");
   });
 });
 
@@ -291,8 +309,8 @@ describe("a degraded host answer", () => {
 
     const count = doc.querySelector("[data-chat-search-count]");
     expect(count?.textContent).toBe("1/1");
-    expect(doc.querySelector("[data-chat-search-note]")?.textContent).toContain(
-      "whole-session count unavailable",
+    expect(statusLine(doc, "note")?.textContent).toContain(
+      "Loaded messages only",
     );
   });
 
@@ -306,9 +324,9 @@ describe("a degraded host answer", () => {
     typeInto(doc, scheduler, "alpha");
     await settle();
 
-    const note = doc.querySelector("[data-chat-search-note]")?.textContent ?? "";
-    expect(note).toContain("loaded content only");
-    expect(note.match(/unavailable/gu)?.length).toBe(1);
+    const note = statusLine(doc, "note")?.textContent ?? "";
+    expect(note).toContain("Loaded messages only");
+    expect(note.match(/Loaded messages only/gu)?.length).toBe(1);
   });
 });
 
@@ -331,10 +349,10 @@ describe("a host that is not there", () => {
     typeInto(doc, scheduler, "alpha");
     await settle();
 
-    expect(doc.querySelector("[data-chat-search-error]")?.textContent).toBe("");
+    expect(statusLine(doc, "error")).toBeNull();
     expect(doc.querySelector("[data-chat-search-count]")?.textContent).toBe("1/1");
-    expect(doc.querySelector("[data-chat-search-note]")?.textContent).toContain(
-      "whole-session count unavailable",
+    expect(statusLine(doc, "note")?.textContent).toContain(
+      "Loaded messages only",
     );
   });
 
@@ -346,7 +364,7 @@ describe("a host that is not there", () => {
     typeInto(doc, scheduler, "alpha");
     await settle();
 
-    expect(doc.querySelector("[data-chat-search-error]")?.textContent).toBe("");
+    expect(statusLine(doc, "error")).toBeNull();
   });
 
 });
@@ -372,6 +390,107 @@ describe("readAnswer", () => {
     await expect(
       readAnswer(response(JSON.stringify({ error: "bad-pattern", message: "closing ) without (" }), 400)),
     ).resolves.toEqual({ kind: "rejected", message: "closing ) without (" });
+  });
+});
+
+describe("closing with the mouse", () => {
+  it("closes from the panel's own button", async () => {
+    // A reader who reached the panel with the mouse must be able to leave it the
+    // same way; Esc alone left the card pinned over the transcript.
+    const { doc, panel } = surface();
+    panel.open();
+    (doc.querySelector("[data-chat-search-close]") as HTMLElement).click();
+    expect(doc.querySelector("[data-chat-search-panel]")).toBeNull();
+    expect(panel.isOpen()).toBe(false);
+  });
+
+  it("closes on Escape from any control, not just the field", () => {
+    const { doc, panel } = surface();
+    panel.open();
+    const toggle = doc.querySelector("[data-chat-search-toggle]") as HTMLElement;
+    toggle.dispatchEvent(new doc.defaultView!.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(doc.querySelector("[data-chat-search-panel]")).toBeNull();
+  });
+});
+
+describe("the counter's states", () => {
+  it("is hidden until something is typed", () => {
+    // `0/0` cannot distinguish "no search yet" from "a search found nothing".
+    const { doc, panel } = surface();
+    panel.open();
+    expect((doc.querySelector("[data-chat-search-count]") as HTMLElement).hidden).toBe(true);
+  });
+
+  it("says No results when a real search found nothing", async () => {
+    const { doc, panel, scheduler } = surface({
+      fetch: (async () => answer({ total: 0, hits: [] })) as unknown as typeof fetch,
+    });
+    panel.open();
+    typeInto(doc, scheduler, "zzz");
+    await settle();
+    const count = doc.querySelector("[data-chat-search-count]") as HTMLElement;
+    expect(count.hidden).toBe(false);
+    expect(count.textContent).toBe("No results");
+  });
+
+  it("marks the total as still counting while the host works", async () => {
+    // The local count is painted first; without the ellipsis the reader sees it
+    // settle, then jump when the host total arrives.
+    let release: (() => void) | undefined;
+    const { doc, panel, scheduler } = surface({
+      fetch: (async () =>
+        new Promise<Response>(resolve => {
+          release = () => resolve(answer({ total: 9, hits: [] }));
+        })) as unknown as typeof fetch,
+      transcript: () => {
+        const host = doc.createElement("div");
+        const row = doc.createElement("p");
+        row.textContent = "alpha";
+        host.append(row);
+        return host;
+      },
+    });
+    panel.open();
+    typeInto(doc, scheduler, "alpha");
+    await settle();
+
+    const count = doc.querySelector("[data-chat-search-count]") as HTMLElement;
+    expect(count.hasAttribute("data-pending")).toBe(true);
+    expect(count.textContent).toContain("…");
+
+    release?.();
+    await settle();
+    expect(count.hasAttribute("data-pending")).toBe(false);
+    expect(count.textContent).toBe("1/9");
+  });
+});
+
+describe("stepping without the host", () => {
+  it("still moves through the hits the loaded window has", async () => {
+    // The whole-session route is absent on some profiles. The arrows must keep
+    // working over what is rendered rather than refusing while a count shows.
+    const { doc, panel, scheduler } = surface({
+      fetch: (async () => response("", 405)) as unknown as typeof fetch,
+      transcript: () => {
+        const host = doc.createElement("div");
+        const one = doc.createElement("p");
+        one.textContent = "alpha one";
+        const two = doc.createElement("p");
+        two.textContent = "alpha two";
+        host.append(one, two);
+        return host;
+      },
+    });
+    panel.open();
+    typeInto(doc, scheduler, "alpha");
+    await settle();
+
+    const next = doc.querySelector("[data-chat-search-nav=\"next\"]") as HTMLButtonElement;
+    expect(next.disabled).toBe(false);
+
+    (doc.querySelector("[data-chat-search-nav=\"previous\"]") as HTMLElement).click();
+    await settle();
+    expect(doc.querySelector("[data-chat-search-count]")?.textContent).toBe("2/2");
   });
 });
 
@@ -463,8 +582,8 @@ describe("a view with no transcript", () => {
     [...queue.values()].forEach(run => run());
     await settle();
 
-    const note = doc.querySelector("[data-chat-search-note]")?.textContent ?? "";
-    expect(note).toContain("no conversation content in this view");
+    const note = statusLine(doc, "note")?.textContent ?? "";
+    expect(note).toContain("Nothing to search here");
   });
 });
 

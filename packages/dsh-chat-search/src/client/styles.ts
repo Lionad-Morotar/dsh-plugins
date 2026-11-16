@@ -72,9 +72,11 @@ const CSS = `
   z-index: 1000;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  width: 360px;
-  padding: 10px 12px;
+  gap: 6px;
+  /* Wide enough for a finder, never wider than the window: a fixed 360px card
+     ran its left edge off screen on a narrow pane. */
+  width: min(360px, calc(100vw - 32px));
+  padding: 8px;
   border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08));
   border-radius: 12px;
   box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgba(0, 0, 0, 0.16));
@@ -87,68 +89,169 @@ const CSS = `
 [${PANEL_ROOT_ATTR}] [data-chat-search-row] {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+}
+
+/* The input and its three toggles share one bordered box, so the row reads as a
+   single field with controls inside it rather than four unrelated widgets. */
+[${PANEL_ROOT_ATTR}] [data-chat-search-field] {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 2px 4px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.12));
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1, transparent);
+}
+
+[${PANEL_ROOT_ATTR}] [data-chat-search-field]:focus-within {
+  border-color: var(--dsw-alias-state-business-primary, #3b82f6);
+  outline: 2px solid color-mix(in oklab, var(--dsw-alias-state-business-primary, #3b82f6) 22%, transparent);
+  outline-offset: -1px;
 }
 
 [${PANEL_ROOT_ATTR}] [data-chat-search-input] {
   flex: 1 1 auto;
   min-width: 0;
-  padding: 4px 8px;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.12));
-  border-radius: 8px;
-  background: var(--dsw-alias-bg-layer-1, transparent);
+  padding: 2px 2px;
+  border: 0;
+  background: transparent;
   color: inherit;
   font: inherit;
 }
 
 [${PANEL_ROOT_ATTR}] [data-chat-search-input]:focus {
+  outline: none;
+}
+
+[${PANEL_ROOT_ATTR}] [data-chat-search-input][aria-invalid="true"] {
+  color: var(--dsw-alias-state-error-primary, #dc2626);
+}
+
+[${PANEL_ROOT_ATTR}] [data-chat-search-toggle] {
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+
+[${PANEL_ROOT_ATTR}] [data-chat-search-toggle]:hover {
+  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.04));
+}
+
+[${PANEL_ROOT_ATTR}] [data-chat-search-toggle][aria-pressed="true"] {
+  border-color: color-mix(in oklab, var(--dsw-alias-state-business-primary, #3b82f6) 45%, transparent);
+  background: color-mix(in oklab, var(--dsw-alias-state-business-primary, #3b82f6) 14%, transparent);
+  color: var(--dsw-alias-state-business-primary, #3b82f6);
+}
+
+[${PANEL_ROOT_ATTR}] [data-chat-search-toggle]:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+[${PANEL_ROOT_ATTR}] [data-chat-search-count] {
+  flex: none;
+  min-width: 5ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Position first, total second: the reader is tracking a location, and the
+   denominator is stable context. */
+[${PANEL_ROOT_ATTR}] [data-chat-search-current] {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary, inherit);
+}
+
+[${PANEL_ROOT_ATTR}] [data-chat-search-total] {
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary, inherit);
+}
+
+[${PANEL_ROOT_ATTR}] [data-chat-search-count][data-pending] {
+  opacity: 0.55;
+}
+
+[${PANEL_ROOT_ATTR}] [data-chat-search-count][data-chat-search-empty-count] {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, inherit);
+}
+
+[${PANEL_ROOT_ATTR}] [data-chat-search-nav],
+[${PANEL_ROOT_ATTR}] [data-chat-search-close] {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: inherit;
+  cursor: pointer;
+}
+
+[${PANEL_ROOT_ATTR}] [data-chat-search-nav]:hover,
+[${PANEL_ROOT_ATTR}] [data-chat-search-close]:hover {
+  background: var(--dsw-alias-bg-layer-1, rgba(0, 0, 0, 0.06));
+  color: var(--dsw-alias-label-primary, inherit);
+}
+
+[${PANEL_ROOT_ATTR}] [data-chat-search-nav]:focus-visible,
+[${PANEL_ROOT_ATTR}] [data-chat-search-close]:focus-visible,
+[${PANEL_ROOT_ATTR}] [data-chat-search-toggle]:focus-visible {
   outline: 2px solid var(--dsw-alias-state-business-primary, #3b82f6);
   outline-offset: -1px;
 }
 
-[${PANEL_ROOT_ATTR}] [data-chat-search-toggle] {
-  padding: 2px 8px;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.12));
-  border-radius: 999px;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary, inherit);
-  font: inherit;
-  cursor: pointer;
-}
-
-[${PANEL_ROOT_ATTR}] [data-chat-search-toggle][aria-pressed="true"] {
-  border-color: var(--dsw-alias-state-business-primary, #3b82f6);
-  color: var(--dsw-alias-state-business-primary, #3b82f6);
-}
-
-[${PANEL_ROOT_ATTR}] [data-chat-search-count] {
-  font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-secondary, inherit);
-}
-
-[${PANEL_ROOT_ATTR}] [data-chat-search-note] {
-  color: var(--dsw-alias-label-caption, var(--dsw-alias-label-tertiary, inherit));
-}
-
-[${PANEL_ROOT_ATTR}] [data-chat-search-error] {
-  color: var(--dsw-alias-state-error-primary, #dc2626);
-}
-
-[${PANEL_ROOT_ATTR}] [data-chat-search-nav] {
-  padding: 2px 8px;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.12));
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
 [${PANEL_ROOT_ATTR}] [data-chat-search-nav]:disabled {
-  opacity: 0.5;
+  opacity: 0.35;
   cursor: default;
 }
 
+[${PANEL_ROOT_ATTR}] [data-chat-search-nav] > svg,
+[${PANEL_ROOT_ATTR}] [data-chat-search-close] > svg {
+  display: block;
+}
+
+[${PANEL_ROOT_ATTR}] [data-chat-search-status] {
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-caption, var(--dsw-alias-label-tertiary, inherit));
+}
+
+[${PANEL_ROOT_ATTR}] [data-chat-search-status][data-tone="error"] {
+  color: var(--dsw-alias-state-error-primary, #dc2626);
+}
+
+/* Fallback overlay for hosts without the Custom Highlight API: the rectangle is
+   the only thing marking the current hit there, so it needs a visible fill and
+   edge rather than geometry alone. */
+[data-chat-search-overlay] {
+  position: fixed;
+  pointer-events: none;
+  z-index: 999;
+  border-radius: 2px;
+  outline: 2px solid var(--dsw-alias-state-warn-primary, #f59e0b);
+  outline-offset: 1px;
+  background: color-mix(in oklab, var(--dsw-alias-state-warn-primary, #f59e0b) 25%, transparent);
+}
 /*
  * The landing flash. A data attribute rather than a class because the host owns
  * the row's class list and rewrites it on re-render. Reduced motion keeps a
@@ -181,8 +284,13 @@ const CSS = `
   background-color: var(${HIGHLIGHT_STYLE_VARS.all}, color-mix(in oklab, var(--dsw-alias-state-warn-primary, #f59e0b) 32%, transparent));
 }
 
+/* The current match is the one the reader is looking for, so it gets an opaque
+   fill and an explicit text colour. A translucent amber over light body text
+   made the active hit the hardest thing in the panel to read in a dark theme,
+   and a 32%-vs-72% difference is too small to rank hits at this type size. */
 ::highlight(${HIGHLIGHT_ACTIVE}) {
-  background-color: var(${HIGHLIGHT_STYLE_VARS.active}, color-mix(in oklab, var(--dsw-alias-state-warn-primary, #f59e0b) 72%, transparent));
+  background-color: var(${HIGHLIGHT_STYLE_VARS.active}, var(--dsw-alias-state-warn-primary, #f59e0b));
+  color: var(--dsw-alias-label-inverse, #1b1b1f);
 }
 `;
 

@@ -151,6 +151,21 @@ export async function readAnswer(response: Response): Promise<AnswerReading> {
 }
 
 /**
+ * Turn a compiler message into something worth showing.
+ *
+ * V8 says `Invalid regular expression: /\b(/u: Unterminated group`: two layers
+ * of wrapper, the source echoed back, then the reason. The reader only needs the
+ * reason, and prefixing it keeps the line self-explanatory when the panel is
+ * zoomed past.
+ * @param message - the raw compiler message.
+ * @returns the sentence to show.
+ */
+export function readablePatternError(message: string): string {
+  const reason = message.includes(": ") ? message.slice(message.lastIndexOf(": ") + 2) : message;
+  return `Invalid pattern: ${reason}`;
+}
+
+/**
  * Create the panel.
  *
  * Nothing is mounted until `open`, so a session that never searches pays nothing
@@ -173,8 +188,8 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
   let root: HTMLElement | null = null;
   let input: HTMLInputElement | null = null;
   let countLabel: HTMLElement | null = null;
-  let noteLabel: HTMLElement | null = null;
-  let errorLabel: HTMLElement | null = null;
+  let countCurrent: HTMLElement | null = null;
+  let countTotal: HTMLElement | null = null;
   let highlighter: HighlightHandle | null = null;
   let jumper: ReturnType<typeof createJumper> | null = null;
 
@@ -202,6 +217,25 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
    * presenting a number that silently covers less than it claims.
    */
   let hostCountUsable = true;
+  // Kept across close() on purpose: reopening a finder and finding the previous
+  // query gone forces the reader to retype what they were already looking at.
+  let lastQuery = "";
+  // True between issuing the host request and its answer landing. The local
+  // count is already on screen by then, and without this the reader sees it
+  // settle at a smaller number first and jump a second later.
+  let pendingAnswer = false;
+  let prevButton: HTMLButtonElement | null = null;
+  let nextButton: HTMLButtonElement | null = null;
+  let statusLabel: HTMLElement | null = null;
+  let wholeWordButton: HTMLButtonElement | null = null;
+  // The last failure worth showing, kept outside the DOM so renderCounts can
+  // decide its precedence against the coverage notes.
+  let errorText = "";
+  // Where focus was when the panel opened, so closing can hand it back.
+  let restoreFocusTo: HTMLElement | null = null;
+  // Set while the pattern the reader typed does not compile, which is what
+  // hides the counter: a refused pattern has no count to report.
+  let builtPatternIsInvalid = false;
   /**
    * False when the current view has no chat flow to scan.
    *
@@ -261,53 +295,100 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
   }
 
   /** Write the counter and the coverage note from the tracked totals. */
+  /**
+   * Paint the counter, the state line and the navigation buttons.
+   *
+   * Three things are deliberately separated here. The numerator carries the
+   * reader's position and gets the only strong type in the panel; the total is
+   * supporting detail. An empty query hides the counter entirely, because `0/0`
+   * cannot say whether a search ran. And the state line shows one sentence at a
+   * time: a row that concatenates coverage caveats with failures reads as noise
+   * right where the reader needs the one fact that is wrong.
+   */
   function renderCounts(): void {
+    const query = input?.value.trim() ?? "";
+    const searching = query !== "";
     const answer = lastAnswer;
+
     if (countLabel !== null) {
-      const shown = hostTotal === 0 ? 0 : current + 1;
-      countLabel.textContent = `${shown}/${hostTotal}`;
+      const hidden = !searching || transcriptMissing || builtPatternIsInvalid;
+      countLabel.hidden = hidden;
+      countLabel.removeAttribute("data-pending");
+      if (!hidden && countCurrent !== null && countTotal !== null) {
+        const empty = hostTotal === 0 && !pendingAnswer && hostCountUsable;
+        // Both spans are written on every pass instead of swapping in a bare
+        // text node: replacing the children once would detach the spans, and the
+        // next pass would then append its ellipsis next to a node nobody updates.
+        countLabel.toggleAttribute("data-chat-search-empty-count", empty);
+        countCurrent.hidden = empty;
+        countCurrent.textContent = empty ? "" : String(hostTotal === 0 ? 0 : current + 1);
+        if (empty) {
+          countTotal.textContent = "No results";
+        } else {
+          countTotal.textContent = pendingAnswer ? `/${hostTotal}…` : `/${hostTotal}`;
+        }
+        if (pendingAnswer) countLabel.setAttribute("data-pending", "");
+      }
     }
-    if (noteLabel === null) return;
+
+    const canStep = hostHits.length > 0 || domTotal > 0;
+    for (const button of [prevButton, nextButton]) {
+      if (button === null) continue;
+      button.disabled = !searching || !canStep;
+      button.title = button.disabled
+        ? "No matches to step through"
+        : button === nextButton
+          ? "Next match (Enter)"
+          : "Previous match (Shift+Enter)";
+    }
+
+    if (statusLabel === null) return;
     const notes: string[] = [];
     if (transcriptMissing) {
-      notes.push("no conversation content in this view, switch back to the chat view to search");
+      notes.push("Nothing to search here. Open a chat first.");
     }
-    if (!hostCountUsable) {
-      // One line, not two: "the whole-session count is unavailable" and "this
-      // only covers loaded content" are the same caveat from the reader's side.
-      notes.push("loaded content only, whole-session count unavailable");
+    if (!hostCountUsable && searching) {
+      notes.push("Loaded messages only");
     }
     if (answer !== null) {
       const budgeted = answer.stopReason === "char-budget" || answer.stopReason === "time-budget";
-      if (budgeted) {
-        const scanned = (answer.scannedChars / (1024 * 1024)).toFixed(1);
-        const total = (answer.totalChars / (1024 * 1024)).toFixed(1);
-        notes.push(`scanned ${scanned}/${total} MiB`);
+      if (budgeted && answer.totalChars > 0) {
+        const share = Math.round((answer.scannedChars / answer.totalChars) * 100);
+        notes.push(`Partial results (${share}% of conversation searched)`);
       }
       if (answer.stopReason === "event-hit-cap") {
-        notes.push("some hits in one message are not listed");
+        notes.push("One message has more matches than listed");
       }
-      if (domTotal < hostTotal) {
-        // The gap is explainable, so it is explained rather than left to look
-        // like a bug: unloaded history, collapsed process rows, or an unscanned
-        // tail are the only three causes.
-        notes.push(`${hostTotal - domTotal} outside the loaded window`);
+      if (answer.total > domTotal) {
+        notes.push(`${answer.total - domTotal} matches in older messages`);
       }
     }
-    noteLabel.textContent = notes.join(" · ");
+
+    // An error outranks every caveat: while the pattern is refused or a jump
+    // failed, the coverage notes are not what the reader needs.
+    if (errorText !== "") {
+      statusLabel.hidden = false;
+      statusLabel.setAttribute("data-tone", "error");
+      statusLabel.setAttribute("role", "alert");
+      statusLabel.textContent = errorText;
+      statusLabel.removeAttribute("title");
+      return;
+    }
+    statusLabel.setAttribute("data-tone", "note");
+    statusLabel.setAttribute("role", "status");
+    statusLabel.hidden = notes.length === 0;
+    statusLabel.textContent = notes[0] ?? "";
+    if (notes.length > 1) statusLabel.title = notes.join("\n");
+    else statusLabel.removeAttribute("title");
   }
 
   /**
-   * Show a message in the error line.
-   *
-   * The counter is left alone: a jump that could not land, or a request that
-   * failed, says nothing about how many matches exist. Zeroing the count here
-   * would tell the reader the search found nothing, which is a different and
-   * usually false statement.
-   * @param message - the line to show; empty clears it.
+   * Set the one status sentence, or clear it.
+   * @param message - the sentence to show; empty clears the line.
    */
   function showError(message: string): void {
-    if (errorLabel !== null) errorLabel.textContent = message;
+    errorText = message;
+    renderCounts();
   }
 
   /**
@@ -320,7 +401,9 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
   async function runQuery(): Promise<void> {
     const built = buildPattern();
     if ("error" in built) {
-      showError(built.error);
+      builtPatternIsInvalid = true;
+      input?.setAttribute("aria-invalid", "true");
+      showError(readablePatternError(built.error));
       ensureHighlighter().clear();
       hostHits = [];
       hostTotal = 0;
@@ -329,7 +412,9 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
       renderCounts();
       return;
     }
-    if (errorLabel !== null) errorLabel.textContent = "";
+    errorText = "";
+    builtPatternIsInvalid = false;
+    input?.removeAttribute("aria-invalid");
 
     transcriptMissing = transcript() === null;
     if (transcriptMissing) {
@@ -368,6 +453,8 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     // A newer query makes the older answer irrelevant, and leaving it in flight
     // would let a slow response overwrite a fresh one.
     inFlight?.abort();
+    pendingAnswer = true;
+    renderCounts();
     const controller = new AbortController();
     inFlight = controller;
 
@@ -428,9 +515,20 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
       // An aborted fetch is the normal path when the reader keeps typing, so it
       // is not an error the panel should show.
       if (controller.signal.aborted) return;
-      showError(error instanceof Error ? error.message : "search failed");
+      // The transport message ("Failed to fetch") describes the browser, not the
+      // search; it goes in the tooltip while the line says what the reader can
+      // act on.
+      showError("Search request failed");
+      if (statusLabel !== null && error instanceof Error) statusLabel.title = error.message;
     } finally {
       if (inFlight === controller) inFlight = null;
+      // Cleared here rather than on each return path: every way out of the try
+      // above lands here, and a stale ellipsis would claim a request is still
+      // running after it has already failed.
+      if (!controller.signal.aborted) {
+        pendingAnswer = false;
+        renderCounts();
+      }
     }
   }
 
@@ -452,9 +550,19 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
    * @param delta - +1 for next, -1 for previous.
    */
   async function step(delta: number): Promise<void> {
-    if (hostHits.length === 0) return;
     const built = buildPattern();
     if ("error" in built) return;
+
+    if (hostHits.length === 0) {
+      // Whole-session search unavailable, but the loaded window still has hits.
+      // Stepping those locally keeps the arrows honest instead of refusing to
+      // move while the counter shows a number.
+      if (domTotal === 0) return;
+      current = (current + delta + domTotal) % domTotal;
+      ensureHighlighter().setActive(current);
+      renderCounts();
+      return;
+    }
 
     current = (current + delta + hostHits.length) % hostHits.length;
     const hit = hostHits[current];
@@ -483,94 +591,173 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
    * Build the panel's DOM once.
    * @returns the panel root, so the caller does not have to re-narrow the field.
    */
+  /**
+   * Build the panel's DOM once.
+   *
+   * One row rather than three. The old layout stacked input, toggles and
+   * previous/next into separate bands, which put the most pressed control
+   * further from the caret than anything else and cost a hundred pixels of
+   * transcript behind a floating card. The counter and the arrows now sit on the
+   * input's own baseline, where the eye already is.
+   * @returns the panel root, so the caller does not have to re-narrow the field.
+   */
   function build(): HTMLElement {
     const element = doc.createElement("div");
     root = element;
     element.setAttribute("data-chat-search-panel", "");
+    // A search landmark, so a screen reader announces what the reader landed in
+    // rather than reading a bare group of buttons.
+    element.setAttribute("role", "search");
+    element.setAttribute("aria-label", "Find in conversation");
     // The host's page-key handler must leave PageUp/PageDown to the panel, whose
     // input owns those keys while it is open.
     element.setAttribute("data-page-keys", "own");
+    // Escape belongs to the panel as a whole, not to the input: a reader whose
+    // focus is on a toggle or an arrow must still be able to dismiss it.
+    element.addEventListener("keydown", event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
+    });
 
-    const top = doc.createElement("div");
-    top.setAttribute("data-chat-search-row", "");
+    const row = doc.createElement("div");
+    row.setAttribute("data-chat-search-row", "");
+
+    const field = doc.createElement("div");
+    field.setAttribute("data-chat-search-field", "");
 
     input = doc.createElement("input");
     input.type = "search";
     input.setAttribute("data-chat-search-input", "");
     input.setAttribute("data-page-keys", "own");
+    input.setAttribute("aria-label", "Search this conversation");
     input.setAttribute("placeholder", "Search this conversation");
-    input.addEventListener("input", scheduleQuery);
+    input.addEventListener("input", () => {
+      lastQuery = input?.value ?? "";
+      scheduleQuery();
+    });
     input.addEventListener("keydown", event => {
       if (event.key === "Enter") {
         event.preventDefault();
         void step(event.shiftKey ? -1 : 1);
       }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        close();
-      }
     });
 
-    countLabel = doc.createElement("span");
-    countLabel.setAttribute("data-chat-search-count", "");
-    countLabel.textContent = "0/0";
-
-    top.append(input, countLabel);
-
-    const toggles = doc.createElement("div");
-    toggles.setAttribute("data-chat-search-row", "");
-    toggles.append(
-      toggle("Regex", () => mode === "regex", () => {
+    field.append(
+      input,
+      toggle(".*", "Use regular expression", () => mode === "regex", () => {
         mode = mode === "regex" ? "literal" : "regex";
         scheduleQuery();
       }),
-      toggle("Aa", () => caseSensitive, () => {
+      toggle("Aa", "Match case", () => caseSensitive, () => {
         caseSensitive = !caseSensitive;
         scheduleQuery();
       }),
-      toggle("Whole word", () => wholeWord, () => {
+      toggle("ab", "Match whole word", () => wholeWord, () => {
         wholeWord = !wholeWord;
         scheduleQuery();
       }),
     );
 
-    const nav = doc.createElement("div");
-    nav.setAttribute("data-chat-search-row", "");
-    const previous = navButton("Previous", () => void step(-1));
-    const next = navButton("Next", () => void step(1));
-    nav.append(previous, next);
+    countLabel = doc.createElement("span");
+    countLabel.setAttribute("data-chat-search-count", "");
+    countLabel.setAttribute("aria-live", "polite");
+    countLabel.setAttribute("aria-atomic", "true");
+    countCurrent = doc.createElement("span");
+    countCurrent.setAttribute("data-chat-search-current", "");
+    countTotal = doc.createElement("span");
+    countTotal.setAttribute("data-chat-search-total", "");
+    countLabel.append(countCurrent, countTotal);
+    countLabel.hidden = true;
 
-    errorLabel = doc.createElement("div");
-    errorLabel.setAttribute("data-chat-search-error", "");
-    noteLabel = doc.createElement("div");
-    noteLabel.setAttribute("data-chat-search-note", "");
+    prevButton = navButton("Previous match (Shift+Enter)", "M 10 3 L 5 8 L 10 13", () => void step(-1));
+    nextButton = navButton("Next match (Enter)", "M 6 3 L 11 8 L 6 13", () => void step(1));
+    prevButton.setAttribute("data-chat-search-nav", "previous");
+    nextButton.setAttribute("data-chat-search-nav", "next");
 
-    element.append(top, toggles, nav, errorLabel, noteLabel);
+    const closeButton = doc.createElement("button");
+    closeButton.type = "button";
+    closeButton.setAttribute("data-chat-search-close", "");
+    closeButton.setAttribute("aria-label", "Close search");
+    closeButton.title = "Close (Esc)";
+    closeButton.append(svgIcon("M 4 4 L 12 12 M 12 4 L 4 12"));
+    closeButton.addEventListener("click", () => close());
+
+    row.append(field, countLabel, prevButton, nextButton, closeButton);
+
+    statusLabel = doc.createElement("div");
+    statusLabel.setAttribute("data-chat-search-status", "");
+    statusLabel.setAttribute("data-tone", "note");
+    statusLabel.hidden = true;
+
+    element.append(row, statusLabel);
     return element;
   }
 
   /** A pressed-state toggle button. */
-  function toggle(label: string, pressed: () => boolean, run: () => void): HTMLButtonElement {
+  function toggle(
+    symbol: string,
+    label: string,
+    pressed: () => boolean,
+    run: () => void,
+  ): HTMLButtonElement {
     const button = doc.createElement("button");
     button.type = "button";
     button.setAttribute("data-chat-search-toggle", "");
-    button.textContent = label;
+    button.textContent = symbol;
+    // The symbol is a finder convention, not a word: the accessible name and the
+    // tooltip carry the meaning, which is also what makes `Aa` legible to a
+    // reader who has never met it.
+    button.setAttribute("aria-label", label);
+    button.title = label;
     button.setAttribute("aria-pressed", String(pressed()));
     button.addEventListener("click", () => {
       run();
       button.setAttribute("aria-pressed", String(pressed()));
+      // Whole word has no meaning for a pattern, so the toggle reports the
+      // mode's effect instead of silently pretending to apply.
+      wholeWordButton?.toggleAttribute("disabled", mode === "regex");
+      if (wholeWordButton !== null) {
+        wholeWordButton.title =
+          mode === "regex" ? "Whole word applies to plain-text search only" : "Match whole word";
+      }
     });
+    if (symbol === "ab") wholeWordButton = button;
     return button;
   }
 
-  /** A previous/next button. */
-  function navButton(label: string, run: () => void): HTMLButtonElement {
+  /** A chevron button for stepping through matches. */
+  function navButton(label: string, path: string, run: () => void): HTMLButtonElement {
     const button = doc.createElement("button");
     button.type = "button";
-    button.setAttribute("data-chat-search-nav", "");
-    button.textContent = label;
+    button.setAttribute("aria-label", label);
+    button.title = label;
+    button.append(svgIcon(path));
     button.addEventListener("click", run);
     return button;
+  }
+
+  /**
+   * Draw one 16px stroke icon.
+   * @param path - the path data, in a 16px viewBox.
+   * @returns the svg element.
+   */
+  function svgIcon(path: string): SVGSVGElement {
+    const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "16");
+    svg.setAttribute("height", "16");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.6");
+    svg.setAttribute("stroke-linecap", "round");
+    const shape = doc.createElementNS("http://www.w3.org/2000/svg", "path");
+    shape.setAttribute("d", path);
+    svg.append(shape);
+    return svg;
   }
 
   /**
@@ -596,16 +783,66 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     root.style.right = `${Math.max(inset, Math.round(doc.defaultView?.innerWidth ?? 0) - rect.right)}px`;
   }
 
+  /**
+   * Mount the panel and put the caret in the field.
+   *
+   * Reopening restores the previous query instead of starting blank: a reader who
+   * dismissed the panel to read a paragraph has not finished searching. A text
+   * selection in the transcript seeds the field, which is what makes "select a
+   * word, hit the shortcut" work the way every other finder does.
+   */
   function open(): void {
     if (root !== null) {
       input?.focus();
+      input?.select();
       return;
     }
+    // Duck-typed rather than `instanceof HTMLElement`: this module is loaded in
+    // contexts (and tests) where the constructor is not a global, and the only
+    // capability needed afterwards is `focus()`.
+    const active: Element | null = doc.activeElement;
+    restoreFocusTo =
+      active !== null && typeof (active as HTMLElement).focus === "function"
+        ? (active as HTMLElement)
+        : null;
     const element = build();
     const host = deps.host?.() ?? doc.body;
     host.append(element);
     position();
-    input?.focus();
+    // The panel is anchored to the header corner, which moves when the window is
+    // resized; without this the card keeps a stale right offset and drifts off
+    // the corner or off screen.
+    doc.defaultView?.addEventListener("resize", position);
+    if (input !== null) {
+      const seeded = lastQuery === "" ? selectionSeed() : "";
+      if (seeded !== "") lastQuery = seeded;
+      input.value = lastQuery;
+      input.focus();
+      input.select();
+      if (lastQuery.trim() !== "") scheduleQuery();
+    }
+    syncTriggerExpanded(true);
+  }
+
+  /**
+   * Read the transcript selection as a starting query.
+   * @returns the first line, trimmed and bounded, or an empty string.
+   */
+  function selectionSeed(): string {
+    const transcriptRoot = transcript();
+    const selection = doc.defaultView?.getSelection?.();
+    if (transcriptRoot === null || selection === null || selection === undefined) return "";
+    if (selection.rangeCount === 0) return "";
+    const range = selection.getRangeAt(0);
+    if (!transcriptRoot.contains(range.commonAncestorContainer)) return "";
+    const text = selection.toString().split("\n")[0]?.trim() ?? "";
+    return text.slice(0, 120);
+  }
+
+  /** Mirror the panel's open state onto the header trigger. */
+  function syncTriggerExpanded(expanded: boolean): void {
+    const trigger = doc.querySelector("[data-chat-search-trigger]");
+    trigger?.setAttribute("aria-expanded", String(expanded));
   }
 
   function close(): void {
@@ -615,6 +852,7 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     }
     inFlight?.abort();
     inFlight = null;
+    doc.defaultView?.removeEventListener("resize", position);
     // Cleared unconditionally rather than through the handle: a panel that was
     // opened and closed without ever running a query has no highlighter yet, and
     // a registration left behind by an earlier query would keep painting matches
@@ -625,8 +863,15 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     root = null;
     input = null;
     countLabel = null;
-    noteLabel = null;
-    errorLabel = null;
+    countCurrent = null;
+    countTotal = null;
+    statusLabel = null;
+    prevButton = null;
+    nextButton = null;
+    wholeWordButton = null;
+    errorText = "";
+    builtPatternIsInvalid = false;
+    pendingAnswer = false;
     hostHits = [];
     current = 0;
     hostTotal = 0;
@@ -634,6 +879,17 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     lastAnswer = null;
     hostCountUsable = true;
     transcriptMissing = false;
+    syncTriggerExpanded(false);
+    // Focus returns to where the reader was. Dropping it on `body` leaves a
+    // keyboard reader with no position at all, which is worse than the panel
+    // never having opened.
+    const back = restoreFocusTo;
+    restoreFocusTo = null;
+    if (back !== null && back.isConnected) {
+      back.focus();
+      return;
+    }
+    doc.querySelector<HTMLElement>("[data-chat-search-trigger]")?.focus();
   }
 
   return {

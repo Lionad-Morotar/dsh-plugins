@@ -25,12 +25,16 @@ export interface ChatSearchTriggerProps {
  * @returns the trigger button.
  */
 export function ChatSearchTrigger({ open }: ChatSearchTriggerProps): ReactElement {
+  // Naming the chord in the tooltip is what teaches the faster path to a reader
+  // who only ever finds the button.
+  const chord = /Mac|iPhone|iPad/u.test(navigator.userAgent) ? "⌘F" : "Ctrl+F";
   return (
     <button
       type="button"
       data-chat-search-trigger=""
       aria-label="Search this conversation"
-      title="Search this conversation"
+      aria-expanded="false"
+      title={`Search this conversation (${chord})`}
       onClick={open}
     >
       <svg
