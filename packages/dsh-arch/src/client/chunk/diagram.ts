@@ -511,6 +511,195 @@ const descriptionText = (node: DiagramNode): string | null => {
 };
 
 /**
+ * Card corner radius; the plain body and the browser window share it.
+ *
+ * LikeC4's shape vocabulary is wider (`mobile`, `queue`, `bucket`, …), but only
+ * person, browser and storage occur in this repo's model, and a shape guessed
+ * wrong reads worse than a shape left as a card: everything else keeps this
+ * plain rounded rect.
+ */
+const NODE_RADIUS = 8;
+
+/** Person glyph: head radius and its centre, measured from the card's top. */
+const PERSON_HEAD_RADIUS = 10;
+const PERSON_HEAD_CY = 22;
+
+/** Browser chrome: the divider sits on this line, the window dots inside it. */
+const BROWSER_CHROME_HEIGHT = 30;
+
+/** Cylinder rim: half-height of the top ellipse. */
+const STORAGE_RIM_HEIGHT = 16;
+
+/**
+ * Slack allowed when deciding whether a container is the view's own frame.
+ *
+ * LikeC4 lays the outermost container out a few pixels inside `bounds`, and
+ * those few pixels are padding, not a smaller box: treating them as "does not
+ * cover" would paint a wash over the whole canvas.
+ */
+const CONTAINER_BOUNDS_TOLERANCE = 8;
+
+/**
+ * The grouping wash for a container that is not the view's frame.
+ *
+ * Faint on purpose: a container holds other cards, so it has to read as a
+ * region behind them rather than as one more card competing for the same
+ * attention. The leaf `cardFill` stays untouched.
+ */
+const containerFill = (): string => `color-mix(in srgb, ${INK.primary} 6%, ${INK.surface})`;
+
+/**
+ * Whether a node's rectangle is the view's own frame.
+ *
+ * Measured against `bounds`, not against `level`: a top-level container that
+ * sits beside its peers is not the canvas, and filling it would put a slab
+ * behind half the drawing.
+ */
+const coversView = (node: DiagramNode, bounds: DiagramView["bounds"]): boolean =>
+  Math.abs(node.x - bounds.x) <= CONTAINER_BOUNDS_TOLERANCE &&
+  Math.abs(node.y - bounds.y) <= CONTAINER_BOUNDS_TOLERANCE &&
+  Math.abs(node.x + node.width - (bounds.x + bounds.width)) <= CONTAINER_BOUNDS_TOLERANCE &&
+  Math.abs(node.y + node.height - (bounds.y + bounds.height)) <= CONTAINER_BOUNDS_TOLERANCE;
+
+/**
+ * One node's silhouette: the element carrying the card wash, the marks that
+ * name the shape, and where the label block has to start.
+ *
+ * `textTop` exists because a mark and a label compete for the same corner: a
+ * head or a chrome bar painted over the title is unreadable, and a title
+ * pushed down by hand per shape would drift the moment a shape is added.
+ */
+interface NodeBody {
+  readonly body: SVGElement;
+  readonly marks: readonly SVGElement[];
+  readonly textTop: number;
+}
+
+/**
+ * Build the body and marks for one node.
+ *
+ * A cylinder replaces the rect outright, because the rim is the whole point of
+ * the shape; a person and a browser keep the card, since the real object is
+ * boxy, and add the mark that identifies them.
+ */
+function paintNodeBody(node: DiagramNode, isContainer: boolean, bounds: DiagramView["bounds"]): NodeBody {
+  const { width, height } = node;
+  // A container that is the view's frame paints nothing: it spans the whole
+  // view, and an opaque wash there turned the canvas itself into a slab that
+  // swallowed every label inside it. Every other container gets the faint
+  // grouping wash so a region reads as a region.
+  const fill = isContainer ? (coversView(node, bounds) ? "none" : containerFill()) : cardFill(node.color);
+  // The frame is ink, not accent: a grouping that competes with its own
+  // children reads as one more card instead of a boundary.
+  const stroke = isContainer
+    ? `color-mix(in srgb, ${INK.primary} 18%, transparent)`
+    : cardStroke(node.color);
+  // A transparent container still has to be clickable across its whole
+  // frame-less interior, or selecting the grouping becomes a pixel hunt along
+  // a 1.5px border.
+  const pointerEvents = isContainer ? "all" : "visiblePainted";
+  const strokeWidth = isContainer ? 1 : 1.25;
+  const card = (): SVGElement =>
+    el("rect", {
+      width,
+      height,
+      rx: NODE_RADIUS,
+      fill,
+      stroke,
+      "stroke-width": strokeWidth,
+      "pointer-events": pointerEvents,
+    });
+
+  // A container is a grouping frame, not a card: its silhouette is the
+  // boundary, so a card's glyph there would read as a child of itself.
+  const shape = isContainer ? undefined : node.shape;
+
+  if (shape === "storage") {
+    const rim = Math.min(STORAGE_RIM_HEIGHT, height / 4);
+    // A half-ellipse as one cubic: the control offset that matches it is 4/3
+    // of the radius, the same approximation every SVG cylinder uses.
+    const bow = rim * (4 / 3);
+    const body = el("path", {
+      d:
+        `M 0 ${rim} L 0 ${height - rim} ` +
+        `C 0 ${height - rim + bow} ${width} ${height - rim + bow} ${width} ${height - rim} ` +
+        `L ${width} ${rim} ` +
+        `C ${width} ${rim + bow} 0 ${rim + bow} 0 ${rim} Z`,
+      fill,
+      stroke,
+      "stroke-width": strokeWidth,
+      "pointer-events": pointerEvents,
+    });
+    // The lid's lower half is the body's top edge, so the two share one
+    // silhouette and the stroke reads as the front rim rather than a seam.
+    const lid = el("ellipse", {
+      cx: width / 2,
+      cy: rim,
+      rx: width / 2,
+      ry: rim,
+      fill: "none",
+      stroke,
+      "stroke-width": strokeWidth,
+      "pointer-events": "none",
+    });
+    return { body, marks: [lid], textTop: rim * 2 + 12 };
+  }
+
+  if (shape === "browser") {
+    const chrome = Math.min(BROWSER_CHROME_HEIGHT, height / 3);
+    const divider = el("line", {
+      x1: 0,
+      y1: chrome,
+      x2: width,
+      y2: chrome,
+      stroke,
+      "stroke-width": strokeWidth,
+      "pointer-events": "none",
+    });
+    const dots = [0, 1, 2].map(index =>
+      el("circle", {
+        cx: 14 + index * 12,
+        cy: chrome / 2,
+        r: 3,
+        fill: "none",
+        stroke,
+        "stroke-width": strokeWidth,
+        "pointer-events": "none",
+      }),
+    );
+    return { body: card(), marks: [divider, ...dots], textTop: chrome + 14 };
+  }
+
+  if (shape === "person") {
+    const cx = width / 2;
+    const head = el("circle", {
+      cx,
+      cy: PERSON_HEAD_CY,
+      r: PERSON_HEAD_RADIUS,
+      fill: "none",
+      stroke,
+      "stroke-width": strokeWidth,
+      "pointer-events": "none",
+    });
+    // The shoulders complete the actor notation; without them a lone circle
+    // reads as a bullet or a status dot.
+    const shoulders = el("path", {
+      d:
+        `M ${cx - 18} ${PERSON_HEAD_CY + 28} ` +
+        `C ${cx - 18} ${PERSON_HEAD_CY + 12} ${cx + 18} ${PERSON_HEAD_CY + 12} ${cx + 18} ${PERSON_HEAD_CY + 28}`,
+      fill: "none",
+      stroke,
+      "stroke-width": strokeWidth,
+      "stroke-linecap": "round",
+      "pointer-events": "none",
+    });
+    return { body: card(), marks: [head, shoulders], textTop: PERSON_HEAD_CY + 40 };
+  }
+
+  return { body: card(), marks: [], textTop: 24 };
+}
+
+/**
  * Anchor rectangle for one edge, in host-client pixels.
  *
  * The label plate is the natural anchor (it is what the user aimed at), with
@@ -751,7 +940,6 @@ export function createDiagram(host: HTMLElement, view: DiagramView, opts: Diagra
     // there turned the canvas itself into a white slab that swallowed every
     // label inside it. The border and caption carry the grouping instead, in
     // the panel's own ink so the same drawing reads on light and dark hosts.
-    const fill = isContainer ? "none" : cardFill(node.color);
     const ring = el("rect", {
       x: -4,
       y: -4,
@@ -768,24 +956,14 @@ export function createDiagram(host: HTMLElement, view: DiagramView, opts: Diagra
       "pointer-events": "none",
       display: "none",
     });
-    const rect = el("rect", {
-      width: node.width,
-      height: node.height,
-      rx: 8,
-      fill,
-      // A transparent container still has to be clickable across its whole
-      // frame-less interior, or selecting the grouping becomes a pixel hunt
-      // along a 1.5px border.
-      "pointer-events": isContainer ? "all" : "visiblePainted",
-      // The frame is ink, not accent: a grouping that competes with its own
-      // children reads as one more card instead of a boundary.
-      stroke: isContainer ? `color-mix(in srgb, ${INK.primary} 18%, transparent)` : cardStroke(node.color),
-      "stroke-width": isContainer ? 1 : 1.25,
-    });
-    g.append(ring, rect);
+    const silhouette = paintNodeBody(node, isContainer, view.bounds);
+    g.append(ring, silhouette.body, ...silhouette.marks);
+    // The label block starts below whatever the shape drew there, so a head or
+    // a chrome bar never lands on the title.
+    const textTop = silhouette.textTop;
     const title = el("text", {
       x: 10,
-      y: 24,
+      y: textTop,
       fill: isContainer ? INK.secondary : INK.primary,
       "font-size": 16,
       "font-weight": 600,
@@ -796,7 +974,7 @@ export function createDiagram(host: HTMLElement, view: DiagramView, opts: Diagra
     if (node.technology) {
       const tech = el("text", {
         x: 10,
-        y: 44,
+        y: textTop + 20,
         fill: isContainer ? INK.tertiary : INK.secondary,
         "font-size": 13,
         "font-family": "system-ui,sans-serif",
@@ -806,16 +984,28 @@ export function createDiagram(host: HTMLElement, view: DiagramView, opts: Diagra
     }
     const description = descriptionText(node);
     if (description) {
-      const desc = el("text", {
-        x: 10,
-        y: node.technology ? 64 : 44,
-        fill: isContainer ? INK.tertiary : INK.secondary,
-        "font-size": 13,
-        "font-family": "system-ui,sans-serif",
-      });
-      const sliced = slicedDescription(description);
-      desc.textContent = sliced;
-      g.append(desc);
+      // The block starts under the title (and the technology line when there is
+      // one), then wraps to the card's inner width. A shape's marks already
+      // pushed `textTop` down, so the first line clears them by construction.
+      const descTop = node.technology ? textTop + 40 : textTop + 20;
+      const innerWidth = node.width - DESCRIPTION_GUTTER * 2;
+      const lines = wrapDescription(description, innerWidth);
+      // The four-line cut puts its ellipsis on the fourth line. A card that
+      // only fits fewer lines drops that line, so the ellipsis has to move to
+      // whichever line is actually the last one painted.
+      const room = lines.filter((_, index) => descTop + index * DESCRIPTION_LINE_HEIGHT <= node.height - DESCRIPTION_GUTTER).length;
+      const visible = room < lines.length ? ellipsizeLast(lines.slice(0, room), innerWidth) : lines;
+      for (const [index, line] of visible.entries()) {
+        const desc = el("text", {
+          x: DESCRIPTION_GUTTER,
+          y: descTop + index * DESCRIPTION_LINE_HEIGHT,
+          fill: isContainer ? INK.tertiary : INK.secondary,
+          "font-size": DESCRIPTION_FONT_SIZE,
+          "font-family": "system-ui,sans-serif",
+        });
+        desc.textContent = line;
+        g.append(desc);
+      }
     }
     nodeLayer.append(g);
     nodeEls.set(node.id, g);
@@ -1264,8 +1454,93 @@ export function createDiagram(host: HTMLElement, view: DiagramView, opts: Diagra
   return handle;
 };
 
-/** Labels clip at one line; the ellipsis marks the cut. */
-function slicedDescription(text: string): string {
-  const sliced = text.slice(0, 46);
-  return sliced.length === 46 ? `${sliced}…` : sliced;
+/**
+ * Labels wrap at this many lines; the last one carries the ellipsis.
+ *
+ * Four is what fits a `md` card under its title and technology line without
+ * the block running past the bottom edge.
+ */
+const DESCRIPTION_MAX_LINES = 4;
+
+/** Type size and side gutter of the description block, in view units. */
+const DESCRIPTION_FONT_SIZE = 13;
+const DESCRIPTION_GUTTER = 10;
+
+/** Vertical advance between description lines. */
+const DESCRIPTION_LINE_HEIGHT = 16;
+
+/**
+ * Break one description into lines that fit the card, at most
+ * {@link DESCRIPTION_MAX_LINES} of them, ellipsis on the last.
+ *
+ * Widths come from `measureEm` because the SVG is built before any layout
+ * engine can measure it. Latin text breaks on spaces so words stay whole; CJK
+ * has no such delimiter and breaks per character, which is what a reader
+ * expects. An explicit newline is a break the author asked for, so it is kept.
+ */
+function wrapDescription(text: string, maxWidth: number): string[] {
+  const limit = Math.max(maxWidth / DESCRIPTION_FONT_SIZE, 1);
+  const lines: string[] = [];
+
+  for (const paragraph of text.split("\n")) {
+    // Latin runs break on spaces; a CJK run has none and breaks per character.
+    const chunks = paragraph.match(/\s+|[^\s]+/gu) ?? [];
+    let line = "";
+    const push = (): void => {
+      // A space is appended optimistically before the next chunk is known to
+      // fit; if it did not, the space is still trailing and would widen the
+      // line past the limit it was measured against.
+      const trimmed = line.trimEnd();
+      if (trimmed !== "") lines.push(trimmed);
+      line = "";
+    };
+
+    for (const chunk of chunks) {
+      if (/^\s+$/u.test(chunk)) {
+        // A space only survives mid-line; a leading one would indent the line.
+        if (line !== "") line += " ";
+        continue;
+      }
+      if (measureEm(line + chunk) <= limit) {
+        line += chunk;
+        continue;
+      }
+      // The chunk does not fit after what is already there: close this line
+      // and carry the chunk down, splitting it per character when it is wider
+      // than a whole line on its own.
+      push();
+      let rest = chunk;
+      while (measureEm(rest) > limit) {
+        let take = "";
+        for (const char of rest) {
+          if (measureEm(take + char) > limit) break;
+          take += char;
+        }
+        // A limit below one character would spin forever; take one and move on.
+        if (take === "") take = rest.slice(0, 1);
+        lines.push(take);
+        rest = rest.slice(take.length);
+      }
+      line = rest;
+    }
+    push();
+  }
+
+  if (lines.length <= DESCRIPTION_MAX_LINES) return lines;
+  return ellipsizeLast(lines.slice(0, DESCRIPTION_MAX_LINES), maxWidth);
+}
+
+/**
+ * Mark a truncated block: the last kept line gains an ellipsis, trimmed until
+ * the mark still fits the card. Shared by the four-line cap and by a card too
+ * short to paint every wrapped line, so both cuts read the same way.
+ */
+function ellipsizeLast(lines: readonly string[], maxWidth: number): string[] {
+  if (lines.length === 0) return [];
+  const limit = Math.max(maxWidth / DESCRIPTION_FONT_SIZE, 1);
+  const kept = [...lines];
+  let last = kept[kept.length - 1] ?? "";
+  while (last !== "" && measureEm(`${last}…`) > limit) last = last.slice(0, -1);
+  kept[kept.length - 1] = `${last.trimEnd()}…`;
+  return kept;
 }
