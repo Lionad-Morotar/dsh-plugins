@@ -15,6 +15,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 
 import {
+  refActionIssue,
   resetConfirmIssue,
   type CommitActionIssue,
   type CommitActionState,
@@ -89,6 +90,9 @@ const FIELD: CSSProperties = {
   font: "inherit",
 };
 
+/** The colour a consequence the reader cannot undo is painted in. */
+const DANGER = "var(--dsw-alias-label-error, crimson)";
+
 const ROW: CSSProperties = { display: "flex", gap: 8, marginTop: 12, justifyContent: "flex-end" };
 
 const BUTTON: CSSProperties = {
@@ -120,6 +124,9 @@ function formTitle(kind: CommitActionState["kind"], t: Translate): string {
   if (kind === "merge") return t("commit.action.merge.title");
   if (kind === "rebase") return t("commit.action.rebase.title");
   if (kind === "reset") return t("commit.action.reset.title");
+  if (kind === "delete-tag") return t("ref.action.deleteTag.title");
+  if (kind === "rename-branch") return t("ref.action.renameBranch.title");
+  if (kind === "delete-branch") return t("ref.action.deleteBranch.title");
   return t("commit.action.checkout.title");
 }
 
@@ -142,6 +149,15 @@ function submitText(state: CommitActionState, submitting: boolean, t: Translate)
   }
   if (state.kind === "reset") {
     return submitting ? t("commit.action.reset.submitting") : t("commit.action.reset.submit");
+  }
+  if (state.kind === "delete-tag") {
+    return submitting ? t("ref.action.deleteTag.submitting") : t("ref.action.deleteTag.submit");
+  }
+  if (state.kind === "rename-branch") {
+    return submitting ? t("ref.action.renameBranch.submitting") : t("ref.action.renameBranch.submit");
+  }
+  if (state.kind === "delete-branch") {
+    return submitting ? t("ref.action.deleteBranch.submitting") : t("ref.action.deleteBranch.submit");
   }
   if (state.kind === "create-branch" && state.checkout === true) {
     return t("commit.action.createBranch.submitCheckedOut");
@@ -295,6 +311,12 @@ export function CommitActionView({
   // refuses it anyway; saying so here keeps the form from offering a click that
   // cannot work.
   const resetDetached = state.kind === "reset" && (branch === undefined || branch === null);
+  // The three ref edits act on a name, not on the commit row: the same rule the
+  // validator uses is read here so the button is unusable before a request can
+  // exist, and the name being deleted is the one the chip showed.
+  const refIssue = refActionIssue(state, branch);
+  const ref = state.ref;
+  const destructive = state.kind === "delete-tag" || state.kind === "delete-branch";
 
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
@@ -321,9 +343,11 @@ export function CommitActionView({
             overflow: "hidden",
             textOverflow: "ellipsis",
           }}
-          title={`${state.target.hash} ${state.target.subject}`}
+          title={`${ref === undefined ? "" : `${ref.name} @ `}${state.target.hash} ${state.target.subject}`}
         >
-          {`${shortHash(state.target.hash)} ${state.target.subject}`}
+          {ref === undefined
+            ? `${shortHash(state.target.hash)} ${state.target.subject}`
+            : `${ref.name} @ ${shortHash(state.target.hash)}`}
         </span>
 
         {state.kind === "checkout" ? (
@@ -447,6 +471,40 @@ export function CommitActionView({
               </div>
             )}
           </>
+        ) : state.kind === "rename-branch" ? (
+          <>
+            <p style={{ margin: "8px 0 0", opacity: 0.7 }}>{t("ref.action.renameBranch.hint")}</p>
+            <label style={LABEL}>
+              <span>{t("ref.action.renameBranch.label")}</span>
+              <input
+                data-testid="gx-commit-action-name"
+                style={FIELD}
+                value={state.name}
+                placeholder={t("ref.action.renameBranch.placeholder")}
+                spellCheck={false}
+                autoComplete="off"
+                disabled={submitting}
+                onChange={event => onEdit({ name: event.currentTarget.value })}
+                onFocus={event => event.currentTarget.select()}
+                autoFocus
+              />
+            </label>
+          </>
+        ) : state.kind === "delete-tag" ? (
+          <p data-testid="gx-commit-action-danger" style={{ margin: "8px 0 0", color: DANGER }}>
+            {t("ref.action.deleteTag.hint")}
+          </p>
+        ) : state.kind === "delete-branch" ? (
+          <>
+            <p data-testid="gx-commit-action-danger" style={{ margin: "8px 0 0", color: DANGER }}>
+              {t("ref.action.deleteBranch.hint")}
+            </p>
+            {refIssue === null ? null : (
+              <div data-testid="gx-commit-action-ref-warning" style={{ marginTop: 8, color: DANGER }}>
+                {issueText(refIssue, t)}
+              </div>
+            )}
+          </>
         ) : (
           <label style={LABEL}>
             <span>{t("commit.action.name")}</span>
@@ -542,9 +600,9 @@ export function CommitActionView({
           </button>
           <button
             type="submit"
-            style={BUTTON}
+            style={destructive ? { ...BUTTON, borderColor: DANGER, color: DANGER } : BUTTON}
             data-testid="gx-commit-action-submit"
-            disabled={submitting || resetIssue !== null || resetDetached || mainlineMissing}
+            disabled={submitting || resetIssue !== null || resetDetached || mainlineMissing || refIssue !== null}
             autoFocus={state.kind === "checkout" || state.kind === "rebase"}
           >
             {submitText(state, submitting, t)}

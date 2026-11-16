@@ -28,7 +28,7 @@
 
 ## 核心能力
 
-- 宿主服务 `GitExplorerService`：Typert Remote 服务，服务名与线命名空间都是 `gitExplorer`，向客户端暴露 `snapshot` / `query` / `commit` / `show` / `branches` / `switchBranch` / `run` 七个端点。`branches` 是只读的分支清单；`show` 按 `<hash>:<path>` 只读读取某个提交版本的单文件内容页；`switchBranch` 切换已有本地分支；`run` 是唯一的通用写端点，封闭的八种 operation（建标签、建分支、检出提交、拣选、回退提交、合并、变基、reset）逐项校验后各建一条 git 命令，既没有自由 argv，也不接受客户端给目录。
+- 宿主服务 `GitExplorerService`：Typert Remote 服务，服务名与线命名空间都是 `gitExplorer`，向客户端暴露 `snapshot` / `query` / `commit` / `show` / `branches` / `switchBranch` / `run` 七个端点。`branches` 是只读的分支清单；`show` 按 `<hash>:<path>` 只读读取某个提交版本的单文件内容页；`switchBranch` 切换已有本地分支；`run` 是唯一的通用写端点，封闭的十二种 operation（建标签、建分支、检出提交、检出标签、拣选、回退提交、合并、变基、reset、删除标签、重命名分支、删除分支）逐项校验后各建一条 git 命令，既没有自由 argv，也不接受客户端给目录。十二种里只有检出标签不带对象 id：它发标签名，由宿主剥成提交。
 - 客户端传输走连接服务的原生 RPC：`ctx.get("connection").rpc.call(rpc, "/api", "gitExplorer/<method>", { args: { request } }, signal)`，返回值是 `{ ok, value }` 传输封套。之所以不用 `ctx.remote.gitExplorer`：那个类型化命名空间只存在于「用 `ctx.remote.$mount()` 挂载了生成贡献物」的包里，第三方包没有生成物；宿主侧的 `typertRemote` 绑定会被网关的 source-mode 发现枚举，路由 `/api/gitExplorer/<method>` 因此开箱可用。
 - 只走 argv：所有 git 调用都是数组，从 `git` 开始，不拼 shell；每条命令 20s 超时、4MB 输出预算，超出走 spill 回读，stdout 有损时明确失败而不是交出半页数据。
 - 仓库快照：仓库根、当前分支与 HEAD（含游离 HEAD、领先 / 落后）、按 hash 分组的引用、工作区变更、逐文件增删行数、首页提交与泳道、原始 `git status --porcelain=v2 -z` 文本（供文件树着色复用）。快照还带 `remotes`：`git remote -v` 的远端清单，每个名字一条、按名字字典序，同时有 fetch 与 push 时取 fetch URL，只有 push 时用 push URL；URL 原样保留不做归一化（归一化与 provider 识别在客户端），所以 `git@host:owner/repo.git` 与 `https://host/owner/repo` 在这里是两个不同的字符串。
@@ -87,6 +87,27 @@
 
 十项共同的边界：写请求是封闭 union，没有自由 argv，也没有 `cwd`，哈希必须是完整对象 id；`expectedHead` / `expectedBranch` 是前置，Host 在动手前复核（后者对 Hard 必填），拒绝时仓库保持 `unchanged`。冲突一律不自动解决。首期不做 push、强制更新、签名与交互式 rebase，也不做 `git clean`。
 
+## 提交行与 ref 的右键菜单
+
+提交行本身的十项动作见上一节，这一节说的是同一行上的引用。历史行的分支、标签与远程分支 chip 各自可右键：chip 上的菜单回答「对这个引用做什么」，行空白处的右键仍是提交菜单。两者不共用一套 action id（`commit.*` 与 `ref.*`），也不互相顶替。`Shift+F10` 与 ContextMenu 键永远开提交菜单，键盘没有「指针下是哪个 chip」这回事。所有写行与提交菜单一样绑定打开时的会话：会话切换之后，表单行会放弃并提示，分支检出直接不执行，都不会把旧工作树的引用发到新工作树去改。
+
+- 标签 chip 三项：检出此标签、删除标签…、复制标签名。
+  - 检出由宿主自己 `git rev-parse <ref>^{commit}` 剥离，再 `git switch --detach <commit>`。客户端只发标签名，不发对象 id，所以标签在页面加载之后被改写时仍落在它现在指向的提交上。附注标签（以及标签指向标签）由 `^{commit}` 一次剥到底，不手写 peel 循环；标签不存在时按 `invalid-request` 拒绝，HEAD 不动。
+  - 它进入游离 HEAD，不创建本地分支，也不动任何分支指针。工作区脏时沿用检出提交的自动 stash：先暂存，切换后放回，恢复冲突时保留 stash 条目并把结果标成 `partial`。
+  - 删除先用 `show-ref --verify` 证明 `refs/tags/<name>` 存在，缺失就拒绝，不靠 git 的文案。
+- 本地分支 chip 四项：检出此分支、重命名分支…、删除分支…、复制分支名。
+  - 检出直接走顶栏那个 `switchBranch` 端点（`git switch --no-guess <分支名>`）：自动 stash、被其他工作树占用、名字形状校验全是同一条路径，不另造一份切换或暂存逻辑。被别的工作树检出的分支由 git 原样拒绝，本面板不改写那句原因。
+  - HEAD 已经在该分支上时这一行禁用并写明「已经在当前分支」，不是隐藏：菜单的第一行在两个分支之间变没，读起来就是另一个菜单。
+- 远程分支 chip 一项：复制远程分支名。远程引用在本面板里只读：要检出得先建本地跟踪分支，那不在这个面板的范围内。
+- 删除分支只用 `git branch -d`，不做 `-D`。`-d` 会拒绝还没并入当前分支或上游的分支，那句拒绝就是面板承诺的安全边界；`-D` 会把它绕过去，而右键菜单不该有一个「明知会被 git 拒绝却照样删掉」的入口。
+- 检出成功后的落点按动作选：检出标签选它剥出来的那个提交（游离），检出分支选该分支的 HEAD。两条路径都刷新快照、历史、分支清单与工作区摘要；分支检出复用顶栏共享 store 的 revision，所以面板与顶栏不会对「当前是哪个分支」有不同说法。
+- 五件不做的事，各有理由：
+  - Push Tag：本面板不联网，也不 fetch、不 push。推远端要凭据、要处理 non-fast-forward 与权限拒绝，那是终端的活。
+  - Push Branch：同上；而且「推到哪个远端、用哪个远端分支名」是一次右键承担不了的对话。
+  - Create Archive：`git archive` 产出的是一个文件而不是仓库状态，本面板没有「把文件放哪」的对话，生成物会落在一个读者没选过的位置。
+  - Unselect in Branches Dropdown：这个动作描述的是另一个客户端下拉框里的选中状态。本面板的分支选中就是历史光标与顶栏当前分支，右键引用菜单不拥有它们。
+  - View Details：提交详情已经在右栏，选中那一行就是看详情；再放一行只会把读者刚做过的点击重复一遍。
+
 ## 引用提交
 
 提交详情面板头部右侧有一个「引用」按钮，把当前选中的提交插进输入框，成为一颗结构化 chip。
@@ -115,6 +136,7 @@
 | 过滤变更 / 搜索提交 | 直接输入 | 各栏面板头的输入框；变更按路径子串，历史按提交信息搜整个仓库 |
 | 选择提交 / 跳转文件 | — | 指针操作（提交行、变更行、父提交 chip、提交详情文件行）；文件行是原生按钮，Tab 可达，Enter / Space 与触屏单击同样触发打开 |
 | 提交行右键动作 | 右键提交行 | 右键即选中该行并列出复制与写动作；菜单关闭后焦点回到原行 |
+| ref chip 右键动作 | 右键分支 / 标签 / 远程分支 chip | 只对该 chip 出 ref 菜单（检出、删除、重命名、复制），不改变行选中；行空白处仍是提交菜单 |
 | 看完整引用名 | 悬浮 | 历史行上的分支 / 标签 chip 最多显示两个、超出 12ch 截断；悬浮弹出完整名字 |
 | 过滤本地分支 | 直接输入 | 浮层打开即聚焦搜索框；子序列匹配，命中片段高亮 |
 | 移动分支光标 | `↓` / `↑` | 跳过被其他工作树占用的行，两端不循环 |
@@ -130,7 +152,7 @@
 
 ## 已知边界
 
-- 面板不是完整客户端：会写仓库的只有提交行右键菜单里的十项动作与顶栏的分支切换。暂存、提交、推送、拉取与 `git clean` 都不在这里做，也没有自由 argv 入口。
+- 面板不是完整客户端：会写仓库的只有提交行右键菜单里的十项动作、ref chip 菜单里的检出与三种引用编辑，以及顶栏的分支切换。暂存、提交、推送、拉取与 `git clean` 都不在这里做，也没有自由 argv 入口。
 - 分支清单只列本地分支：不列远程跟踪分支，也不自动建跟踪分支。`--no-guess` 之后，只在 `origin` 上存在的名字不会被悄悄建成同名本地分支，需要先在终端里 checkout 或 `git branch --track`。
 - 自动 stash 只负责切换前后的保存与放回：不做自动合并，冲突时改动留在 stash 条目里等人工处理；也不清理 stash 列表（本插件创建的条目带 `git-explorer: 切换 <分支> 前自动暂存` 说明，需要时自行 drop）。
 - 被另一个工作树检出的分支在浮层里禁用，键盘也会跳过：判定来自 `git worktree list --porcelain` 与当前工作树根的字符串比较。
@@ -153,8 +175,8 @@ node .nsl/chain/accept-s2-git-data.mjs  # 父边集合对 oracle、泳道不变�
 node .nsl/chain/accept-s3-git-view.mjs  # 变更对真实 status、提交详情对 git show、跳转参数、行窗口
 ```
 
-单包：`pnpm --filter dsh-git-explorer test`（720 用例）、`typecheck`、`build`。`test/real-repo.test.ts` 会直接读本仓库，把快照的父边与 `git log --parents` 对一遍。
+单包：`pnpm --filter dsh-git-explorer test`（785 用例）、`typecheck`、`build`。`test/real-repo.test.ts` 会直接读本仓库，把快照的父边与 `git log --parents` 对一遍。
 
 ## 结构
 
-宿主半在 `src/host/`：`parse.ts`（log / refs / porcelain v2）、`lanes.ts`（泳道）、`git.ts`（argv runner 与预算）、`snapshot.ts` / `query.ts` / `detail.ts` / `show.ts` / `branches.ts`（数据端点）、`switch.ts`（切换已有本地分支）、`actions/`（封闭的写端点：`run.ts` 校验与分发、`state.ts` 读动作前置、`names.ts` 校验引用名、`refs.ts` 建标签与分支、`history.ts` 拣选与回退提交、`integrate.ts` 合并与变基、`reset.ts` 三档 reset、`queue.ts` 按工作树根串行、`stash.ts` 自动暂存）、`failure.ts`（错误码）。客户端 `model.ts` 负责分组、图布局、行窗口与提交跳转，`cursor.ts` 是两栏共用的键位表与光标落点/跟随计算，`filter.ts` 是变更栏的路径过滤，`history-query.ts` 把「当前这一页是哪个查询的第几页」变成一个请求构造函数（搜索与分页共用它，所以分页不会丢掉查询），`pane-width.ts` 与 `detail-height.ts` 分别是竖向与横向分隔条的存储、夹取与键位翻译（纯函数，测试注入 store），`history-columns.ts` 是历史栏四列的宽度模型与稀疏持久化（同样纯函数、同样可注入 store），`font-scale.ts` 是宿主字号轴、历史行高换算与 `theme` 服务的注入订阅，`view-memory.ts` 是按会话保存浏览位置的记录与其注册表，`working-tree-pane.tsx` 是选中未提交行时的右栏工作区摘要，`view.tsx` 只做装配、拖拽与跳转；顶栏分支面在 `branch-action.tsx`（触发器与浮层）、`branch-search.ts`（子序列匹配与光标移动）、`branch-store.ts`（客户端半共享的分支清单与 revision）。判据脚本从 `lib/index.js` 取 `__test`，在没有宿主上下文的情况下驱动解析与泳道。
+宿主半在 `src/host/`：`parse.ts`（log / refs / porcelain v2）、`lanes.ts`（泳道）、`git.ts`（argv runner 与预算）、`snapshot.ts` / `query.ts` / `detail.ts` / `show.ts` / `branches.ts`（数据端点）、`switch.ts`（切换已有本地分支）、`actions/`（封闭的写端点：`run.ts` 校验与分发、`state.ts` 读动作前置、`names.ts` 校验引用名、`refs.ts` 建标签与分支、删除与改名、剥标签、`history.ts` 拣选与回退提交、`integrate.ts` 合并与变基、`reset.ts` 三档 reset、`queue.ts` 按工作树根串行、`stash.ts` 自动暂存）、`failure.ts`（错误码）。客户端 `model.ts` 负责分组、图布局、行窗口与提交跳转，`cursor.ts` 是两栏共用的键位表与光标落点/跟随计算，`filter.ts` 是变更栏的路径过滤，`history-query.ts` 把「当前这一页是哪个查询的第几页」变成一个请求构造函数（搜索与分页共用它，所以分页不会丢掉查询），`pane-width.ts` 与 `detail-height.ts` 分别是竖向与横向分隔条的存储、夹取与键位翻译（纯函数，测试注入 store），`history-columns.ts` 是历史栏四列的宽度模型与稀疏持久化（同样纯函数、同样可注入 store），`font-scale.ts` 是宿主字号轴、历史行高换算与 `theme` 服务的注入订阅，`view-memory.ts` 是按会话保存浏览位置的记录与其注册表，`working-tree-pane.tsx` 是选中未提交行时的右栏工作区摘要，`view.tsx` 只做装配、拖拽与跳转；顶栏分支面在 `branch-action.tsx`（触发器与浮层）、`branch-search.ts`（子序列匹配与光标移动）、`branch-store.ts`（客户端半共享的分支清单与 revision）。判据脚本从 `lib/index.js` 取 `__test`，在没有宿主上下文的情况下驱动解析与泳道。

@@ -21,7 +21,7 @@ import type { PaneWidthStorage } from "../src/client/pane-width.ts";
 import { setBranchKitForTest, type HostMenuProps } from "../src/client/platform.ts";
 import { createGitExplorerView } from "../src/client/view.tsx";
 import type { GitRemoteFace, RemoteResult } from "../src/client/wire.ts";
-import type { GitCommitNode, GitQueryResult, GitSnapshot, GitSnapshotResult } from "../src/host/types.ts";
+import type { GitCommitNode, GitQueryResult, GitRef, GitSnapshot, GitSnapshotResult } from "../src/host/types.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -933,11 +933,11 @@ describe("the commit row's context menu", () => {
     expect(onCommitMenu).not.toHaveBeenCalled();
   });
 
-  function viewCommit(hash: string, subject: string): GitCommitNode {
-    return { hash, parents: [], author: "Alice", time: 1_700_000_000, subject, refs: [] };
+  function viewCommit(hash: string, subject: string, refs: readonly GitRef[] = []): GitCommitNode {
+    return { hash, parents: [], author: "Alice", time: 1_700_000_000, subject, refs };
   }
 
-  function viewSnapshot(hashes: readonly string[]): GitSnapshot {
+  function viewSnapshot(hashes: readonly string[], refs: Readonly<Record<string, readonly GitRef[]>> = {}): GitSnapshot {
     return {
       root: "/repo",
       isRepository: true,
@@ -946,7 +946,7 @@ describe("the commit row's context menu", () => {
       changes: [],
       stats: [],
       status: "",
-      commits: hashes.map(hash => viewCommit(hash, `subject ${hash}`)),
+      commits: hashes.map(hash => viewCommit(hash, `subject ${hash}`, refs[hash] ?? [])),
       lanes: [],
       remotes: [],
       counts: { commits: hashes.length, branches: 0, changes: 0 },
@@ -960,7 +960,11 @@ describe("the commit row's context menu", () => {
   }
 
   function remoteHarness(
-    options: { hashes?: readonly string[]; snapshots?: readonly (readonly string[])[] } = {},
+    options: {
+      hashes?: readonly string[];
+      snapshots?: readonly (readonly string[])[];
+      refs?: Readonly<Record<string, readonly GitRef[]>>;
+    } = {},
   ): RemoteHarness {
     const queued = [...(options.snapshots ?? [])];
     let snapshots = 0;
@@ -969,7 +973,7 @@ describe("the commit row's context menu", () => {
       snapshot: vi.fn(async (): Promise<RemoteResult<GitSnapshotResult>> => {
         snapshots += 1;
         const hashes = queued.shift() ?? options.hashes ?? ["hash00", "hash01", "hash02"];
-        return { ok: true, value: { ok: true, snapshot: viewSnapshot(hashes) } };
+        return { ok: true, value: { ok: true, snapshot: viewSnapshot(hashes, options.refs) } };
       }),
       query: vi.fn(
         async (): Promise<RemoteResult<GitQueryResult>> => ({
@@ -1202,5 +1206,218 @@ describe("the commit row's context menu", () => {
 
     expect(execCommand).toHaveBeenCalledWith("copy");
     expect(copied).toBe("hash01");
+  });
+
+  it("copies a tag name from the chip menu through the same clipboard path", async () => {
+    const harness = remoteHarness({ refs: { hash01: [{ kind: "tag", name: "v1.0.0", head: false }] } });
+    await mountView(harness.face);
+    const snapshotCalls = harness.snapshotCalls();
+    const target = commitRows()[1];
+    const chip = target?.querySelector<HTMLElement>('.gx-ref[data-ref-kind="tag"]');
+    if (target === undefined || chip === null || chip === undefined) throw new Error("tag chip missing");
+
+    await act(async () => {
+      rightClick(chip, 210, 96);
+    });
+
+    expect(menu()?.textContent).toContain("ref.menu.copyTag");
+    // The gesture names a ref, not a commit: it must not move the selection.
+    expect(target.dataset.selected).toBe("false");
+
+    await act(async () => {
+      menuItem("ref.copyTag").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    expect(writeText).toHaveBeenCalledWith("v1.0.0");
+    expect(menu()).toBeUndefined();
+    expect(harness.snapshotCalls()).toBe(snapshotCalls);
+    expect(target.dataset.selected).toBe("false");
+  });
+});
+
+describe("the ref chip's context menu", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  /** One row carrying all three chip kinds plus a row with none. */
+  function taggedCommits(): GitCommitNode[] {
+    return [
+      {
+        hash: "hash00",
+        parents: [],
+        author: "Alice",
+        time: 1_700_000_000,
+        subject: "release",
+        refs: [
+          { kind: "tag", name: "v1.0.0", head: false },
+          { kind: "branch", name: "main", head: true },
+          { kind: "remote", name: "origin/main", head: false },
+        ],
+      },
+      { hash: "hash01", parents: [], author: "Alice", time: 1_699_999_000, subject: "plain", refs: [] },
+    ];
+  }
+
+  async function mountPane(): Promise<{ onRefMenu: ReturnType<typeof vi.fn>; onCommitMenu: ReturnType<typeof vi.fn> }> {
+    const list = taggedCommits();
+    const onRefMenu = vi.fn();
+    const onCommitMenu = vi.fn();
+    await act(async () => {
+      root.render(
+        createElement(HistoryPane, {
+          commits: list,
+          graph: list.map(() => ({ lane: 0, color: 0, merge: false, segments: [] })),
+          selectedHash: undefined,
+          headHash: list[0]?.hash ?? null,
+          total: list.length,
+          hasMore: false,
+          loadingMore: false,
+          loadError: undefined,
+          searching: false,
+          search: "",
+          t,
+          onSelect: () => undefined,
+          onLoadMore: () => undefined,
+          onSearch: () => undefined,
+          onCommitMenu,
+          onRefMenu,
+        }),
+      );
+    });
+    return { onRefMenu, onCommitMenu };
+  }
+
+  function rightClick(element: HTMLElement, x: number, y: number): MouseEvent {
+    const event = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: x,
+      clientY: y,
+      button: 2,
+    });
+    element.dispatchEvent(event);
+    return event;
+  }
+
+  function chip(kind: string): HTMLElement {
+    const found = host.querySelector<HTMLElement>(`[data-testid="git-history-refs"] .gx-ref[data-ref-kind="${kind}"]`);
+    if (found === null) throw new Error(`${kind} chip missing`);
+    return found;
+  }
+
+  it("reports the right-clicked chip's kind and name instead of the commit", async () => {
+    const { onRefMenu, onCommitMenu } = await mountPane();
+
+    await act(async () => {
+      rightClick(chip("tag"), 160, 80);
+    });
+
+    expect(onRefMenu).toHaveBeenCalledTimes(1);
+    expect(onRefMenu.mock.calls[0]?.[0]).toEqual({ kind: "tag", name: "v1.0.0", current: false });
+    expect(onRefMenu.mock.calls[0]?.[1]).toEqual({ x: 160, y: 80 });
+    expect(onCommitMenu).not.toHaveBeenCalled();
+  });
+
+  it("names a branch chip as the current branch when HEAD is on it", async () => {
+    const { onRefMenu } = await mountPane();
+
+    await act(async () => {
+      rightClick(chip("branch"), 10, 10);
+    });
+
+    expect(onRefMenu.mock.calls[0]?.[0]).toEqual({ kind: "branch", name: "main", current: true });
+  });
+
+  it("names a remote chip with the remote kept in the name", async () => {
+    const { onRefMenu } = await mountPane();
+
+    await act(async () => {
+      rightClick(chip("remote"), 10, 10);
+    });
+
+    expect(onRefMenu.mock.calls[0]?.[0]).toEqual({ kind: "remote", name: "origin/main", current: false });
+  });
+
+  it("keeps the full ref name on the chip for the menu, not the truncated label", async () => {
+    const full = "worktree-git-explorer-refs-inline-and-a-long-slug-tail";
+    const list: GitCommitNode[] = [
+      { hash: "hash00", parents: [], author: "Alice", time: 1_700_000_000, subject: "release", refs: [{ kind: "tag", name: full, head: false }] },
+    ];
+    const onRefMenu = vi.fn();
+    await act(async () => {
+      root.render(
+        createElement(HistoryPane, {
+          commits: list,
+          graph: list.map(() => ({ lane: 0, color: 0, merge: false, segments: [] })),
+          selectedHash: undefined,
+          headHash: "hash00",
+          total: 1,
+          hasMore: false,
+          loadingMore: false,
+          loadError: undefined,
+          searching: false,
+          search: "",
+          t,
+          onSelect: () => undefined,
+          onLoadMore: () => undefined,
+          onSearch: () => undefined,
+          onCommitMenu: () => undefined,
+          onRefMenu,
+        }),
+      );
+    });
+    const target = host.querySelector<HTMLElement>('.gx-ref[data-ref-kind="tag"]');
+    if (target === null) throw new Error("tag chip missing");
+    expect(target.dataset.refName).toBe(full);
+
+    await act(async () => {
+      rightClick(target, 20, 20);
+    });
+
+    expect(onRefMenu.mock.calls[0]?.[0]).toMatchObject({ kind: "tag", name: full });
+  });
+
+  it("keeps the commit menu for a right-click on the row's blank area", async () => {
+    const { onRefMenu, onCommitMenu } = await mountPane();
+    const row = host.querySelector<HTMLElement>('[data-testid="git-history-row"]');
+    const subjectText = row?.querySelector<HTMLElement>(".gx-subject-text");
+    if (row === null || subjectText === null || subjectText === undefined) throw new Error("row or subject text missing");
+
+    await act(async () => {
+      rightClick(subjectText, 240, 30);
+    });
+
+    expect(onRefMenu).not.toHaveBeenCalled();
+    expect(onCommitMenu).toHaveBeenCalledTimes(1);
+    expect(onCommitMenu.mock.calls[0]?.[0]).toEqual({ hash: "hash00", subject: "release" });
+  });
+
+  it("keeps Shift+F10 on the commit menu, because the keyboard has no chip under it", async () => {
+    const { onRefMenu, onCommitMenu } = await mountPane();
+    const row = host.querySelector<HTMLElement>('[data-testid="git-history-row"]');
+    if (row === null) throw new Error("row missing");
+    row.focus();
+
+    // The chip that happens to be focused or hovered is not where the keyboard
+    // gesture points: the row is.
+    await act(async () => {
+      row.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
+    });
+
+    expect(onRefMenu).not.toHaveBeenCalled();
+    expect(onCommitMenu).toHaveBeenCalledTimes(1);
+    expect(onCommitMenu.mock.calls[0]?.[0]).toEqual({ hash: "hash00", subject: "release" });
   });
 });

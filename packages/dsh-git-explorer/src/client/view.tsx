@@ -30,6 +30,8 @@ import {
   commitActionConflict,
   commitActionFailure,
   createCommitAction,
+  createRefAction,
+  createRefCheckout,
   editCommitAction,
   failCommitAction,
   noticeCommitAction,
@@ -39,10 +41,14 @@ import {
 import { CommitMenu } from "./commit-menu-view.tsx";
 import {
   buildCommitMenu,
+  buildRefMenu,
   commitMenuActionKind,
   commitMenuCopyText,
+  refMenuCommand,
+  refMenuCopyText,
   type CommitMenuAnchor,
   type CommitMenuTarget,
+  type RefMenuTarget,
 } from "./commit-menu.ts";
 import { pageQuery } from "./history-query.ts";
 import type { Translate } from "./copy.ts";
@@ -491,6 +497,16 @@ export function createGitExplorerView(wiring: ViewWiring) {
        */
       readonly sessionId: string | undefined;
     } | null>(null);
+    // The ref chip's menu. It is a separate state from the commit menu because
+    // the gesture names a different thing: a ref on the row, not the commit the
+    // row stands for, and this menu must not move the row selection.
+    const [refMenu, setRefMenu] = useState<{
+      readonly target: RefMenuTarget;
+      readonly anchor: CommitMenuAnchor;
+      readonly trigger: HTMLElement;
+      /** The session the chip was opened in; a write must still match it. */
+      readonly sessionId: string | undefined;
+    } | null>(null);
     // The action form, opened from one of the menu's write rows. It keeps the
     // row it came from so closing can hand the keyboard back to that commit.
     const [commitAction, setCommitAction] = useState<{
@@ -574,6 +590,10 @@ export function createGitExplorerView(wiring: ViewWiring) {
       restHeight: number | null;
     } | null>(null);
 
+    /** Re-read the snapshot: history, refs, worktree and branch counts. */
+    const refresh = useCallback((): void => setReloadToken(token => token + 1), []);
+    const retry = (): void => setReloadToken(token => token + 1);
+
     /**
      * Select a row and record it in one step.
      *
@@ -627,6 +647,116 @@ export function createGitExplorerView(wiring: ViewWiring) {
     );
 
     const closeCommitMenu = useCallback((): void => setCommitMenu(null), []);
+
+    /**
+     * Open the ref chip's menu.
+     *
+     * The selection is deliberately untouched: the gesture named a tag or a
+     * branch on the row, not "show me this commit", and neither a copy nor a
+     * ref edit that opens its own form may read as navigation.
+     */
+    const openRefMenu = useCallback(
+      (target: RefMenuTarget, anchor: CommitMenuAnchor, trigger: HTMLElement): void => {
+        setCommitMenu(null);
+        setCommitAction(null);
+        setRefMenu({ target, anchor, trigger, sessionId });
+      },
+      [sessionId],
+    );
+
+    const closeRefMenu = useCallback((): void => setRefMenu(null), []);
+
+    /** The element the keyboard goes back to when the ref menu closes. */
+    const focusAfterRefMenu = useCallback((): HTMLElement | null => {
+      if (refMenu !== null && refMenu.trigger.isConnected) return refMenu.trigger;
+      return rootRef.current?.querySelector<HTMLElement>('[data-testid="git-history-scroll"]') ?? null;
+    }, [refMenu]);
+
+    /**
+     * Check out one branch from its chip.
+     *
+     * The switch itself belongs to the header: the shared store owns the
+     * endpoint, the optimistic inventory patch and the stash report, so a chip
+     * and the popover cannot disagree about what a switch did. The store bumps
+     * its revision on success, which the view already listens to; the explicit
+     * reload below also covers a store that never loaded this session. Only the
+     * selection and the branch re-read are added here. A refusal keeps the host's
+     * sentence in the store for the popover, and a chip has no popover of its
+     * own, so the same sentence also goes to the host's notice slot.
+     * @param name - the branch the chip named.
+     * @param head - the commit that row stands for, which is the branch's head.
+     * @param opened - the session the chip menu was opened in. A menu outlives
+     * the conversation it named, and a switch is bound to the worktree on screen
+     * now, so a menu from another session must not move this one's HEAD.
+     */
+    const checkoutBranchFromChip = useCallback(
+      (name: string, head: string, opened: string | undefined): void => {
+        const store = branchStore;
+        if (store === undefined || sessionId === undefined || opened !== sessionId) return;
+        const announce = resolveReference?.(sessionId)?.notify;
+        void store.switchTo(sessionId, name).then(outcome => {
+          if (!outcome.switched) {
+            announce?.("error", store.getSnapshot().error ?? t("branch.switchFailed"));
+            return;
+          }
+          selectRow(head);
+          // The store publishes a revision only when it already owned this
+          // session's inventory; a store the header never opened would otherwise
+          // switch HEAD with the panel still showing the old history.
+          refresh();
+          void store.load(sessionId);
+          // A conflicted restore already switched: the changes are in a stash
+          // entry and the worktree carries the markers the reader has to fix.
+          if (outcome.stash?.conflict === true) announce?.("error", t("branch.stashConflict"));
+        });
+      },
+      [branchStore, sessionId, resolveReference, selectRow, refresh, t],
+    );
+
+    /**
+     * Run one row of the ref menu.
+     *
+     * Copying is not a refresh: the repository did not change, so re-reading the
+     * snapshot would only replace the list under the reader's pointer. A branch
+     * checkout goes straight to the header's switch; a tag checkout opens the
+     * same confirm form the commit row's checkout does, because the consequence
+     * is the same detached HEAD and the form is where the stash-conflict reason
+     * is already rendered. The commit the chip sat on is looked up in the loaded
+     * page, and a menu whose row left the page has nothing left to act on: it
+     * closes and does nothing.
+     */
+    const runRefMenuAction = useCallback(
+      (id: string): void => {
+        const opened = refMenu;
+        setRefMenu(null);
+        if (opened === null) return;
+        const text = refMenuCopyText(opened.target, id);
+        if (text !== undefined) {
+          void writeClipboard(text);
+          return;
+        }
+        const command = refMenuCommand(id, opened.target);
+        if (command === undefined) return;
+        const row = commits.find(commit =>
+          commit.refs.some(candidate => candidate.kind === command.ref.kind && candidate.name === command.ref.name),
+        );
+        if (row === undefined) return;
+        if (command.kind === "checkout-branch") {
+          checkoutBranchFromChip(command.ref.name, row.hash, opened.sessionId);
+          return;
+        }
+        setCommitAction({
+          state:
+            command.kind === "checkout-tag"
+              ? createRefCheckout(command.ref, { hash: row.hash, subject: row.subject })
+              : createRefAction(command.kind, command.ref, { hash: row.hash, subject: row.subject }),
+          anchor: opened.anchor,
+          trigger: opened.trigger,
+          sessionId: opened.sessionId,
+        });
+      },
+      [refMenu, commits, checkoutBranchFromChip],
+    );
 
     /**
      * The element the keyboard goes back to when the menu closes.
@@ -1311,9 +1441,6 @@ export function createGitExplorerView(wiring: ViewWiring) {
       return result;
     };
 
-    const refresh = useCallback((): void => setReloadToken(token => token + 1), []);
-    const retry = (): void => setReloadToken(token => token + 1);
-
     // The host probe behind the write rows. A typed face without `run` answers
     // false without a round trip; a raw RPC face has to ask. Either way a host
     // below the action slice ends up with a copy-only menu and no error.
@@ -1399,14 +1526,20 @@ export function createGitExplorerView(wiring: ViewWiring) {
         void branchStore?.load(sessionId);
       };
       // Only the operations that move HEAD report a different commit to keep
-      // selected; a ref write leaves the reader on the commit they acted on.
+      // selected; a ref write leaves the reader on the commit they acted on. A
+      // tag checkout counts: the id it reports is the peeled commit the tag
+      // names, and that is where the panel has to land.
       const movesHead =
         request.operation === "checkout" ||
+        request.operation === "checkout-tag" ||
         request.operation === "cherry-pick" ||
         request.operation === "revert" ||
         request.operation === "merge" ||
         request.operation === "rebase" ||
         request.operation === "reset";
+      // The row the form was opened on is the commit every request names except
+      // the tag checkout, whose target only the host resolves.
+      const openedOn = mounted.state.target.hash;
       void Promise.resolve()
         .then(() => run.call(face, request))
         .then(transport => {
@@ -1418,6 +1551,10 @@ export function createGitExplorerView(wiring: ViewWiring) {
           const result = unwrapped.result;
           if (!result.ok) {
             refuse(commitActionFailure(result) ?? result.error.code);
+            // `unknown` means the write may have stopped after changing refs or
+            // HEAD: the only honest thing on screen is the repository as it is
+            // now. `unchanged` refusals keep the reader's context instead.
+            if (result.repository === "unknown") reload(openedOn);
             return;
           }
           // "Already up to date" is not a write: nothing to reload, and the
@@ -1430,7 +1567,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
           // The write happened. A replay reports the commit it actually made,
           // which is what the panel must select after the reload; the ref
           // writes keep their existing "stay on the target row" behaviour.
-          const selection = movesHead ? (result.headAfter ?? request.hash) : request.hash;
+          const selection = movesHead ? (result.headAfter ?? openedOn) : openedOn;
           reload(selection);
 
           if (result.outcome === "conflict") {
@@ -1495,6 +1632,14 @@ export function createGitExplorerView(wiring: ViewWiring) {
           canReset: writeActions.canReset,
         }),
       [commitMenu, t, writeActions],
+    );
+
+    // The ref menu's rows, rebuilt from the chip it opened on. The three edits
+    // follow the same host probe the commit menu's write rows do; the copy row
+    // never depends on it.
+    const refMenuEntries = useMemo(
+      () => buildRefMenu(refMenu?.target, t, { canRun: writeActions.canRun }),
+      [refMenu, t, writeActions],
     );
 
     return (
@@ -1670,6 +1815,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
                 workingTree={workingTree}
                 onSelectUncommitted={() => selectRow(UNCOMMITTED)}
                 onCommitMenu={openCommitMenu}
+                onRefMenu={openRefMenu}
                 memory={memory.history}
                 {...(load.snapshot.counts.commits === 0
                   ? {
@@ -1729,6 +1875,15 @@ export function createGitExplorerView(wiring: ViewWiring) {
             onSelect={runCommitMenuAction}
             onClose={closeCommitMenu}
             returnFocus={focusAfterCommitMenu}
+          />
+        )}
+        {refMenu === null ? null : (
+          <CommitMenu
+            entries={refMenuEntries}
+            anchor={refMenu.anchor}
+            onSelect={runRefMenuAction}
+            onClose={closeRefMenu}
+            returnFocus={focusAfterRefMenu}
           />
         )}
         {commitAction === null ? null : (

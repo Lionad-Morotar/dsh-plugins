@@ -7,6 +7,7 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type UIEvent,
 } from "react";
@@ -14,10 +15,17 @@ import {
 import { computeWindow, graphLaneCount, HISTORY_ROW_HEIGHT, relativeTime, revealRowIndex, type ChangeGroup, type GraphRow } from "./model.ts";
 import { cursorActionOf, nearTail, pageRowCount, stepCursor } from "./cursor.ts";
 import type { Translate } from "./copy.ts";
-import { commitMenuTarget, UNCOMMITTED, type CommitMenuAnchor, type CommitMenuTarget } from "./commit-menu.ts";
+import {
+  commitMenuTarget,
+  refMenuTarget,
+  UNCOMMITTED,
+  type CommitMenuAnchor,
+  type CommitMenuTarget,
+  type RefMenuTarget,
+} from "./commit-menu.ts";
 import { useRowHeight } from "./font-scale.ts";
 import { truncateRefName } from "./ref-label.ts";
-import type { GitCommitNode } from "../host/types.ts";
+import type { GitCommitNode, GitRef } from "../host/types.ts";
 import { GraphSvg } from "./graph.tsx";
 import {
   DEFAULT_HISTORY_COLUMN_WIDTHS,
@@ -146,6 +154,14 @@ export interface HistoryPaneProps {
    */
   readonly onCommitMenu?: (target: CommitMenuTarget, anchor: CommitMenuAnchor, trigger: HTMLElement) => void;
   /**
+   * Open a ref chip's context menu.
+   *
+   * The chips live inside the row's button, so a right-click on one names a ref
+   * rather than a commit. Without a callback the gesture falls back to the
+   * commit menu, which is still a truthful answer about the row it landed on.
+   */
+  readonly onRefMenu?: (target: RefMenuTarget, anchor: CommitMenuAnchor, trigger: HTMLElement) => void;
+  /**
    * The session's remembered browsing state.
    *
    * The host unmounts the whole view on a tab switch, so the cursor and the
@@ -171,6 +187,29 @@ function commitMenuKey(event: ReactKeyboardEvent<HTMLElement>): boolean {
   return event.key === "F10" && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
 }
 
+/**
+ * The ref chip under the pointer, if the gesture landed on one.
+ *
+ * The chips are plain spans inside the row's single button, so the event target
+ * is the chip's own box or a span inside it. The full name rides the chip as a
+ * data attribute; resolving it back against the row's refs is what keeps the
+ * `head` flag, which the DOM does not spell, on the menu's target.
+ * @param event - the row's contextmenu event.
+ * @param refs - the refs painted on that row.
+ * @returns the ref the chip stands for, or undefined when the pointer was on
+ * the row's own blank space.
+ */
+function refUnder(event: ReactMouseEvent<HTMLElement>, refs: readonly GitRef[]): GitRef | undefined {
+  // A text node can be an event target in theory; closest() only exists on an
+  // Element, and the chip's text is wrapped in spans anyway.
+  if (!(event.target instanceof Element)) return undefined;
+  const chip = event.target.closest<HTMLElement>("[data-ref-kind]");
+  if (chip === null) return undefined;
+  const kind = chip.dataset.refKind;
+  const name = chip.dataset.refName;
+  return refs.find(candidate => candidate.kind === kind && candidate.name === name);
+}
+
 function CommitRow({
   commit,
   rowIndex,
@@ -183,6 +222,7 @@ function CommitRow({
   cursor,
   onSelect,
   onOpenMenu,
+  onOpenRefMenu,
 }: {
   readonly commit: GitCommitNode;
   readonly rowIndex: number;
@@ -195,6 +235,7 @@ function CommitRow({
   readonly cursor: boolean;
   readonly onSelect: (hash: string) => void;
   readonly onOpenMenu: ((x: number, y: number, trigger: HTMLElement) => void) | undefined;
+  readonly onOpenRefMenu: ((target: RefMenuTarget, x: number, y: number, trigger: HTMLElement) => void) | undefined;
 }) {
   return (
     <button
@@ -209,10 +250,20 @@ function CommitRow({
       title={`${commit.hash.slice(0, 7)} ${commit.subject}`}
       onClick={() => onSelect(commit.hash)}
       onContextMenu={event => {
+        const ref = refUnder(event, commit.refs);
+        const target = ref === undefined ? undefined : refMenuTarget(ref);
+        if (target !== undefined && onOpenRefMenu !== undefined) {
+          event.preventDefault();
+          // The row is one button: the menu is rendered by the view, never
+          // inside this element, so the browser's own menu is all this replaces.
+          event.stopPropagation();
+          // No cursor or selection move: the gesture named a ref, and the copy
+          // row it opens must not read as "show me that commit".
+          onOpenRefMenu(target, event.clientX, event.clientY, event.currentTarget);
+          return;
+        }
         if (onOpenMenu === undefined) return;
         event.preventDefault();
-        // The row is one button: the menu is rendered by the view, never inside
-        // this element, so the browser's own menu is all this replaces.
         event.stopPropagation();
         onOpenMenu(event.clientX, event.clientY, event.currentTarget);
       }}
@@ -236,8 +287,16 @@ function CommitRow({
         <span className="gx-refs" data-testid="git-history-refs">
           {commit.refs.map(ref => (
             // The row is one button, and a button's own title wins over a child's,
-            // so the chip carries its full name in a hover label instead.
-            <span key={`${ref.kind}:${ref.name}`} className="gx-ref" data-kind={ref.kind}>
+            // so the chip carries its full name in a hover label instead. The
+            // same full name rides `data-ref-name`, which is what the row's
+            // contextmenu reads; `data-kind` is what the stylesheet colours by.
+            <span
+              key={`${ref.kind}:${ref.name}`}
+              className="gx-ref"
+              data-kind={ref.kind}
+              data-ref-kind={ref.kind}
+              data-ref-name={ref.name}
+            >
               <span className="gx-ref-name">{truncateRefName(ref.name)}</span>
               <span className="gx-ref-tip" role="tooltip">{ref.name}</span>
             </span>
@@ -435,7 +494,7 @@ function ColumnHeader({
  * @returns the pane element.
  */
 export function HistoryPane(props: HistoryPaneProps) {
-  const { commits, graph, selectedHash, headHash, total, hasMore, loadingMore, loadError, searching, search, t, onSelect, onLoadMore, onSearch, onSelectUncommitted, onCommitMenu, memory } = props;
+  const { commits, graph, selectedHash, headHash, total, hasMore, loadingMore, loadError, searching, search, t, onSelect, onLoadMore, onSearch, onSelectUncommitted, onCommitMenu, onRefMenu, memory } = props;
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(0);
@@ -898,6 +957,7 @@ export function HistoryPane(props: HistoryPaneProps) {
                           onCommitMenu(target, { x, y }, trigger);
                         }
                   }
+                  onOpenRefMenu={onRefMenu === undefined ? undefined : (target, x, y, trigger) => onRefMenu(target, { x, y }, trigger)}
                 />
               );
             })}

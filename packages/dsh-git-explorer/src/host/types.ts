@@ -262,6 +262,11 @@ export type GitShowResult =
  * `expectedHead` and `expectedBranch` are optional preconditions: when present
  * the host refuses the action unless the repository still looks the way the
  * client last saw it.
+ *
+ * The ref edits name a ref rather than a commit, but still carry the commit
+ * their chip sat on: it proves the request addresses a commit this repository
+ * really has, which is what keeps a stale page from deleting a ref by name in a
+ * repository the reader has since left.
  */
 export interface GitRunBase {
   readonly sessionId: string;
@@ -270,16 +275,50 @@ export interface GitRunBase {
   readonly expectedBranch?: string;
 }
 
-/** Every operation the action endpoint speaks, implemented or not. */
+/**
+ * The one action whose target the host resolves itself.
+ *
+ * A tag checkout names a tag because the tag can be rewritten between the
+ * snapshot and the click; a client-side peel would then check out a commit the
+ * tag no longer points at. No object id travels with it, so it cannot extend
+ * `GitRunBase`, but it is still one member of the closed union.
+ */
+export interface TagCheckoutRequest {
+  readonly sessionId: string;
+  readonly operation: "checkout-tag";
+  /** Tag name without the `refs/tags/` prefix. */
+  readonly name: string;
+  readonly expectedHead?: string;
+  /**
+   * No object id travels with this request: the host resolves the tag itself.
+   *
+   * The field is spelled optional-never rather than omitted so code that reads
+   * the closed union in one expression can still see (and prove the absence
+   * of) the field every other operation carries.
+   */
+  readonly hash?: never;
+}
+
+/**
+ * Every operation the action endpoint speaks.
+ *
+ * A tag checkout's result reports `checkout`, the operation that actually moved
+ * HEAD, rather than the name that chose it; the name is still accepted here
+ * because it is a discriminant of the request union.
+ */
 export type GitRunOperation =
   | "add-tag"
+  | "checkout-tag"
   | "create-branch"
   | "checkout"
   | "cherry-pick"
   | "revert"
   | "merge"
   | "rebase"
-  | "reset";
+  | "reset"
+  | "delete-tag"
+  | "rename-branch"
+  | "delete-branch";
 
 /**
  * One closed action request.
@@ -287,8 +326,18 @@ export type GitRunOperation =
  * The union is the whole contract: a client can choose an operation and fill
  * its fields, but cannot smuggle a revision expression in place of an object id
  * or a ref name, and cannot name a directory to run in.
+ *
+ * The three ref edits spell their target as a name: `delete-tag` and
+ * `delete-branch` name the one ref they remove, and `rename-branch` carries the
+ * old name in `from` and the new one in `name`, the same order `git branch -m`
+ * takes them in.
+ *
+ * The tag checkout stands outside `GitRunBase` because it names no commit at
+ * all: the host resolves the tag at action time, after the queue and the
+ * preconditions have been read.
  */
 export type GitRunRequest =
+  | TagCheckoutRequest
   | (GitRunBase & {
       readonly operation: "add-tag";
       readonly name: string;
@@ -301,7 +350,10 @@ export type GitRunRequest =
   | (GitRunBase & { readonly operation: "revert"; readonly mainline?: number })
   | (GitRunBase & { readonly operation: "merge"; readonly noFastForward: boolean })
   | (GitRunBase & { readonly operation: "rebase" })
-  | (GitRunBase & { readonly operation: "reset"; readonly mode: "soft" | "mixed" | "hard" });
+  | (GitRunBase & { readonly operation: "reset"; readonly mode: "soft" | "mixed" | "hard" })
+  | (GitRunBase & { readonly operation: "delete-tag"; readonly name: string })
+  | (GitRunBase & { readonly operation: "rename-branch"; readonly from: string; readonly name: string })
+  | (GitRunBase & { readonly operation: "delete-branch"; readonly name: string });
 
 /** How far an action got; `partial` means it moved but needs the reader's help. */
 export type GitRunOutcome = "success" | "noop" | "conflict" | "empty" | "partial";

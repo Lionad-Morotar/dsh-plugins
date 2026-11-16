@@ -2,16 +2,22 @@
  * The action endpoint's front door: validate, serialize, verify, dispatch.
  *
  * The wire can carry anything, so the union in `types.ts` is checked at runtime
- * too. Five boundaries are enforced here before a command is built:
+ * too. Seven boundaries are enforced here before a command is built:
  *
- * - the operation is one of the eight names, and every one of them is
- *   implemented (two ref writes, two HEAD moves, the two history replays and
+ * - the operation is one of the twelve names, and every one of them is
+ *   implemented (five ref writes, three HEAD moves, the two history replays and
  *   the two integrations), so an unknown name is the only refusal this boundary
  *   can produce;
- * - the hash is a complete object id, never a revision expression;
+ * - the hash is a complete object id, never a revision expression, for every
+ *   operation whose target the client already resolved;
+ * - a tag checkout names a tag instead, and the host peels it (`./refs.ts`), so
+ *   a tag rewritten since the page load still lands where it points now;
  * - a replay's `mainline` is a positive integer, before any command sees it;
  * - the target object really is a commit (`git cat-file -t`), so a tree or blob
  *   cannot become a tag target;
+ * - a ref edit's ref still points at the commit the request carried, so a menu
+ *   opened before an external `git tag -f` or `git branch -f` cannot rewrite
+ *   the ref's new target;
  * - `expectedHead` / `expectedBranch`, when present, still match the repository.
  *
  * The worktree root is resolved once and used as the queue key, so two actions
@@ -26,7 +32,7 @@ import type { GitFailure, GitFailureCode, GitRunOperation, GitRunRequest, GitRun
 import { replayCommit } from "./history.ts";
 import { integrateBranch, type IntegrateRequest } from "./integrate.ts";
 import { enqueueGitAction, readWorktreeRoot } from "./queue.ts";
-import { addTag, createBranch } from "./refs.ts";
+import { addTag, createBranch, deleteBranch, deleteTag, peelTag, renameBranch } from "./refs.ts";
 import { resetBranch, type ResetMode } from "./reset.ts";
 import { readActionState } from "./state.ts";
 
@@ -39,11 +45,15 @@ const OPERATIONS: readonly GitRunOperation[] = [
   "add-tag",
   "create-branch",
   "checkout",
+  "checkout-tag",
   "cherry-pick",
   "revert",
   "merge",
   "rebase",
   "reset",
+  "delete-tag",
+  "rename-branch",
+  "delete-branch",
 ];
 
 /**
@@ -68,9 +78,13 @@ function recordOf(request: unknown): Record<string, unknown> | null {
 function baseProblem(record: Record<string, unknown>): string | null {
   const { sessionId, hash, operation } = record;
   if (typeof sessionId !== "string" || sessionId === "") return "sessionId must be a non-empty string";
-  if (typeof hash !== "string" || !FULL_HASH.test(hash)) return "hash must be a full hexadecimal commit id";
   if (typeof operation !== "string" || !(OPERATIONS as readonly string[]).includes(operation)) {
     return "unknown operation";
+  }
+  // The tag checkout is the one operation with no id to check: it names a tag
+  // and the host resolves it after the preconditions below have been compared.
+  if (operation !== "checkout-tag" && (typeof hash !== "string" || !FULL_HASH.test(hash))) {
+    return "hash must be a full hexadecimal commit id";
   }
   if (record.expectedHead !== undefined && typeof record.expectedHead !== "string") {
     return "expectedHead must be a string";
@@ -97,6 +111,18 @@ function createBranchProblem(record: Record<string, unknown>): string | null {
   if (typeof record.name !== "string" || record.name === "") return "name must be a non-empty string";
   if (typeof record.checkout !== "boolean") return "checkout must be a boolean";
   return null;
+}
+
+/** A ref edit names one ref, so the name is the only field it adds. */
+function refEditProblem(record: Record<string, unknown>): string | null {
+  if (typeof record.name !== "string" || record.name === "") return "name must be a non-empty string";
+  return null;
+}
+
+/** A rename carries both ends: the branch as it is, and the name it should take. */
+function renameBranchProblem(record: Record<string, unknown>): string | null {
+  if (typeof record.from !== "string" || record.from === "") return "from must be a non-empty string";
+  return refEditProblem(record);
 }
 
 /**
@@ -155,6 +181,12 @@ export async function runGitAction(
   } else if (operation === "create-branch") {
     const problem = createBranchProblem(record);
     if (problem !== null) return refusal("invalid-request", problem);
+  } else if (operation === "delete-tag" || operation === "delete-branch" || operation === "checkout-tag") {
+    const problem = refEditProblem(record);
+    if (problem !== null) return refusal("invalid-request", problem);
+  } else if (operation === "rename-branch") {
+    const problem = renameBranchProblem(record);
+    if (problem !== null) return refusal("invalid-request", problem);
   } else if (operation === "cherry-pick" || operation === "revert") {
     const problem = replayProblem(record);
     if (problem !== null) return refusal("invalid-request", problem);
@@ -167,7 +199,6 @@ export async function runGitAction(
     if (problem !== null) return refusal("invalid-request", problem);
   }
 
-  const hash = (record.hash as string).toLowerCase();
   const readRoot = await readWorktreeRoot(options.runner, options.cwd, signal);
   if (!readRoot.ok) return refusal(readRoot.failure.code, readRoot.failure.message, "unknown");
   const root = readRoot.root;
@@ -190,6 +221,24 @@ export async function runGitAction(
       );
     }
 
+    // The tag checkout resolves its own target: a tag rewritten after the page
+    // loaded must land on the commit it names now. The move itself is the one
+    // `switch.ts` owns, so the park/restore/refuse path is not repeated here.
+    // Its result names `checkout`, which is the operation that really ran; the
+    // tag is only how the commit was chosen.
+    if (operation === "checkout-tag") {
+      const tag = await peelTag({ runner: options.runner, cwd: root }, { name: record.name as string }, signal);
+      if (!tag.ok) return refusal(tag.error.code, tag.error.message);
+      return checkoutCommit(
+        { runner: options.runner, cwd: root, head: state.head },
+        { hash: tag.hash },
+        signal,
+      );
+    }
+
+    // Every other operation names an id the client already had, and the base
+    // check proved it is a complete one before the queue was entered.
+    const hash = (record.hash as string).toLowerCase();
     const kind = await options.runner.run(["cat-file", "-t", hash], { cwd: root, signal });
     const kindFailure = commandFailure(kind);
     if (kindFailure !== null) return refusal(kindFailure.code, kindFailure.message, "unknown");
@@ -224,6 +273,31 @@ export async function runGitAction(
       return createBranch(
         { runner: options.runner, cwd: root, head: state.head },
         { hash, name: record.name as string },
+        signal,
+      );
+    }
+    // The three ref edits name a ref rather than a commit; the hash they carry
+    // is the commit their chip sat on. Each write re-reads the ref's own target
+    // and refuses when it no longer matches that hash: HEAD can stay put while
+    // the ref itself is moved from another terminal.
+    if (operation === "delete-tag") {
+      return deleteTag(
+        { runner: options.runner, cwd: root, head: state.head },
+        { name: record.name as string, expectedHash: hash },
+        signal,
+      );
+    }
+    if (operation === "delete-branch") {
+      return deleteBranch(
+        { runner: options.runner, cwd: root, head: state.head, branch: state.branch },
+        { name: record.name as string, expectedHash: hash },
+        signal,
+      );
+    }
+    if (operation === "rename-branch") {
+      return renameBranch(
+        { runner: options.runner, cwd: root, head: state.head },
+        { from: record.from as string, name: record.name as string, expectedHash: hash },
         signal,
       );
     }
