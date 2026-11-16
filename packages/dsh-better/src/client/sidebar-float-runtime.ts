@@ -26,7 +26,7 @@
  * wrapper beside it keeps working exactly as before.
  */
 
-import { closestFrom, isOutsideFloats, readFloatDismiss } from "./float-dismiss.ts";
+import { closestFrom, hasOpenPopup, isOutsideFloats, readFloatDismiss } from "./float-dismiss.ts";
 import { readSidebarFloat, type SidebarFloatStorage } from "./sidebar-float.ts";
 
 /** The right column: its parent is the frame that owns the grid. */
@@ -94,6 +94,16 @@ export interface SidebarFloatLayoutFace {
   closeRightbar(): void;
 }
 
+/** The pointer and key facts the dismissal rules read. */
+export interface SidebarFloatInputEvent {
+  readonly target: EventTarget | null;
+  readonly key?: string;
+  readonly isComposing?: boolean;
+  readonly defaultPrevented?: boolean;
+  preventDefault?(): void;
+  stopPropagation?(): void;
+}
+
 /** One element the feature reads or marks. */
 export interface SidebarFloatElementFace {
   getAttribute?(name: string): string | null;
@@ -109,8 +119,8 @@ export interface SidebarFloatDocumentFace {
   createElement?(tag: string): { id: string; textContent: string | null };
   head?: { appendChild(node: unknown): void };
   getElementById?(id: string): unknown;
-  addEventListener?(type: "pointerdown", listener: (event: { target: EventTarget | null }) => void, capture?: boolean): void;
-  removeEventListener?(type: "pointerdown", listener: (event: { target: EventTarget | null }) => void, capture?: boolean): void;
+  addEventListener?(type: "pointerdown" | "keydown", listener: (event: SidebarFloatInputEvent) => void, capture?: boolean): void;
+  removeEventListener?(type: "pointerdown" | "keydown", listener: (event: SidebarFloatInputEvent) => void, capture?: boolean): void;
 }
 
 /** Everything one installation needs; the host supplies these, the tests fake them. */
@@ -161,6 +171,26 @@ export function installSidebarFloat(deps: SidebarFloatDeps): () => void {
   };
   doc.addEventListener?.("pointerdown", onPointerDown, true);
 
+  /**
+   * Escape, on the same terms as a pointer press outside.
+   *
+   * Escape belongs to the topmost layer: a menu, a dialog or the settings modal
+   * keeps it. Otherwise the panel collapses through its own control, which is
+   * the same transition its header button publishes, so nothing about the
+   * session changes and nothing is unmounted.
+   */
+  const onKeyDown = (event: SidebarFloatInputEvent): void => {
+    if (event.key !== "Escape") return;
+    if (event.defaultPrevented === true || event.isComposing === true) return;
+    if (!readSidebarFloat(storage).float) return;
+    if (doc.querySelector(OPEN_PANEL) === null) return;
+    if (hasOpenPopup(doc)) return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    doc.querySelector(TOGGLE_CONTROL)?.click?.();
+  };
+  doc.addEventListener?.("keydown", onKeyDown, true);
+
   const openRightbar = (track: boolean, fullscreen: boolean): void => {
     const floating = readSidebarFloat(storage).float;
     previousOpen.call(layout, floating ? false : track, fullscreen);
@@ -192,6 +222,7 @@ export function installSidebarFloat(deps: SidebarFloatDeps): () => void {
     disposed = true;
     unmarkFrame(doc);
     doc.removeEventListener?.("pointerdown", onPointerDown, true);
+    doc.removeEventListener?.("keydown", onKeyDown, true);
     if (layout.openRightbar === openRightbar) layout.openRightbar = previousOpen;
     if (layout.closeRightbar === closeRightbar) layout.closeRightbar = previousClose;
     if (installationOf(layout)?.open === openRightbar) Reflect.deleteProperty(layout, INSTALLED);

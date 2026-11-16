@@ -105,6 +105,33 @@ export function closestFrom(target: EventTarget | null, selector: string): boole
 }
 
 /**
+ * Everything that owns Escape while it is open.
+ *
+ * A press of Escape belongs to the topmost layer: the menu the reader just
+ * opened, the settings dialog, the command palette. Closing a floating window
+ * underneath one of those would take the reading away twice. Tooltips are left
+ * out on purpose: they have no dismiss gesture of their own, so Escape should
+ * still reach the window.
+ */
+export const FLOAT_POPUP_SELECTOR = [
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[role="dialog"]',
+  '[aria-modal="true"]',
+  '[data-shortcut-modal]',
+  '[data-popup-open="true"]',
+].join(",");
+
+/**
+ * Whether another layer is open and therefore owns the next Escape.
+ * @param document - the document to look in.
+ * @returns true when a popup, menu or modal is on screen.
+ */
+export function hasOpenPopup(document: { querySelector(selector: string): unknown }): boolean {
+  return document.querySelector(FLOAT_POPUP_SELECTOR) !== null;
+}
+
+/**
  * Everything that counts as "inside" for the dismissal rule.
  *
  * `[data-dsh-float-surface]` is the marker both packages put on their card roots;

@@ -20,7 +20,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, typ
 
 import { createTerminalPanel } from "./terminal-panel.tsx";
 import { pickColumn } from "./column.ts";
-import { isOutsideFloats, readDismissOutside } from "./dismiss.ts";
+import { isOutsideFloats, POPUP_SELECTOR, readDismissOutside } from "./dismiss.ts";
 import { clampDockHeight, readDockHeight, writeDockHeight } from "./dock-height.ts";
 import { dockFrame, type DockFrame } from "./frame.ts";
 import { createDockController, type DockVisibilitySource } from "./dock-controller.ts";
@@ -44,14 +44,13 @@ import type { TerminalRack } from "./rack.ts";
 import type { Translate } from "./copy.ts";
 
 /** Popup surfaces that own Escape while they are open. */
-const POPUP_SELECTOR = '[role="menu"],[role="listbox"],[aria-modal="true"],[data-popup-open="true"]';
 
 /**
  * Whether an open popup inside the dock should keep Escape.
  * @param root - the dock element.
  * @returns true when a menu, listbox or modal is open inside.
  */
-export function hasOpenPopup(root: Element): boolean {
+export function hasOpenPopup(root: ParentNode): boolean {
   return root.querySelector(POPUP_SELECTOR) !== null;
 }
 
@@ -108,6 +107,62 @@ const DOCK_TOP_INSET = 24;
 
 /** Narrower than this and the card stops following the column. */
 const DOCK_MIN_WIDTH = 420;
+
+/**
+ * The card's entrance and exit, in the frame's own terms.
+ *
+ * The host slides the right panel with `transform var(--ds-transition-duration-slow)`
+ * and `--ds-ease-in-out` (0.3s, cubic-bezier(.4, 0, .2, 1)); the dock leaves and
+ * enters the same way so the two floating surfaces read as one behaviour. The
+ * card is not covered by a frame edge the way a side panel is, so it also fades:
+ * a card that only slid would look like a jump cut.
+ */
+const DOCK_SLIDE_MS = 300;
+const DOCK_SLIDE_EASE = "cubic-bezier(0.4, 0, 0.2, 1)";
+const DOCK_SLIDE_OFFSET = 12;
+
+/** Where the card is in its entrance/exit, derived from the dock's own visibility. */
+type DockPresence = "closed" | "entering" | "open" | "leaving";
+
+/** Whether this reader asked the system to skip motion. */
+function prefersReducedMotion(): boolean {
+  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/**
+ * Turn the dock's on/off fact into a four-phase entrance and exit.
+ *
+ * `closed` is the only phase without a box; the others exist so the exit can
+ * finish before `display: none` takes the card away, and so the entrance starts
+ * from an offset in one frame and moves in the next. The timings are deliberately
+ * the frame's own, not a second animation language for the same gesture.
+ * @param visible - the core's dock visibility.
+ * @param durationMs - 0 when the reader asked for reduced motion.
+ * @returns the phase to render.
+ */
+function useDockPresence(visible: boolean, durationMs: number): DockPresence {
+  // Every mount starts closed, including one that arrives already visible: the
+  // card's first paint is the same entrance a later open gets, instead of the
+  // first open being the one time it snaps.
+  const [phase, setPhase] = useState<DockPresence>("closed");
+  useEffect(() => {
+    if (visible) {
+      setPhase(current => (current === "open" ? "open" : "entering"));
+      let inner = 0;
+      const outer = requestAnimationFrame(() => {
+        inner = requestAnimationFrame(() => setPhase("open"));
+      });
+      return () => {
+        cancelAnimationFrame(outer);
+        cancelAnimationFrame(inner);
+      };
+    }
+    setPhase(current => (current === "closed" ? "closed" : "leaving"));
+    const timer = setTimeout(() => setPhase("closed"), durationMs);
+    return () => clearTimeout(timer);
+  }, [visible, durationMs]);
+  return phase;
+}
 
 /** The grab band along the card's top edge, and the pill that shows it is there. */
 const DOCK_GRIP_HEIGHT = 8;
@@ -695,18 +750,9 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
     const reconciled = reconcileArm(armRef.current, panels.map(panel => panel.id));
     if (reconciled !== armRef.current) setArm(reconciled);
 
+    // Escape is handled on the document, where it also works while the reader's
+    // focus is in the composer. What is left here is the dock's own keymap.
     const handleKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
-      if (event.key === "Escape") {
-        if (armRef.current.panelId !== null) setArm(IDLE_ARM);
-        if (hasOpenPopup(event.currentTarget)) return;
-        const current = host.currentSessionId();
-        if (current === undefined) return;
-        if (host.showChat(current)) {
-          event.preventDefault();
-          event.stopPropagation();
-        }
-        return;
-      }
       const action = dockAction(event.nativeEvent, detectPlatform());
       if (action === undefined) return;
       event.preventDefault();
@@ -725,6 +771,8 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
     const rootRef = useRef<HTMLDivElement | null>(null);
     const frame = useDockFrame(rootRef, visible);
     useDockSurface(rootRef, visible);
+    const motion = prefersReducedMotion() ? 0 : DOCK_SLIDE_MS;
+    const presence = useDockPresence(visible, motion);
 
     // The remembered height is the reader's, the live one is the drag's. Both are
     // bounded on use rather than on write: a short window clamps what is drawn
@@ -791,6 +839,44 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
     }, [visible, visibility]);
 
     useEffect(() => {
+      if (!visible) return undefined;
+      /**
+       * Escape hides the dock, on the same terms as a press outside it.
+       *
+       * The listener sits on the document rather than the card because the
+       * reader's focus is usually in the composer when they reach for Escape.
+       * It runs in the capture phase so the terminal's own keymap does not get
+       * a second say: the emulator never received Escape while the dock owned
+       * it anyway, and the armed close-confirmation keeps the first press for
+       * itself the way it always has.
+       */
+      const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+        if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+        if (armRef.current.panelId !== null) {
+          setArm(IDLE_ARM);
+          return;
+        }
+        if (hasOpenPopup(document)) return;
+        const sink = visibility.set;
+        if (sink === undefined) {
+          // An older core only has the boolean pair: keep the one sanctioned way
+          // back to chat instead of swallowing the key.
+          const current = host.currentSessionId();
+          if (current !== undefined && host.showChat(current)) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        sink.call(visibility, false);
+      };
+      document.addEventListener("keydown", onKeyDown, true);
+      return () => document.removeEventListener("keydown", onKeyDown, true);
+    }, [visible, visibility, host]);
+
+    useEffect(() => {
       const root = rootRef.current;
       if (root === null) return undefined;
       // Wheel isolation: the dock sits inside the conversation's scroll body, so a
@@ -849,10 +935,15 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
           // effect lands before paint, so this only covers a host that never
           // renders the composer row.
           visibility: frame === undefined ? "hidden" : undefined,
-          // Before the first measurement there is no box to draw in; the layout
-          // effect lands before paint, so this only covers a host that never
-          // renders the composer row.
-          display: visible ? "flex" : "none",
+          display: presence === "closed" ? "none" : "flex",
+          // The entrance and exit mirror the frame's own slide: same duration,
+          // same easing, plus a fade because nothing masks this card's edge.
+          transform: presence === "open" ? "none" : `translateY(${DOCK_SLIDE_OFFSET}px)`,
+          opacity: presence === "open" ? 1 : 0,
+          transition: motion === 0
+            ? undefined
+            : `transform ${motion}ms ${DOCK_SLIDE_EASE}, opacity ${motion}ms ${DOCK_SLIDE_EASE}`,
+          pointerEvents: presence === "open" ? undefined : "none",
         }}
         onKeyDownCapture={handleKeyDown}
       >

@@ -11,6 +11,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { FLOAT_DISMISS_STORAGE_KEY, FLOAT_SURFACE_SELECTOR } from "../src/client/float-dismiss.ts";
+import type { SidebarFloatInputEvent } from "../src/client/sidebar-float-runtime.ts";
 import { SIDEBAR_FLOAT_STORAGE_KEY, type SidebarFloatStorage } from "../src/client/sidebar-float.ts";
 import {
   installSidebarFloat,
@@ -52,7 +53,7 @@ function fakeFrame(): { attributes: Map<string, string>; setAttribute: (n: strin
 function fakeDocument(openPanel: { getAttribute(name: string): string | null } | null = null) {
   const frame = fakeFrame();
   const styles: { id: string; textContent: string | null }[] = [];
-  const listeners: { type: string; listener: (event: { target: EventTarget | null }) => void }[] = [];
+  const listeners: { type: string; listener: (event: SidebarFloatInputEvent) => void }[] = [];
   const controls: { clicked: number } = { clicked: 0 };
   const doc: SidebarFloatDocumentFace = {
     querySelector: (selector) => {
@@ -87,9 +88,29 @@ function fakeDocument(openPanel: { getAttribute(name: string): string | null } |
   /** Press somewhere: the runtime's one document listener decides. */
   const press = (selectorHit: string | null): void => {
     const element = { closest: (value: string) => (selectorHit === value ? {} : null) } as unknown as EventTarget;
-    for (const entry of [...listeners]) entry.listener({ target: element });
+    for (const entry of [...listeners]) if (entry.type === "pointerdown") entry.listener({ target: element });
   };
-  return { doc, frame, styles, press, controls, listeners };
+  /** Type Escape at the document: the runtime's one key listener decides. */
+  const escape = (init: { defaultPrevented?: boolean; isComposing?: boolean } = {}): void => {
+    const element = { closest: () => null } as unknown as EventTarget;
+    let handled = false;
+    for (const entry of [...listeners]) {
+      if (entry.type !== "keydown") continue;
+      entry.listener({
+        target: element,
+        key: "Escape",
+        ...init,
+        preventDefault: () => {
+          handled = true;
+        },
+        stopPropagation: () => {},
+      });
+    }
+    pressed = handled;
+  };
+  let pressed = false;
+  const prevented = (): boolean => pressed;
+  return { doc, frame, styles, press, escape, prevented, controls, listeners };
 }
 
 /** A layout service whose two actions are spies. */
@@ -233,10 +254,52 @@ describe("sidebar float outside click", () => {
     const layout = fakeLayout();
     const { doc, press, controls, listeners } = fakeDocument({ getAttribute: () => "push" });
     const remove = installSidebarFloat({ layout, document: doc, storage: storageWith(true) });
-    expect(listeners).toHaveLength(1);
+    expect(listeners.filter(entry => entry.type === "pointerdown")).toHaveLength(1);
     remove();
     expect(listeners).toHaveLength(0);
     press(null);
+    expect(controls.clicked).toBe(0);
+  });
+});
+
+describe("sidebar float escape", () => {
+  it("collapses the panel on Escape while it floats", () => {
+    const layout = fakeLayout();
+    const { doc, escape, prevented, controls } = fakeDocument({ getAttribute: () => "push" });
+    installSidebarFloat({ layout, document: doc, storage: storageWith(true) });
+
+    escape();
+    expect(controls.clicked).toBe(1);
+    expect(prevented()).toBe(true);
+  });
+
+  it("leaves Escape alone for a composing reader, a handled event or a docked panel", () => {
+    const layout = fakeLayout();
+    const { doc, escape, prevented, controls } = fakeDocument({ getAttribute: () => "push" });
+    installSidebarFloat({ layout, document: doc, storage: storageWith(true) });
+
+    escape({ isComposing: true });
+    escape({ defaultPrevented: true });
+    expect(controls.clicked).toBe(0);
+    expect(prevented()).toBe(false);
+  });
+
+  it("does nothing while the panel is docked", () => {
+    const layout = fakeLayout();
+    const { doc, escape, controls } = fakeDocument({ getAttribute: () => "push" });
+    installSidebarFloat({ layout, document: doc, storage: storageWith(false) });
+
+    escape();
+    expect(controls.clicked).toBe(0);
+  });
+
+  it("stops listening after the disposer runs", () => {
+    const layout = fakeLayout();
+    const { doc, escape, controls, listeners } = fakeDocument({ getAttribute: () => "push" });
+    const remove = installSidebarFloat({ layout, document: doc, storage: storageWith(true) });
+    remove();
+    expect(listeners).toHaveLength(0);
+    escape();
     expect(controls.clicked).toBe(0);
   });
 });

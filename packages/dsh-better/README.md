@@ -328,7 +328,7 @@ pnpm --filter dsh-better build      # 产出 lib/
 
 浮窗态下拖手柄改的是面板自己的宽度，宽度记忆因此换了个量法：浮窗以 `track: false` 上报，frame 的右栏轨道是 0、还带着 `data-rightbar-collapsed`，网格和列框都说不出卡片多宽。`measureLayoutWidths` 先问浮窗标记下的面板本体，只有不在浮窗时才回落到轨道与列框；写回仍走 store 的 `setRightbar`，所以重开一次就是同一个宽度。
 
-第三行「点击浮窗外部收起」写的是另一份文档 `dsh.float-dismiss`（`{ "dismissOnOutsideClick": true }`，默认开）。它不是本包私有：`dsh-term-dock` 读同一个键，两扇浮窗共用一条规则，点进另一扇浮窗不算「外部」（两扇窗的根都带 `data-dsh-float-surface`），菜单、选择器、对话框也不算（它们 portal 到 body，但仍属于打开它们的浮窗）。收起右侧栏走面板自己的收起按钮 `[data-sidebar-right-toggle]`，展开按钮的点击被排除，否则一次点击会先关再开。frame 上两个调宽手柄（`[data-side]`）同样不算外部：手柄是面板的兄弟节点而不是子节点，不排除的话按下手柄那一下就会把正要调宽的面板收掉。关掉回到宿主原生分栏，桌面端的窗口外扩重新可用；两行互斥，浮窗开着时外扩那行禁用并写明原因。
+第三行「点击浮窗外部收起」写的是另一份文档 `dsh.float-dismiss`（`{ "dismissOnOutsideClick": true }`，默认开）。它不是本包私有：`dsh-term-dock` 读同一个键，两扇浮窗共用一条规则，点进另一扇浮窗不算「外部」（两扇窗的根都带 `data-dsh-float-surface`），菜单、选择器、对话框也不算（它们 portal 到 body，但仍属于打开它们的浮窗）。收起右侧栏走面板自己的收起按钮 `[data-sidebar-right-toggle]`，展开按钮的点击被排除，否则一次点击会先关再开。frame 上两个调宽手柄（`[data-side]`）同样不算外部：手柄是面板的兄弟节点而不是子节点，不排除的话按下手柄那一下就会把正要调宽的面板收掉。Escape 也走同一个判定：浮窗开着、没有菜单或对话框占用这个键时，按面板自己的收起按钮把它滑走；输入法组字中或事件已被别人处理的按键不动。关掉回到宿主原生分栏，桌面端的窗口外扩重新可用；两行互斥，浮窗开着时外扩那行禁用并写明原因。
 
 写进 `test/sidebar-float.test.ts` 的只有偏好文档的四种坏形态，`test/sidebar-float-runtime.test.ts` 钉住三件事：浮窗开时上报 `track: false` 且 `fullscreen` 不变、关掉时原样透传、标记只在面板在屏上时存在；`test/layout-page.test.tsx` 钉住两行开关的默认值与互斥。真机验收（桌面端 1600×1225 窗口）：⌘⌥B 打开右栏，窗口尺寸不变、正文左缘不动，面板以 10px 内缩的圆角卡片盖在右侧；再点面板头的收起按钮，面板滑出、卡片边缘不残留。
 

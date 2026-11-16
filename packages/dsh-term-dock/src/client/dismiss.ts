@@ -48,7 +48,7 @@ export function readDismissOutside(storage: DismissStorage | undefined): boolean
 }
 
 /**
- * Everything that counts as "inside" for the dismissal rule.
+ * What counts as "inside" for the dismissal rule.
  *
  * Both floating surfaces carry the marker, so moving from the terminal to the
  * panel is not an outside click; menus, pickers and dialogs are portalled to the
@@ -66,6 +66,21 @@ export const FLOAT_SURFACE_SELECTOR = [
   '[aria-modal="true"]',
   '[data-popup-open="true"]',
   '[data-shortcut-modal]',
+].join(",");
+
+/**
+ * Layers that own Escape while they are open.
+ *
+ * A subset of the surfaces above: a tooltip has no dismiss gesture of its own,
+ * so Escape should still reach the dock, while a menu or a modal must keep it.
+ */
+export const POPUP_SELECTOR = [
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[role="dialog"]',
+  '[aria-modal="true"]',
+  '[data-shortcut-modal]',
+  '[data-popup-open="true"]',
 ].join(",");
 
 /**
