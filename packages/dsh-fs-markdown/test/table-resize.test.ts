@@ -112,6 +112,18 @@ describe("TableWidget column resizing", () => {
     expect(handleOf(wrap, 0).getAttribute("aria-valuenow")).toBe("120");
   });
 
+  it("treats different injected widths as a different widget", () => {
+    const table = firstTable();
+    const a = new TableWidget(table, DOC, { widths: { 0: 100 } });
+    const b = new TableWidget(table, DOC, { widths: { 0: 200 } });
+    const twin = new TableWidget(table, DOC, { widths: { 0: 100 } });
+    // CodeMirror reuses a widget's DOM while eq holds, so a decoration
+    // pass that re-read the store with new widths must not eq the old one.
+    expect(a.eq(b)).toBe(false);
+    expect(a.eq(twin)).toBe(true);
+    expect(a.eq(new TableWidget(table, DOC))).toBe(false);
+  });
+
   it("keeps a handle press out of the editor while a cell press still reveals source", () => {
     const { wrap, dispatch } = mount();
     handleOf(wrap, 0).dispatchEvent(mouse("mousedown", 10));

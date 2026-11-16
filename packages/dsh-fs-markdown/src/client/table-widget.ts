@@ -66,8 +66,23 @@ function textAlign(alignment: TableAlignment): string | undefined {
   return alignment === "none" ? undefined : alignment;
 }
 
+/**
+ * A stable fingerprint of injected widths: index-sorted `index:width` pairs.
+ *
+ * Key order in a record literal carries no meaning, so sorting by index is
+ * what keeps two literals describing the same table from reading as two
+ * different fingerprints.
+ */
+function widthsFingerprint(widths: Readonly<Record<number, number>>): string {
+  return Object.keys(widths)
+    .map(Number)
+    .sort((left, right) => left - right)
+    .map(index => `${String(index)}:${String(widths[index])}`)
+    .join("|");
+}
+
 export class TableWidget extends WidgetType {
-  /** Content fingerprint; two plans for the same table paint the same DOM. */
+  /** Identity fingerprint: the table's source plus the widths injected this build. */
   private readonly key: string;
 
   /** The host's options, defaulted: storage is the host's job, not this widget's. */
@@ -88,9 +103,14 @@ export class TableWidget extends WidgetType {
       widths: options.widths ?? {},
       onWidthChange: options.onWidthChange ?? (() => {}),
     };
-    this.key = `${String(table.from)}:${String(table.to)}:${text.slice(table.from, table.to)}`;
+    this.key = `${String(table.from)}:${String(table.to)}:${text.slice(table.from, table.to)}:${widthsFingerprint(this.options.widths)}`;
   }
 
+  /**
+   * Content fingerprint, the injected widths included: CodeMirror reuses a
+   * widget's DOM while `eq` holds, and a decoration pass that re-read the
+   * store with new widths must rebuild, not repaint the stale widths.
+   */
   override eq(other: WidgetType): boolean {
     return other instanceof TableWidget && other.key === this.key;
   }
