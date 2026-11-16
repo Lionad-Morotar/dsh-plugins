@@ -232,7 +232,7 @@ describe("commit focus view behaviour", () => {
     expect(completeViewRequest).not.toHaveBeenCalled();
     expect(fixture.snapshots.at(-1)).toEqual({ kind: "worktree" });
 
-    const invalid = { view: "review-map", focus: "commit:abcd:ef" };
+    const invalid = { view: "review-map", focus: "commit:abcd:/etc/passwd" };
     await act(async () => root?.render(createElement(View, { sessionId: "s1", viewRequest: invalid, completeViewRequest })));
     await settle();
     expect(completeViewRequest).toHaveBeenCalledTimes(1);
@@ -249,6 +249,29 @@ describe("commit focus view behaviour", () => {
     await act(async () => root?.render(createElement(View, { sessionId: "s1", viewRequest: valid, completeViewRequest })));
     await settle();
     expect(completeViewRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens the file a focus names once that commit's list has arrived", async () => {
+    const fixture = fakeViewRuntime();
+    const queue = fakeWorkbench();
+    const View = createReviewMapView({ strings: STRINGS, runtime: fixture.runtime, workbench: queue.workbench });
+    await mount(View);
+
+    // The commit's file list is the only authority on which paths it contains.
+    await act(async () => queue.deliver("review-map", `commit:${HASH_A}:ce39.ts`));
+    await settle();
+    expect(fixture.snapshots.at(-1)).toEqual({ kind: "commit", hash: HASH_A });
+    expect(fixture.diffs.at(-1)).toEqual({ scope: { kind: "commit", hash: HASH_A }, path: "ce39.ts" });
+    expect(host.querySelector('[data-testid="review-detail"] [data-rm="detail-path"]')?.textContent).toBe("ce39.ts");
+
+    // A path the commit does not contain is dropped instead of opening another
+    // range's file over this one's list.
+    const before = fixture.diffs.length;
+    await act(async () => queue.deliver("review-map", `commit:${HASH_B}:not-in-this-commit.ts`));
+    await settle();
+    expect(fixture.snapshots.at(-1)).toEqual({ kind: "commit", hash: HASH_B });
+    expect(fixture.diffs).toHaveLength(before);
+    expect(host.querySelector('[data-testid="review-detail"]')).toBeNull();
   });
 
   it("invalidates list, detail and index responses across worktree and commit transitions", async () => {

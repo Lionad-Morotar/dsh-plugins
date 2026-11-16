@@ -11,7 +11,7 @@
  * decides where rows come from — the workspace index or the already-listed
  * entries — because only the pane knows which of the two is available.
  */
-import { useEffect, useRef, type KeyboardEvent, type ReactElement } from "react";
+import { useEffect, useRef, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 
 import type { Translate } from "./copy.ts";
 import type { SearchOrigin } from "./tree-search.ts";
@@ -44,6 +44,11 @@ export interface TreeSearchBoxProps {
    * an event the pane asks for, not a consequence of being on screen.
    */
   readonly focusSignal: number;
+  /**
+   * An affordance the pane parks at the bar's right end (the sidebar collapse
+   * button), so the pane keeps owning what the bar says nothing about.
+   */
+  readonly actions?: ReactNode;
 }
 
 /**
@@ -62,6 +67,7 @@ export function TreeSearchBox({
   onActivate,
   onClose,
   focusSignal,
+  actions,
 }: TreeSearchBoxProps): ReactElement {
   const input = useRef<HTMLInputElement>(null);
 
@@ -150,6 +156,7 @@ export function TreeSearchBox({
           ×
         </button>
       )}
+      {actions === undefined ? null : <span className="fx-search-actions">{actions}</span>}
     </div>
   );
 }

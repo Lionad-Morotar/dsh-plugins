@@ -24,7 +24,7 @@ export interface WebTerminalsFace {
 export interface WorkbenchFace {
   readonly version?: number;
   /** Observable dock switch; present from core contract version 1 onward. */
-  readonly dockVisibility?: DockVisibilitySource;
+  readonly dockVisibility?: DockVisibilitySource & { set?: (visible: boolean) => void };
   readonly dockVisible?: () => boolean;
   readonly currentSessionId?: () => string | undefined;
   readonly views?: { showChat?: (sessionId: string) => boolean };

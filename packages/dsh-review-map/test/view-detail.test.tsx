@@ -356,7 +356,7 @@ describe("the detail panel", () => {
     expect(diffLines().map(line => line.querySelector('[data-rm="diff-text"]')?.textContent)).toEqual(["alpha", "beta"]);
   });
 
-  it("shows an untracked file's whole text as added lines", async () => {
+  it("shows an untracked file as the file, not as a diff", async () => {
     const untracked: FileDiffResult = { ok: true, diff: { kind: "untracked", path: "new.ts", lines: ["first", "second"] } };
     const { runtime } = fakeRuntime(
       [file({ path: "new.ts", status: "untracked", additions: null, deletions: null, untracked: true })],
@@ -366,8 +366,88 @@ describe("the detail panel", () => {
 
     await openRow("new.ts");
 
-    expect(diffLines().map(line => line.getAttribute("data-kind"))).toEqual(["add", "add"]);
+    // Every line is new, so the second line-number column, the sign and the add
+    // tint would each repeat what the header's `+2` already says.
+    expect(part("diff")?.getAttribute("data-mode")).toBe("file");
+    expect(diffLines().map(line => line.querySelector('[data-rm="diff-old"]'))).toEqual([null, null]);
+    expect(diffLines().map(line => line.querySelector('[data-rm="diff-sign"]'))).toEqual([null, null]);
     expect(diffLines().map(line => line.querySelector('[data-rm="diff-new"]')?.textContent)).toEqual(["1", "2"]);
+    expect(diffLines().map(line => line.querySelector('[data-rm="diff-text"]')?.textContent)).toEqual(["first", "second"]);
+  });
+
+  it("draws an added file that arrives as a diff as the whole file too", async () => {
+    const added: FileDiffResult = {
+      ok: true,
+      diff: {
+        kind: "text",
+        path: "src/new.ts",
+        truncated: false,
+        hunks: [
+          {
+            oldStart: 0,
+            oldLines: 0,
+            newStart: 1,
+            newLines: 2,
+            lines: [
+              { kind: "add", oldLine: null, newLine: 1, text: "export const a = 1;" },
+              { kind: "add", oldLine: null, newLine: 2, text: "export const b = 2;" },
+            ],
+          },
+        ],
+      },
+    };
+    const { runtime } = fakeRuntime([file({ path: "src/new.ts", status: "added", additions: 2, deletions: 0 })], {
+      "src/new.ts": added,
+    });
+    await mount(runtime);
+
+    await openRow("src/new.ts");
+
+    expect(part("diff")?.getAttribute("data-mode")).toBe("file");
+    expect(part("diff-hunk")).toBeNull();
+    expect(diffLines().map(line => line.querySelector('[data-rm="diff-new"]')?.textContent)).toEqual(["1", "2"]);
+  });
+
+  it("shows the file around the change, not only the hunk", async () => {
+    const whole: FileDiffResult = {
+      ok: true,
+      diff: {
+        kind: "text",
+        path: "a.ts",
+        truncated: false,
+        full: ["l1", "l2", "l3", "after", "l5", "l6"],
+        hunks: [
+          {
+            oldStart: 3,
+            oldLines: 2,
+            newStart: 3,
+            newLines: 2,
+            lines: [
+              { kind: "context", oldLine: 3, newLine: 3, text: "l3" },
+              { kind: "del", oldLine: 4, newLine: null, text: "before" },
+              { kind: "add", oldLine: null, newLine: 4, text: "after" },
+            ],
+          },
+        ],
+      },
+    };
+    const { runtime } = fakeRuntime([file({ path: "a.ts" })], { "a.ts": whole });
+    await mount(runtime);
+
+    await openRow("a.ts");
+
+    // The file, line for line: the unchanged lines above and below the edit are
+    // part of what a reviewer reads, and the deleted line stays where it was.
+    expect(part("diff")?.getAttribute("data-mode")).toBe("full");
+    expect(part("diff-hunk")).toBeNull();
+    expect(diffLines().map(line => line.querySelector('[data-rm="diff-text"]')?.textContent)).toEqual([
+      "l1", "l2", "l3", "before", "after", "l5", "l6",
+    ]);
+    // One gutter: an unchanged line is numbered once, not printed twice.
+    expect(diffLines().every(line => line.querySelector('[data-rm="diff-old"]') === null)).toBe(true);
+    expect(diffLines()[0]?.querySelector('[data-rm="diff-new"]')?.textContent).toBe("1");
+    // A deleted line has no new-side position, so it keeps its old number there.
+    expect(diffLines()[3]?.querySelector('[data-rm="diff-new"]')?.textContent).toBe("4");
   });
 
   it("shows a binary file's size instead of text", async () => {

@@ -143,13 +143,6 @@ describe("installCompactionStyles", () => {
     expect(COMPACTION_ORDER).toBeLessThan(0);
   });
 
-  it("replaces the spacing the terminal's zero-gap dock removes", () => {
-    // While a terminal is docked the row's gap is forced to 0; without this rule
-    // the reading would touch the meter's percentage.
-    expect(COMPACTION_CSS).toContain('[data-composer-dock]:has([data-workbench-dock="term-dock"])');
-    expect(COMPACTION_CSS).toMatch(/margin-left:\s*12px;/u);
-  });
-
   it("registers beside the shipped dock occupants instead of replacing one", () => {
     // Reusing a published id would enter that cell and replace it: the reading
     // would silently take the activity or usage pill's place, and nothing else in

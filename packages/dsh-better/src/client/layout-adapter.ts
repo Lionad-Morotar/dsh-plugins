@@ -45,6 +45,10 @@ const FRAME_ANCHOR = "[data-shell-bottom]";
  */
 const HANDLE_MARKER = "[data-side]";
 
+/** The floating presentation's frame mark and the panel it turns into a card. */
+const FLOAT_MARK = "data-better-floatbar";
+const RIGHTBAR_PANEL = "[data-sidebar-right-panel]";
+
 /**
  * Column boxes, addressed by the CSS-modules suffix.
  *
@@ -134,8 +138,28 @@ export function measureLayoutWidths(frame: Element, view: Window | null): Layout
   const tracks = parseTrackWidths(view?.getComputedStyle(frame).gridTemplateColumns);
   return {
     sidebar: sidebarCollapsed ? null : tracks.sidebar ?? boxWidth(frame.querySelector(SIDEBAR_COLUMN)),
-    rightbar: rightbarCollapsed ? null : tracks.rightbar ?? boxWidth(frame.querySelector(RIGHTBAR_COLUMN)),
+    // The floating presentation reads as "collapsed" to the frame, because its
+    // track is zero; that flag describes the column, not the card, so the panel
+    // is asked first and the collapsed answer only applies without a float.
+    rightbar: floatingRightbarWidth(frame)
+      ?? (rightbarCollapsed ? null : tracks.rightbar ?? boxWidth(frame.querySelector(RIGHTBAR_COLUMN))),
   };
+}
+
+/**
+ * The panel's own width while it floats.
+ *
+ * A floating panel is shown with `track: false`, so the frame keeps a zero-width
+ * rightbar track and the grid says nothing about how wide the card is: the store
+ * value drives the panel's box instead. Reading the panel is therefore the only
+ * truthful measurement in that presentation, and it is also the number the next
+ * open should reproduce.
+ * @param frame - the frame element.
+ * @returns the panel's border-box width, or null when nothing floats.
+ */
+function floatingRightbarWidth(frame: Element): number | null {
+  if (!frame.hasAttribute(FLOAT_MARK)) return null;
+  return boxWidth(frame.querySelector(RIGHTBAR_PANEL));
 }
 
 /** One measured column box, rounded, or null when it has no width. */

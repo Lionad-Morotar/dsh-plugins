@@ -366,6 +366,16 @@ function parsePlaceholderInput(rawInput) {
   if (text.length === 0) return { ok: false, message: PLACEHOLDER_USAGE };
   return { ok: true, text };
 }
+function hasProtectedSystemHead(session) {
+  const nodes = session.surface?.nodes;
+  const log = session.log;
+  if (!Array.isArray(nodes) || !Array.isArray(log) || nodes.length === 0) return false;
+  const head = log[nodes[0]];
+  return head?.type === "system/message";
+}
+function isSurfaceInspectable(session) {
+  return Array.isArray(session.surface?.nodes) && Array.isArray(session.log);
+}
 
 // src/placeholder-command.ts
 function createPlaceholderCommand() {
@@ -381,17 +391,30 @@ function createPlaceholderCommand() {
       if (session === void 0) {
         return { kind: "error", text: "/placeholder \u5F53\u524D\u4F1A\u8BDD\u4E0D\u53EF\u7528\uFF0C\u65E0\u6CD5\u8FFD\u52A0\u6D88\u606F" };
       }
+      const message = {
+        id: randomUUID(),
+        role: "user",
+        source: { kind: "user" },
+        content: [{ type: "text", text: parsed.text }]
+      };
+      if (isSurfaceInspectable(session) && !hasProtectedSystemHead(session)) {
+        const inbox = invocation.agent.inbox;
+        if (typeof inbox?.append !== "function") {
+          return {
+            kind: "error",
+            text: "/placeholder \u8FD9\u6761\u4F1A\u8BDD\u8FD8\u6CA1\u6709\u6A21\u578B\u8F6E\u6B21\uFF0C\u76F4\u63A5\u8FFD\u52A0\u4F1A\u8BA9\u5BBF\u4E3B\u8BFB\u4E0D\u4E86\u65E5\u5FD7\uFF1B\u5148\u53D1\u4E00\u6761\u666E\u901A\u6D88\u606F\u518D\u8BD5"
+          };
+        }
+        try {
+          inbox.append("next-step", message);
+          return { kind: "success", text: "\u5DF2\u8BB0\u4E0B\uFF0C\u4F1A\u5728\u4E0B\u4E00\u8F6E\u5F00\u59CB\u65F6\u4F5C\u4E3A\u7528\u6237\u6D88\u606F\u51FA\u73B0" };
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          return { kind: "error", text: `/placeholder \u6D88\u606F\u6392\u961F\u5931\u8D25\uFF1A${detail}` };
+        }
+      }
       try {
-        session.append(
-          "user/message",
-          {
-            id: randomUUID(),
-            role: "user",
-            source: { kind: "user" },
-            content: [{ type: "text", text: parsed.text }]
-          },
-          { surfaceOp: "append" }
-        );
+        session.append("user/message", message, { surfaceOp: "append" });
         return { kind: "success", text: "" };
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);

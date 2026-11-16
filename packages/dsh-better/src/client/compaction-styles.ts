@@ -31,15 +31,9 @@ export const COMPACTION_STAT_CLASS = "dshBetter_compactionStat";
  * so a dock entry precedes it in DOM order. The outlet anchor is `display:
  * contents`, which makes the entries themselves flex items of the dock, so `order`
  * is the only thing that can move this reading past the meter. `order` takes
- * integers, so "just after the meter, before a docked panel" cannot be written as
- * a value between the two: a docked terminal claims order 1 (`dsh-term-dock`,
- * which also turns the row into a wrapping one with the panel on its own line),
- * and the meter keeps the default order 0. This reading therefore joins the
- * order-1 band and is registered to render *before* that panel in DOM order, so
- * within the band it is placed first: right after the meter, above the terminal.
- *
- * While the terminal is docked the row's gap is forced to 0, hence the margin rule
- * below: the spacing the gap no longer provides has to come from here.
+ * integers and the meter keeps the default 0, so the reading claims 1; the
+ * terminal that used to share this row has left it (it is a floating card now),
+ * which leaves the band to this one entry.
  */
 const CSS = `
 .${COMPACTION_STAT_CLASS} {
@@ -55,9 +49,6 @@ const CSS = `
   cursor: default;
 }
 
-[data-composer-dock]:has([data-workbench-dock="term-dock"]) .${COMPACTION_STAT_CLASS} {
-  margin-left: 12px;
-}
 `;
 
 /**

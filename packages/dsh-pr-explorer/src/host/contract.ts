@@ -396,6 +396,6 @@ export async function readRefs(runner: GitRunner, cwd: string, signal?: AbortSig
       return left.name < right.name ? -1 : left.name > right.name ? 1 : 0;
     });
 
-  const value: RefListing = { repo: basename(root), head, refs, defaultBase };
+  const value: RefListing = { repo: basename(root), root, head, refs, defaultBase };
   return { ok: true, listing: value };
 }

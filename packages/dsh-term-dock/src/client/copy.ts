@@ -4,6 +4,7 @@ export type Translate = (key: string) => string;
 /** The terminal dock's strings, keyed by locale. */
 export const ZH: Record<string, string> = {
   "dock.title": "终端",
+  "dock.resize": "拖动调整终端高度",
   "dock.panel": "终端",
   "dock.new": "新建终端",
   "dock.minimize": "最小化",
@@ -34,6 +35,7 @@ export const ZH: Record<string, string> = {
 
 export const EN: Record<string, string> = {
   "dock.title": "Terminal",
+  "dock.resize": "Drag to resize the terminal",
   "dock.panel": "Terminal",
   "dock.new": "New terminal",
   "dock.minimize": "Minimize",

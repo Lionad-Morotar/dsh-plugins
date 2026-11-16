@@ -129,6 +129,15 @@ export interface ReviewSummary {
 export interface ReviewSnapshot {
   /** Basename of the repository's top level, for the panel's title. */
   readonly repo: string;
+  /**
+   * The repository top level as an absolute path, the key the sidebar's
+   * per-workspace memory lives under.
+   *
+   * Optional because a client can outrun its host: the tab keeps working
+   * against an older host that predates the field, and its sidebar memory then
+   * falls back to the no-repository bucket instead of failing.
+   */
+  readonly root?: string;
   readonly head: ReviewHead;
   readonly scope: "worktree" | "branch" | "commit";
   /** The old side; null for a worktree review, which compares against `HEAD`. */
@@ -188,7 +197,22 @@ export interface DiffHunk {
  * the reader's own tooling work to recover what it already had.
  */
 export type FileDiff =
-  | { readonly kind: "text"; readonly path: string; readonly hunks: readonly DiffHunk[]; readonly truncated: boolean }
+  | {
+      readonly kind: "text";
+      readonly path: string;
+      readonly hunks: readonly DiffHunk[];
+      readonly truncated: boolean;
+      /**
+       * The new side, line for line, when it fits the read budget.
+       *
+       * Hunks answer "what changed"; a reviewer also asks "what does the file
+       * look like now", and the unchanged lines between hunks are part of that
+       * answer. It is optional because a file past the budget would cost more
+       * than the panel is worth: the hunk list still renders, without the
+       * surrounding file.
+       */
+      readonly full?: readonly string[];
+    }
   | { readonly kind: "deleted"; readonly path: string; readonly lines: readonly string[] }
   | { readonly kind: "untracked"; readonly path: string; readonly lines: readonly string[] }
   | { readonly kind: "binary"; readonly path: string; readonly bytes: number | null };

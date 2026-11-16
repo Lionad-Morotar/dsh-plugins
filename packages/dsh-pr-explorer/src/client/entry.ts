@@ -107,6 +107,8 @@ export function apply(ctx: PrExplorerClientContext): () => void {
       refresh: t("pr-explorer.refresh"),
       tabCommits: t("pr-explorer.tabCommits"),
       tabFiles: t("pr-explorer.tabFiles"),
+      collapseSidebar: t("pr-explorer.collapseSidebar"),
+      expandSidebar: t("pr-explorer.expandSidebar"),
       ahead: t("pr-explorer.ahead"),
       behind: t("pr-explorer.behind"),
       filesCount: t("pr-explorer.filesCount"),

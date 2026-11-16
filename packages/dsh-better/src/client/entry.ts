@@ -57,8 +57,11 @@ import { insertStyles } from "./styles.ts";
 import { createWidthWatcher, restoreLayoutWidths, type LayoutScopeLike } from "./layout-adapter.ts";
 import { readLayoutWidths } from "./layout-widths.ts";
 import { readPanelGrow, writePanelGrow } from "./panel-grow.ts";
-import { insertPanelGrowPageStyles, PanelGrowSettingsPage } from "./panel-grow-page.tsx";
+import { insertLayoutPageStyles, LayoutSettingsPage } from "./layout-page.tsx";
 import { installPanelGrow, type PanelGrowLayoutFace } from "./panel-grow-runtime.ts";
+import { readFloatDismiss, writeFloatDismiss } from "./float-dismiss.ts";
+import { readSidebarFloat, writeSidebarFloat } from "./sidebar-float.ts";
+import { installSidebarFloat } from "./sidebar-float-runtime.ts";
 import { CompactionStat } from "./compaction-stat.tsx";
 import { COMPACTION_ID, COMPACTION_ORDER, COMPACTION_SLOT } from "./compaction-registration.ts";
 import { installCompactionStyles } from "./compaction-styles.ts";
@@ -587,11 +590,14 @@ export const clientPlugin = {
 
     // Why: the right panel's width is taken out of the middle column, so opening
     // it squeezes the transcript instead of asking the frame for more room. The
-    // host's layout service reports that presentation but never touches the
-    // window, and the window is outside this plugin's reach in every host except
-    // the desktop shell, so this effect is the only place the panel's width and
-    // the frame meet. Soft probe, same as the width memory above: a host that
-    // moved the service still gets every other feature in this package.
+    // floating presentation removes that debt entirely by reporting the panel
+    // without a track; the window growth behind it stays installed as the answer
+    // for a reader who turns floating off and wants the panel beside the text.
+    // Both wrap the same pair of layout actions, growth first so the floating
+    // wrapper is the outermost one: it reports `track: false`, and the growth
+    // wrapper then sees the presentation it must not act on. Soft probe, same as
+    // the width memory above: a host that moved the service still gets every
+    // other feature in this package.
     ctx.effect(() => {
       if (doc === undefined || globalThis.window === undefined) return () => {};
       let uninstall: (() => void) | undefined;
@@ -600,13 +606,18 @@ export const clientPlugin = {
         const layout = scope.layout as PanelGrowLayoutFace | undefined | null;
         if (layout === undefined || layout === null) return;
         if (typeof layout.openRightbar !== "function" || typeof layout.closeRightbar !== "function") return;
-        const remove = installPanelGrow({
+        const removeGrow = installPanelGrow({
           layout,
           window: globalThis.window,
           document: doc,
           storage: deviceStorage(),
           desktop: (globalThis as { dshDesktop?: { protocolVersion?: unknown } }).dshDesktop?.protocolVersion === 1,
         });
+        const removeFloat = installSidebarFloat({ layout, document: doc, storage: deviceStorage() });
+        const remove = (): void => {
+          removeFloat();
+          removeGrow();
+        };
         // The injection may resolve after this effect has already been torn down;
         // installing then would leave a wrapper nothing owns.
         if (disposed) remove();
@@ -618,7 +629,7 @@ export const clientPlugin = {
         uninstall = undefined;
         if (typeof stop === "function") stop();
       };
-    }, "dsh-better: right panel window growth");
+    }, "dsh-better: right panel presentation");
 
     // The compression count beside the context meter. Nothing is injected: the
     // slot hands every entry `useProjection` and a namespace-bound `t`, which is
@@ -1038,18 +1049,17 @@ export const clientPlugin = {
     // not involved — see tabs.ts for why it cannot be reached.
     ctx.effect(() => tabs.attach(doc as unknown as StripHostDocument), "dsh-better: tab visibility");
 
-    // The layout page: the one switch over the window growth installed above.
+    // The layout page: the two switches over the presentations installed above.
     // It is a page rather than a row in General because the effect it controls
-    // happens to the frame, not to the conversation, and the hint under the
-    // switch is where the desktop-only, non-fullscreen, room-on-the-right
-    // condition is spelled out. Both verbs go through the same document the
-    // runtime re-reads on every open, so the next panel open follows the click
-    // without a reload.
+    // happens to the frame, not to the conversation, and the hints are where the
+    // floating default and the growth's desktop-only conditions are spelled out.
+    // Both verbs go through the same documents the runtimes re-read on every
+    // open, so the next panel open follows a click without a reload.
     ctx.effect(
       () =>
         ctx.slots.inject("settings.section", () => {
           const storage = deviceStorage();
-          const removeStyles = doc === undefined ? undefined : insertPanelGrowPageStyles(doc);
+          const removeStyles = doc === undefined ? undefined : insertLayoutPageStyles(doc);
           const removeSection = registerPlain(
             ctx.slots,
             {
@@ -1060,9 +1070,13 @@ export const clientPlugin = {
               locale: NS,
             },
             () =>
-              PanelGrowSettingsPage({
-                preference: () => readPanelGrow(storage),
-                save: next => writePanelGrow(storage, next),
+              LayoutSettingsPage({
+                float: () => readSidebarFloat(storage),
+                saveFloat: next => writeSidebarFloat(storage, next),
+                dismiss: () => readFloatDismiss(storage),
+                saveDismiss: next => writeFloatDismiss(storage, next),
+                grow: () => readPanelGrow(storage),
+                saveGrow: next => writePanelGrow(storage, next),
                 translate: aliasText,
               }),
           );

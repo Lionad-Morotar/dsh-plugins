@@ -29,7 +29,9 @@
   "dsh": {
     "client": {
       "platform": "web",
-      "inject": ["dsh-workbench-core"]
+      "inject": [
+        "dsh-workbench-core"
+      ]
     },
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -51,5 +53,8 @@
     "@deepseek-ai/cordis": {
       "optional": true
     }
+  },
+  "dependencies": {
+    "dsh-workbench-core": "workspace:*"
   }
 }

@@ -188,12 +188,64 @@ const STYLESHEET = `[data-testid="pr-explorer"] {
   gap: 14px;
 }
 
+/* A collapsed list leaves the proportional split behind: the rail sizes itself
+   and the reading pane takes the rest. */
+[data-testid="pr-explorer"] [data-rm="split"][data-collapsed="true"] {
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+}
+
+/* The strip the list leaves behind when it is collapsed. It exists to keep the
+   expand button at the edge the collapse button sat on, and nothing else. */
+[data-testid="pr-explorer"] [data-rm="sidebar-rail"] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 3px;
+}
+
+[data-testid="pr-explorer"] [data-rm="sidebar-toggle"] {
+  font: inherit;
+  line-height: 1;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 2px 4px;
+  color: var(--dsw-alias-label-secondary, #6b655c);
+  background: transparent;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+[data-testid="pr-explorer"] [data-rm="sidebar-toggle"]:hover {
+  color: var(--dsw-alias-label-primary, #14110d);
+  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.04));
+}
+
+/* The collapse affordance parks at the tab row's right end: one gesture from
+   the pane it acts on, above the rows rather than among them. */
+[data-testid="pr-explorer"] [data-rm="tabs"] [data-rm="sidebar-toggle"] {
+  margin-left: auto;
+}
+
 /* A narrow panel stacks instead of scrolling sideways: a two-column split at this
    width would leave the diff narrower than its line numbers. */
 @media (max-width: 720px) {
   [data-testid="pr-explorer"] [data-rm="split"][data-open="true"] {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(120px, 0.8fr) minmax(0, 1.2fr);
+  }
+
+  /* The collapsed rail follows the stack: a thin band above the reading pane
+     rather than a sliver beside it. */
+  [data-testid="pr-explorer"] [data-rm="split"][data-collapsed="true"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  [data-testid="pr-explorer"] [data-rm="sidebar-rail"] {
+    flex-direction: row;
+    padding: 2px 0;
   }
 }
 

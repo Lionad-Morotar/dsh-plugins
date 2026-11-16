@@ -12,6 +12,8 @@
 export interface DockVisibilitySource {
   get(): boolean;
   subscribe(listener: (visible: boolean) => void): () => void;
+  /** Present on the core's own store; the static fallback source has no writer. */
+  set?(visible: boolean): void;
 }
 
 /** What one controller closes over. */

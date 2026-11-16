@@ -1,5 +1,5 @@
 /** The left column: working-tree changes grouped by directory, with a row cursor and a path filter. */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 
 import { basename, statusLetter, type ChangeEntry, type ChangeGroup } from "./model.ts";
 import { cursorActionOf, pageRowCount, stepCursor } from "./cursor.ts";
@@ -31,6 +31,12 @@ export interface ChangesPaneProps {
    * reads them on mount and writes every change back. Omitted by tests.
    */
   readonly memory?: ChangesMemory;
+  /**
+   * An affordance the view parks at the header's right end (the sidebar
+   * collapse button), so the pane keeps owning its rows and nothing about the
+   * gesture the button carries.
+   */
+  readonly actions?: ReactNode;
 }
 
 /**
@@ -128,7 +134,7 @@ function Stat({ stat }: { readonly stat: ChangeStatFace | undefined }) {
  * @param props - grouped changes, line stats, copy, the jump callback and the focus claim.
  * @returns the pane element.
  */
-export function ChangesPane({ groups, stats, t, onOpen, claimFocus, onFocusClaimed, memory }: ChangesPaneProps) {
+export function ChangesPane({ groups, stats, t, onOpen, claimFocus, onFocusClaimed, memory, actions }: ChangesPaneProps) {
   const pane = useRef<HTMLElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState(() => memory?.query ?? "");
@@ -299,6 +305,7 @@ export function ChangesPane({ groups, stats, t, onOpen, claimFocus, onFocusClaim
             setQuery(next);
           }}
         />
+        {actions === undefined ? null : <span className="gx-pane-actions">{actions}</span>}
       </header>
       <div
         className="gx-scroll"

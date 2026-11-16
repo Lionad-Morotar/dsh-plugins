@@ -61,7 +61,9 @@ DSH 三端的 slash 命令集合：TUI 用 `/copy` 把最近几轮的最终回�
 /placeholder 先记下这段话，稍后继续
 ```
 
-命令只向当前 Session 追加一条可回放的 `user/message`，正文是参数去掉首尾空白后的原文；中间空白与换行不改写。它不调用 Agent 的投递接口，因此不创建 turn 或 assistant 消息，也不触发模型。空白输入返回用法且零追加；会话不可用或写入失败时返回错误，不伪装成功。
+命令只向当前 Session 追加一条可回放的 `user/message`，正文是参数去掉首尾空白后的原文；中间空白与换行不改写。它不创建 turn 或 assistant 消息，也不触发模型。空白输入返回用法且零追加；会话不可用或写入失败时返回错误，不伪装成功。
+
+写入位置取决于会话有没有「受保护的 surface 头」：surface 首节点已经是 `system/message` 时直接追加；还没有跑过模型轮次时，直接追加会把用户消息排在 `system/message` 之前，宿主加载时会以 `system/message requires a protected first surface head` 拒读整份日志，所以改为经 `agent.inbox.append('next-step', …)` 排队，由 loop 在下一轮第一步、`system/message` 写入之后落成用户消息（回执会说明「会在下一轮开始时作为用户消息出现」）。没有可用的 inbox 时返回错误并提示先发一条普通消息，不做会写坏日志的追加。
 
 宿主注册表仍会写 `command/run` 与 `command/done` 两条 log-only 审计事件，但它们不是对话轮次。命令声明 `recordInput: false`，正文只留在用户消息里，不在 `command/run.args` 再记一份。
 

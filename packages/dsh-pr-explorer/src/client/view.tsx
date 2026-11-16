@@ -40,6 +40,7 @@ import {
   parseCompareFocus,
   type WorkbenchFace,
 } from "./interop.ts";
+import { readSidebarCollapsed, writeSidebarCollapsed, type SidebarCollapseStorage } from "dsh-workbench-core/sidebar-collapse.ts";
 import {
   churnOf,
   churnText,
@@ -100,6 +101,9 @@ export interface PrExplorerViewStrings {
   readonly refresh: string;
   readonly tabCommits: string;
   readonly tabFiles: string;
+  /** Sidebar collapse affordances; optional for hosts wired before them. */
+  readonly collapseSidebar?: string;
+  readonly expandSidebar?: string;
   readonly ahead: string;
   readonly behind: string;
   readonly filesCount: string;
@@ -160,6 +164,19 @@ export interface PrExplorerViewOptions {
 
 /** Which list the left pane is showing. */
 type Tab = PrTab;
+
+/**
+ * localStorage for the sidebar's memory; null outside a browser or when access
+ * throws.
+ */
+function collapseStorage(): SidebarCollapseStorage | null {
+  if (typeof document === "undefined") return null;
+  try {
+    return document.defaultView?.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
 
 /** What the panel is showing right now. */
 type Phase =
@@ -985,6 +1002,48 @@ export function createPrExplorerView({
 
     const ready = phase.kind === "ready" ? phase.compare : undefined;
     const listing = phase.kind === "ready" ? phase.listing : undefined;
+
+    // The list pane's collapse, remembered per workspace. The workspace key is
+    // the repository root the ref listing names; a listing that has not
+    // arrived yet means clicks move the screen but write nothing, so one
+    // repository's choice cannot leak into another's bucket (or into the
+    // no-repository one an older host falls back to).
+    const workspaceKey = listing?.root ?? "";
+    const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+    // True once this mount applied the stored choice for the workspace on
+    // screen, so a later listing (a refresh, a re-read) never re-applies what
+    // the reader may since have changed.
+    const appliedCollapseKey = useRef<string | null>(null);
+    // True once the reader toggled the sidebar in this mount: their gesture
+    // outranks whatever a later-arriving identity would restore.
+    const collapseTouched = useRef(false);
+    useEffect(() => {
+      if (listing === undefined) return;
+      if (appliedCollapseKey.current === workspaceKey) return;
+      appliedCollapseKey.current = workspaceKey;
+      // A reader who already moved the sidebar this mount holds the newer
+      // intent: once the key is known, the store learns their state rather
+      // than the other way round.
+      if (collapseTouched.current) {
+        writeSidebarCollapsed(collapseStorage(), VIEW_ID, workspaceKey, sidebarCollapsed);
+        return;
+      }
+      setSidebarCollapsed(readSidebarCollapsed(collapseStorage(), VIEW_ID, workspaceKey));
+    }, [listing, workspaceKey, sidebarCollapsed]);
+
+    /** Toggle the list pane away or back, remembering the choice per workspace. */
+    const toggleSidebar = useCallback((): void => {
+      collapseTouched.current = true;
+      const next = !sidebarCollapsed;
+      // An arrived listing is what makes the write land under the right key.
+      if (listing !== undefined) writeSidebarCollapsed(collapseStorage(), VIEW_ID, workspaceKey, next);
+      setSidebarCollapsed(next);
+    }, [listing, sidebarCollapsed, workspaceKey]);
+
+    // The collapse affordances, with the dictionary's own wording as the
+    // fallback so a host wired before these keys still reads sensibly.
+    const collapseLabel = strings.collapseSidebar ?? "Collapse the list";
+    const expandLabel = strings.expandSidebar ?? "Expand the list";
     const summary = ready === undefined ? undefined : summaryReading(ready);
     const commits = ready === undefined ? [] : sortCommits(ready.commits.commits);
     const files = ready === undefined ? [] : sortFiles(ready.files.files);
@@ -1230,55 +1289,86 @@ export function createPrExplorerView({
 
             {empty ? <p data-rm="no-difference">{strings.noDifference}</p> : null}
 
-            <div data-rm="split" data-open={detail.kind === "none" ? "false" : "true"}>
-              {/* The scroller and the listbox are separate elements: a listbox may
-                  only own options, so the tablist sitting above the rows has to live
-                  outside it or assistive tech drops the tabs. */}
-              <div data-rm="list" data-page-keys="own">
-                <div data-rm="tabs" role="tablist">
+            <div
+              data-rm="split"
+              data-open={detail.kind === "none" ? "false" : "true"}
+              data-collapsed={sidebarCollapsed ? "true" : "false"}
+            >
+              {sidebarCollapsed ? (
+                <div data-rm="sidebar-rail" data-testid="pr-sidebar-rail">
                   <button
                     type="button"
-                    role="tab"
-                    data-rm="tab-commits"
-                    aria-selected={tab === "commits"}
-                    onClick={() => switchTab("commits")}
+                    data-rm="sidebar-toggle"
+                    data-testid="pr-sidebar-expand"
+                    aria-label={expandLabel}
+                    title={expandLabel}
+                    aria-expanded="false"
+                    onClick={toggleSidebar}
                   >
-                    {strings.tabCommits}
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    data-rm="tab-files"
-                    aria-selected={tab === "files"}
-                    onClick={() => switchTab("files")}
-                  >
-                    {strings.tabFiles}
+                    »
                   </button>
                 </div>
-                <div data-rm="rows" role="listbox" aria-label={tab === "commits" ? strings.tabCommits : strings.tabFiles}>
-                  {tab === "commits"
-                    ? commits.map(commit => (
-                        <CommitRow
-                          key={commit.hash}
-                          commit={commit}
-                          selected={commit.hash === activeCommit}
-                          onSelect={hash => select("commits", hash)}
-                          onKey={onKey}
-                        />
-                      ))
-                    : files.map(file => (
-                        <FileRow
-                          key={file.path}
-                          file={file}
-                          strings={strings}
-                          selected={file.path === activeFile}
-                          onSelect={path => select("files", path)}
-                          onKey={onKey}
-                          {...(jumpToFiles === undefined ? {} : { onOpenInFiles: openInFiles })}
-                        />
-                      ))}
+              ) : (
+                /* The scroller and the listbox are separate elements: a listbox may
+                    only own options, so the tablist sitting above the rows has to live
+                    outside it or assistive tech drops the tabs. */
+                <div data-rm="list" data-page-keys="own">
+                  <div data-rm="tabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      data-rm="tab-commits"
+                      aria-selected={tab === "commits"}
+                      onClick={() => switchTab("commits")}
+                    >
+                      {strings.tabCommits}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      data-rm="tab-files"
+                      aria-selected={tab === "files"}
+                      onClick={() => switchTab("files")}
+                    >
+                      {strings.tabFiles}
+                    </button>
+                    <button
+                      type="button"
+                      data-rm="sidebar-toggle"
+                      data-testid="pr-sidebar-collapse"
+                      aria-label={collapseLabel}
+                      title={collapseLabel}
+                      aria-expanded="true"
+                      onClick={toggleSidebar}
+                    >
+                      «
+                    </button>
+                  </div>
+                  <div data-rm="rows" role="listbox" aria-label={tab === "commits" ? strings.tabCommits : strings.tabFiles}>
+                    {tab === "commits"
+                      ? commits.map(commit => (
+                          <CommitRow
+                            key={commit.hash}
+                            commit={commit}
+                            selected={commit.hash === activeCommit}
+                            onSelect={hash => select("commits", hash)}
+                            onKey={onKey}
+                          />
+                        ))
+                      : files.map(file => (
+                          <FileRow
+                            key={file.path}
+                            file={file}
+                            strings={strings}
+                            selected={file.path === activeFile}
+                            onSelect={path => select("files", path)}
+                            onKey={onKey}
+                            {...(jumpToFiles === undefined ? {} : { onOpenInFiles: openInFiles })}
+                          />
+                        ))}
+                  </div>
                 </div>
-              </div>
+              )}
               <DetailPane
                 phase={detail}
                 strings={strings}

@@ -115,6 +115,37 @@ describe("a modified file's diff", () => {
     expect(lines.find(line => line.kind === "add")?.text).toBe("gamma");
   });
 
+  it("carries the new side in full, so the panel can show the file around the change", async () => {
+    const body = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`).join("\n") + "\n";
+    repo = await createRepoWithCommit({ "a.txt": body });
+    await repo.write("a.txt", body.replace("line 20", "line 20 changed"));
+    const { runner } = realRunner(repo.root);
+
+    const result = await collectFileDiff({ runner, cwd: repo.root }, { scope: { kind: "worktree" }, path: "a.txt" });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.diff.kind !== "text") return;
+    expect(result.diff.full).toHaveLength(30);
+    expect(result.diff.full?.[19]).toBe("line 20 changed");
+    // The hunk still says only what changed; the full side is the file.
+    expect(result.diff.hunks).toHaveLength(1);
+  });
+
+  it("omits the full side past the line budget, keeping the hunk list", async () => {
+    const long = Array.from({ length: MAX_DIFF_LINES + 10 }, (_, index) => `line ${index + 1}`).join("\n") + "\n";
+    repo = await createRepoWithCommit({ "big.txt": long });
+    await repo.write("big.txt", long.replace("line 5\n", "line 5 changed\n"));
+    const { runner } = realRunner(repo.root);
+
+    const result = await collectFileDiff({ runner, cwd: repo.root }, { scope: { kind: "worktree" }, path: "big.txt" });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.diff.kind !== "text") return;
+    // Half a file presented as the file would read as a document that stops.
+    expect(result.diff.full).toBeUndefined();
+    expect(result.diff.hunks.length).toBeGreaterThan(0);
+  });
+
   it("returns an empty hunk list for a change that moves no lines", async () => {
     repo = await createRepoWithCommit({ "a.txt": "one\n" });
     const { chmod } = await import("node:fs/promises");

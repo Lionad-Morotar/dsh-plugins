@@ -35,14 +35,25 @@
  * keys on to give the conversation view a definite height and to float the
  * composer over it. Without it the panel collapses to its content height.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 
 import type { TokenSpan } from "dsh-text-highlight/contract.ts";
 
 import { createHttpRuntime, type ReviewRuntime } from "./runtime.ts";
-import { parseCommitFocus, type WorkbenchFace } from "./interop.ts";
+import { parseReviewFocus, type WorkbenchFace } from "./interop.ts";
 import { createReviewMapMemoryRegistry } from "./view-memory.ts";
 import { createDiffHighlighter, NO_HIGHLIGHT, type DiffHighlight, type DiffHighlighter } from "./highlight.ts";
+import { readSidebarCollapsed, writeSidebarCollapsed, type SidebarCollapseStorage } from "dsh-workbench-core/sidebar-collapse.ts";
 import {
   churnOf,
   churnText,
@@ -108,6 +119,11 @@ export interface ReviewMapViewStrings {
   readonly listMetaWorktree: string;
   readonly listMetaBranch: string;
   readonly listSort: string;
+  /** Sidebar collapse affordances; optional for hosts wired before them. */
+  readonly collapseSidebar?: string;
+  readonly expandSidebar?: string;
+  /** The sentence a collapsed list leaves beside the detail. */
+  readonly listCollapsedHint?: string;
   readonly listEmpty: string;
   /** Optional for the same reason the map's copy is; the English is the fallback. */
   readonly listEmptyBranch?: string;
@@ -183,6 +199,19 @@ type Phase =
   | { readonly kind: "loading" }
   | { readonly kind: "ready"; readonly snapshot: ReviewSnapshot }
   | { readonly kind: "error"; readonly code: ReviewErrorCode };
+
+/**
+ * localStorage for the sidebar's memory; null outside a browser or when access
+ * throws.
+ */
+function collapseStorage(): SidebarCollapseStorage | null {
+  if (typeof document === "undefined") return null;
+  try {
+    return document.defaultView?.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * What the structure index is doing right now.
@@ -415,7 +444,7 @@ function DetailPanel({ path, file, phase, strings, highlighter, onClose, bodyRef
         {phase.kind === "loading" ? <p data-rm="detail-loading">{strings.loading}</p> : null}
         {phase.kind === "error" ? <p data-rm="detail-error">{detailErrorText(phase.code, strings)}</p> : null}
         {phase.kind === "ready" ? (
-          <DetailBody diff={phase.diff} path={path} strings={strings} highlighter={highlighter} />
+          <DetailBody diff={phase.diff} path={path} strings={strings} highlighter={highlighter} bodyRef={bodyRef} />
         ) : null}
       </div>
     </div>
@@ -456,6 +485,11 @@ function DiffText({ text, spans }: { readonly text: string; readonly spans: read
  * cannot be coloured from another row's tokens. Highlighting is asynchronous and
  * strictly additive: the rows render plain first, and a late answer repaints
  * them. Nothing about the panel's structure waits on it.
+ *
+ * An addition is drawn as the whole file rather than as a diff: every line is
+ * new, so the second line-number column, the sign column and the add tint would
+ * be three ways of repeating the header's `+N`. The mode comes from the diff
+ * itself, so an untracked file and a staged new file read the same way.
  * @param props - the diff, the path it belongs to, the copy and the highlighter.
  * @returns the body.
  */
@@ -464,15 +498,38 @@ function DetailBody({
   path,
   strings,
   highlighter,
+  bodyRef,
 }: {
   readonly diff: FileDiff;
   readonly path: string;
   readonly strings: ReviewMapViewStrings;
   readonly highlighter: DiffHighlighter;
+  readonly bodyRef: { current: HTMLDivElement | null };
 }): ReactElement {
   const layout = useMemo(() => diffLayout(diff), [diff]);
   const plan = layout.highlight;
   const [tokens, setTokens] = useState<DiffHighlight>(NO_HIGHLIGHT);
+  // Land on the change. A whole-file view of a 2000-line file would otherwise
+  // open at line 1 and leave the reader scrolling to find what the review is
+  // about. Three rows of context above the first change is enough to read the
+  // surroundings; when everything changed, or nothing did, the top is already
+  // the answer.
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (body === null) return;
+    // Only a whole-file view needs hunting: a hunk list already starts at the
+    // first change, and a one-sided file starts at its first line.
+    const changed = layout.mode === "full"
+      ? body.querySelector<HTMLElement>('[data-rm=diff-line][data-kind=add],[data-rm=diff-line][data-kind=del]')
+      : null;
+    if (changed === null) {
+      body.scrollTop = 0;
+      return;
+    }
+    const offset = changed.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    body.scrollTop = Math.max(0, body.scrollTop + offset - 60);
+  }, [layout, bodyRef]);
+
   useEffect(() => {
     if (plan === null) return;
     let live = true;
@@ -496,10 +553,11 @@ function DetailBody({
   }
   const rows = layout.rows;
   if (rows.length === 0) return <p data-rm="detail-empty">{strings.detailEmpty}</p>;
+  const singleGutter = layout.mode !== "diff";
   return (
     <>
       {diff.kind === "text" && diff.truncated ? <p data-rm="detail-truncated">{strings.detailTruncated}</p> : null}
-      <div data-rm="diff">
+      <div data-rm="diff" data-mode={layout.mode}>
         {rows.map(row =>
           row.kind === "hunk" ? (
             <div key={`hunk:${row.header}`} data-rm="diff-hunk">
@@ -507,9 +565,11 @@ function DetailBody({
             </div>
           ) : (
             <div key={row.key} data-rm="diff-line" data-kind={row.lineKind}>
-              <span data-rm="diff-old">{row.oldLine ?? ""}</span>
-              <span data-rm="diff-new">{row.newLine ?? ""}</span>
-              <span data-rm="diff-sign">{row.sign}</span>
+              {singleGutter ? null : <span data-rm="diff-old">{row.oldLine ?? ""}</span>}
+              {/* One gutter in the file-shaped views: the new side's number, or
+                  the old one for a line that no longer exists. */}
+              <span data-rm="diff-new">{singleGutter ? row.newLine ?? row.oldLine : row.newLine}</span>
+              {layout.mode === "file" ? null : <span data-rm="diff-sign">{row.sign}</span>}
               <span data-rm="diff-text">
                 <DiffText text={row.text} spans={tokens.get(row.key)} />
               </span>
@@ -548,6 +608,11 @@ export function createReviewMapView({
     const [phase, setPhase] = useState<Phase>({ kind: "idle" });
     const [selectedPath, setSelectedPath] = useState<string | undefined>(() => memory.selectedPath);
     const [openPath, setOpenPath] = useState<string | undefined>(() => memory.openPath);
+    // A file named by an incoming focus. The list it belongs to has not arrived
+    // yet, so the path waits here and is opened by the effect below once the
+    // commit's own files are known; a path that commit does not contain is
+    // dropped rather than opened over another range's list.
+    const [pendingPath, setPendingPath] = useState<string | undefined>(undefined);
     const [detailPhase, setDetailPhase] = useState<DetailPhase | undefined>(undefined);
     const [indexPhase, setIndexPhase] = useState<IndexPhase>({ kind: "idle" });
     // The path the pointer is over, from the list side. It is kept as state so
@@ -668,6 +733,8 @@ export function createReviewMapView({
       setOpenPath(undefined);
       setDetailPhase(undefined);
       setHoveredPath(null);
+      // A file named by the previous focus belongs to the range being left.
+      setPendingPath(undefined);
       setPhase({ kind: "loading" });
       setIndexPhase({ kind: "loading" });
       scopeRef.current = next;
@@ -720,8 +787,11 @@ export function createReviewMapView({
       const key = `${request.view}:${request.focus}`;
       if (handledRequest.current === key) return;
       handledRequest.current = key;
-      const focused = parseCommitFocus(request.focus);
-      if (focused !== undefined) applyScope(focused);
+      const focused = parseReviewFocus(request.focus);
+      if (focused !== undefined) {
+        applyScope(focused.scope);
+        setPendingPath(focused.path);
+      }
       completeViewRequest?.();
     }, [viewRequest, completeViewRequest, applyScope]);
 
@@ -733,19 +803,31 @@ export function createReviewMapView({
       const consume = (): void => {
         const focus = queue.take(VIEW_ID);
         if (focus === undefined) return;
-        const focused = parseCommitFocus(focus);
-        if (focused !== undefined) applyScope(focused);
+        const focused = parseReviewFocus(focus);
+        if (focused === undefined) return;
+        applyScope(focused.scope);
+        setPendingPath(focused.path);
       };
       consume();
       return queue.subscribe?.(consume);
     }, [workbench, applyScope]);
 
-    // A new file starts at its first line. Doing it in an effect rather than in
-    // the click handler keeps it tied to the render that actually changed the
-    // panel's content.
+    // A focus may name one file of the commit. Opening it waits for that commit's
+    // list: the path is only trusted once `git` says the commit contains it, and
+    // the check is against the loaded snapshot rather than the request, so a
+    // stale focus cannot open a file from the range the reader just left.
     useEffect(() => {
-      if (detailBody.current !== null) detailBody.current.scrollTop = 0;
-    }, [openPath, detailPhase?.kind === "ready" ? detailPhase.diff.path : ""]);
+      if (pendingPath === undefined || sessionId === undefined || sessionId === "") return;
+      if (phase.kind !== "ready") return;
+      const target = phase.snapshot.files.find(file => file.path === pendingPath);
+      setPendingPath(undefined);
+      if (target === undefined) return;
+      setSelectedPath(target.path);
+      // A focus for the file already on screen changes nothing on screen; asking
+      // again would only flash the loading state for the same answer.
+      if (target.path === openPath) return;
+      openDetail(sessionId, scopeRef.current, target.path);
+    }, [pendingPath, phase, sessionId, openPath, openDetail]);
 
     // The index copy, with the dictionary's own wording as the fallback.
     const indexCopy = useMemo(() => ({
@@ -783,6 +865,49 @@ export function createReviewMapView({
     const hasSession = sessionId !== undefined && sessionId !== "";
     const readings = readyIndex === undefined ? undefined : indexReadings(readyIndex);
     const snapshot = phase.kind === "ready" ? phase.snapshot : undefined;
+
+    // The list column's collapse, remembered per workspace. The workspace key
+    // is the repository root the snapshot names; a snapshot that has not
+    // arrived yet means clicks move the screen but write nothing, so one
+    // repository's choice cannot leak into another's bucket (or into the
+    // no-repository one an older host falls back to).
+    const workspaceKey = snapshot?.root ?? "";
+    const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+    // True once this mount applied the stored choice for the workspace on
+    // screen, so a later snapshot (a refresh, a range switch) never re-applies
+    // what the reader may since have changed.
+    const appliedCollapseKey = useRef<string | null>(null);
+    // True once the reader toggled the sidebar in this mount: their gesture
+    // outranks whatever a later-arriving identity would restore.
+    const collapseTouched = useRef(false);
+    useEffect(() => {
+      if (snapshot === undefined) return;
+      if (appliedCollapseKey.current === workspaceKey) return;
+      appliedCollapseKey.current = workspaceKey;
+      // A reader who already moved the sidebar this mount holds the newer
+      // intent: once the key is known, the store learns their state rather
+      // than the other way round.
+      if (collapseTouched.current) {
+        writeSidebarCollapsed(collapseStorage(), VIEW_ID, workspaceKey, sidebarCollapsed);
+        return;
+      }
+      setSidebarCollapsed(readSidebarCollapsed(collapseStorage(), VIEW_ID, workspaceKey));
+    }, [snapshot, workspaceKey, sidebarCollapsed]);
+
+    /** Toggle the list column away or back, remembering the choice per workspace. */
+    const toggleSidebar = useCallback((): void => {
+      collapseTouched.current = true;
+      const next = !sidebarCollapsed;
+      // An arrived snapshot is what makes the write land under the right key.
+      if (snapshot !== undefined) writeSidebarCollapsed(collapseStorage(), VIEW_ID, workspaceKey, next);
+      setSidebarCollapsed(next);
+    }, [snapshot, sidebarCollapsed, workspaceKey]);
+
+    // The collapse affordances, with the dictionary's own wording as the
+    // fallback so a host wired before these keys still reads sensibly.
+    const collapseLabel = strings.collapseSidebar ?? "Collapse the list";
+    const expandLabel = strings.expandSidebar ?? "Expand the list";
+    const collapsedHint = strings.listCollapsedHint ?? "The change list is collapsed";
     const summary = snapshot === undefined ? undefined : summaryOf(snapshot);
     const files = snapshot === undefined ? [] : sortFiles(snapshot.files);
     const commitLabel =
@@ -1012,54 +1137,89 @@ export function createReviewMapView({
               )}
             </div>
 
-            <div data-rm="split" data-open={panelPath === undefined ? "false" : "true"}>
-              <div data-rm="list" role="listbox" aria-label={strings.title}>
-                <div data-rm="list-meta">
-                  <span data-rm="list-scope">{meta}</span>
-                  <span data-rm="list-sort">{strings.listSort}</span>
+            <div
+              data-rm="split"
+              data-open={panelPath === undefined ? "false" : "true"}
+              data-collapsed={sidebarCollapsed ? "true" : "false"}
+            >
+              {sidebarCollapsed ? (
+                <div data-rm="sidebar-rail" data-testid="review-sidebar-rail">
+                  <button
+                    type="button"
+                    data-rm="sidebar-toggle"
+                    data-testid="review-sidebar-expand"
+                    aria-label={expandLabel}
+                    title={expandLabel}
+                    aria-expanded="false"
+                    onClick={toggleSidebar}
+                  >
+                    »
+                  </button>
                 </div>
-                {files.length === 0 ? (
-                  <>
-                    <p data-rm="list-empty">
-                      {scope.kind === "commit"
-                        ? strings.listEmptyCommit ?? "This commit has no changes"
-                        : snapshot.scope === "branch"
-                          ? strings.listEmptyBranch ?? "No difference from the base"
-                          : strings.listEmpty}
-                    </p>
-                    {/* A clean worktree is the normal state right after a
-                        commit, and the review a reader wants then is the
-                        branch's own. The branch side has nowhere left to go,
-                        and a repository without a base answers the switch with
-                        its own no-base sentence. */}
-                    {snapshot.scope === "worktree" ? (
+              ) : (
+                <div data-rm="list" role="listbox" aria-label={strings.title}>
+                  <div data-rm="list-meta">
+                    <span data-rm="list-scope">{meta}</span>
+                    <span data-rm="list-meta-right">
+                      <span data-rm="list-sort">{strings.listSort}</span>
                       <button
                         type="button"
-                        data-testid="review-empty-to-branch"
-                        data-rm="list-empty-action"
-                        onClick={() => selectScope("branch")}
+                        data-rm="sidebar-toggle"
+                        data-testid="review-sidebar-collapse"
+                        aria-label={collapseLabel}
+                        title={collapseLabel}
+                        aria-expanded="true"
+                        onClick={toggleSidebar}
                       >
-                        {strings.listEmptyToBranch ?? "Compare the branch"}
+                        «
                       </button>
-                    ) : null}
-                  </>
-                ) : (
-                  files.map(file => (
-                    <ReviewRow
-                      key={file.path}
-                      file={file}
-                      strings={strings}
-                      selected={file.path === selected}
-                      hovered={file.path === hoveredPath}
-                      onSelect={setSelectedPath}
-                      onOpen={open}
-                      onHover={hoverRow}
-                      onKey={onKey}
-                    />
-                  ))
-                )}
-              </div>
-              {panelPath === undefined || detailPhase === undefined ? null : (
+                    </span>
+                  </div>
+                  {files.length === 0 ? (
+                    <>
+                      <p data-rm="list-empty">
+                        {scope.kind === "commit"
+                          ? strings.listEmptyCommit ?? "This commit has no changes"
+                          : snapshot.scope === "branch"
+                            ? strings.listEmptyBranch ?? "No difference from the base"
+                            : strings.listEmpty}
+                      </p>
+                      {/* A clean worktree is the normal state right after a
+                          commit, and the review a reader wants then is the
+                          branch's own. The branch side has nowhere left to go,
+                          and a repository without a base answers the switch with
+                          its own no-base sentence. */}
+                      {snapshot.scope === "worktree" ? (
+                        <button
+                          type="button"
+                          data-testid="review-empty-to-branch"
+                          data-rm="list-empty-action"
+                          onClick={() => selectScope("branch")}
+                        >
+                          {strings.listEmptyToBranch ?? "Compare the branch"}
+                        </button>
+                      ) : null}
+                    </>
+                  ) : (
+                    files.map(file => (
+                      <ReviewRow
+                        key={file.path}
+                        file={file}
+                        strings={strings}
+                        selected={file.path === selected}
+                        hovered={file.path === hoveredPath}
+                        onSelect={setSelectedPath}
+                        onOpen={open}
+                        onHover={hoverRow}
+                        onKey={onKey}
+                      />
+                    ))
+                  )}
+                </div>
+              )}
+              {panelPath === undefined || detailPhase === undefined ? (
+                sidebarCollapsed ? <p data-rm="list-collapsed-hint">{collapsedHint}</p> : null
+              ) : (
                 <DetailPanel
                   path={panelPath}
                   file={openFile}

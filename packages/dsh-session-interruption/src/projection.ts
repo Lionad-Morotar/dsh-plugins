@@ -51,16 +51,30 @@ function openTurn(state: InterruptionState, event: Extract<InterruptionEvent, { 
   };
 }
 
+/** Reason kinds a cold observation's synthetic closer carries; see `closeTurn`. */
+const SYNTHETIC_CLOSER_KINDS: ReadonlySet<string> = new Set(["interrupted", "forked"]);
+
+/** Whether one `turn/end` is a cold observation's synthetic interrupted-turn closer. */
+function isSyntheticCloser(event: Extract<InterruptionEvent, { type: "turn/end" }>): boolean {
+  const kind = event.data.reason?.kind;
+  return typeof kind === "string" && SYNTHETIC_CLOSER_KINDS.has(kind);
+}
+
 /**
  * Fold one `turn/end`: a matching turn closes its reading; an end for a turn
  * other than the newest one is a stale append this fold does not let rewrite
- * the newest turn's state.
+ * the newest turn's state. A synthetic closer (`reason.kind` "interrupted" or
+ * "forked") is skipped: the host's cold observation balances an interrupted
+ * log with an in-memory `turn/end` that never reached the durable transcript,
+ * and reading it as a close is exactly what cleared the marker a second after
+ * a restart lit it.
  * @param state - the current fold state.
  * @param event - the committed `turn/end`.
- * @returns the same reference when the end is stale, else the closed state.
+ * @returns the same reference when the end is stale or synthetic, else the closed state.
  */
 function closeTurn(state: InterruptionState, event: Extract<InterruptionEvent, { type: "turn/end" }>): InterruptionState {
   if (state.lastTurn === null || event.data.turn !== state.lastTurn) return state;
+  if (isSyntheticCloser(event)) return state;
   return { ...state, lastTurnClosed: true, pendingCalls: {} };
 }
 

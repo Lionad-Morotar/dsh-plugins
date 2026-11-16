@@ -88,6 +88,144 @@ describe("diffLayout", () => {
     expect(untracked.highlight?.lines).toEqual([{ key: "x:1", block: 0, side: "new", line: 0 }]);
   });
 
+  it("lays the whole file around the change, with old numbers shifted by the edits", () => {
+    // A deletion with no replacement: every later line keeps its content and
+    // moves down one new-side number, which is what the two columns have to show.
+    const full = ["one", "two", "four", "five", "six"];
+    const diff: FileDiff = {
+      kind: "text",
+      path: "a.ts",
+      truncated: false,
+      full,
+      hunks: [
+        {
+          oldStart: 2,
+          oldLines: 2,
+          newStart: 2,
+          newLines: 1,
+          lines: [
+            { kind: "context", oldLine: 2, newLine: 2, text: "two" },
+            { kind: "del", oldLine: 3, newLine: null, text: "three" },
+          ],
+        },
+      ],
+    };
+
+    const { mode, rows, highlight } = diffLayout(diff);
+    expect(mode).toBe("full");
+    // Every line is present, in order, and the deleted one still sits where it was.
+    expect(rows.filter(row => row.kind === "line").map(row => row.text)).toEqual([
+      "one", "two", "three", "four", "five", "six",
+    ]);
+    const after = rows.find(row => row.kind === "line" && row.newLine === 3);
+    expect(after).toMatchObject({ oldLine: 4, newLine: 3, lineKind: "context", text: "four" });
+    // One tokenizing block for the file; deleted lines come from their own hunk.
+    expect(highlight?.blocks[0]?.new).toBe(full.join("\n"));
+    expect(highlight?.blocks[1]?.old).toBe("two\nthree");
+  });
+
+  it("falls back when the new side is shorter than the hunks describe", () => {
+    // The file changed between the diff and the read of it. Laying the hunks over
+    // a shorter text would drop the tail and call it unchanged.
+    const diff: FileDiff = {
+      kind: "text",
+      path: "a.ts",
+      truncated: false,
+      full: ["one", "two"],
+      hunks: [
+        {
+          oldStart: 9,
+          oldLines: 1,
+          newStart: 9,
+          newLines: 1,
+          lines: [{ kind: "add", oldLine: null, newLine: 9, text: "nine" }],
+        },
+      ],
+    };
+    expect(diffLayout(diff).mode).toBe("diff");
+  });
+
+  it("keeps a hunk-only view when the wire omitted the new side", () => {
+    const diff: FileDiff = {
+      kind: "text",
+      path: "big.ts",
+      truncated: false,
+      hunks: [
+        {
+          oldStart: 40,
+          oldLines: 1,
+          newStart: 40,
+          newLines: 1,
+          lines: [{ kind: "add", oldLine: null, newLine: 40, text: "one" }],
+        },
+      ],
+    };
+    // The reader gets the change without the file around it; there is no
+    // invented context, and no line number pretending to be the whole document.
+    expect(diffLayout(diff).mode).toBe("diff");
+  });
+
+  it("draws an addition as one block of file lines, without hunk headers", () => {
+    const added: FileDiff = {
+      kind: "text",
+      path: "src/new.ts",
+      truncated: false,
+      hunks: [
+        {
+          oldStart: 0,
+          oldLines: 0,
+          newStart: 1,
+          newLines: 2,
+          lines: [
+            { kind: "add", oldLine: null, newLine: 1, text: "one" },
+            { kind: "add", oldLine: null, newLine: 2, text: "two" },
+          ],
+        },
+        {
+          oldStart: 0,
+          oldLines: 0,
+          newStart: 3,
+          newLines: 1,
+          lines: [{ kind: "add", oldLine: null, newLine: 3, text: "three" }],
+        },
+      ],
+    };
+    const { mode, rows, highlight } = diffLayout(added);
+    expect(mode).toBe("file");
+    expect(rows.map(row => row.kind)).toEqual(["line", "line", "line"]);
+    expect(highlight?.blocks).toEqual([{ old: "", new: "one\ntwo\nthree" }]);
+    expect(highlight?.lines.map(line => [line.side, line.line])).toEqual([
+      ["new", 0],
+      ["new", 1],
+      ["new", 2],
+    ]);
+  });
+
+  it("keeps a partial addition a diff, because its new side has gaps", () => {
+    const partial: FileDiff = {
+      kind: "text",
+      path: "big.ts",
+      truncated: true,
+      hunks: [
+        {
+          oldStart: 0,
+          oldLines: 0,
+          newStart: 1,
+          newLines: 1,
+          lines: [{ kind: "add", oldLine: null, newLine: 1, text: "one" }],
+        },
+        {
+          oldStart: 0,
+          oldLines: 0,
+          newStart: 900,
+          newLines: 1,
+          lines: [{ kind: "add", oldLine: null, newLine: 900, text: "far away" }],
+        },
+      ],
+    };
+    expect(diffLayout(partial).mode).toBe("diff");
+  });
+
   it("has no plan for a binary file", () => {
     const { rows, highlight } = diffLayout({ kind: "binary", path: "logo.png", bytes: 2048 });
     expect(rows).toEqual([]);

@@ -751,15 +751,16 @@ describe("degradation: a file that cannot be shown in full", () => {
     expect(panel.querySelectorAll('[data-rm="diff-line"]')).toHaveLength(0);
   });
 
-  it("renders an untracked file's whole text as additions", async () => {
+  it("renders an untracked file as a whole file rather than as additions", async () => {
     const panel = await openFile(
       [file({ path: "new.ts", status: "untracked", additions: null, deletions: null, untracked: true })],
       { ok: true, diff: { kind: "untracked", path: "new.ts", lines: ["one", "two"] } },
     );
 
     const lines = [...panel.querySelectorAll<HTMLElement>('[data-rm="diff-line"]')];
-    expect(lines.map(line => line.getAttribute("data-kind"))).toEqual(["add", "add"]);
+    expect(panel.querySelector('[data-rm="diff"]')?.getAttribute("data-mode")).toBe("file");
     expect(lines.map(line => line.querySelector('[data-rm="diff-new"]')?.textContent)).toEqual(["1", "2"]);
+    expect(lines.map(line => line.querySelector('[data-rm="diff-sign"]'))).toEqual([null, null]);
   });
 
   it("says a conflicted file is in conflict and renders no diff", async () => {

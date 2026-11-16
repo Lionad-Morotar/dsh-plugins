@@ -483,6 +483,7 @@ async function collectSnapshot(options, scope, signal) {
     ok: true,
     snapshot: {
       repo: basename(root),
+      root,
       head: head.head,
       scope: resolved.resolved.kind,
       baseRef: resolved.resolved.kind === "worktree" ? null : resolved.resolved.baseRef,
@@ -652,7 +653,19 @@ async function collectTextDiff(runner, root, resolved, path, oldPath, signal) {
   const hunks = parseHunks(text);
   const lineCount = hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
   const truncated = Buffer.byteLength(text, "utf8") > MAX_DIFF_BYTES || lineCount > MAX_DIFF_LINES;
-  return { ok: true, diff: { kind: "text", path, hunks: truncated ? clampHunks(hunks) : hunks, truncated } };
+  const kept = truncated ? clampHunks(hunks) : hunks;
+  const full = truncated ? void 0 : await readNewSide(runner, root, resolved, path, signal);
+  return {
+    ok: true,
+    diff: { kind: "text", path, hunks: kept, truncated, ...full === void 0 ? {} : { full } }
+  };
+}
+async function readNewSide(runner, root, resolved, path, signal) {
+  const text = resolved.kind === "worktree" ? await readFromWorktree(root, path) : await readFromRevision(runner, root, resolved.headRef, path, signal);
+  if (text === null) return void 0;
+  if (Buffer.byteLength(text, "utf8") > MAX_DIFF_BYTES) return void 0;
+  const lines = splitLines(text);
+  return lines.length > MAX_DIFF_LINES ? void 0 : lines;
 }
 function clampHunks(hunks) {
   const kept = [];

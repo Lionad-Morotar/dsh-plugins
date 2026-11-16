@@ -16,10 +16,12 @@
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
+    "./sidebar-collapse.ts": "./src/client/sidebar-collapse.ts",
     "./package.json": "./package.json"
   },
   "files": [
     "lib",
+    "src/client/sidebar-collapse.ts",
     "cordis.patch.yml"
   ],
   "engines": {

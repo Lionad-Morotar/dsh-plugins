@@ -36,6 +36,7 @@
 - 会话视图数字键（`src/client/view-digits.ts`）：`⌘1 … ⌘9`（web 端 `⌥1 … ⌥9`）按会话视图标签的可见顺序切换，位置寻址而不是身份寻址，所以功能包以后新注册的视图不用改这里。`⌘0`（web 端 `⌥0`）切到当前可见的最后一个标签，标签增减后仍落在最末一个，不占用第 10 个槽位；收进「更多会话视图」的溢出项两边都够不着。默认开启，设置页「工作台 → 会话视图」有一个持久开关（`localStorage`，键 `dsh-workbench:view-digits:v1`）：关掉即刻释放这些注册，宿主目录里也不再出现它们。桌面端走 `ctx.shortcuts`，web 端走插件自己的捕获阶段路由，与 `⌘⇧E/G/M` 同一套理由。
 - 焦点队列 `viewFocus`：宿主没交出 `openView` 时，调用方（例如命令面板的 `⌘↵`）把 `path:<相对路径>` 放进队列再切视图；文件视图挂载时取走等待中的那条，并订阅后续请求。每个视图只保留一条，后到覆盖，避免读者已经走开之后旧目标被重放。
 - 宿主适配层：`files`（`workspaceFiles` 的 list / read / stat / changes）、`subprocess`、`terminals`（`webTerminals` 的 view / close / recover）、`composerOverlay`（`data-conversation-composer-overlay` 锚点）。全部按名软探测，服务缺失回报 absent 而不是抛错，宿主升级最多打断一个文件。
+- 侧栏收起记忆（`src/client/sidebar-collapse.ts`，源码导出 `dsh-workbench-core/sidebar-collapse.ts`）：文件 / Git / 评审 / PR 四个视图共用的「按工作区记侧栏收起」实现。键是 `dsh-<view>.sidebar-collapsed.<仓库根绝对路径>`、值只有 `"1"`（收起），展开即删键，视图与工作区两个维度都不串；DOM-free，storage 由调用方注入。仓库根由各视图从自己的数据面拿（fs / git 从快照，评审 / PR 从 `state` / `refs` 路由的 `root` 字段），拿不到的落在空键的无仓库桶。
 - 设置分区「工作台」：文件 / Git / 终端三组，行来自宿主 `ctx.shortcuts.catalog` 的真实快照——没挂载的命令所在组显示"未安装"，不会渲染一张空表。点"修改"进入录制，先 `describeBinding` 查 issue 与冲突，再带 revision 写 `shortcuts.edit`；被拒时把原因写在行下。
 - 录制时先过一遍宿主支持的键码集（`src/client/keycode.ts` 镜像 `Key*` / `Digit*` / `F1-24` 与固定名表）：宿主 `normalizeBinding` 对表外键码直接抛错，而面板捕获的是原始 `keydown`，Insert / End / Home 这类键以前会把异常漏到控制台，现在换成一句"宿主不支持这个键"。`describeBinding` 本身也包了兜底。
 - 命令注册：三条全局命令经 `ctx.shortcuts.register` 注册，desktop 的 macOS / Windows / Linux 三套平台 profile 写同一条声明。单条注册失败只记一条 warn，不连累设置页——设置页正是解释冲突的地方。
