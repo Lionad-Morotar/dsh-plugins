@@ -284,152 +284,144 @@ export interface CommitJumpViewFocus {
   subscribe?(listener: () => void): () => void;
 }
 
-/** Every seam a commit-file jump may deliver through, newest first. */
-export interface CommitJumpSeam {
+/** Every seam a view jump may deliver through, newest first. */
+export interface ViewJumpSeam {
   openViewOrSwitch?(id: string, focus?: string): { readonly opened: boolean; readonly focused: boolean };
   views?: JumpViews;
   openView?(id: string, focus?: string): boolean | void;
   viewFocus?: CommitJumpViewFocus;
 }
 
-/** What one commit-file jump closure owns. */
-export interface CommitJumpWiring {
-  readonly seam: CommitJumpSeam;
+/** What one view jump closure owns. */
+export interface ViewJumpWiring {
+  readonly seam: ViewJumpSeam;
   readonly sessionId: string;
 }
 
 /**
- * Build the commit-detail-to-files jump.
+ * Deliver one focus through every seam, newest first.
  *
- * The target names a commit version, not a workspace path: `git:<hash>:<line>:<path>`
- * keeps the line segment before the path so a path may itself contain colons.
- * The queue-then-switch order is the one the command palette already uses: the
- * focus waits in `viewFocus` before the switch so a view that mounts on the
- * switch can take it, and a delivered focus drops its queued copy so it cannot
- * replay on a later mount.
- * @param wiring - the workbench seams and the session whose views open.
- * @returns a `(hash, path, line)` function.
+ * The queued copy exists for views that mount on the switch: it is written
+ * before the switch and taken back when the switch delivered directly, so it can
+ * never replay on a later mount. A refused target takes its copy back too, which
+ * is what lets a caller try a second view without leaving a phantom focus behind.
+ * @param seam - every seam a jump may deliver through.
+ * @param sessionId - the session whose views open.
+ * @param view - the target view id.
+ * @param focus - the view's own focus payload.
+ * @returns true when some seam accepted the jump.
  */
-export function createCommitJump({ seam, sessionId }: CommitJumpWiring): (hash: string, path: string, line?: number) => void {
-  return (hash, path, line = 1) => {
-    const cleanHash = typeof hash === "string" ? hash.trim().toLowerCase() : "";
-    if (cleanHash === "" || typeof path !== "string") return;
-    const cleanPath = path.trim().replace(/\\/gu, "/").replace(/^(?:\.\/)+/u, "");
-    if (cleanPath === "") return;
-    const target = Number.isFinite(line) && line > 0 ? Math.floor(line) : 1;
-    const focus = `git:${cleanHash}:${String(target)}:${cleanPath}`;
-
-    if (seam.openViewOrSwitch !== undefined) {
-      seam.viewFocus?.request?.("fs-explorer", focus);
-      const result = seam.openViewOrSwitch("fs-explorer", focus);
-      if (result.focused) {
-        seam.viewFocus?.take?.("fs-explorer");
-        return;
-      }
-      if (result.opened) return;
-      seam.viewFocus?.take?.("fs-explorer");
+function deliverFocus(seam: ViewJumpSeam, sessionId: string, view: string, focus: string): boolean {
+  if (seam.openViewOrSwitch !== undefined) {
+    seam.viewFocus?.request?.(view, focus);
+    const result = seam.openViewOrSwitch(view, focus);
+    if (result.focused) {
+      seam.viewFocus?.take?.(view);
+      return true;
     }
-    if (seam.views?.open(sessionId, "fs-explorer", focus) === true) return;
-    if (seam.openView?.("fs-explorer", focus) === true) return;
-    seam.viewFocus?.request?.("fs-explorer", focus);
+    if (result.opened) return true;
+    seam.viewFocus?.take?.(view);
+  }
+  if (seam.views?.open(sessionId, view, focus) === true) return true;
+  if (seam.openView?.(view, focus) === true) return true;
+  return false;
+}
+
+/**
+ * Normalize a caller's hash to the form every focus grammar uses.
+ * @param hash - the raw hash, possibly capitalized or padded by a caller.
+ * @returns the lowercase id, or undefined when there is nothing to jump to.
+ */
+function normalizeHash(hash: string): string | undefined {
+  const clean = typeof hash === "string" ? hash.trim().toLowerCase() : "";
+  return clean === "" ? undefined : clean;
+}
+
+/** The two focus spellings one commit-file click may need. */
+export interface CommitFileRequest {
+  /** The review view's grammar: `commit:<hash>:<path>`. */
+  readonly reviewFocus: string;
+  /** The file explorer's grammar: `git:<hash>:<line>:<path>`. */
+  readonly fsFocus: string;
+}
+
+/**
+ * Normalize one commit-file click into both target spellings.
+ * @param hash - the selected commit.
+ * @param path - the changed file's repository-relative path.
+ * @param line - the line to land on in the file explorer.
+ * @returns the two payloads, or undefined when the click names nothing.
+ */
+function commitFileRequest(hash: string, path: string, line = 1): CommitFileRequest | undefined {
+  const cleanHash = normalizeHash(hash);
+  if (cleanHash === undefined || typeof path !== "string") return undefined;
+  const cleanPath = path.trim().replace(/\\/gu, "/").replace(/^(?:\.\/)+/u, "");
+  if (cleanPath === "") return undefined;
+  const target = Number.isFinite(line) && line > 0 ? Math.floor(line) : 1;
+  return {
+    reviewFocus: `commit:${cleanHash}:${cleanPath}`,
+    fsFocus: `git:${cleanHash}:${String(target)}:${cleanPath}`,
   };
 }
 
 /**
- * Every seam a review-compare jump may deliver through, newest first.
+ * Build the commit-detail file click, review first.
  *
- * Same shape as {@link CommitJumpSeam}: the target view differs, the delivery
- * rules do not. Kept as its own type so a reader can see the two jumps are
- * independent features rather than one parameterised function.
+ * A file listed under a commit is a review of that file in that commit, so the
+ * review view is the natural target and the file explorer is the fallback: a
+ * profile without the review tab answers `opened: false` and the click lands in
+ * the git version of the same path, which is the behaviour this click had
+ * before the review view existed.
+ * @param wiring - the workbench seams and the session whose views open.
+ * @returns a `(hash, path, line)` function.
  */
-export interface ReviewCompareSeam {
-  openViewOrSwitch?(id: string, focus?: string): { readonly opened: boolean; readonly focused: boolean };
-  views?: JumpViews;
-  openView?(id: string, focus?: string): boolean | void;
-  viewFocus?: CommitJumpViewFocus;
-}
-
-/** What one review-compare jump closure owns. */
-export interface ReviewCompareWiring {
-  readonly seam: ReviewCompareSeam;
-  readonly sessionId: string;
+export function createCommitFileJump({ seam, sessionId }: ViewJumpWiring): (hash: string, path: string, line?: number) => void {
+  return (hash, path, line = 1) => {
+    const request = commitFileRequest(hash, path, line);
+    if (request === undefined) return;
+    if (deliverFocus(seam, sessionId, "review-map", request.reviewFocus)) return;
+    if (deliverFocus(seam, sessionId, "fs-explorer", request.fsFocus)) return;
+    // Neither view answered. Queue for the explorer, which is the view that can
+    // always show a file; a queued review focus would be dropped by a profile
+    // that has no review tab at all.
+    seam.viewFocus?.request?.("fs-explorer", request.fsFocus);
+  };
 }
 
 /**
  * Build the commit-detail-to-PR-view jump.
  *
  * The PR view reads `compare:<base>:<head>`: this commit is the base and `HEAD`
- * is the head, which is the range a pull request would show. The queue-then-
- * switch order is the one the command palette and the commit-file jump already
- * use: the focus waits in `viewFocus` before the switch so a view that mounts on
- * the switch can take it, and a delivered focus drops its queued copy so it
- * cannot replay on a later mount.
+ * is the head, which is the range a pull request would show.
  * @param wiring - the workbench seams and the session whose views open.
  * @returns a `(hash)` function.
  */
-export function createReviewCompareJump({ seam, sessionId }: ReviewCompareWiring): (hash: string) => void {
+export function createReviewCompareJump({ seam, sessionId }: ViewJumpWiring): (hash: string) => void {
   return hash => {
-    const cleanHash = typeof hash === "string" ? hash.trim().toLowerCase() : "";
-    if (cleanHash === "") return;
+    const cleanHash = normalizeHash(hash);
+    if (cleanHash === undefined) return;
     const focus = `compare:${cleanHash}:HEAD`;
-
-    if (seam.openViewOrSwitch !== undefined) {
-      seam.viewFocus?.request?.("pr-explorer", focus);
-      const result = seam.openViewOrSwitch("pr-explorer", focus);
-      if (result.focused) {
-        seam.viewFocus?.take?.("pr-explorer");
-        return;
-      }
-      if (result.opened) return;
-      seam.viewFocus?.take?.("pr-explorer");
-    }
-    if (seam.views?.open(sessionId, "pr-explorer", focus) === true) return;
-    if (seam.openView?.("pr-explorer", focus) === true) return;
+    if (deliverFocus(seam, sessionId, "pr-explorer", focus)) return;
     seam.viewFocus?.request?.("pr-explorer", focus);
   };
-}
-
-/** Every seam a commit-review jump may deliver through, newest first. */
-export interface CommitReviewSeam {
-  openViewOrSwitch?(id: string, focus?: string): { readonly opened: boolean; readonly focused: boolean };
-  views?: JumpViews;
-  openView?(id: string, focus?: string): boolean | void;
-  viewFocus?: CommitJumpViewFocus;
-}
-
-/** What one commit-review jump closure owns. */
-export interface CommitReviewWiring {
-  readonly seam: CommitReviewSeam;
-  readonly sessionId: string;
 }
 
 /**
  * Build the commit-detail-to-review-view jump.
  *
  * The review view reads `commit:<hash>` and compares that commit with its first
- * parent. Delivery follows the same queue, switch and legacy fallback order as
- * the other workbench jumps so a lazily mounted target cannot lose its focus.
+ * parent. Unlike the PR jump, this one insists on a hex id: the review view has
+ * no `HEAD` to fall back to, so a payload the target cannot resolve would open
+ * an empty review.
  * @param wiring - the workbench seams and the session whose views open.
  * @returns a `(hash)` function.
  */
-export function createCommitReviewJump({ seam, sessionId }: CommitReviewWiring): (hash: string) => void {
+export function createCommitReviewJump({ seam, sessionId }: ViewJumpWiring): (hash: string) => void {
   return hash => {
-    const cleanHash = typeof hash === "string" ? hash.trim().toLowerCase() : "";
-    if (!/^[0-9a-f]{4,64}$/u.test(cleanHash)) return;
+    const cleanHash = normalizeHash(hash);
+    if (cleanHash === undefined || !/^[0-9a-f]{4,64}$/u.test(cleanHash)) return;
     const focus = `commit:${cleanHash}`;
-
-    if (seam.openViewOrSwitch !== undefined) {
-      seam.viewFocus?.request?.("review-map", focus);
-      const result = seam.openViewOrSwitch("review-map", focus);
-      if (result.focused) {
-        seam.viewFocus?.take?.("review-map");
-        return;
-      }
-      if (result.opened) return;
-      seam.viewFocus?.take?.("review-map");
-    }
-    if (seam.views?.open(sessionId, "review-map", focus) === true) return;
-    if (seam.openView?.("review-map", focus) === true) return;
+    if (deliverFocus(seam, sessionId, "review-map", focus)) return;
     seam.viewFocus?.request?.("review-map", focus);
   };
 }

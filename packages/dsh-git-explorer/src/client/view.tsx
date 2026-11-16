@@ -48,17 +48,15 @@ import { pageQuery } from "./history-query.ts";
 import type { Translate } from "./copy.ts";
 import { createViewMemoryRegistry } from "./view-memory.ts";
 import {
-  createCommitJump,
+  createCommitFileJump,
   createCommitReviewJump,
   createJump,
   createReviewCompareJump,
   groupChanges,
   layoutGraph,
   parseCommitFocus,
-  type CommitJumpSeam,
-  type CommitReviewSeam,
   type GraphRow,
-  type ReviewCompareSeam,
+  type ViewJumpSeam,
 } from "./model.ts";
 import {
   LEFT_COLUMN_MAX_WIDTH,
@@ -1187,7 +1185,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
     };
 
     const commitJump = useMemo(() => {
-      const seam: CommitJumpSeam = {
+      const seam: ViewJumpSeam = {
         ...(workbench.views === undefined ? {} : { views: workbench.views }),
         ...(workbench.openView === undefined ? {} : { openView: workbench.openView }),
         ...(workbench.viewFocus === undefined ? {} : { viewFocus: workbench.viewFocus }),
@@ -1198,7 +1196,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
                 workbench.openViewOrSwitch?.(id, focus) ?? { opened: false, focused: false },
             }),
       };
-      return createCommitJump({ seam, sessionId: sessionId ?? "" });
+      return createCommitFileJump({ seam, sessionId: sessionId ?? "" });
     }, [workbench, sessionId]);
 
     const onOpenCommitFile = (path: string, line = 1): void => {
@@ -1220,7 +1218,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
         workbench.openView !== undefined ||
         workbench.views !== undefined;
       if (!canSwitch) return undefined;
-      const seam: ReviewCompareSeam = {
+      const seam: ViewJumpSeam = {
         ...(workbench.views === undefined ? {} : { views: workbench.views }),
         ...(workbench.openView === undefined ? {} : { openView: workbench.openView }),
         ...(workbench.openViewOrSwitch === undefined ? {} : { openViewOrSwitch: workbench.openViewOrSwitch }),
@@ -1235,7 +1233,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
         workbench.openView !== undefined ||
         workbench.views !== undefined;
       if (!canSwitch) return undefined;
-      const seam: CommitReviewSeam = {
+      const seam: ViewJumpSeam = {
         ...(workbench.views === undefined ? {} : { views: workbench.views }),
         ...(workbench.openView === undefined ? {} : { openView: workbench.openView }),
         ...(workbench.openViewOrSwitch === undefined ? {} : { openViewOrSwitch: workbench.openViewOrSwitch }),
