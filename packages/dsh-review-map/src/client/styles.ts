@@ -441,6 +441,16 @@ const STYLESHEET = `${syntaxStyles('[data-testid="review-map"]', "rm")}
   min-height: 20px;
 }
 
+/* A whole-file view: one line number, no sign column, no add tint. The file is
+   what the reader came to read, and the header already says it is an addition. */
+[data-testid="review-map"] [data-rm="diff"][data-mode="file"] [data-rm="diff-line"] {
+  grid-template-columns: 3.2em minmax(0, 1fr);
+}
+
+[data-testid="review-map"] [data-rm="diff"][data-mode="file"] [data-rm="diff-line"][data-kind="add"] {
+  background: none;
+}
+
 [data-testid="review-map"] [data-rm="diff-old"],
 [data-testid="review-map"] [data-rm="diff-new"] {
   text-align: right;

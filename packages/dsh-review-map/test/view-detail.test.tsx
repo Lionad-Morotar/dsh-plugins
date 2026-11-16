@@ -356,7 +356,7 @@ describe("the detail panel", () => {
     expect(diffLines().map(line => line.querySelector('[data-rm="diff-text"]')?.textContent)).toEqual(["alpha", "beta"]);
   });
 
-  it("shows an untracked file's whole text as added lines", async () => {
+  it("shows an untracked file as the file, not as a diff", async () => {
     const untracked: FileDiffResult = { ok: true, diff: { kind: "untracked", path: "new.ts", lines: ["first", "second"] } };
     const { runtime } = fakeRuntime(
       [file({ path: "new.ts", status: "untracked", additions: null, deletions: null, untracked: true })],
@@ -366,7 +366,45 @@ describe("the detail panel", () => {
 
     await openRow("new.ts");
 
-    expect(diffLines().map(line => line.getAttribute("data-kind"))).toEqual(["add", "add"]);
+    // Every line is new, so the second line-number column, the sign and the add
+    // tint would each repeat what the header's `+2` already says.
+    expect(part("diff")?.getAttribute("data-mode")).toBe("file");
+    expect(diffLines().map(line => line.querySelector('[data-rm="diff-old"]'))).toEqual([null, null]);
+    expect(diffLines().map(line => line.querySelector('[data-rm="diff-sign"]'))).toEqual([null, null]);
+    expect(diffLines().map(line => line.querySelector('[data-rm="diff-new"]')?.textContent)).toEqual(["1", "2"]);
+    expect(diffLines().map(line => line.querySelector('[data-rm="diff-text"]')?.textContent)).toEqual(["first", "second"]);
+  });
+
+  it("draws an added file that arrives as a diff as the whole file too", async () => {
+    const added: FileDiffResult = {
+      ok: true,
+      diff: {
+        kind: "text",
+        path: "src/new.ts",
+        truncated: false,
+        hunks: [
+          {
+            oldStart: 0,
+            oldLines: 0,
+            newStart: 1,
+            newLines: 2,
+            lines: [
+              { kind: "add", oldLine: null, newLine: 1, text: "export const a = 1;" },
+              { kind: "add", oldLine: null, newLine: 2, text: "export const b = 2;" },
+            ],
+          },
+        ],
+      },
+    };
+    const { runtime } = fakeRuntime([file({ path: "src/new.ts", status: "added", additions: 2, deletions: 0 })], {
+      "src/new.ts": added,
+    });
+    await mount(runtime);
+
+    await openRow("src/new.ts");
+
+    expect(part("diff")?.getAttribute("data-mode")).toBe("file");
+    expect(part("diff-hunk")).toBeNull();
     expect(diffLines().map(line => line.querySelector('[data-rm="diff-new"]')?.textContent)).toEqual(["1", "2"]);
   });
 

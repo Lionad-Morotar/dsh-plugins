@@ -40,7 +40,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import type { TokenSpan } from "dsh-text-highlight/contract.ts";
 
 import { createHttpRuntime, type ReviewRuntime } from "./runtime.ts";
-import { parseCommitFocus, type WorkbenchFace } from "./interop.ts";
+import { parseReviewFocus, type WorkbenchFace } from "./interop.ts";
 import { createReviewMapMemoryRegistry } from "./view-memory.ts";
 import { createDiffHighlighter, NO_HIGHLIGHT, type DiffHighlight, type DiffHighlighter } from "./highlight.ts";
 import {
@@ -456,6 +456,11 @@ function DiffText({ text, spans }: { readonly text: string; readonly spans: read
  * cannot be coloured from another row's tokens. Highlighting is asynchronous and
  * strictly additive: the rows render plain first, and a late answer repaints
  * them. Nothing about the panel's structure waits on it.
+ *
+ * An addition is drawn as the whole file rather than as a diff: every line is
+ * new, so the second line-number column, the sign column and the add tint would
+ * be three ways of repeating the header's `+N`. The mode comes from the diff
+ * itself, so an untracked file and a staged new file read the same way.
  * @param props - the diff, the path it belongs to, the copy and the highlighter.
  * @returns the body.
  */
@@ -499,7 +504,7 @@ function DetailBody({
   return (
     <>
       {diff.kind === "text" && diff.truncated ? <p data-rm="detail-truncated">{strings.detailTruncated}</p> : null}
-      <div data-rm="diff">
+      <div data-rm="diff" data-mode={layout.mode}>
         {rows.map(row =>
           row.kind === "hunk" ? (
             <div key={`hunk:${row.header}`} data-rm="diff-hunk">
@@ -507,9 +512,9 @@ function DetailBody({
             </div>
           ) : (
             <div key={row.key} data-rm="diff-line" data-kind={row.lineKind}>
-              <span data-rm="diff-old">{row.oldLine ?? ""}</span>
+              {layout.mode === "file" ? null : <span data-rm="diff-old">{row.oldLine ?? ""}</span>}
               <span data-rm="diff-new">{row.newLine ?? ""}</span>
-              <span data-rm="diff-sign">{row.sign}</span>
+              {layout.mode === "file" ? null : <span data-rm="diff-sign">{row.sign}</span>}
               <span data-rm="diff-text">
                 <DiffText text={row.text} spans={tokens.get(row.key)} />
               </span>
@@ -548,6 +553,11 @@ export function createReviewMapView({
     const [phase, setPhase] = useState<Phase>({ kind: "idle" });
     const [selectedPath, setSelectedPath] = useState<string | undefined>(() => memory.selectedPath);
     const [openPath, setOpenPath] = useState<string | undefined>(() => memory.openPath);
+    // A file named by an incoming focus. The list it belongs to has not arrived
+    // yet, so the path waits here and is opened by the effect below once the
+    // commit's own files are known; a path that commit does not contain is
+    // dropped rather than opened over another range's list.
+    const [pendingPath, setPendingPath] = useState<string | undefined>(undefined);
     const [detailPhase, setDetailPhase] = useState<DetailPhase | undefined>(undefined);
     const [indexPhase, setIndexPhase] = useState<IndexPhase>({ kind: "idle" });
     // The path the pointer is over, from the list side. It is kept as state so
@@ -668,6 +678,8 @@ export function createReviewMapView({
       setOpenPath(undefined);
       setDetailPhase(undefined);
       setHoveredPath(null);
+      // A file named by the previous focus belongs to the range being left.
+      setPendingPath(undefined);
       setPhase({ kind: "loading" });
       setIndexPhase({ kind: "loading" });
       scopeRef.current = next;
@@ -720,8 +732,11 @@ export function createReviewMapView({
       const key = `${request.view}:${request.focus}`;
       if (handledRequest.current === key) return;
       handledRequest.current = key;
-      const focused = parseCommitFocus(request.focus);
-      if (focused !== undefined) applyScope(focused);
+      const focused = parseReviewFocus(request.focus);
+      if (focused !== undefined) {
+        applyScope(focused.scope);
+        setPendingPath(focused.path);
+      }
       completeViewRequest?.();
     }, [viewRequest, completeViewRequest, applyScope]);
 
@@ -733,12 +748,31 @@ export function createReviewMapView({
       const consume = (): void => {
         const focus = queue.take(VIEW_ID);
         if (focus === undefined) return;
-        const focused = parseCommitFocus(focus);
-        if (focused !== undefined) applyScope(focused);
+        const focused = parseReviewFocus(focus);
+        if (focused === undefined) return;
+        applyScope(focused.scope);
+        setPendingPath(focused.path);
       };
       consume();
       return queue.subscribe?.(consume);
     }, [workbench, applyScope]);
+
+    // A focus may name one file of the commit. Opening it waits for that commit's
+    // list: the path is only trusted once `git` says the commit contains it, and
+    // the check is against the loaded snapshot rather than the request, so a
+    // stale focus cannot open a file from the range the reader just left.
+    useEffect(() => {
+      if (pendingPath === undefined || sessionId === undefined || sessionId === "") return;
+      if (phase.kind !== "ready") return;
+      const target = phase.snapshot.files.find(file => file.path === pendingPath);
+      setPendingPath(undefined);
+      if (target === undefined) return;
+      setSelectedPath(target.path);
+      // A focus for the file already on screen changes nothing on screen; asking
+      // again would only flash the loading state for the same answer.
+      if (target.path === openPath) return;
+      openDetail(sessionId, scopeRef.current, target.path);
+    }, [pendingPath, phase, sessionId, openPath, openDetail]);
 
     // A new file starts at its first line. Doing it in an effect rather than in
     // the click handler keeps it tied to the render that actually changed the

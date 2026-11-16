@@ -88,6 +88,67 @@ describe("diffLayout", () => {
     expect(untracked.highlight?.lines).toEqual([{ key: "x:1", block: 0, side: "new", line: 0 }]);
   });
 
+  it("draws an addition as one block of file lines, without hunk headers", () => {
+    const added: FileDiff = {
+      kind: "text",
+      path: "src/new.ts",
+      truncated: false,
+      hunks: [
+        {
+          oldStart: 0,
+          oldLines: 0,
+          newStart: 1,
+          newLines: 2,
+          lines: [
+            { kind: "add", oldLine: null, newLine: 1, text: "one" },
+            { kind: "add", oldLine: null, newLine: 2, text: "two" },
+          ],
+        },
+        {
+          oldStart: 0,
+          oldLines: 0,
+          newStart: 3,
+          newLines: 1,
+          lines: [{ kind: "add", oldLine: null, newLine: 3, text: "three" }],
+        },
+      ],
+    };
+    const { mode, rows, highlight } = diffLayout(added);
+    expect(mode).toBe("file");
+    expect(rows.map(row => row.kind)).toEqual(["line", "line", "line"]);
+    expect(highlight?.blocks).toEqual([{ old: "", new: "one\ntwo\nthree" }]);
+    expect(highlight?.lines.map(line => [line.side, line.line])).toEqual([
+      ["new", 0],
+      ["new", 1],
+      ["new", 2],
+    ]);
+  });
+
+  it("keeps a partial addition a diff, because its new side has gaps", () => {
+    const partial: FileDiff = {
+      kind: "text",
+      path: "big.ts",
+      truncated: true,
+      hunks: [
+        {
+          oldStart: 0,
+          oldLines: 0,
+          newStart: 1,
+          newLines: 1,
+          lines: [{ kind: "add", oldLine: null, newLine: 1, text: "one" }],
+        },
+        {
+          oldStart: 0,
+          oldLines: 0,
+          newStart: 900,
+          newLines: 1,
+          lines: [{ kind: "add", oldLine: null, newLine: 900, text: "far away" }],
+        },
+      ],
+    };
+    expect(diffLayout(partial).mode).toBe("diff");
+  });
+
   it("has no plan for a binary file", () => {
     const { rows, highlight } = diffLayout({ kind: "binary", path: "logo.png", bytes: 2048 });
     expect(rows).toEqual([]);

@@ -328,11 +328,47 @@ export interface DiffHighlightLayout {
   readonly firstLine: string | undefined;
 }
 
+/**
+ * How the detail panel should draw this file.
+ *
+ * `diff` is the two-sided table. `file` is the whole file as a file: one line
+ * number per line, no sign column, no add tint, no hunk headers. It is used when
+ * the change *is* the file (an addition), because there the diff's two columns
+ * and red/green backgrounds are noise over a document the reader wants to read.
+ */
+export type DiffMode = "diff" | "file";
+
 /** One file's detail, flattened once for both the renderer and the tokenizer. */
 export interface DiffLayout {
+  readonly mode: DiffMode;
   readonly rows: DiffRow[];
   /** Null for a binary diff: there are no lines to colour. */
   readonly highlight: DiffHighlightLayout | null;
+}
+
+/**
+ * Whether this change adds the file rather than editing it.
+ *
+ * Two answers reach the panel for the same fact: an untracked file arrives as its
+ * own shape, while a newly added tracked file arrives as a diff whose every hunk
+ * has zero old lines. The second is only treated as a whole file when the new
+ * side really is contiguous from line one; a hunk set with gaps is a partial
+ * picture and stays a diff.
+ * @param diff - one file's detail.
+ * @returns true when the panel should draw the file instead of a diff.
+ */
+export function isWholeFileAddition(diff: FileDiff): boolean {
+  if (diff.kind === "untracked") return true;
+  if (diff.kind !== "text" || diff.hunks.length === 0) return false;
+  let expected = 1;
+  for (const hunk of diff.hunks) {
+    if (hunk.oldLines !== 0) return false;
+    for (const line of hunk.lines) {
+      if (line.kind === "del" || line.newLine !== expected) return false;
+      expected += 1;
+    }
+  }
+  return true;
 }
 
 /**
@@ -352,10 +388,11 @@ export interface DiffLayout {
  * @returns the rows in reading order, and the plan that colours them.
  */
 export function diffLayout(diff: FileDiff): DiffLayout {
-  if (diff.kind === "binary") return { rows: [], highlight: null };
+  if (diff.kind === "binary") return { mode: "diff", rows: [], highlight: null };
   if (diff.kind === "deleted") {
     const rows = diff.lines.map((text, index) => lineRow("del", index + 1, null, text));
     return {
+      mode: "diff",
       rows,
       highlight: {
         blocks: [{ old: diff.lines.join("\n"), new: "" }],
@@ -367,6 +404,7 @@ export function diffLayout(diff: FileDiff): DiffLayout {
   if (diff.kind === "untracked") {
     const rows = diff.lines.map((text, index) => lineRow("add", null, index + 1, text));
     return {
+      mode: "file",
       rows,
       highlight: {
         blocks: [{ old: "", new: diff.lines.join("\n") }],
@@ -405,7 +443,23 @@ export function diffLayout(diff: FileDiff): DiffLayout {
       if (firstLine === undefined && (line.oldLine === 1 || line.newLine === 1)) firstLine = line.text;
     }
   }
-  return { rows, highlight: { blocks, lines, firstLine } };
+  if (isWholeFileAddition(diff)) {
+    // One file, one block: the new side of every hunk in order is the file, and
+    // the hunk headers would only explain a comparison the reader is not making.
+    const fileRows = rows
+      .filter((row): row is Extract<DiffRow, { kind: "line" }> => row.kind === "line")
+      .map(row => lineRow(row.lineKind, null, row.newLine, row.text));
+    return {
+      mode: "file",
+      rows: fileRows,
+      highlight: {
+        blocks: [{ old: "", new: blocks.map(block => block.new).filter(part => part !== "").join("\n") }],
+        lines: fileRows.map((row, index) => ({ key: row.key, block: 0, side: "new", line: index })),
+        firstLine: fileRows[0]?.text,
+      },
+    };
+  }
+  return { mode: "diff", rows, highlight: { blocks, lines, firstLine } };
 }
 
 /**
