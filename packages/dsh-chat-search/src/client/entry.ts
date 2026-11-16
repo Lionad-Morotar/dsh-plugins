@@ -2,13 +2,202 @@
  * Browser-half entry.
  *
  * The build wraps this module's compiled text inside a ModuleLoader factory, so
- * the file only has to produce the plugin object the loader mounts. It is empty
- * in this slice: the trigger button, the shortcut and the panel all arrive with
- * the search slice, and each of them needs a slot or a service this row has not
- * declared yet.
+ * the file only has to produce the plugin object the loader mounts. It wires the
+ * two engines into a product: a shortcut that opens the panel, a header button
+ * that does the same, and the panel itself.
+ *
+ * Every seam is a soft probe rather than a declared dependency. A host without
+ * the shortcut service still gets the header button, a host without the slot
+ * registry still gets the chord, and a host with neither still mounts without
+ * taking anything else down. The one thing this half cannot do without is a
+ * document, and it is only touched inside `apply`.
  *
  * @module dsh-chat-search
  */
+
+import { createPanel, type PanelHandle } from "./panel.ts";
+import { installPanelStyles } from "./styles.ts";
+
+/** Loader row name; must match the id in `cordis.patch.yml`. */
+export const name = "dsh-chat-search";
+
+/** Shortcut command id, namespaced so a user override survives a reinstall. */
+export const COMMAND_ID = "chat-search.open";
+
+/** Slot the trigger button is contributed to. */
+export const TRIGGER_SLOT = "conversation.session.header.utilities";
+
+/** Entry id inside that slot. */
+export const TRIGGER_ID = "chat-search";
+
+/** Order inside the utilities band; leaves room for host actions on either side. */
+export const TRIGGER_ORDER = 80;
+
+/** The six profiles the host can carry; every one gets the same chord. */
+const PROFILES = [
+  "desktop:macos",
+  "desktop:windows",
+  "desktop:linux",
+  "web:macos",
+  "web:windows",
+  "web:linux",
+] as const;
+
+/** One physical key combination in the host's declaration shape. */
+interface ShortcutBinding {
+  readonly code: string;
+  readonly modifiers: readonly string[];
+}
+
+/** The context the host passes to `resolve`. */
+export interface ShortcutContextLike {
+  readonly modal: string | null;
+}
+
+/** The resolution union the host accepts. */
+export type ShortcutResolution =
+  | { readonly status: "handled"; run(): void }
+  | { readonly status: "blocked"; reason: string }
+  | { readonly status: "pass" };
+
+/** One command registration, structurally the host's shortcut service. */
+export interface ShortcutCommandSpec {
+  readonly id: string;
+  readonly label: () => string;
+  readonly aliases: readonly string[];
+  readonly defaults: Readonly<Partial<Record<(typeof PROFILES)[number], ShortcutBinding>>>;
+  readonly regions: readonly string[];
+  readonly modals: readonly string[];
+  resolve(context: ShortcutContextLike): ShortcutResolution;
+}
+
+/** The registry slice this half needs. */
+export interface ShortcutRegistryLike {
+  register(command: ShortcutCommandSpec): () => void;
+}
+
+/** The slot registry slice this half needs. */
+export interface SlotRegistryLike {
+  inject(name: string, contribute: () => () => void): void;
+  register(
+    options: { readonly name: string; readonly id: string; readonly order?: number },
+    component: () => unknown,
+  ): () => void;
+}
+
+/** The client context slice this half reads. */
+export interface ClientContextLike {
+  readonly shortcuts?: ShortcutRegistryLike;
+  readonly slots?: SlotRegistryLike;
+  effect?(setup: () => (() => void) | void, label?: string): unknown;
+  get?(name: string): unknown;
+}
+
+/** `primary+F` on every profile: the host leaves plain primary+F unbound. */
+const DEFAULTS: Readonly<Partial<Record<(typeof PROFILES)[number], ShortcutBinding>>> = Object.freeze(
+  Object.fromEntries(PROFILES.map(profile => [profile, { code: "KeyF", modifiers: ["primary"] }])),
+);
+
+/** Search terms the settings catalog matches besides the localized label. */
+const ALIASES: readonly string[] = Object.freeze(["search conversation", "find in chat", "regex search"]);
+
+/**
+ * Build the command definition the host registers.
+ *
+ * `modals: []` states the same intent as the resolver's first refusal, for the
+ * web shell, which honours the list without running the resolver.
+ * @param open - opens the panel; captured here because the resolver runs later.
+ * @param label - localized command label.
+ * @returns the registration payload.
+ */
+export function commandSpec(open: () => void, label: () => string): ShortcutCommandSpec {
+  return {
+    id: COMMAND_ID,
+    label,
+    aliases: ALIASES,
+    defaults: DEFAULTS,
+    regions: ["page"],
+    modals: [],
+    resolve: (context: ShortcutContextLike): ShortcutResolution =>
+      // A dialog owns the keyboard while it is up; stealing the chord from it
+      // would make the panel open behind a modal the reader is answering.
+      context.modal !== null ? { status: "pass" } : { status: "handled", run: open },
+  };
+}
+
+/**
+ * Register the command, best-effort.
+ *
+ * A rejected registration must not take the rest of the plugin down: a host that
+ * already binds primary+F would otherwise leave the reader with no panel and no
+ * explanation, when the header button still works.
+ * @param shortcuts - the host service, or undefined outside a capable host.
+ * @param open - opens the panel.
+ * @param label - localized command label.
+ * @returns a disposer releasing the registration.
+ */
+export function registerCommand(
+  shortcuts: ShortcutRegistryLike | undefined,
+  open: () => void,
+  label: () => string,
+): () => void {
+  if (shortcuts === undefined || typeof shortcuts.register !== "function") return () => undefined;
+  try {
+    return shortcuts.register(commandSpec(open, label));
+  } catch {
+    return () => undefined;
+  }
+}
+
+/**
+ * The trigger button rendered into the conversation header.
+ *
+ * A plain function returning a DOM node rather than a React component: the slot
+ * accepts a node, and staying out of React keeps the client bundle free of a
+ * platform dependency it would otherwise need for one button.
+ * @param doc - the document that owns the button.
+ * @param open - opens the panel.
+ * @returns the button element.
+ */
+export function triggerButton(doc: Document, open: () => void): HTMLElement {
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.setAttribute("data-chat-search-trigger", "");
+  button.setAttribute("aria-label", "Search this conversation");
+  button.title = "Search this conversation";
+  button.textContent = "⌕";
+  button.addEventListener("click", open);
+  return button;
+}
+
+/**
+ * Mount the client half.
+ *
+ * The panel and the stylesheet live inside `ctx.effect`, so unloading the row
+ * removes the panel node, the style tag, both highlight registrations and the
+ * shortcut in one step. A leftover panel would keep answering a plugin the user
+ * disabled, and a leftover `CSS.highlights` entry would keep painting matches.
+ * @param ctx - client context.
+ */
+export function apply(ctx: ClientContextLike): void {
+  const doc: Document | undefined = (globalThis as { document?: Document }).document;
+  if (doc === undefined) return;
+
+  const panel: PanelHandle = createPanel();
+  const open = (): void => panel.open();
+  const label = (): string => "Search this conversation";
+
+  ctx.effect?.(() => installPanelStyles(doc), "dsh-chat-search: stylesheet");
+  ctx.effect?.(() => registerCommand(ctx.shortcuts, open, label), "dsh-chat-search: shortcut");
+  ctx.effect?.(() => () => panel.dispose(), "dsh-chat-search: panel");
+
+  const slots = ctx.slots;
+  if (slots !== undefined) {
+    slots.inject(TRIGGER_SLOT, () =>
+      slots.register({ name: TRIGGER_SLOT, id: TRIGGER_ID, order: TRIGGER_ORDER }, () => triggerButton(doc, open)),
+    );
+  }
+}
 
 /** The object the loader factory returns; the shape mirrors the host half. */
 export const clientPlugin = {
@@ -17,14 +206,15 @@ export const clientPlugin = {
   /**
    * Services the plugin reads.
    *
-   * Empty rather than omitted: Cordis hands out a guarded property for services
-   * a plugin did not ask for, so the list is what makes a service legal to read
-   * at all, not an ordering hint. It grows with the first real read.
+   * Declared rather than omitted: Cordis hands out a guarded property for
+   * services a plugin did not ask for, so the list is what makes a service legal
+   * to read at all. Both are still probed, because a composition may mount this
+   * row without either.
    */
-  inject: [] as string[],
+  inject: ["shortcuts", "slots"],
 
-  /** Nothing to mount yet; the returned disposer is the loader's contract. */
-  apply(): () => void {
+  apply(ctx: ClientContextLike): () => void {
+    apply(ctx);
     return () => undefined;
   },
 };
