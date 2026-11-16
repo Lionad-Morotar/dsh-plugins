@@ -44,6 +44,65 @@ describe("/placeholder command", () => {
     expect(agent.inject).not.toHaveBeenCalled();
   });
 
+  it("defers to the agent inbox when the session has no protected system head yet", async () => {
+    const appended: unknown[] = [];
+    const booked: unknown[][] = [];
+    const session = {
+      log: [],
+      surface: { nodes: [] },
+      append: (...args: unknown[]) => appended.push(args),
+    };
+
+    const result = await createPlaceholderCommand().handler({
+      agent: { session, inbox: { append: (...args: unknown[]) => booked.push(args) } },
+      rawInput: "remember this",
+    });
+
+    expect(appended).toEqual([]);
+    expect(booked).toHaveLength(1);
+    expect(booked[0]?.[0]).toBe("next-step");
+    expect(booked[0]?.[1]).toMatchObject({
+      role: "user",
+      source: { kind: "user" },
+      content: [{ type: "text", text: "remember this" }],
+    });
+    expect(result).toEqual({ kind: "success", text: expect.stringContaining("下一轮") });
+  });
+
+  it("appends directly once the surface already starts with the system head", async () => {
+    const appended: unknown[] = [];
+    const booked: unknown[][] = [];
+    const session = {
+      log: [{ type: "system/message" }, { type: "user/message" }],
+      surface: { nodes: [0, 1] },
+      append: (...args: unknown[]) => appended.push(args),
+    };
+
+    const result = await createPlaceholderCommand().handler({
+      agent: { session, inbox: { append: (...args: unknown[]) => booked.push(args) } },
+      rawInput: "remember this",
+    });
+
+    expect(result).toEqual({ kind: "success", text: "" });
+    expect(appended).toHaveLength(1);
+    expect(booked).toEqual([]);
+  });
+
+  it("refuses instead of corrupting a fresh session when no inbox is available", async () => {
+    const appended: unknown[] = [];
+    const session = {
+      log: [],
+      surface: { nodes: [] },
+      append: (...args: unknown[]) => appended.push(args),
+    };
+
+    const result = await createPlaceholderCommand().handler({ agent: { session }, rawInput: "remember this" });
+
+    expect(appended).toEqual([]);
+    expect(result.kind).toBe("error");
+    expect(result.text).toContain("先发一条普通消息");
+  });
+
   it("declares free-form input without duplicating it in command audit args", () => {
     const command = createPlaceholderCommand();
 
