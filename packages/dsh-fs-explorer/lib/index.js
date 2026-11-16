@@ -54,6 +54,10 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { release as osRelease } from "node:os";
 
 // src/host/documents.ts
+import { randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 var DEFAULT_DOCUMENTS_CONFIG = { maxBytes: 2 * 1024 * 1024 };
 var MIN_BYTES = 64 * 1024;
 var MAX_BYTES = 16 * 1024 * 1024;
@@ -162,13 +166,64 @@ async function locatePath(deps, request, signal) {
     return failureOf(error);
   }
 }
+var ANNOTATION_MAX_BYTES = 32 * 1024 * 1024;
+var ANNOTATION_NAME_MAX = 60;
+var ANNOTATION_WRITE_ATTEMPTS = 5;
+function annotationDirectory() {
+  return join(homedir(), ".data", "dsh-fs-explorer", "tmp");
+}
+function annotationBaseName(sourceName) {
+  const base = sourceName.split(/[\\/]/u).pop() ?? "";
+  const clean = [...base].filter((char) => {
+    const code = char.codePointAt(0) ?? 0;
+    return code > 31 && code !== 127;
+  }).join("").slice(0, ANNOTATION_NAME_MAX);
+  return clean === "" ? "image" : clean;
+}
+function annotationStamp(now) {
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${pad(now.getFullYear() % 100)}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+}
+function isBase64(value) {
+  return value.length > 0 && value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/u.test(value);
+}
+async function saveAnnotation(deps, request, signal) {
+  if (typeof request?.dataBase64 !== "string" || !isBase64(request.dataBase64)) {
+    return fail("io-error", "dataBase64 must be a non-empty canonical base64 string");
+  }
+  const data = Buffer.from(request.dataBase64, "base64");
+  const maxBytes = deps.maxBytes ?? ANNOTATION_MAX_BYTES;
+  if (data.length > maxBytes) {
+    return fail("too-large", `${String(data.length)} bytes exceeds the ${String(maxBytes)}-byte annotation limit`);
+  }
+  const base = annotationBaseName(typeof request.sourceName === "string" ? request.sourceName : "");
+  const stamp = annotationStamp((deps.now ?? (() => /* @__PURE__ */ new Date()))());
+  const random = deps.random ?? (() => randomUUID().slice(0, 4));
+  try {
+    await mkdir(deps.directory, { recursive: true });
+    let lastError;
+    for (let attempt = 0; attempt < ANNOTATION_WRITE_ATTEMPTS; attempt += 1) {
+      const absolutePath = join(deps.directory, `${base}-${stamp}-${random()}.png`);
+      try {
+        await writeFile(absolutePath, data, { flag: "wx", signal });
+        return { ok: true, absolutePath, bytes: data.length };
+      } catch (error) {
+        if (codeOf(error) !== "EEXIST") return failureOf(error);
+        lastError = error;
+      }
+    }
+    return failureOf(lastError);
+  } catch (error) {
+    return failureOf(error);
+  }
+}
 
 // src/host/ignored.ts
 import { spawn } from "node:child_process";
 
 // src/host/workspace.ts
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID as randomUUID2 } from "node:crypto";
 var MAX_MESSAGE2 = 600;
 function messageOf2(error) {
   return error instanceof Error ? error.message : String(error);
@@ -375,7 +430,7 @@ async function createWorkspaceEntry(deps, request, signal) {
     if (await deps.fs.stat(target, signal) !== void 0) {
       return fail2("exists", `${joinRelative(parentPath, name2)} already exists`);
     }
-    const sentinelPath = `${joinRelative(parentPath, name2)}/${SENTINEL_PREFIX}${randomUUID()}`;
+    const sentinelPath = `${joinRelative(parentPath, name2)}/${SENTINEL_PREFIX}${randomUUID2()}`;
     const sentinel = await deps.fs.resolve(sentinelPath, { cwd: deps.cwd, signal });
     if (typeof deps.fs.contains === "function" && !deps.fs.contains(resolved.root, sentinel)) {
       return fail2("outside-workspace", `${name2} would land outside the session workspace`);
@@ -667,8 +722,8 @@ async function baseDirectory(sessions, sessionPersistence, sessionId) {
   }
   return void 0;
 }
-var _locate_dec, _save_dec, _open_dec, _a, _init;
-var FsExplorerDocumentsService = class extends (_a = TypertRemoteService, _open_dec = [Remote("open")], _save_dec = [Remote("save")], _locate_dec = [Remote("locate")], _a) {
+var _saveAnnotation_dec, _locate_dec, _save_dec, _open_dec, _a, _init;
+var FsExplorerDocumentsService = class extends (_a = TypertRemoteService, _open_dec = [Remote("open")], _save_dec = [Remote("save")], _locate_dec = [Remote("locate")], _saveAnnotation_dec = [Remote("saveAnnotation")], _a) {
   constructor(ctx, config) {
     super(ctx, DOCUMENTS_SERVICE);
     __runInitializers(_init, 5, this);
@@ -702,11 +757,15 @@ var FsExplorerDocumentsService = class extends (_a = TypertRemoteService, _open_
     if (cwd === void 0) return fail("no-workspace", `session ${request.sessionId} has no workspace directory`);
     return locatePath({ fs: this.fs, cwd, maxBytes: this.config.maxBytes }, request, signal);
   }
+  async saveAnnotation(request, signal) {
+    return saveAnnotation({ directory: annotationDirectory() }, request, signal);
+  }
 };
 _init = __decoratorStart(_a);
 __decorateElement(_init, 1, "open", _open_dec, FsExplorerDocumentsService);
 __decorateElement(_init, 1, "save", _save_dec, FsExplorerDocumentsService);
 __decorateElement(_init, 1, "locate", _locate_dec, FsExplorerDocumentsService);
+__decorateElement(_init, 1, "saveAnnotation", _saveAnnotation_dec, FsExplorerDocumentsService);
 __decoratorMetadata(_init, FsExplorerDocumentsService);
 __publicField(FsExplorerDocumentsService, "inject", inject);
 __publicField(FsExplorerDocumentsService, "Config", Schema.object({

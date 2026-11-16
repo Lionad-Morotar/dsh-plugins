@@ -25,7 +25,7 @@ import { ALL_LANGUAGES, BY_ID } from "dsh-text-languages/catalog.ts";
 import { FAMILY_CHUNKS } from "../shared.ts";
 import { writeClipboard } from "./clipboard.ts";
 import type { Translate } from "./copy.ts";
-import type { DocumentStore } from "./document-session.ts";
+import type { DocumentStore, SaveAnnotation } from "./document-session.ts";
 import { renderMarkdown } from "./markdown.ts";
 import {
   classifyPreviewFailure,
@@ -187,6 +187,21 @@ export interface PreviewPaneProps {
   readonly quoteInputTarget?: () => ReferenceTargetFacts | undefined;
   /** A paste the clipboard refused; the view says so in its notice bar. */
   readonly onQuotePasteFailure?: () => void;
+  /**
+   * The annotation save channel, bound to this session.
+   *
+   * Absent on hosts that predate the endpoint: the surface's finish action
+   * then stays disabled with its reason rather than offering a save that
+   * cannot land.
+   */
+  readonly saveAnnotation?: SaveAnnotation;
+  /**
+   * Report a saved annotation's absolute path.
+   *
+   * The view owns the composer facade, so the chip write and the success
+   * notice happen there; the pane keeps the save, the clipboard and the exit.
+   */
+  readonly onAnnotationSaved?: (absolutePath: string) => void;
 }
 
 /** Copy this pane owns; the entry merges it into the package namespace. */
@@ -274,6 +289,24 @@ export function saveFailureReason(code: string, message: string, t: Translate): 
     default:
       return message === "" ? code : message;
   }
+}
+
+/**
+ * Spell bytes as base64 without overflowing the call stack.
+ *
+ * `String.fromCharCode(...bytes)` spreads the whole array as arguments, which
+ * a multi-megabyte PNG blows past; one 32 KiB chunk per call stays under every
+ * engine's argument limit, and `btoa` then encodes the assembled binary string.
+ * @param bytes - the exported PNG.
+ * @returns the base64 text the save endpoint decodes.
+ */
+export function bytesToBase64(bytes: Uint8Array): string {
+  const CHUNK = 0x8000;
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + CHUNK));
+  }
+  return btoa(binary);
 }
 
 type PreviewMode = "reading" | "source";
@@ -881,6 +914,8 @@ export function PreviewPane({
   onQuoteReference,
   quoteInputTarget,
   onQuotePasteFailure,
+  saveAnnotation,
+  onAnnotationSaved,
 }: PreviewPaneProps) {
   const reader = useMemo(() => {
     const base =
@@ -1078,6 +1113,32 @@ export function PreviewPane({
     setAnnotating(false);
     setAnnotateNotice(reason);
   }, []);
+
+  /**
+   * Land the exported PNG, then the three-piece set: chip, clipboard, exit.
+   *
+   * A failed save keeps the edit mode and its strokes: the ops live in the
+   * surface, and unmounting it on a refusal would discard the reader's work
+   * along with the error. The chip write and the success notice belong to the
+   * view, which owns the composer facade; the clipboard is the pane's own.
+   */
+  const finishAnnotation = useCallback(
+    async (png: Uint8Array): Promise<void> => {
+      if (saveAnnotation === undefined || path === undefined) return;
+      const sourceName = path.split(/[\\/]/u).pop() ?? "image";
+      const result = await saveAnnotation({ sourceName, dataBase64: bytesToBase64(png) });
+      if (!result.ok) {
+        const reason =
+          result.code === "unavailable" ? t("annotate.finish.unwired") : result.message === "" ? result.code : result.message;
+        setAnnotateNotice(t("preview.annotate.saveFailed").replace("{message}", reason));
+        return;
+      }
+      onAnnotationSaved?.(result.absolutePath);
+      void writeClipboard(result.absolutePath);
+      setAnnotating(false);
+    },
+    [saveAnnotation, path, t, onAnnotationSaved],
+  );
 
   useEffect(
     () => () => {
@@ -1476,14 +1537,15 @@ export function PreviewPane({
     ...(findable ? { find: findSourceSink, quote: quoteSink } : {}),
     ...(follow === undefined ? {} : { follow }),
     ...(imageLinks === undefined ? {} : { media: (target: string) => imageLinks.load(target) }),
-    // The save channel (onFinish) is wired by the save flow; until then the
-    // surface's finish action stays disabled with its reason.
+    // The finish action is wired only while a save channel exists: on a host
+    // that predates the endpoint the surface keeps it disabled with its reason.
     ...(annotating && annotateEligible
       ? {
           annotate: {
             active: true,
             onExit: exitAnnotate,
             onRefuse: refuseAnnotate,
+            ...(saveAnnotation === undefined ? {} : { onFinish: finishAnnotation }),
             ...(annotateModule === null ? {} : { surface: annotateModule.AnnotateSurface }),
           },
         }

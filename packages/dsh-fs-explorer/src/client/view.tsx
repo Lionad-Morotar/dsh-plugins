@@ -57,7 +57,7 @@ import type { BookmarkNode, BookmarkTree } from "../bookmarks.ts";
 import { writeClipboard } from "./clipboard.ts";
 import { NamePrompt } from "./name-prompt.tsx";
 import { KEYMAP, createEscapeHandler, hasOpenModal, isEditableTarget, matchesKeymap, pageCloseIntent } from "./keyboard.ts";
-import type { DocumentStore } from "./document-session.ts";
+import type { DocumentStore, SaveAnnotation } from "./document-session.ts";
 import type { SymlinkLocator } from "./preview.ts";
 import {
   ancestorChain,
@@ -208,6 +208,13 @@ export interface ViewWiring {
   readonly renderers?: RendererRegistry;
   /** The shared drafts; absent hides the save affordance and the close confirmation. */
   readonly documents?: DocumentStore;
+  /**
+   * The annotation save channel, probed per session.
+   *
+   * Absent — or answering undefined — on hosts that predate the endpoint: the
+   * pane then leaves the surface's finish action disabled with its reason.
+   */
+  readonly annotationSaver?: (sessionId: string) => SaveAnnotation | undefined;
   /**
    * Follow a symbolic link the workspace service refused.
    *
@@ -506,6 +513,7 @@ export function createFsExplorerView({
   git: resolveGit = () => undefined,
   renderers,
   documents,
+  annotationSaver: resolveAnnotationSaver,
   locate,
   workspace: resolveWorkspace,
   fileReferences: resolveReferences,
@@ -549,6 +557,11 @@ export function createFsExplorerView({
       () => (sessionId === undefined || locate === undefined ? undefined : locate(sessionId)),
       [locate, sessionId],
     );
+
+    // Probed on every render rather than memoized: the endpoint can arrive with
+    // a late host mount, and the pane only reads the saver inside the finish
+    // callback, so a fresh identity rebuilds no loader.
+    const annotationSaver = sessionId === undefined ? undefined : resolveAnnotationSaver?.(sessionId);
 
     // The context menu's channel. Resolved once per session, like the locator:
     // a fresh client identity on every render would restart the capability probe.
@@ -2525,6 +2538,13 @@ export function createFsExplorerView({
                             }
                             quoteInputTarget={referenceTarget}
                             onQuotePasteFailure={() => announce(t("notice.pasteFailed"), "error")}
+                            saveAnnotation={annotationSaver}
+                            onAnnotationSaved={absolutePath => {
+                              // The tmp file is a filesystem path, not a workspace one: the
+                              // absolute record keeps the leading slash the normalizer strips.
+                              insertReferenceFor(absolutePath, referenceLabel(absolutePath), "file", { absolute: true });
+                              resolveReference?.(sessionId ?? "")?.notify?.("info", t("notice.annotationSaved"));
+                            }}
                           />
                         </div>
                       );

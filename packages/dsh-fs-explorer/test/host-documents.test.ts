@@ -241,11 +241,16 @@ describe("FsExplorerDocumentsService", () => {
     expect(FsExplorerDocumentsService.inject).toEqual(["fs", "sessions", "sessionPersistence"]);
   });
 
-  it("exposes exactly the open, save and locate endpoints", () => {
+  it("exposes exactly the open, save, locate and saveAnnotation endpoints", () => {
     const ctx = new Context();
     ctx.provide("fs", fakeFs());
     const service = new FsExplorerDocumentsService(ctx, {});
-    expect(remoteMethods(service).map(marker => marker.exportName ?? marker.method)).toEqual(["open", "save", "locate"]);
+    expect(remoteMethods(service).map(marker => marker.exportName ?? marker.method)).toEqual([
+      "open",
+      "save",
+      "locate",
+      "saveAnnotation",
+    ]);
   });
 
   it("refuses to activate without the filesystem service", () => {

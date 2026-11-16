@@ -72,6 +72,20 @@ export type SaveResult = SaveSuccess | SaveFailure;
 /** Replace one whole document behind a version guard. */
 export type SaveDocument = (request: SaveRequest, signal?: AbortSignal) => Promise<SaveResult>;
 
+/** One annotation write, as the transport receives it; the session is bound by the saver. */
+export interface AnnotationSaveRequest {
+  readonly sourceName: string;
+  readonly dataBase64: string;
+}
+
+/** Whatever the annotation saver answers, after transport envelopes are gone. */
+export type AnnotationSaveResult =
+  | { readonly ok: true; readonly absolutePath: string; readonly bytes?: number }
+  | { readonly ok: false; readonly code: string; readonly message: string };
+
+/** Land one exported annotation PNG in the host's global tmp directory. */
+export type SaveAnnotation = (request: AnnotationSaveRequest, signal?: AbortSignal) => Promise<AnnotationSaveResult>;
+
 /** What one `save()` call answered, in the shape a close confirmation needs. */
 export type SaveOutcome =
   | { readonly ok: true; readonly version: string | null }
@@ -142,6 +156,11 @@ export interface DocumentsFace {
   save?(request: SaveRequest, signal?: AbortSignal): Promise<unknown> | unknown;
   /** Absent on hosts that predate the symlink follow. */
   locate?(request: { readonly sessionId: string; readonly path: string }, signal?: AbortSignal): Promise<unknown> | unknown;
+  /** Absent on hosts that predate the annotation save channel. */
+  saveAnnotation?(
+    request: { readonly sessionId: string; readonly sourceName: string; readonly dataBase64: string },
+    signal?: AbortSignal,
+  ): Promise<unknown> | unknown;
 }
 
 /** The client context slice the resolver probes. */
@@ -252,6 +271,38 @@ function invalidResponseShape(): SaveFailure {
   return { ok: false, code: "invalid-response", message: "the document service answered an invalid save response" };
 }
 
+/**
+ * Fold one annotation save answer down to the path the PNG landed at.
+ *
+ * Same envelope folding as {@link normalizeSaveResult}: the generated Remote
+ * wraps the endpoint result in `{ok, value}`, a test double hands it over
+ * directly. The success fields sit flat on the endpoint result rather than
+ * under a `document` member, because there is no version to carry.
+ * @param response - whatever `saveAnnotation` resolved to.
+ * @returns the saved path, or the failure the pane paints.
+ */
+export function normalizeAnnotationResult(response: unknown): AnnotationSaveResult {
+  const outer = isRecord(response) ? response : undefined;
+  if (outer === undefined) return invalidAnnotationShape();
+  if (outer.ok === false) return failureFrom(outer.error);
+
+  const inner = outer.ok === true && "value" in outer ? outer.value : response;
+  const result = isRecord(inner) ? inner : undefined;
+  if (result === undefined) return invalidAnnotationShape();
+  if (result.ok === false) return failureFrom(result.error);
+
+  if (typeof result.absolutePath !== "string" || result.absolutePath === "") return invalidAnnotationShape();
+  return {
+    ok: true,
+    absolutePath: result.absolutePath,
+    ...(typeof result.bytes === "number" ? { bytes: result.bytes } : {}),
+  };
+}
+
+function invalidAnnotationShape(): AnnotationSaveResult {
+  return { ok: false, code: "invalid-response", message: "the document service answered an invalid annotation save response" };
+}
+
 /** Whether a value is the generated document namespace rather than a stub. */
 export function isDocumentsFace(value: unknown): value is DocumentsFace {
   return isRecord(value) && typeof value.open === "function";
@@ -304,7 +355,7 @@ export function createRpcDocumentsFace(call: DocumentsRpcCall): DocumentsFace {
     (method: string) =>
     (request: unknown, signal?: AbortSignal): Promise<unknown> =>
       call(method, { args: { request } }, signal);
-  return { open: invoke("open"), save: invoke("save"), locate: invoke("locate") };
+  return { open: invoke("open"), save: invoke("save"), locate: invoke("locate"), saveAnnotation: invoke("saveAnnotation") };
 }
 
 /**
@@ -420,6 +471,40 @@ export function createDocumentSaver(ctx: DocumentsContextLike): SaveDocument {
     }
     try {
       return normalizeSaveResult(await save.call(face, request, signal));
+    } catch (error) {
+      return { ok: false, code: "io-error", message: error instanceof Error ? error.message : String(error) };
+    }
+  };
+}
+
+/**
+ * Bind the annotation saver to one session, or answer undefined when the
+ * channel is absent.
+ *
+ * The undefined answer is the probe the finish button rests on: a host whose
+ * document face predates the endpoint leaves the action disabled with its
+ * reason rather than offering a save that cannot land. The raw RPC face
+ * synthesizes every method, so a host that has the transport but not the
+ * endpoint (a version skew mid-update) is detected at call time instead: the
+ * gateway's unclaimed-endpoint refusal reads as `unavailable`, the same
+ * vocabulary a missing face answers with.
+ * @param ctx - client context carrying the Remote carrier.
+ * @param sessionId - the session the save is filed under.
+ * @returns a saver that never throws, or undefined when none can be built.
+ */
+export function createAnnotationSaver(ctx: DocumentsContextLike, sessionId: string): SaveAnnotation | undefined {
+  const face = createDocumentsResolver(ctx)();
+  const save = face?.saveAnnotation;
+  if (face === undefined || typeof save !== "function") return undefined;
+  return async (request, signal) => {
+    try {
+      const result = normalizeAnnotationResult(
+        await save.call(face, { sessionId, sourceName: request.sourceName, dataBase64: request.dataBase64 }, signal),
+      );
+      if (!result.ok && result.code === "gateway/invocation-unavailable") {
+        return { ok: false, code: "unavailable", message: result.message };
+      }
+      return result;
     } catch (error) {
       return { ok: false, code: "io-error", message: error instanceof Error ? error.message : String(error) };
     }
