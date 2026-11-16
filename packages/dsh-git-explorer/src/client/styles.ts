@@ -169,6 +169,21 @@ export const GIT_STYLES = `
   cursor: col-resize;
   touch-action: none;
 }
+/* A collapsed left column leaves the two-track split behind: the rail sizes
+   itself and the reading column takes the rest. */
+.gx-body[data-sidebar="collapsed"] { grid-template-columns: auto minmax(0, 1fr); }
+/* The strip the changes column leaves behind when it is collapsed. It exists
+   to keep the expand button at the edge the collapse button sat on, and
+   nothing else. */
+.gx-sidebar-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 3px;
+}
+/* Header-parked affordances (the sidebar collapse button) keep the filter's
+   neighbourhood: one gesture from the column they act on. */
+.gx-pane-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .gx-pane-handle::before {
   content: "";
   position: absolute;
@@ -769,6 +784,33 @@ body.gx-col-resizing { user-select: none; cursor: col-resize; }
 .gx-branch-add { color: var(--dsw-alias-state-success-primary, inherit); }
 .gx-branch-del { color: var(--dsw-alias-state-error-primary, inherit); }
 .gx-branch-dot { color: var(--dsw-alias-label-caption, var(--dsw-alias-label-tertiary, inherit)); }
+/* Upstream drift sits between the name and the worktree reading: commit counts
+   in parentheses, then the net line pair. The separator only appears when a
+   line delta and a dirty worktree would otherwise form two bare number groups. */
+.gx-branch-diverge,
+.gx-branch-delta,
+.gx-branch-sep {
+  flex: none;
+  font-size: calc(var(--gx-fs) * 0.7857);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* Inline, not a flex row: the space between ↓5 and ↑10 is a real text node,
+   so copying the trigger keeps the pair readable. */
+.gx-branch-diverge {
+  display: inline;
+  color: var(--dsw-alias-label-caption, var(--dsw-alias-label-tertiary, inherit));
+}
+.gx-branch-delta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.gx-branch-sep {
+  display: inline-flex;
+  align-items: baseline;
+  color: var(--dsw-alias-label-caption, var(--dsw-alias-label-tertiary, inherit));
+}
 
 .gx-branch-panel {
   position: fixed;
@@ -1057,6 +1099,10 @@ body.gx-col-resizing { user-select: none; cursor: col-resize; }
      persisted width (this rule wins the cascade over the variable) both go
      inert. */
   .gx-pane-handle { display: none; }
+  /* The collapsed rail follows the stack: a thin band above the reading
+     column rather than a sliver beside it. */
+  .gx-body[data-sidebar="collapsed"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .gx-sidebar-rail { flex-direction: row; padding: 2px 6px; }
   /* The author column leaves the row and the header together: dropping it from
      one template only would shift every later label off its cells. */
   .gx-author, .gx-colhead-author { display: none; }

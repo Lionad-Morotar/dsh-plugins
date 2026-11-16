@@ -69,6 +69,7 @@ import {
   saveLeftColumnWidth,
   type PaneWidthStorage,
 } from "./pane-width.ts";
+import { readSidebarCollapsed, writeSidebarCollapsed } from "dsh-workbench-core/sidebar-collapse.ts";
 import {
   DEFAULT_DETAIL_PERCENT,
   DETAIL_MAX_PERCENT,
@@ -545,6 +546,19 @@ export function createGitExplorerView(wiring: ViewWiring) {
     const dragRef = useRef<{ pointerId: number; startX: number; baseWidth: number; restWidth: number | null } | null>(
       null,
     );
+
+    // The left column's collapse, remembered per workspace. The workspace key
+    // is the repository root the snapshot reports; a snapshot that has not
+    // settled yet means clicks move the screen but write nothing, so a
+    // repository's choice cannot leak into the no-repository bucket.
+    const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+    // True once this mount applied the stored choice for the workspace on
+    // screen, so a re-render never re-applies what the reader may have since
+    // changed.
+    const appliedCollapseKey = useRef<string | null>(null);
+    // True once the reader toggled the sidebar in this mount: their gesture
+    // outranks whatever a later-arriving identity would restore.
+    const collapseTouched = useRef(false);
 
     // The detail pane's height, as a percentage of the right column: null keeps
     // the stylesheet's shipped share, a number from a past drag pins it. The
@@ -1037,6 +1051,33 @@ export function createGitExplorerView(wiring: ViewWiring) {
     const graph = useMemo<readonly GraphRow[]>(() => layoutGraph(commits), [commits]);
 
     const snapshot = load.kind === "ready" ? load.snapshot : undefined;
+
+    // The workspace the snapshot names, as the sidebar's memory is keyed. The
+    // split renders only once a snapshot is ready, so applying the stored
+    // collapse here never repaints an already-open column.
+    const workspaceKey = snapshot?.root ?? "";
+    useEffect(() => {
+      if (snapshot === undefined) return;
+      if (appliedCollapseKey.current === workspaceKey) return;
+      appliedCollapseKey.current = workspaceKey;
+      // A reader who already moved the sidebar this mount holds the newer
+      // intent: once the key is known, the store learns their state rather
+      // than the other way round.
+      if (collapseTouched.current) {
+        writeSidebarCollapsed(paneStorage, VIEW_ID, workspaceKey, sidebarCollapsed);
+        return;
+      }
+      setSidebarCollapsed(readSidebarCollapsed(paneStorage, VIEW_ID, workspaceKey));
+    }, [snapshot, workspaceKey, paneStorage, sidebarCollapsed]);
+
+    /** Toggle the left column away or back, remembering the choice per workspace. */
+    const toggleSidebar = useCallback((): void => {
+      collapseTouched.current = true;
+      const next = !sidebarCollapsed;
+      // A settled snapshot is what makes the write land under the right key.
+      if (load.kind === "ready") writeSidebarCollapsed(paneStorage, VIEW_ID, workspaceKey, next);
+      setSidebarCollapsed(next);
+    }, [load.kind, paneStorage, sidebarCollapsed, workspaceKey]);
     const groups = useMemo(() => (snapshot === undefined ? [] : groupChanges(snapshot.status)), [snapshot]);
     const stats = useMemo(() => {
       const map = new Map<string, { additions: number | null; deletions: number | null }>();
@@ -1540,37 +1581,69 @@ export function createGitExplorerView(wiring: ViewWiring) {
         ) : load.kind === "ready" ? (
           <div
             className="gx-body"
+            data-sidebar={sidebarCollapsed ? "collapsed" : "open"}
             style={leftWidth === null ? undefined : ({ "--gx-left-col": `${leftWidth}px` } as CSSProperties)}
           >
-            <ChangesPane
-              groups={groups}
-              stats={stats}
-              t={t}
-              onOpen={onOpenFile}
-              claimFocus={claimFocus}
-              onFocusClaimed={releaseFocusClaim}
-              memory={memory.changes}
-            />
-            <div
-              ref={handleRef}
-              className="gx-pane-handle"
-              role="separator"
-              aria-orientation="vertical"
-              aria-label={t("pane.resize")}
-              aria-valuemin={LEFT_COLUMN_MIN_WIDTH}
-              aria-valuemax={LEFT_COLUMN_MAX_WIDTH}
-              aria-valuenow={leftWidth ?? undefined}
-              title={t("pane.resizeHint")}
-              tabIndex={0}
-              data-testid="gx-pane-handle"
-              onPointerDown={beginPaneDrag}
-              onPointerMove={movePaneDrag}
-              onPointerUp={endPaneDrag}
-              onPointerCancel={endPaneDrag}
-              onLostPointerCapture={endPaneDrag}
-              onKeyDown={onPaneHandleKeyDown}
-              onDoubleClick={resetPaneWidth}
-            />
+            {sidebarCollapsed ? (
+              <div className="gx-sidebar-rail" data-testid="gx-sidebar-rail">
+                <button
+                  type="button"
+                  className="gx-btn"
+                  data-testid="gx-sidebar-expand"
+                  title={t("sidebar.expand")}
+                  aria-label={t("sidebar.expand")}
+                  aria-expanded="false"
+                  onClick={toggleSidebar}
+                >
+                  »
+                </button>
+              </div>
+            ) : (
+              <>
+                <ChangesPane
+                  groups={groups}
+                  stats={stats}
+                  t={t}
+                  onOpen={onOpenFile}
+                  claimFocus={claimFocus}
+                  onFocusClaimed={releaseFocusClaim}
+                  memory={memory.changes}
+                  actions={
+                    <button
+                      type="button"
+                      className="gx-btn"
+                      data-testid="gx-sidebar-collapse"
+                      title={t("sidebar.collapse")}
+                      aria-label={t("sidebar.collapse")}
+                      aria-expanded="true"
+                      onClick={toggleSidebar}
+                    >
+                      «
+                    </button>
+                  }
+                />
+                <div
+                  ref={handleRef}
+                  className="gx-pane-handle"
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label={t("pane.resize")}
+                  aria-valuemin={LEFT_COLUMN_MIN_WIDTH}
+                  aria-valuemax={LEFT_COLUMN_MAX_WIDTH}
+                  aria-valuenow={leftWidth ?? undefined}
+                  title={t("pane.resizeHint")}
+                  tabIndex={0}
+                  data-testid="gx-pane-handle"
+                  onPointerDown={beginPaneDrag}
+                  onPointerMove={movePaneDrag}
+                  onPointerUp={endPaneDrag}
+                  onPointerCancel={endPaneDrag}
+                  onLostPointerCapture={endPaneDrag}
+                  onKeyDown={onPaneHandleKeyDown}
+                  onDoubleClick={resetPaneWidth}
+                />
+              </>
+            )}
             <div
               className="gx-col"
               style={
