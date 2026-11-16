@@ -65,10 +65,11 @@ const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-
  * and the same fourteen grammars already sit in lazy chunks on the other side of
  * this line. Our own rendering code is the other case: the whole-file layout and
  * the landing-on-the-change scroll are things the first paint needs, so they
- * belong here and the number moves when they grow. 50KB is a little over four
- * times what the frame needs today.
+ * belong here and the number moves when they grow. 52KB is what the frame plus
+ * the sidebar's per-workspace collapse (a first-paint affordance shared with
+ * the other workbench views) needs today.
  */
-const CLIENT_MAX_BYTES = 50 * 1024;
+const CLIENT_MAX_BYTES = 52 * 1024;
 
 /**
  * The catalogue chunk's name; must match `HIGHLIGHT_CHUNK` in src/client/highlight.ts.

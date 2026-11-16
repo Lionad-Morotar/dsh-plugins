@@ -167,7 +167,7 @@ async function readRefs(runner, cwd, signal) {
     if (byKind !== 0) return byKind;
     return left.name < right.name ? -1 : left.name > right.name ? 1 : 0;
   });
-  const value = { repo: basename(root), head, refs, defaultBase };
+  const value = { repo: basename(root), root, head, refs, defaultBase };
   return { ok: true, listing: value };
 }
 

@@ -53,6 +53,7 @@ import { createHttpRuntime, type ReviewRuntime } from "./runtime.ts";
 import { parseReviewFocus, type WorkbenchFace } from "./interop.ts";
 import { createReviewMapMemoryRegistry } from "./view-memory.ts";
 import { createDiffHighlighter, NO_HIGHLIGHT, type DiffHighlight, type DiffHighlighter } from "./highlight.ts";
+import { readSidebarCollapsed, writeSidebarCollapsed, type SidebarCollapseStorage } from "dsh-workbench-core/sidebar-collapse.ts";
 import {
   churnOf,
   churnText,
@@ -118,6 +119,11 @@ export interface ReviewMapViewStrings {
   readonly listMetaWorktree: string;
   readonly listMetaBranch: string;
   readonly listSort: string;
+  /** Sidebar collapse affordances; optional for hosts wired before them. */
+  readonly collapseSidebar?: string;
+  readonly expandSidebar?: string;
+  /** The sentence a collapsed list leaves beside the detail. */
+  readonly listCollapsedHint?: string;
   readonly listEmpty: string;
   /** Optional for the same reason the map's copy is; the English is the fallback. */
   readonly listEmptyBranch?: string;
@@ -193,6 +199,19 @@ type Phase =
   | { readonly kind: "loading" }
   | { readonly kind: "ready"; readonly snapshot: ReviewSnapshot }
   | { readonly kind: "error"; readonly code: ReviewErrorCode };
+
+/**
+ * localStorage for the sidebar's memory; null outside a browser or when access
+ * throws.
+ */
+function collapseStorage(): SidebarCollapseStorage | null {
+  if (typeof document === "undefined") return null;
+  try {
+    return document.defaultView?.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * What the structure index is doing right now.
@@ -846,6 +865,49 @@ export function createReviewMapView({
     const hasSession = sessionId !== undefined && sessionId !== "";
     const readings = readyIndex === undefined ? undefined : indexReadings(readyIndex);
     const snapshot = phase.kind === "ready" ? phase.snapshot : undefined;
+
+    // The list column's collapse, remembered per workspace. The workspace key
+    // is the repository root the snapshot names; a snapshot that has not
+    // arrived yet means clicks move the screen but write nothing, so one
+    // repository's choice cannot leak into another's bucket (or into the
+    // no-repository one an older host falls back to).
+    const workspaceKey = snapshot?.root ?? "";
+    const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+    // True once this mount applied the stored choice for the workspace on
+    // screen, so a later snapshot (a refresh, a range switch) never re-applies
+    // what the reader may since have changed.
+    const appliedCollapseKey = useRef<string | null>(null);
+    // True once the reader toggled the sidebar in this mount: their gesture
+    // outranks whatever a later-arriving identity would restore.
+    const collapseTouched = useRef(false);
+    useEffect(() => {
+      if (snapshot === undefined) return;
+      if (appliedCollapseKey.current === workspaceKey) return;
+      appliedCollapseKey.current = workspaceKey;
+      // A reader who already moved the sidebar this mount holds the newer
+      // intent: once the key is known, the store learns their state rather
+      // than the other way round.
+      if (collapseTouched.current) {
+        writeSidebarCollapsed(collapseStorage(), VIEW_ID, workspaceKey, sidebarCollapsed);
+        return;
+      }
+      setSidebarCollapsed(readSidebarCollapsed(collapseStorage(), VIEW_ID, workspaceKey));
+    }, [snapshot, workspaceKey, sidebarCollapsed]);
+
+    /** Toggle the list column away or back, remembering the choice per workspace. */
+    const toggleSidebar = useCallback((): void => {
+      collapseTouched.current = true;
+      const next = !sidebarCollapsed;
+      // An arrived snapshot is what makes the write land under the right key.
+      if (snapshot !== undefined) writeSidebarCollapsed(collapseStorage(), VIEW_ID, workspaceKey, next);
+      setSidebarCollapsed(next);
+    }, [snapshot, sidebarCollapsed, workspaceKey]);
+
+    // The collapse affordances, with the dictionary's own wording as the
+    // fallback so a host wired before these keys still reads sensibly.
+    const collapseLabel = strings.collapseSidebar ?? "Collapse the list";
+    const expandLabel = strings.expandSidebar ?? "Expand the list";
+    const collapsedHint = strings.listCollapsedHint ?? "The change list is collapsed";
     const summary = snapshot === undefined ? undefined : summaryOf(snapshot);
     const files = snapshot === undefined ? [] : sortFiles(snapshot.files);
     const commitLabel =
@@ -1075,54 +1137,89 @@ export function createReviewMapView({
               )}
             </div>
 
-            <div data-rm="split" data-open={panelPath === undefined ? "false" : "true"}>
-              <div data-rm="list" role="listbox" aria-label={strings.title}>
-                <div data-rm="list-meta">
-                  <span data-rm="list-scope">{meta}</span>
-                  <span data-rm="list-sort">{strings.listSort}</span>
+            <div
+              data-rm="split"
+              data-open={panelPath === undefined ? "false" : "true"}
+              data-collapsed={sidebarCollapsed ? "true" : "false"}
+            >
+              {sidebarCollapsed ? (
+                <div data-rm="sidebar-rail" data-testid="review-sidebar-rail">
+                  <button
+                    type="button"
+                    data-rm="sidebar-toggle"
+                    data-testid="review-sidebar-expand"
+                    aria-label={expandLabel}
+                    title={expandLabel}
+                    aria-expanded="false"
+                    onClick={toggleSidebar}
+                  >
+                    »
+                  </button>
                 </div>
-                {files.length === 0 ? (
-                  <>
-                    <p data-rm="list-empty">
-                      {scope.kind === "commit"
-                        ? strings.listEmptyCommit ?? "This commit has no changes"
-                        : snapshot.scope === "branch"
-                          ? strings.listEmptyBranch ?? "No difference from the base"
-                          : strings.listEmpty}
-                    </p>
-                    {/* A clean worktree is the normal state right after a
-                        commit, and the review a reader wants then is the
-                        branch's own. The branch side has nowhere left to go,
-                        and a repository without a base answers the switch with
-                        its own no-base sentence. */}
-                    {snapshot.scope === "worktree" ? (
+              ) : (
+                <div data-rm="list" role="listbox" aria-label={strings.title}>
+                  <div data-rm="list-meta">
+                    <span data-rm="list-scope">{meta}</span>
+                    <span data-rm="list-meta-right">
+                      <span data-rm="list-sort">{strings.listSort}</span>
                       <button
                         type="button"
-                        data-testid="review-empty-to-branch"
-                        data-rm="list-empty-action"
-                        onClick={() => selectScope("branch")}
+                        data-rm="sidebar-toggle"
+                        data-testid="review-sidebar-collapse"
+                        aria-label={collapseLabel}
+                        title={collapseLabel}
+                        aria-expanded="true"
+                        onClick={toggleSidebar}
                       >
-                        {strings.listEmptyToBranch ?? "Compare the branch"}
+                        «
                       </button>
-                    ) : null}
-                  </>
-                ) : (
-                  files.map(file => (
-                    <ReviewRow
-                      key={file.path}
-                      file={file}
-                      strings={strings}
-                      selected={file.path === selected}
-                      hovered={file.path === hoveredPath}
-                      onSelect={setSelectedPath}
-                      onOpen={open}
-                      onHover={hoverRow}
-                      onKey={onKey}
-                    />
-                  ))
-                )}
-              </div>
-              {panelPath === undefined || detailPhase === undefined ? null : (
+                    </span>
+                  </div>
+                  {files.length === 0 ? (
+                    <>
+                      <p data-rm="list-empty">
+                        {scope.kind === "commit"
+                          ? strings.listEmptyCommit ?? "This commit has no changes"
+                          : snapshot.scope === "branch"
+                            ? strings.listEmptyBranch ?? "No difference from the base"
+                            : strings.listEmpty}
+                      </p>
+                      {/* A clean worktree is the normal state right after a
+                          commit, and the review a reader wants then is the
+                          branch's own. The branch side has nowhere left to go,
+                          and a repository without a base answers the switch with
+                          its own no-base sentence. */}
+                      {snapshot.scope === "worktree" ? (
+                        <button
+                          type="button"
+                          data-testid="review-empty-to-branch"
+                          data-rm="list-empty-action"
+                          onClick={() => selectScope("branch")}
+                        >
+                          {strings.listEmptyToBranch ?? "Compare the branch"}
+                        </button>
+                      ) : null}
+                    </>
+                  ) : (
+                    files.map(file => (
+                      <ReviewRow
+                        key={file.path}
+                        file={file}
+                        strings={strings}
+                        selected={file.path === selected}
+                        hovered={file.path === hoveredPath}
+                        onSelect={setSelectedPath}
+                        onOpen={open}
+                        onHover={hoverRow}
+                        onKey={onKey}
+                      />
+                    ))
+                  )}
+                </div>
+              )}
+              {panelPath === undefined || detailPhase === undefined ? (
+                sidebarCollapsed ? <p data-rm="list-collapsed-hint">{collapsedHint}</p> : null
+              ) : (
                 <DetailPanel
                   path={panelPath}
                   file={openFile}

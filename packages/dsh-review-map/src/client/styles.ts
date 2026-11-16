@@ -188,6 +188,48 @@ const STYLESHEET = `${syntaxStyles('[data-testid="review-map"]', "rm")}
   gap: 14px;
 }
 
+/* A collapsed list leaves the proportional split behind: the rail sizes itself
+   and whatever the reader is reading takes the rest. */
+[data-testid="review-map"] [data-rm="split"][data-collapsed="true"] {
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+}
+
+/* The strip the list leaves behind: it keeps the expand button where the
+   collapse button sat, and nothing else. */
+[data-testid="review-map"] [data-rm="sidebar-rail"] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 3px;
+}
+
+[data-testid="review-map"] [data-rm="sidebar-toggle"] {
+  font: inherit;
+  line-height: 1;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 2px 4px;
+  color: var(--dsw-alias-label-secondary, #6b655c);
+  background: transparent;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+[data-testid="review-map"] [data-rm="sidebar-toggle"]:hover {
+  color: var(--dsw-alias-label-primary, #14110d);
+  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.04));
+}
+
+/* Keeps a collapsed, panel-less split from reading as an empty review. */
+[data-testid="review-map"] [data-rm="list-collapsed-hint"] {
+  margin: 24px 0;
+  align-self: center;
+  text-align: center;
+  color: var(--dsw-alias-label-tertiary, #a39c91);
+}
+
 /* A hovered row is lit without moving. */
 [data-testid="review-map"] [data-testid="review-row"][data-hovered="true"] {
   background: var(--dsw-alias-bg-layer-3, rgba(0, 0, 0, 0.06));
@@ -217,6 +259,17 @@ const STYLESHEET = `${syntaxStyles('[data-testid="review-map"]', "rm")}
   [data-testid="review-map"] [data-rm="split"][data-open="true"] {
     grid-template-rows: minmax(120px, 0.8fr) minmax(0, 1.2fr);
   }
+
+  /* The collapsed rail follows the stack: a band above the reading pane. */
+  [data-testid="review-map"] [data-rm="split"][data-collapsed="true"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  [data-testid="review-map"] [data-rm="sidebar-rail"] {
+    flex-direction: row;
+    padding: 2px 0;
+  }
 }
 
 [data-testid="review-map"] [data-rm="list"] {
@@ -231,12 +284,20 @@ const STYLESHEET = `${syntaxStyles('[data-testid="review-map"]', "rm")}
 [data-testid="review-map"] [data-rm="list-meta"] {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   gap: 10px;
   padding: 4px 0 8px;
   font-family: var(--rm-mono);
   font-size: var(--rm-code);
   color: var(--dsw-alias-label-tertiary, #a39c91);
   border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
+}
+
+/* The sort note and the pane-parked affordances share the row's right end. */
+[data-testid="review-map"] [data-rm="list-meta-right"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 [data-testid="review-map"] [data-rm="list-empty"] {

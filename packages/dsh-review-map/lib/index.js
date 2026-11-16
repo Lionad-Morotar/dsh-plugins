@@ -483,6 +483,7 @@ async function collectSnapshot(options, scope, signal) {
     ok: true,
     snapshot: {
       repo: basename(root),
+      root,
       head: head.head,
       scope: resolved.resolved.kind,
       baseRef: resolved.resolved.kind === "worktree" ? null : resolved.resolved.baseRef,

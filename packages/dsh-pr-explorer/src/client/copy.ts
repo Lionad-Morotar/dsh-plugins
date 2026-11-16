@@ -26,6 +26,8 @@ export const ZH: Record<string, string> = {
   // Tabs
   "pr-explorer.tabCommits": "提交",
   "pr-explorer.tabFiles": "文件",
+  "pr-explorer.collapseSidebar": "收起清单",
+  "pr-explorer.expandSidebar": "展开清单",
 
   // Summary
   "pr-explorer.ahead": "领先 {count}",
@@ -92,6 +94,8 @@ export const EN: Record<string, string> = {
   // Tabs
   "pr-explorer.tabCommits": "Commits",
   "pr-explorer.tabFiles": "Files",
+  "pr-explorer.collapseSidebar": "Collapse the list",
+  "pr-explorer.expandSidebar": "Expand the list",
 
   // Summary
   "pr-explorer.ahead": "{count} ahead",

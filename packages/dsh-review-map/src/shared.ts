@@ -129,6 +129,15 @@ export interface ReviewSummary {
 export interface ReviewSnapshot {
   /** Basename of the repository's top level, for the panel's title. */
   readonly repo: string;
+  /**
+   * The repository top level as an absolute path, the key the sidebar's
+   * per-workspace memory lives under.
+   *
+   * Optional because a client can outrun its host: the tab keeps working
+   * against an older host that predates the field, and its sidebar memory then
+   * falls back to the no-repository bucket instead of failing.
+   */
+  readonly root?: string;
   readonly head: ReviewHead;
   readonly scope: "worktree" | "branch" | "commit";
   /** The old side; null for a worktree review, which compares against `HEAD`. */
