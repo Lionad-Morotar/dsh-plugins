@@ -42,8 +42,12 @@ describe("parseFocus line ranges", () => {
     expect(parseFocus("path:src/a.ts:5-3")).toEqual({ path: "src/a.ts", line: 3, lineEnd: 5, absolute: false });
   });
 
-  it("reads a degenerate range as a single line", () => {
-    expect(parseFocus("path:src/a.ts:4-4")).toEqual({ path: "src/a.ts", line: 4, absolute: false });
+  it("keeps an explicit degenerate range restorable, end included", () => {
+    // The end is what tells the view an explicit quote from the legacy
+    // "line 1 = default position" spelling: a line-one chip rides `1-1`, so
+    // collapsing the end away would strand it at the remembered page.
+    expect(parseFocus("path:src/a.ts:4-4")).toEqual({ path: "src/a.ts", line: 4, lineEnd: 4, absolute: false });
+    expect(parseFocus("path:src/a.ts:1-1")).toEqual({ path: "src/a.ts", line: 1, lineEnd: 1, absolute: false });
   });
 
   it("clamps a zero start to line one", () => {
@@ -377,9 +381,9 @@ describe("view focus delivery", () => {
     openViewOrSwitch: () => ({ opened: false, focused: false }),
   };
 
-  /** Deliver one focus request the way the host's seam does. */
-  async function deliver(focus: string): Promise<void> {
-    const View = createFsExplorerView({
+  /** The view deps one mount needs; a fresh registry per call. */
+  function viewDeps() {
+    return {
       workbench,
       version: 1,
       t,
@@ -395,7 +399,11 @@ describe("view focus delivery", () => {
       }),
       status: () => undefined,
       renderers: recordingRegistry(),
-    });
+    };
+  }
+
+  /** Render one request onto a stable view and let the restore chain land. */
+  async function renderRequest(View: ReturnType<typeof createFsExplorerView>, focus: string): Promise<void> {
     await act(async () => {
       root.render(
         createElement(View, {
@@ -408,6 +416,11 @@ describe("view focus delivery", () => {
     await act(async () => {
       await new Promise(resolve => setTimeout(resolve, 10));
     });
+  }
+
+  /** Deliver one focus request the way the host's seam does. */
+  async function deliver(focus: string): Promise<void> {
+    await renderRequest(createFsExplorerView(viewDeps()), focus);
   }
 
   it("restores a quoted range delivered as a view request", async () => {
@@ -425,5 +438,29 @@ describe("view focus delivery", () => {
     await deliver("path:a.txt");
     expect(revealed).toEqual([]);
     expect(host.querySelector("[data-testid='fs-panel']")).not.toBeNull();
+  });
+
+  it("restores a line-one quote spelled as an explicit degenerate range", async () => {
+    await deliver("path:a.txt:1-1");
+    expect(revealed).toEqual([[1, 1]]);
+    expect(host.querySelector("[data-testid='fs-panel']")).not.toBeNull();
+  });
+
+  it("keeps a bare line-one focus at the remembered position", async () => {
+    // The legacy spelling stays the default position, not a gesture: no
+    // selection restore, so a line-less jump keeps the panel's page.
+    await deliver("path:a.txt:1");
+    expect(revealed).toEqual([]);
+    expect(host.querySelector("[data-testid='fs-panel']")).not.toBeNull();
+  });
+
+  it("turns back to page one when a line-one quote lands on a later page", async () => {
+    const View = createFsExplorerView(viewDeps());
+    await renderRequest(View, "path:a.txt:250-252");
+    expect(revealed).toEqual([[250, 252]]);
+    await renderRequest(View, "path:a.txt:1-1");
+    expect(revealed).toEqual([[250, 252], [1, 1]]);
+    const range = host.querySelector("[data-testid='fs-preview-range']");
+    expect(range?.textContent).toContain("1–200");
   });
 });

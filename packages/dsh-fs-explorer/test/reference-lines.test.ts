@@ -121,11 +121,28 @@ describe("openFsReference focus branches", () => {
     expect(focuses).toEqual(["path:src/a.ts:3-5"]);
   });
 
-  it("opens a single line with the path spelling", () => {
+  it("opens a single line as an explicit degenerate range", () => {
     const { seam, focuses } = recordingSeam();
     const payload = fsReferencePayload("src/a.ts", "a.ts", "file", { lines: [7, 7] });
     expect(openFsReference(seam, "s1", payload.ref)).toBe(true);
-    expect(focuses).toEqual(["path:src/a.ts:7"]);
+    expect(focuses).toEqual(["path:src/a.ts:7-7"]);
+  });
+
+  it("opens line one as an explicit degenerate range, not the legacy default", () => {
+    // `:1` without a range is the view's "default position" spelling and is
+    // deliberately not delivered; a line-one quote must spell itself `1-1` so
+    // the click restores the caret instead of keeping the remembered page.
+    const { seam, focuses } = recordingSeam();
+    const payload = fsReferencePayload("src/a.ts", "a.ts", "file", { lines: [1, 1] });
+    expect(openFsReference(seam, "s1", payload.ref)).toBe(true);
+    expect(focuses).toEqual(["path:src/a.ts:1-1"]);
+  });
+
+  it("opens an absolute single line as an explicit degenerate range", () => {
+    const { seam, focuses } = recordingSeam();
+    const payload = fsReferencePayload("/Users/x/a.ts", "a.ts", "file", { absolute: true, lines: [1, 1] });
+    expect(openFsReference(seam, "s1", payload.ref)).toBe(true);
+    expect(focuses).toEqual(["abs:/Users/x/a.ts:1-1"]);
   });
 
   it("opens an absolute record with the abs spelling", () => {

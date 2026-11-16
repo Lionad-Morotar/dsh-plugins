@@ -495,8 +495,10 @@ function lineOf(raw: string | undefined): number {
 /**
  * Parse the optional `:<a>[-<b>]` suffix into a line and an optional range end.
  *
- * A reversed range is ordered and a degenerate one collapses to a single line,
- * so every consumer downstream sees `lineEnd` only when there is a real range.
+ * A reversed range is ordered. An explicitly spelled range keeps its end even
+ * when degenerate (`n-n`): the end is what tells a quote chip's line-one focus
+ * apart from the legacy bare `:1` "default position", which the view does not
+ * deliver. Only the suffix-less and single-number spellings read as no range.
  * @param from - the first line segment, or undefined when the suffix is absent.
  * @param to - the range end segment, or undefined for a single line.
  * @returns the line, plus the end when the suffix named a range.
@@ -507,7 +509,7 @@ function lineRangeOf(from: string | undefined, to: string | undefined): { line: 
   const rawEnd = Math.max(1, Number.parseInt(to, 10));
   const line = Math.min(start, rawEnd);
   const end = Math.max(start, rawEnd);
-  return end === line ? { line } : { line, lineEnd: end };
+  return { line, lineEnd: end };
 }
 
 /**

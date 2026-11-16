@@ -446,17 +446,17 @@ function sessionIdOf(session: unknown): string | undefined {
  * absolute record must be spelled before normalization ever touches it. A
  * quoted file opens at its lines (`path:` or `abs:` with a line suffix); a
  * plain record keeps `reveal:`, which selects the row without opening a panel.
+ *
+ * A quote always spells its lines as a range, a single line as `n-n`: the
+ * view reads a bare `:1` as the legacy "default position" and deliberately
+ * delivers no selection for it, so a line-one chip written that way would
+ * keep the remembered page instead of restoring the quoted line.
  * @param record - the decoded reference facts.
  * @returns the focus string, or undefined when the record names no path.
  */
 function referenceFocusOf(record: FsRefRecord): string | undefined {
   const lines = record.kind === "directory" ? undefined : record.lines;
-  const suffix =
-    lines === undefined
-      ? ""
-      : lines[0] === lines[1]
-        ? `:${String(lines[0])}`
-        : `:${String(lines[0])}-${String(lines[1])}`;
+  const suffix = lines === undefined ? "" : `:${String(lines[0])}-${String(lines[1])}`;
   if (record.absolute === true) {
     const path = record.path.replace(/\\/gu, "/").trim();
     return path === "" ? undefined : `abs:${path}${suffix}`;
