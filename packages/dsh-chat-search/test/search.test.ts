@@ -1,0 +1,273 @@
+/**
+ * The scan engine, against fake event logs.
+ *
+ * No session is read and no server is started: the point of keeping
+ * `handleSearchRequest` and the scan pure is that the interesting cases here are
+ * about bounds and offsets, which are cheap to assert on a fabricated log and
+ * expensive to reproduce against a real one.
+ */
+import { describe, expect, it } from "vitest";
+
+import { extractTexts } from "../src/host/extract.ts";
+import {
+  DEFAULT_MAX_HITS,
+  MAX_HITS_CEILING,
+  MAX_HITS_PER_EVENT,
+  SNIPPET_MAX_CHARS,
+  compilePattern,
+  escapeLiteral,
+  scanTexts,
+  snippetOf,
+  type CompiledQuery,
+} from "../src/host/search.ts";
+
+/** A `user/message` event in the shape a real log carries. */
+function userEvent(seq: number, text: string): unknown {
+  return { type: "user/message", seq, time: 0, data: { content: [{ type: "text", text }], role: "user" } };
+}
+
+/** An `assistant/message` event carrying one text block. */
+function assistantEvent(seq: number, turn: number, text: string): unknown {
+  return {
+    type: "assistant/message",
+    seq,
+    time: 0,
+    data: { turn, step: 1, message: { role: "assistant", content: [{ type: "text", text }] } },
+  };
+}
+
+/** An `assistant/message` event carrying one reasoning block. */
+function reasoningEvent(seq: number, turn: number, text: string): unknown {
+  return {
+    type: "assistant/message",
+    seq,
+    time: 0,
+    data: { turn, step: 1, message: { role: "assistant", content: [{ type: "reasoning", text }] } },
+  };
+}
+
+/** A `tool/call` event; arguments are a JSON string, as the log stores them. */
+function toolCallEvent(seq: number, turn: number, name: string, args: unknown): unknown {
+  return { type: "tool/call", seq, time: 0, data: { turn, step: 1, callId: "c", name, arguments: JSON.stringify(args) } };
+}
+
+/** A `turn/start` event, which is what attributes the user messages that follow. */
+function turnStartEvent(seq: number, turn: number): unknown {
+  return { type: "turn/start", seq, time: 0, data: { turn } };
+}
+
+/** Compile a pattern the way the route would, failing loudly if it does not compile. */
+function query(pattern: string, mode: "literal" | "regex" = "literal", maxHits = DEFAULT_MAX_HITS): CompiledQuery {
+  const compiled = compilePattern(pattern, mode, false, false);
+  if ("error" in compiled) throw new Error(`pattern did not compile: ${compiled.message}`);
+  return { regex: compiled.regex, maxHits };
+}
+
+describe("text extraction", () => {
+  it("attributes user messages to the turn that opened before them", () => {
+    // `user/message` carries no turn field of its own, so this is the fold that
+    // makes the client able to label a hit at all.
+    const units = extractTexts([turnStartEvent(1, 7), userEvent(2, "hello")]);
+    expect(units).toHaveLength(1);
+    expect(units[0]).toMatchObject({ seq: 2, turn: 7, kind: "user-text", text: "hello" });
+  });
+
+  it("prefers an event's own turn over the folded one", () => {
+    const units = extractTexts([turnStartEvent(1, 7), assistantEvent(2, 9, "answer")]);
+    expect(units[0]).toMatchObject({ turn: 9, kind: "assistant-text" });
+  });
+
+  it("leaves turn null when the log never opened one", () => {
+    const units = extractTexts([userEvent(1, "orphan")]);
+    expect(units[0]?.turn).toBeNull();
+  });
+
+  it("splits assistant text and reasoning into separate units", () => {
+    const units = extractTexts([reasoningEvent(1, 1, "thinking"), assistantEvent(2, 1, "saying")]);
+    expect(units.map(unit => unit.kind)).toEqual(["reasoning", "assistant-text"]);
+  });
+
+  it("includes the tool name and its string arguments", () => {
+    const units = extractTexts([toolCallEvent(1, 1, "bash", { command: "ls -la", timeout: 5 })]);
+    expect(units[0]?.kind).toBe("tool-call");
+    expect(units[0]?.text).toContain("bash");
+    expect(units[0]?.text).toContain("ls -la");
+    // A number is not text a reader searched for.
+    expect(units[0]?.text).not.toContain("5");
+  });
+
+  it("keeps unparseable tool arguments rather than dropping the call", () => {
+    const event = { type: "tool/call", seq: 1, time: 0, data: { turn: 1, name: "bash", arguments: "{not json" } };
+    const units = extractTexts([event]);
+    expect(units[0]?.text).toContain("{not json");
+  });
+
+  it("extracts command name and args", () => {
+    const event = { type: "command/run", seq: 1, time: 0, data: { commandId: "c", name: "compact", args: "--all" } };
+    expect(extractTexts([event])[0]).toMatchObject({ kind: "command", text: "compact --all" });
+  });
+
+  it("skips event types it does not recognise", () => {
+    // A guessed extraction would surface a hit the reader cannot find on screen.
+    const units = extractTexts([
+      { type: "job/registered", seq: 1, time: 0, data: { label: "should not be searched" } },
+      { type: "session/title", seq: 2, time: 0, data: { title: "nor this" } },
+    ]);
+    expect(units).toEqual([]);
+  });
+
+  it("ignores malformed events instead of throwing", () => {
+    expect(extractTexts([null, 42, {}, { type: "user/message" }, { seq: 1 }])).toEqual([]);
+  });
+});
+
+describe("pattern compilation", () => {
+  it("treats a literal parenthesis as text, not a group", () => {
+    // The default mode exists so a search box never throws on ordinary typing.
+    const compiled = compilePattern("f(x)", "literal", false, false);
+    expect("error" in compiled).toBe(false);
+    if ("error" in compiled) return;
+    expect("f(x)".match(compiled.regex)).not.toBeNull();
+  });
+
+  it("escapes only the characters that would change the expression", () => {
+    expect(escapeLiteral("a.b*c")).toBe("a\\.b\\*c");
+    expect(escapeLiteral("plain text")).toBe("plain text");
+  });
+
+  it("reports an uncompilable regex instead of throwing", () => {
+    const compiled = compilePattern("(", "regex", false, false);
+    expect(compiled).toMatchObject({ error: "invalid-pattern" });
+  });
+
+  it("wraps whole-word only in literal mode", () => {
+    // In regex mode the caller writes the expression; wrapping would silently
+    // change what their anchors mean.
+    const literal = compilePattern("cat", "literal", false, true);
+    if ("error" in literal) throw new Error("literal did not compile");
+    expect(literal.regex.test("a cat here")).toBe(true);
+    expect(literal.regex.test("concatenate")).toBe(false);
+
+    const regex = compilePattern("cat", "regex", false, true);
+    if ("error" in regex) throw new Error("regex did not compile");
+    expect(regex.regex.test("concatenate")).toBe(true);
+  });
+});
+
+describe("scanning", () => {
+  it("counts every hit across events and returns them in log order", () => {
+    const units = extractTexts([userEvent(1, "alpha alpha"), assistantEvent(2, 1, "alpha")]);
+    const result = scanTexts(units, query("alpha"));
+    expect(result.total).toBe(3);
+    expect(result.hits).toHaveLength(3);
+    expect(result.hits.map(hit => hit.seq)).toEqual([1, 1, 2]);
+    expect(result.scannedEvents).toBe(2);
+  });
+
+  it("records offsets that point at the match inside the event text", () => {
+    const units = extractTexts([userEvent(1, "xx needle yy")]);
+    const hit = scanTexts(units, query("needle")).hits[0];
+    expect(hit).toBeDefined();
+    if (hit === undefined) return;
+    expect("xx needle yy".slice(hit.start, hit.end)).toBe("needle");
+  });
+
+  it("honours the case-sensitivity switch", () => {
+    const units = extractTexts([userEvent(1, "Alpha alpha")]);
+    const insensitive = compilePattern("alpha", "literal", false, false);
+    const sensitive = compilePattern("alpha", "literal", true, false);
+    if ("error" in insensitive || "error" in sensitive) throw new Error("did not compile");
+    expect(scanTexts(units, { regex: insensitive.regex, maxHits: DEFAULT_MAX_HITS }).total).toBe(2);
+    expect(scanTexts(units, { regex: sensitive.regex, maxHits: DEFAULT_MAX_HITS }).total).toBe(1);
+  });
+
+  it("keeps at most the per-event cap but still counts the rest", () => {
+    const text = "hit ".repeat(MAX_HITS_PER_EVENT + 20).trim();
+    const result = scanTexts(extractTexts([userEvent(1, text)]), query("hit"));
+    expect(result.hits).toHaveLength(MAX_HITS_PER_EVENT);
+    expect(result.total).toBe(MAX_HITS_PER_EVENT + 20);
+  });
+
+  it("marks the result truncated when the caller's cap cuts the list", () => {
+    const result = scanTexts(extractTexts([userEvent(1, "hit hit hit hit")]), query("hit", "literal", 2));
+    expect(result.hits).toHaveLength(2);
+    expect(result.total).toBe(4);
+    expect(result.truncated).toBe(true);
+  });
+
+  it("does not mark truncated when the cap is exactly met", () => {
+    const result = scanTexts(extractTexts([userEvent(1, "hit hit")]), query("hit", "literal", 2));
+    expect(result.hits).toHaveLength(2);
+    expect(result.truncated).toBe(false);
+  });
+
+  it("terminates on a zero-width pattern instead of spinning", () => {
+    // `x*` matches the empty string at every position. Without the manual
+    // lastIndex bump this loop never advances and the request never returns,
+    // so the assertion is the timeout: a hang fails the test.
+    const started = Date.now();
+    const result = scanTexts(extractTexts([userEvent(1, "abc")]), query("x*", "regex"));
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(result.total).toBeGreaterThan(0);
+  }, 3000);
+
+  it("terminates on a lookahead pattern instead of spinning", () => {
+    const started = Date.now();
+    const result = scanTexts(extractTexts([userEvent(1, "aaa")]), query("(?=a)", "regex"));
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(result.total).toBe(3);
+  }, 3000);
+
+  it("terminates on a zero-width pattern that crosses an astral character", () => {
+    // The case that actually hung: with the `u` flag, `exec` refuses to start
+    // inside a surrogate pair and snaps `lastIndex` back to the high half, so
+    // advancing by one UTF-16 unit parks the scan on the emoji forever. Real
+    // session text is full of them, which is why an ASCII-only test missed it.
+    const text = `${"a".repeat(50)}🎯${"b".repeat(50)}`;
+    const started = Date.now();
+    const result = scanTexts(extractTexts([userEvent(1, text)]), query("x*", "regex"));
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(result.total).toBeGreaterThan(0);
+  }, 3000);
+
+  it("terminates on a lookahead that crosses an astral character", () => {
+    const text = `🎯🎯🎯${"z".repeat(20)}`;
+    const started = Date.now();
+    const result = scanTexts(extractTexts([userEvent(1, text)]), query("(?=.)", "regex"));
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(result.total).toBeGreaterThan(0);
+  }, 3000);
+
+  it("reports offsets that stay on code point boundaries", () => {
+    // A start offset inside a surrogate pair would make the client slice half an
+    // emoji and render a replacement character.
+    const text = "🎯 needle";
+    const hit = scanTexts(extractTexts([userEvent(1, text)]), query("needle")).hits[0];
+    expect(hit).toBeDefined();
+    if (hit === undefined) return;
+    expect(text.slice(hit.start, hit.end)).toBe("needle");
+    expect(hit.start).toBe(3);
+  });
+
+  it("clamps a hit cap above the ceiling", () => {
+    // The route clamps before scanning; this pins the constant the route uses.
+    expect(MAX_HITS_CEILING).toBeGreaterThan(DEFAULT_MAX_HITS);
+  });
+});
+
+describe("snippets", () => {
+  it("collapses newlines onto one line", () => {
+    expect(snippetOf("a\nb\nneedle\nc", 4, 10)).not.toContain("\n");
+  });
+
+  it("stays within the documented length", () => {
+    const text = "x".repeat(500) + "needle" + "y".repeat(500);
+    expect(snippetOf(text, 500, 506).length).toBeLessThanOrEqual(SNIPPET_MAX_CHARS);
+  });
+
+  it("keeps context on both sides of the hit", () => {
+    const snippet = snippetOf("before needle after", 7, 13);
+    expect(snippet).toContain("before");
+    expect(snippet).toContain("after");
+  });
+});

@@ -1,13 +1,23 @@
 /**
  * Host half of dsh-chat-search.
  *
- * The search itself is host-side by design: the client never compiles a user
- * pattern, so a hostile or runaway expression can only ever cost the bounded
- * scan this half runs, and the browser keeps working under a tightened CSP.
- * This slice ships the row and the wiring only; the route lands next.
+ * The search runs host-side by design: the client never compiles a user pattern,
+ * so a hostile or runaway expression can only ever cost the bounded scan in
+ * `host/search.ts`, and the browser keeps working under a tightened CSP. It also
+ * has to live here for a structural reason: the client only holds the loaded
+ * page of history, so the total count and the hits in unloaded history can only
+ * come from reading the whole log, which only the host can do.
+ *
+ * Both seams are soft probes rather than a plugin-level `inject`. A composition
+ * without `sessionQuery` or without a web server must still mount: the client
+ * half degrades to searching the loaded window, and a hard dependency would
+ * leave the fiber pending instead, taking the panel down with it.
  *
  * @module dsh-chat-search
  */
+import type { Context } from "@deepseek-ai/cordis";
+
+import { registerSearchRoutes, type SearchRouteDeps, type WebServerFace } from "./host/routes.ts";
 
 /** Loader row name; must match the id in `cordis.patch.yml`. */
 export const name = "dsh-chat-search";
@@ -15,29 +25,23 @@ export const name = "dsh-chat-search";
 /**
  * Services this row needs before it can be applied.
  *
- * Empty today. It is still copied onto `apply` below because the Loader reads
- * `module.default.inject`, and a module-level binding alone is invisible to it.
+ * Empty, and deliberately so: both seams are read through `ctx.get` below, which
+ * is what lets the row mount on a host that has neither. It is still copied onto
+ * `apply` because the Loader reads `module.default.inject`, and a module-level
+ * binding alone is invisible to it.
  */
 export const inject: string[] = [];
 
-/**
- * Structural slice of the Cordis host context.
- *
- * Deliberately empty: this row registers nothing yet, and a guessed member
- * would be a contract the host never agreed to. The route slice widens it.
- */
-export interface HostContext {}
-
-/** Loader-row config; nothing to configure until the route exists. */
+/** Loader-row config; nothing to configure until the scan needs a knob. */
 export interface ChatSearchConfig {}
 
 /**
  * Loader-row schema.
  *
- * Empty on purpose, and written against the Standard Schema interface rather
- * than schemastery: `validate` under `~standard` is the only member the Loader
- * reads (`fiber.resolveConfig`), so this is the whole contract, and it holds
- * without pulling a schema library into a package that has no config to check.
+ * Written against the Standard Schema interface rather than schemastery:
+ * `validate` under `~standard` is the only member the Loader reads
+ * (`fiber.resolveConfig`), so this is the whole contract, and it holds without
+ * pulling a schema library into a package that has no config to check.
  */
 export const Config = {
   "~standard": {
@@ -50,13 +54,111 @@ export const Config = {
 };
 
 /**
+ * How often to re-read `webServer` while it is still absent, and how long to keep
+ * trying.
+ *
+ * The desktop web app provides the server well inside the first second, so 250ms
+ * is frequent enough to feel immediate without busy-looping a fiber. The 15s cap
+ * is the stop condition for a host that never grows one at all (headless): the
+ * same numbers `dsh-better` and `dsh-arch` arrived at for the same seam.
+ */
+export const WEB_SERVER_POLL_MS = 250;
+export const WEB_SERVER_WAIT_MS = 15000;
+
+/** The slice of `sessionQuery` this row reads. */
+export interface SessionQueryFace {
+  readSession(sessionId: string): Promise<{ readonly events: readonly unknown[] }>;
+}
+
+/**
+ * Call `mount` once `read` answers a web server, waiting a bounded time for it.
+ *
+ * The first read is synchronous, so a host that already has the service mounts in
+ * the same turn with no timer at all. A host that never provides one stops after
+ * {@link WEB_SERVER_WAIT_MS} and is left exactly as it was.
+ *
+ * A throwing read is treated as "not yet": the scope may not be composed, and
+ * giving up on the first exception would lose the route for the whole session.
+ * @param read - reads the service from the calling scope.
+ * @param mount - installs the route; called at most once.
+ * @returns a disposer that stops the wait, safe to call after a successful mount.
+ */
+export function whenWebServer(
+  read: () => WebServerFace | null | undefined,
+  mount: (webServer: WebServerFace) => void,
+): () => void {
+  const attempt = (): WebServerFace | undefined => {
+    try {
+      const value = read();
+      return value === null ? undefined : value;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const present = attempt();
+  if (present !== undefined) {
+    mount(present);
+    return () => undefined;
+  }
+
+  const startedAt = Date.now();
+  const timer = setInterval(() => {
+    const webServer = attempt();
+    if (webServer === undefined) {
+      if (Date.now() - startedAt >= WEB_SERVER_WAIT_MS) clearInterval(timer);
+      return;
+    }
+    clearInterval(timer);
+    mount(webServer);
+  }, WEB_SERVER_POLL_MS);
+
+  return () => clearInterval(timer);
+}
+
+/**
+ * Read one service from the host context, tolerating a host without `get`.
+ * @param ctx - host context.
+ * @param service - the service name.
+ * @returns the service, or undefined when absent.
+ */
+function readService(ctx: Context, service: string): unknown {
+  return ctx.get?.(service);
+}
+
+/**
  * Mount the host half.
  *
- * Empty in this slice. The search route (`/chat-search/api/search`) is
- * registered here in the next slice, because the host owns the session log and
- * the scan has to run where that log is readable.
+ * The route is registered inside `ctx.effect`, so unloading the row removes it:
+ * a route left behind would keep answering searches for a plugin the user
+ * disabled, and the client would never learn that its panel is orphaned.
+ * @param ctx - host context.
+ * @param _config - loader-row config, unused in this slice.
  */
-export function apply(_ctx: HostContext, _config?: ChatSearchConfig): void {}
+export function apply(ctx: Context, _config?: ChatSearchConfig): void {
+  const sessionQuery = readService(ctx, "sessionQuery") as SessionQueryFace | undefined;
+  if (sessionQuery === undefined || typeof sessionQuery.readSession !== "function") {
+    ctx.logger?.warn?.(
+      "dsh-chat-search: sessionQuery is unavailable; the search route stays unregistered and the client can only search the loaded window",
+    );
+    return;
+  }
+
+  const deps: SearchRouteDeps = {
+    readSessionEvents: async sessionId => {
+      const snapshot = await sessionQuery.readSession(sessionId);
+      return snapshot.events;
+    },
+  };
+
+  ctx.effect(
+    () =>
+      whenWebServer(() => readService(ctx, "webServer") as WebServerFace | null | undefined, webServer => {
+        ctx.effect(() => registerSearchRoutes(webServer, deps), "dsh-chat-search: search route");
+      }),
+    "dsh-chat-search: webServer wait",
+  );
+}
 
 /** The dependency list the Loader actually reads; see {@link inject}. */
 apply.inject = inject;
