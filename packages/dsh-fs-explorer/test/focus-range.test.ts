@@ -200,7 +200,7 @@ describe("preview pane quote restore", () => {
     readonly files: ReturnType<typeof pagedFiles>;
     readonly quoteRequest?: QuoteRequest;
     readonly scope?: "page" | "document";
-    readonly lateRegister?: boolean;
+    readonly lateRegister?: Promise<void>;
   }): Promise<void> {
     source = { ...source, ...(options.scope === undefined ? {} : { scope: options.scope }) };
     const registry = createRendererRegistry();
@@ -216,10 +216,13 @@ describe("preview pane quote restore", () => {
           const quote = props.quote;
           if (quote !== undefined && !registered) {
             registered = true;
-            if (options.lateRegister === true) {
+            if (options.lateRegister !== undefined) {
               // The editor chunk arrives after the page: registration must be
-              // able to take over a request that is already waiting.
-              setTimeout(() => quote.register(source), 5);
+              // able to take over a request that is already waiting. The gate
+              // is resolved by the test itself, never by a wall-clock timer:
+              // a timer races the assertions under load, and the "nothing
+              // restored yet" checkpoint would flake on a slow machine.
+              void options.lateRegister.then(() => quote.register(source));
             } else {
               queueMicrotask(() => quote.register(source));
             }
@@ -283,10 +286,17 @@ describe("preview pane quote restore", () => {
   });
 
   it("waits for a late source registration before restoring", async () => {
-    await mount({ files: pagedFiles(500), quoteRequest: { key: "a.txt", from: 3, to: 5, nonce: 1 }, lateRegister: true });
+    // Registration is held behind a gate the test opens explicitly, so both
+    // checkpoints are facts about the chain, not about the clock: the request
+    // waits while no source can answer, and the registration applies it once.
+    let openGate!: () => void;
+    const gate = new Promise<void>(resolve => {
+      openGate = resolve;
+    });
+    await mount({ files: pagedFiles(500), quoteRequest: { key: "a.txt", from: 3, to: 5, nonce: 1 }, lateRegister: gate });
     expect(revealed).toEqual([]);
     await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 20));
+      openGate();
     });
     expect(revealed).toEqual([[3, 5]]);
   });
