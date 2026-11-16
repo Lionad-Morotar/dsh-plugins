@@ -99,6 +99,19 @@ describe("TableWidget column resizing", () => {
     expect(onWidthChange).toHaveBeenCalledWith(2, 140);
   });
 
+  it("announces the column, the range and the current width on every handle", () => {
+    const { wrap } = mount({ 1: 200 });
+    const handle = handleOf(wrap, 1);
+    expect(handle.getAttribute("aria-label")).toBe("列 2 宽度");
+    expect(handle.getAttribute("aria-valuemin")).toBe("48");
+    expect(handle.getAttribute("aria-valuemax")).toBe("960");
+    expect(handle.getAttribute("aria-valuenow")).toBe("200");
+    expect(handle.title).toBe("列 2 宽度");
+    // A column nobody dragged has no width of its own: the fallback a
+    // layout-less host still needs stands in for the reading.
+    expect(handleOf(wrap, 0).getAttribute("aria-valuenow")).toBe("120");
+  });
+
   it("keeps a handle press out of the editor while a cell press still reveals source", () => {
     const { wrap, dispatch } = mount();
     handleOf(wrap, 0).dispatchEvent(mouse("mousedown", 10));

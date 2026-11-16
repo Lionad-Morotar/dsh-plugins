@@ -202,6 +202,15 @@ export class TableWidget extends WidgetType {
     handle.tabIndex = 0;
     handle.setAttribute("role", "separator");
     handle.setAttribute("aria-orientation", "vertical");
+    // A screen reader has to say which column and what width before the
+    // gesture means anything; the injected width is the one this mount
+    // painted, and the fallback stands in when nobody set one.
+    const label = `列 ${String(index + 1)} 宽度`;
+    handle.setAttribute("aria-label", label);
+    handle.setAttribute("aria-valuemin", String(MIN_TABLE_COLUMN_WIDTH));
+    handle.setAttribute("aria-valuemax", String(MAX_TABLE_COLUMN_WIDTH));
+    handle.setAttribute("aria-valuenow", String(this.currentWidth(col, cell)));
+    handle.title = label;
     handle.addEventListener("mousedown", event => {
       event.preventDefault();
       event.stopPropagation();
