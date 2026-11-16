@@ -10,12 +10,25 @@
  * Cells reuse the same inline scanner as the editor (`planInline`), which is
  * what keeps `**bold**`, backticks and link labels inside a table consistent
  * with the same marks in a paragraph.
+ *
+ * Besides painting, the widget carries the column-width gesture: the colgroup
+ * applies the widths the host injected, and each header edge but the last is
+ * a strip a reader can drag or key. The widget owns the gesture's DOM only;
+ * persistence is the host's, through the `onWidthChange` callback.
  */
 import { WidgetType, type EditorView } from "@codemirror/view";
 
 import { CLASS_NAMES } from "./classes.ts";
 import { planInline } from "./decorations.ts";
+import { clampTableColumnWidth, columnKeyAction } from "./table-widths.ts";
 import type { TableAlignment, TableBlock, TableCell, TableRow } from "./tables.ts";
+
+/** The width a drag starts from when neither the store nor layout gives one. */
+const FALLBACK_COLUMN_WIDTH = 120;
+
+/** The store's own bounds, read back through its clamp so they cannot drift. */
+const MIN_TABLE_COLUMN_WIDTH = clampTableColumnWidth(0);
+const MAX_TABLE_COLUMN_WIDTH = clampTableColumnWidth(Number.MAX_SAFE_INTEGER);
 
 /** ASCII punctuation, the characters a Markdown backslash may escape. */
 function isAsciiPunctuation(char: string): boolean {
@@ -57,15 +70,25 @@ export class TableWidget extends WidgetType {
   /** Content fingerprint; two plans for the same table paint the same DOM. */
   private readonly key: string;
 
+  /** The host's options, defaulted: storage is the host's job, not this widget's. */
+  private readonly options: Required<TableWidget.Options>;
+
   /**
    * @param table - the parsed table, in document coordinates.
    * @param text - the whole document, for cell slices and inline scanning.
+   * @param options - injected widths and the drag-rest callback; all optional.
    */
   constructor(
     private readonly table: TableBlock,
     private readonly text: string,
+    options: TableWidget.Options = {},
   ) {
     super();
+    this.options = {
+      path: options.path ?? "",
+      widths: options.widths ?? {},
+      onWidthChange: options.onWidthChange ?? (() => {}),
+    };
     this.key = `${String(table.from)}:${String(table.to)}:${text.slice(table.from, table.to)}`;
   }
 
@@ -102,27 +125,160 @@ export class TableWidget extends WidgetType {
    */
   private revealSource(event: MouseEvent, view: EditorView): void {
     if (event.button !== 0) return;
-    const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-fmd-pos]") : null;
-    const position = target?.dataset.fmdPos;
+    const target = event.target instanceof Element ? event.target : null;
+    // A press on a column handle is a width gesture, not a place in the
+    // source. The handle stops the event itself; this second check is for the
+    // path that reaches the wrapper anyway.
+    if (target !== null && target.closest("[data-testid=fs-md-col-handle]") !== null) return;
+    const cell = target?.closest<HTMLElement>("[data-fmd-pos]");
+    const position = cell?.dataset.fmdPos;
     if (position === undefined) return;
     event.preventDefault();
     view.dispatch({ selection: { anchor: Number(position) } });
     view.focus();
   }
 
-  /** Paint the table: one header row, then the body rows GFM normalized. */
+  /** Paint the table: a colgroup, one header row, then the body rows GFM normalized. */
   private buildTable(): HTMLTableElement {
     const table = document.createElement("table");
     table.className = "fmd-table";
+    table.append(this.buildColgroup());
     const head = document.createElement("thead");
-    head.append(this.buildRow("th", this.table.header));
+    const headerRow = this.buildRow("th", this.table.header);
+    head.append(headerRow);
     table.append(head);
+    this.mountHandles(table, headerRow);
     if (this.table.rows.length > 0) {
       const body = document.createElement("tbody");
       for (const row of this.table.rows) body.append(this.buildRow("td", row));
       table.append(body);
     }
     return table;
+  }
+
+  /**
+   * One col per column, carrying the widths the host injected. A column with
+   * no width keeps no inline rule: it follows the table's own content layout.
+   */
+  private buildColgroup(): HTMLTableColElement {
+    const colgroup = document.createElement("colgroup");
+    const columns = this.table.header.cells.length;
+    for (let index = 0; index < columns; index += 1) {
+      const col = document.createElement("col");
+      const width = this.options.widths[index];
+      if (typeof width === "number" && Number.isFinite(width)) col.style.width = `${width}px`;
+      colgroup.append(col);
+    }
+    return colgroup;
+  }
+
+  /**
+   * Put a resize handle on every header edge but the last: the table's own
+   * right edge has no neighbour to give or take from.
+   */
+  private mountHandles(table: HTMLTableElement, headerRow: HTMLTableRowElement): void {
+    const columns = this.table.header.cells.length;
+    if (columns < 2) return;
+    const cols = table.querySelectorAll<HTMLTableColElement>("colgroup col");
+    for (let index = 0; index < columns - 1; index += 1) {
+      const col = cols[index];
+      const cell = headerRow.cells[index];
+      if (col === undefined || cell === undefined) continue;
+      cell.append(this.buildHandle(index, col, cell));
+    }
+  }
+
+  /**
+   * The strip on one column's right edge. It is a width gesture, never a cell
+   * press: its mousedown is stopped here and at the wrapper, so the table
+   * opens for editing only from its cells.
+   */
+  private buildHandle(index: number, col: HTMLTableColElement, cell: HTMLTableCellElement): HTMLDivElement {
+    const handle = document.createElement("div");
+    handle.className = "fmd-table-col-handle";
+    handle.dataset.testid = "fs-md-col-handle";
+    handle.dataset.colIndex = String(index);
+    handle.tabIndex = 0;
+    handle.setAttribute("role", "separator");
+    handle.setAttribute("aria-orientation", "vertical");
+    handle.addEventListener("mousedown", event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.button !== 0) return;
+      this.beginColumnDrag(index, col, cell, event);
+    });
+    handle.addEventListener("dblclick", () => {
+      col.style.width = "";
+      this.options.onWidthChange(index, null);
+    });
+    handle.addEventListener("keydown", event => {
+      this.applyColumnKey(index, col, cell, event);
+    });
+    return handle;
+  }
+
+  /**
+   * The width a gesture starts from: the col's own inline rule when the store
+   * put one there, else whatever the cell measures, else the fallback a
+   * layout-less host still needs.
+   */
+  private currentWidth(col: HTMLTableColElement, cell: HTMLTableCellElement): number {
+    const px = Number.parseFloat(col.style.width);
+    if (Number.isFinite(px) && px > 0) return px;
+    return cell.offsetWidth || FALLBACK_COLUMN_WIDTH;
+  }
+
+  /**
+   * Drag one column's edge, writing the live width into this table's own col.
+   *
+   * Only the resting width is reported: the moves paint the drag, and the
+   * gesture ends on mouseup or when the window loses focus, which is a
+   * pointer stranded outside the document. A drag that never moved still
+   * reports; what a zero delta means is the host's to interpret.
+   */
+  private beginColumnDrag(index: number, col: HTMLTableColElement, cell: HTMLTableCellElement, start: MouseEvent): void {
+    const base = this.currentWidth(col, cell);
+    let width = clampTableColumnWidth(base);
+    const onMove = (event: MouseEvent): void => {
+      width = clampTableColumnWidth(base + event.clientX - start.clientX);
+      col.style.width = `${width}px`;
+    };
+    const end = (): void => {
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", end);
+      window.removeEventListener("blur", end);
+      document.body.classList.remove("fmd-col-resizing");
+      this.options.onWidthChange(index, width);
+    };
+    document.body.classList.add("fmd-col-resizing");
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseup", end);
+    window.addEventListener("blur", end);
+  }
+
+  /**
+   * One keydown on a focused edge. The translator hands back null for a chord
+   * carrying a modifier; those stay with the host, so nothing is prevented
+   * and the event keeps bubbling to the editor's own keymap.
+   */
+  private applyColumnKey(index: number, col: HTMLTableColElement, cell: HTMLTableCellElement, event: KeyboardEvent): void {
+    const modifierHeld = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey;
+    const action = columnKeyAction(event.key, modifierHeld);
+    if (action === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (action.kind === "reset") {
+      col.style.width = "";
+      this.options.onWidthChange(index, null);
+      return;
+    }
+    const next =
+      action.kind === "nudge" ? this.currentWidth(col, cell) + action.delta
+      : action.kind === "min" ? MIN_TABLE_COLUMN_WIDTH
+      : MAX_TABLE_COLUMN_WIDTH;
+    const width = clampTableColumnWidth(next);
+    col.style.width = `${width}px`;
+    this.options.onWidthChange(index, width);
   }
 
   /**
@@ -176,5 +332,24 @@ export class TableWidget extends WidgetType {
       cursor = range.to;
     }
     if (cursor < cell.to) host.append(document.createTextNode(unescapeMarkdown(this.text.slice(cursor, cell.to))));
+  }
+}
+
+export namespace TableWidget {
+  /**
+   * What the host hands the widget besides the document. Everything is
+   * optional: a widget built bare paints a table nobody can resize, which is
+   * still a legitimate reading surface.
+   */
+  export interface Options {
+    /** The file the table lives in; read by the host, not by this widget. */
+    readonly path?: string;
+    /** Injected column widths, sparse: a missing column follows the content. */
+    readonly widths?: Readonly<Record<number, number>>;
+    /**
+     * Called when a gesture rests: the column's width in px, or null when the
+     * column's width was dropped (double click, Delete, Backspace).
+     */
+    readonly onWidthChange?: (index: number, width: number | null) => void;
   }
 }

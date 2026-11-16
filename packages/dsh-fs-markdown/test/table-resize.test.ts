@@ -1,0 +1,167 @@
+// @vitest-environment jsdom
+/**
+ * The reading-view table's column resize gesture.
+ *
+ * A reader who drags a squeezed column expects the table to follow the pointer
+ * and the resting width to reach the host, while a press on a cell keeps
+ * opening the source where it pointed. jsdom has no layout, so every width the
+ * gesture reads starts from the injected widths or the 120px fallback, never
+ * from a measured cell; the gesture itself is driven with real MouseEvents on
+ * the handle and the document.
+ */
+import type { EditorView } from "@codemirror/view";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { MARKDOWN_STYLES } from "../src/client/styles.ts";
+import { TableWidget } from "../src/client/table-widget.ts";
+import { planTables, type TableBlock } from "../src/client/tables.ts";
+
+/** A three-column table: handles on edges 0 and 1, the last edge left bare. */
+const DOC = "| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n";
+
+function firstTable(): TableBlock {
+  const table = planTables(DOC)[0];
+  if (table === undefined) throw new Error("the document has no table");
+  return table;
+}
+
+function mount(widths?: Record<number, number>): { wrap: HTMLElement; dispatch: ReturnType<typeof vi.fn>; onWidthChange: ReturnType<typeof vi.fn> } {
+  const dispatch = vi.fn();
+  const onWidthChange = vi.fn();
+  const view = { dispatch, focus: vi.fn() } as unknown as EditorView;
+  const widget = new TableWidget(firstTable(), DOC, { onWidthChange, widths });
+  return { wrap: widget.toDOM(view), dispatch, onWidthChange };
+}
+
+function colsOf(wrap: HTMLElement): NodeListOf<HTMLTableColElement> {
+  return wrap.querySelectorAll<HTMLTableColElement>("colgroup col");
+}
+
+function handleOf(wrap: HTMLElement, index: number): HTMLElement {
+  const handle = wrap.querySelector<HTMLElement>(`[data-testid="fs-md-col-handle"][data-col-index="${index}"]`);
+  if (handle === null) throw new Error(`no handle for column ${index}`);
+  return handle;
+}
+
+function mouse(type: string, clientX = 0): MouseEvent {
+  return new MouseEvent(type, { bubbles: true, button: 0, clientX });
+}
+
+/** The declarations of the first rule whose selector list is exactly `selector`. */
+function rule(selector: string): Map<string, string> {
+  const blocks = [...MARKDOWN_STYLES.matchAll(/([^{}]+)\{([^{}]*)\}/gu)];
+  const block = blocks.find(match => (match[1] ?? "").replace(/\/\*[\s\S]*?\*\//gu, "").replace(/\s+/gu, " ").trim() === selector);
+  if (block === undefined) throw new Error(`no rule for ${selector}`);
+  const declarations = new Map<string, string>();
+  for (const line of (block[2] ?? "").replace(/\/\*[\s\S]*?\*\//gu, "").split(";")) {
+    const index = line.indexOf(":");
+    if (index < 0) continue;
+    declarations.set(line.slice(0, index).trim(), line.slice(index + 1).trim());
+  }
+  return declarations;
+}
+
+afterEach(() => {
+  // Close any drag a test left live, so document-level listeners cannot leak.
+  document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  document.body.className = "";
+});
+
+describe("TableWidget column resizing", () => {
+  it("renders one col per column, applying only the injected widths", () => {
+    const { wrap } = mount({ 0: 120, 2: 200 });
+    const cols = colsOf(wrap);
+    expect(wrap.querySelector("colgroup")).not.toBeNull();
+    expect(cols).toHaveLength(3);
+    expect(cols[0]?.style.width).toBe("120px");
+    expect(cols[2]?.style.width).toBe("200px");
+    expect(cols[1]?.style.width).toBe("");
+  });
+
+  it("puts a keyboard-reachable handle on every header edge but the last", () => {
+    const { wrap } = mount();
+    const handles = wrap.querySelectorAll('[data-testid="fs-md-col-handle"]');
+    expect(handles).toHaveLength(2);
+    expect(handles[0]?.getAttribute("data-col-index")).toBe("0");
+    expect(handles[1]?.getAttribute("data-col-index")).toBe("1");
+    expect(handles[0]?.getAttribute("role")).toBe("separator");
+    expect(handles[0]?.getAttribute("aria-orientation")).toBe("vertical");
+    expect(handles[0]?.getAttribute("tabindex")).toBe("0");
+  });
+
+  it("keeps a handle press out of the editor while a cell press still reveals source", () => {
+    const { wrap, dispatch } = mount();
+    handleOf(wrap, 0).dispatchEvent(mouse("mousedown", 10));
+    expect(dispatch).not.toHaveBeenCalled();
+    const cell = wrap.querySelector("td");
+    if (cell === null) throw new Error("no body cell");
+    cell.dispatchEvent(mouse("mousedown", 5));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("drags an injected width and reports the resting px", () => {
+    const { wrap, onWidthChange } = mount({ 0: 120 });
+    handleOf(wrap, 0).dispatchEvent(mouse("mousedown", 100));
+    document.dispatchEvent(mouse("mousemove", 140));
+    expect(colsOf(wrap)[0]?.style.width).toBe("160px");
+    expect(document.body.classList.contains("fmd-col-resizing")).toBe(true);
+    document.dispatchEvent(mouse("mouseup", 140));
+    expect(onWidthChange).toHaveBeenCalledWith(0, 160);
+    expect(document.body.classList.contains("fmd-col-resizing")).toBe(false);
+  });
+
+  it("falls back to the 120px base when no width is injected", () => {
+    const { wrap, onWidthChange } = mount();
+    handleOf(wrap, 0).dispatchEvent(mouse("mousedown", 0));
+    document.dispatchEvent(mouse("mousemove", 30));
+    expect(colsOf(wrap)[0]?.style.width).toBe("150px");
+    document.dispatchEvent(mouse("mouseup", 30));
+    expect(onWidthChange).toHaveBeenCalledWith(0, 150);
+  });
+
+  it("resets a column on a handle double click", () => {
+    const { wrap, onWidthChange } = mount({ 1: 200 });
+    handleOf(wrap, 1).dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(onWidthChange).toHaveBeenCalledWith(1, null);
+    expect(colsOf(wrap)[1]?.style.width).toBe("");
+  });
+
+  it("nudges the current width by the step on a bare arrow", () => {
+    const { wrap, onWidthChange } = mount({ 0: 120 });
+    handleOf(wrap, 0).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(onWidthChange).toHaveBeenCalledWith(0, 136);
+    expect(colsOf(wrap)[0]?.style.width).toBe("136px");
+  });
+
+  it("parks the width on the bounds from Home and End", () => {
+    const { wrap, onWidthChange } = mount({ 0: 120 });
+    handleOf(wrap, 0).dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    expect(onWidthChange).toHaveBeenCalledWith(0, 960);
+    handleOf(wrap, 0).dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+    expect(onWidthChange).toHaveBeenLastCalledWith(0, 48);
+    expect(colsOf(wrap)[0]?.style.width).toBe("48px");
+  });
+
+  it("resets on Delete", () => {
+    const { wrap, onWidthChange } = mount({ 0: 120 });
+    handleOf(wrap, 0).dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+    expect(onWidthChange).toHaveBeenCalledWith(0, null);
+    expect(colsOf(wrap)[0]?.style.width).toBe("");
+  });
+
+  it("leaves modifier chords with the host", () => {
+    const { wrap, onWidthChange } = mount();
+    handleOf(wrap, 0).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, ctrlKey: true }));
+    expect(onWidthChange).not.toHaveBeenCalled();
+  });
+
+  it("styles the handle strip and the resizing body", () => {
+    expect(rule(".fmd-table th").get("position")).toBe("relative");
+    const handle = rule(".fmd-table-col-handle");
+    expect(handle.get("cursor")).toBe("col-resize");
+    expect(handle.get("touch-action")).toBe("none");
+    const resizing = rule("body.fmd-col-resizing");
+    expect(resizing.get("user-select")).toBe("none");
+    expect(resizing.get("cursor")).toBe("col-resize");
+  });
+});
