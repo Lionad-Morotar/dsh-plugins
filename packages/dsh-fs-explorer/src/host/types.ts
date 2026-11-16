@@ -69,6 +69,28 @@ export type SaveDocumentResult =
   | { readonly ok: true; readonly document: SavedDocument }
   | { readonly ok: false; readonly error: DocumentFailure };
 
+/**
+ * One annotation save: the exported PNG as base64, named after its source.
+ *
+ * `sessionId` rides along for identity only: the file lands in the plugin's
+ * own global directory, which no session's workspace bounds.
+ */
+export interface SaveAnnotationRequest {
+  readonly sessionId: string;
+  /** The edited file's name; only its sanitized basename names the tmp file. */
+  readonly sourceName: string;
+  /** The whole PNG, base64-encoded; the decoded bytes are what the budget covers. */
+  readonly dataBase64: string;
+}
+
+/**
+ * What `saveAnnotation` returns: where the PNG landed, flat rather than nested
+ * because there is no version to guard a second write against.
+ */
+export type SaveAnnotationResult =
+  | { readonly ok: true; readonly absolutePath: string; readonly bytes: number }
+  | { readonly ok: false; readonly error: DocumentFailure };
+
 /** What `locate` returns: where a path lands once its final link is followed. */
 export interface LocatedPath {
   /** Canonical absolute path of the resolved file, symlinks followed. */

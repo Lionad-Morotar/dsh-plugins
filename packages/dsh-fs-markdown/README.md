@@ -33,6 +33,15 @@
 - 定位不夺焦。在失焦的 CodeMirror 上 dispatch 选区不会把选区写进 contenteditable，键盘留在查找输入框里；命中高亮由 `drawSelection` 的选区层绘制，`styles.ts` 的 `.cm-selectionBackground` 规则不要求 `.cm-focused`，所以失焦时命中的仍是本包配的 accent 底色而不是宿主 base theme 的选中灰。
 - 正文被编辑或 reload 时调 `find.invalidate?.()` 重新计数：查找框开着、人在编辑器里改字时，`n/m` 会跟着变，但不会把选区/光标拽回命中（重新定位只发生在查找框拿着键盘时）。
 
+## 右键引用
+
+编辑器面经正文 props 的 `quote` 通道向面板发布引用源（`QuoteSourceFace`），分工与查找完全一致：正文拥有文档与选区，面板拥有输入框与菜单。
+
+- 右键时正文经 `sink.menu(anchor, facts)` 上报指针位置与选区行事实（`QuoteSelection`：`fromLine` / `toLine` 为 1-based 整篇行号，本编辑器持整份文件、无页偏移；`empty` 表示光标无选区），面板据此画「引用到输入框 L<a>-L<b>」一行，把 `@<工作区相对路径>#L<a>-L<b>`（单行 `#L<n>`）以 chip 插进会话。
+- `QuoteSourceFace` 回答面板派回的手势：`scope: "document"`（整份文件，引用回跳无需翻页）、`selection()`、`copy()`（无选区时复制光标所在行）、`selectAll()`、`insert(text)`（按用户编辑处理，草稿听见）、`revealLines(from, to)`（把整篇行区间恢复成选区并滚动到可见）。
+- 行锚口径与只读面一致：选区终点恰落在某行起点时算到上一行（半开区间）。
+- 通道缺席时（正文独立挂载、没有可应答的面板输入框）保留原生右键菜单，行为零变化。
+
 ## 表格
 
 阅读态里，不活动的 GFM 表格由 `planTables(text)` 扫出来后整块换成 `<table>` 块 widget，而不是等宽源码：

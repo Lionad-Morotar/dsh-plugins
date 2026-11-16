@@ -51,6 +51,49 @@ export interface FindSourceSinkFace {
   invalidate?(): void;
 }
 
+/**
+ * The selection facts one right-click reports.
+ *
+ * Lines are 1-based and whole-document: this editor holds the whole file, so
+ * no page offset is involved. `empty` means the caret rests without a
+ * selection, which makes the quote a single line instead of a range.
+ */
+export interface QuoteSelection {
+  readonly fromLine: number;
+  readonly toLine: number;
+  readonly empty: boolean;
+}
+
+/**
+ * What the pane needs to quote this editor's selection.
+ *
+ * Same split as find: the body owns the document and the selection, the pane
+ * owns the composer and the menu. The editor reports right-clicks through the
+ * sink and answers the gestures the menu dispatches back.
+ */
+export interface QuoteSourceFace {
+  /** This editor holds the whole file, so restores need no page turn. */
+  readonly scope?: "page" | "document";
+  /** The selection under the pointer, as whole-document line facts. */
+  selection(): QuoteSelection;
+  /** Copy the selection (the cursor's line when there is none). */
+  copy(): void;
+  /** Select the whole document. */
+  selectAll(): void;
+  /** Replace the selection with text; a user edit, so the draft hears it. */
+  insert?(text: string): void;
+  /** Restore a whole-document line range as a selection and scroll to it. */
+  revealLines(fromLine: number, toLine: number): void;
+}
+
+/** The channel the pane hands a body for publishing its quote source. */
+export interface QuoteSourceSinkFace {
+  /** Offer the body's source, or null when the body can no longer answer. */
+  register(source: QuoteSourceFace | null): void;
+  /** Report one right-click: where it happened and what was selected. */
+  menu(anchor: { readonly x: number; readonly y: number }, facts: QuoteSelection): void;
+}
+
 /** One image a renderer can display: its bytes and the type they are sent as. */
 export interface MediaBytes {
   readonly data: Uint8Array;
@@ -81,6 +124,13 @@ export interface RendererBodyProps {
    * text to itself and the pane's DOM reading answers find.
    */
   readonly find?: FindSourceSinkFace;
+  /**
+   * The pane's quote channel.
+   *
+   * Absent outside a pane with a composer to answer for; the editor then keeps
+   * the native context menu, which is what a body mounted on its own wants.
+   */
+  readonly quote?: QuoteSourceSinkFace;
   /**
    * Follow one reference written in this document.
    *
@@ -164,6 +214,20 @@ export interface EditableHandle {
   revealRange(from: number, to: number): void;
   /** Drop the selection the last `revealRange` made. */
   clearSelection(): void;
+  /**
+   * The current selection's offsets.
+   *
+   * Optional so a block built before the quote channel still mounts: the shell
+   * reads its absence as an empty selection rather than refusing the block.
+   */
+  selection?(): { readonly from: number; readonly to: number };
+  /**
+   * Replace the selection with text, as a user edit (the draft hears it).
+   *
+   * Optional for the same reason as {@link selection}; the quote menu offers
+   * paste only when the block answers this.
+   */
+  insert?(text: string): void;
   focus(): void;
   destroy(): void;
 }

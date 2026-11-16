@@ -22,7 +22,9 @@ import type { ComponentType } from "react";
 import type { Translate } from "./copy.ts";
 import type { DocumentStore } from "./document-session.ts";
 import type { FindSourceSink } from "./find-surface.ts";
+import type { AnnotateChannel } from "./preview-chunk.ts";
 import { familyOf, type SymlinkLocator } from "./preview.ts";
+import type { QuoteSourceSink } from "./quote-surface.ts";
 import type { WorkspaceFilesFace } from "./wire.ts";
 
 /** The two body modes a renderer answers for. */
@@ -70,6 +72,24 @@ export interface RendererBodyProps {
    * there is no find bar to answer (a probe mount, a binary family).
    */
   readonly find?: FindSourceSink;
+  /**
+   * The quote channel this body publishes its selection through.
+   *
+   * A body that can map a right-click to its own text's lines registers a
+   * source here and reports the gesture; the pane paints the menu and owns the
+   * composer write. Absent when there is no composer to answer for, and a body
+   * that publishes nothing keeps the native context menu — which is what the
+   * rendered and plain-text fallbacks want, since they hold no editor instance.
+   */
+  readonly quote?: QuoteSourceSink;
+  /**
+   * The annotation channel, present only while the pane is editing an image.
+   *
+   * The image family's adapter mounts the tool surface over its own read of
+   * the bytes when this is active; every other body ignores it, and a preview
+   * that is not being edited never receives one.
+   */
+  readonly annotate?: AnnotateChannel;
   /**
    * Follow one reference the reader pointed at in this document.
    *

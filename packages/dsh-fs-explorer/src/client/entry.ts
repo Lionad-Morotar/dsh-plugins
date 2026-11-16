@@ -17,6 +17,7 @@ import {
 import { EN, ZH, tabLabel } from "./copy.ts";
 import { attachFontScale } from "./font-scale.ts";
 import {
+  createAnnotationSaver,
   createDocumentOpener,
   createDocumentSaver,
   createDocumentStore,
@@ -309,6 +310,7 @@ export function apply(ctx: ClientContextLike): () => void {
     git: createGitShowResolver(ctx),
     renderers: registry,
     documents: documentsStore(ctx),
+    annotationSaver: sessionId => createAnnotationSaver(ctx, sessionId),
     locate: sessionId => createSymlinkLocator(ctx, sessionId),
     workspace: () => createWorkspaceClient(ctx),
     // The workspace fuzzy index is optional: a host that does not mount it

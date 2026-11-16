@@ -78,6 +78,12 @@
 - 影响：低——tsc strict 兜底了大部分问题；多人协作时格式噪音会进 diff
 - 修复路径：若加，优先零配置工具（如 Biome），并与「只改 src 再 build」流程兼容
 
+**dsh-pr-explorer 提交预算用例的负载边界：**
+- 问题：`test/host-compare.test.ts` 的「truncates past the commit budget and says so」在默认 5000ms testTimeout 内 spawn 405 次 git commit-tree；全量套件持续负载下超时（261116 单进程全量连续两次红），隔离跑与前置包顺序探针绿
+- 文件：`packages/dsh-pr-explorer/test/host-compare.test.ts:158`
+- 影响：低——用例覆盖本身有效，但全量门会出现环境性红，掩盖真实失败的信号
+- 修复路径：给该用例单独提 testTimeout（如 20000ms），或改用 git fast-import 一次建 405 提交历史；261116 fs-explorer-quote-and-annotate run 发现，base 等价、该 run 零触及，逐包覆盖口径下其余 30 包单进程绿
+
 ## 已知缺陷
 
 **（2026-10-25 已修复）dsh-jump 在超过 81 个候选时，两键 label 会吃掉三键 label 的前缀：**

@@ -37,7 +37,7 @@ export type FamilyViewer = ComponentType<SidebarViewerProps>;
  * @returns the component this package's chunk exports.
  */
 export function createFamilyView(family: PreviewFamily, Viewer: FamilyViewer): ComponentType<FamilyViewProps> {
-  function FamilyView({ path, sessionId, readFile, t, visible = true }: FamilyViewProps): ReactElement {
+  function FamilyView({ path, sessionId, readFile, t, visible = true, annotate }: FamilyViewProps): ReactElement {
     const [bytes, setBytes] = useState<Uint8Array | null>(null);
     const [failure, setFailure] = useState<PreviewFailure | null>(null);
     const [attempt, setAttempt] = useState(0);
@@ -92,17 +92,34 @@ export function createFamilyView(family: PreviewFamily, Viewer: FamilyViewer): C
         </div>
       );
     }
+    // Editing replaces the shared viewer with the tool surface over the same
+    // bytes: the surface owns its own img and canvas, so mounting both would
+    // stack two pictures. Only the image family is ever handed a channel, and
+    // while the surface's chunk is in flight the plain preview stays on screen.
+    const editing = annotate?.active === true ? annotate : undefined;
+    const Surface = editing?.surface;
     return (
       <div className="fx-family" data-testid="fs-preview-family" data-family={family} data-state="ready">
-        <Viewer
-          path={path}
-          title={path}
-          scope={{ sessionId }}
-          customData={{ bytes }}
-          t={surfaceT}
-          readFile={readFile}
-          visible={visible}
-        />
+        {editing !== undefined && Surface !== undefined ? (
+          <Surface
+            bytes={bytes}
+            path={path}
+            t={t}
+            onExit={editing.onExit}
+            onFinish={editing.onFinish}
+            onRefuse={editing.onRefuse}
+          />
+        ) : (
+          <Viewer
+            path={path}
+            title={path}
+            scope={{ sessionId }}
+            customData={{ bytes }}
+            t={surfaceT}
+            readFile={readFile}
+            visible={visible}
+          />
+        )}
       </div>
     );
   }

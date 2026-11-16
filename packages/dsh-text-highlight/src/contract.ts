@@ -15,12 +15,42 @@ export interface LoaderRequire {
   async(specifier: string): Promise<unknown>;
 }
 
+/**
+ * The selection facts one right-click reports.
+ *
+ * Lines are 1-based and whole-document: a paged mount adds its page offset
+ * before reporting, because the pane quotes the file, not the page. `empty`
+ * means the caret rests without a selection, which makes the quote a single
+ * line instead of a range.
+ */
+export interface QuoteSelection {
+  readonly fromLine: number;
+  readonly toLine: number;
+  readonly empty: boolean;
+}
+
+/** Where a right-click happened, in viewport coordinates. */
+export interface QuoteMenuAnchor {
+  readonly x: number;
+  readonly y: number;
+}
+
 /** What one mount needs: the page text, its path, and its first line number. */
 export interface LanguageMountOptions {
   readonly text: string;
   readonly path: string;
   /** First line of the page; the gutter starts numbering here. */
   readonly offset: number;
+  /**
+   * The optional quote channel.
+   *
+   * Present, the mount claims right-clicks and reports them here so the pane
+   * can paint its own menu; absent, the native menu stays, which is what a
+   * consumer that never asked for quoting (the review diff) keeps.
+   */
+  readonly quote?: {
+    menu(anchor: QuoteMenuAnchor, facts: QuoteSelection): void;
+  };
 }
 
 /** The handle a mounted read-only editor exposes. */
@@ -36,6 +66,14 @@ export interface LanguageHandle {
   revealRange(from: number, to: number): void;
   /** Collapse the selection in place, without moving the viewport. */
   clearSelection(): void;
+  /**
+   * The current selection as whole-document line facts.
+   *
+   * Optional so a chunk built before the quote channel still mounts: a surface
+   * that wants the facts reads its absence as an empty selection at the page's
+   * first line rather than refusing the chunk.
+   */
+  selection?(): QuoteSelection;
   destroy(): void;
 }
 
