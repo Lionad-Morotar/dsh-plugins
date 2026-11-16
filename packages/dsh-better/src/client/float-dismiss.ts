@@ -108,10 +108,14 @@ export function closestFrom(target: EventTarget | null, selector: string): boole
  * Everything that counts as "inside" for the dismissal rule.
  *
  * `[data-dsh-float-surface]` is the marker both packages put on their card roots;
- * the rest are the host's and this package's own popup layers.
+ * the rest are the host's popup layers, and `[data-side]` is the frame's own
+ * resize handle. The handle is a sibling of the panel, not a child, so without
+ * it a drag on the edge would read as a press in the conversation and collapse
+ * the very panel the reader was about to resize.
  */
 export const FLOAT_SURFACE_SELECTOR = [
   "[data-dsh-float-surface]",
+  "[data-side]",
   '[role="menu"]',
   '[role="listbox"]',
   '[role="dialog"]',

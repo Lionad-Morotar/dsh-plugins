@@ -234,6 +234,21 @@ describe("findFrame / measureLayoutWidths", () => {
     expect(measureLayoutWidths(collapsed, null)).toEqual({ sidebar: null, rightbar: null });
     expect(measureLayoutWidths(frame(), null)).toEqual({ sidebar: null, rightbar: null });
   });
+
+  it("measures a floating panel by its own box, because its track is zero", () => {
+    // The floating presentation reports `track: false`: the grid keeps a
+    // zero-width rightbar track while the card is 720px wide, so the track is
+    // the one number that must not be believed.
+    const floating = (panelWidth: number): Element => ({
+      hasAttribute: (name: string) => name === "data-better-floatbar",
+      querySelector: (selector: string) => (selector === "[data-sidebar-right-panel]"
+        ? { getBoundingClientRect: () => ({ width: panelWidth }) }
+        : null),
+    } as unknown as Element);
+    const view = { getComputedStyle: () => ({ gridTemplateColumns: "280px 0px 0px" }) } as unknown as Window;
+    expect(measureLayoutWidths(floating(720), view).rightbar).toBe(720);
+    expect(measureLayoutWidths(floating(0), view).rightbar).toBeNull();
+  });
 });
 
 describe("createWidthWatcher", () => {

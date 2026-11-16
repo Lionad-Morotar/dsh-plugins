@@ -52,10 +52,13 @@ export function readDismissOutside(storage: DismissStorage | undefined): boolean
  *
  * Both floating surfaces carry the marker, so moving from the terminal to the
  * panel is not an outside click; menus, pickers and dialogs are portalled to the
- * body and still belong to whatever opened them.
+ * body and still belong to whatever opened them. `[data-side]` is the frame's
+ * resize handle: it is a sibling of the panel, so dragging the panel's edge must
+ * not count as a press on the page behind both floats.
  */
 export const FLOAT_SURFACE_SELECTOR = [
   "[data-dsh-float-surface]",
+  "[data-side]",
   '[role="menu"]',
   '[role="listbox"]',
   '[role="dialog"]',

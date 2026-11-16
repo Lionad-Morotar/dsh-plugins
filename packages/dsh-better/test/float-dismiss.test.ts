@@ -62,6 +62,7 @@ describe("float dismiss preference", () => {
     const selector = "[data-dsh-float-surface]";
     expect(isOutsideFloats(target([selector]))).toBe(false);
     expect(isOutsideFloats(target(["[role=\"menu\"]"]))).toBe(false);
+    expect(isOutsideFloats(target(["[data-side]"]))).toBe(false);
     expect(isOutsideFloats(target([]))).toBe(true);
     expect(isOutsideFloats(null)).toBe(false);
     expect(isOutsideFloats({} as EventTarget)).toBe(false);

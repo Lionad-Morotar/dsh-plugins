@@ -16,11 +16,12 @@
  * chat through the core's view seam. Everything else, including the workbench's
  * `Cmd/Ctrl+Shift+*` family, belongs to the core and is deliberately not read here.
  */
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 
 import { createTerminalPanel } from "./terminal-panel.tsx";
 import { pickColumn } from "./column.ts";
 import { isOutsideFloats, readDismissOutside } from "./dismiss.ts";
+import { clampDockHeight, readDockHeight, writeDockHeight } from "./dock-height.ts";
 import { dockFrame, type DockFrame } from "./frame.ts";
 import { createDockController, type DockVisibilitySource } from "./dock-controller.ts";
 import { CLOSE_ARM_MS, IDLE_ARM, isArmed, pressClose, reconcileArm, type CloseArm } from "./close-arm.ts";
@@ -108,13 +109,19 @@ const DOCK_TOP_INSET = 24;
 /** Narrower than this and the card stops following the column. */
 const DOCK_MIN_WIDTH = 420;
 
+/** The grab band along the card's top edge, and the pill that shows it is there. */
+const DOCK_GRIP_HEIGHT = 8;
+const DOCK_GRIP_PILL = { width: 40, height: 3 } as const;
+
 /**
- * The window-local document the dismissal preference lives in.
+ * The window-local storage both preferences live in: the dismissal rule and the
+ * height this reader dragged the card to.
  *
- * Read when a press arrives rather than captured at mount, so a settings switch
- * applies to the next click without reloading the card.
+ * The dismissal preference is read when a press arrives rather than captured at
+ * mount, so a settings switch applies to the next click without a reload. The
+ * height is read once at mount, because a drag is the only writer.
  */
-function deviceStorage(): { getItem(key: string): string | null } | undefined {
+function deviceStorage(): { getItem(key: string): string | null; setItem(key: string, value: string): void } | undefined {
   try {
     return typeof localStorage === "undefined" ? undefined : localStorage;
   } catch {
@@ -259,6 +266,35 @@ const rootStyle: CSSProperties = {
   // conversation scroller this panel is nested in.
   overscrollBehavior: "contain",
 };
+// The top edge is the height grip. It sits above the header in paint order (a
+// two-pixel band would otherwise lose to the tab strip's hover state) and is
+// invisible except for the pill, so the card reads as one surface until the
+// pointer arrives.
+const gripStyle: CSSProperties = {
+  position: "absolute",
+  top: 0,
+  left: 0,
+  right: 0,
+  height: DOCK_GRIP_HEIGHT,
+  zIndex: 2,
+  cursor: "ns-resize",
+  touchAction: "none",
+  display: "flex",
+  alignItems: "flex-start",
+  justifyContent: "center",
+  // The band is a hit target, not a surface: it must not swallow the header's
+  // own clicks outside those few pixels.
+  background: "transparent",
+};
+const gripPillStyle: CSSProperties = {
+  width: DOCK_GRIP_PILL.width,
+  height: DOCK_GRIP_PILL.height,
+  marginTop: 2,
+  borderRadius: 2,
+  background: "color-mix(in srgb, currentColor 18%, transparent)",
+  pointerEvents: "none",
+};
+
 // No rule under the header and no border around the panes: the dock is one
 // surface, and every nested edge made it look like cards stacked in a card.
 const headerStyle: CSSProperties = {
@@ -689,6 +725,43 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
     const rootRef = useRef<HTMLDivElement | null>(null);
     const frame = useDockFrame(rootRef, visible);
     useDockSurface(rootRef, visible);
+
+    // The remembered height is the reader's, the live one is the drag's. Both are
+    // bounded on use rather than on write: a short window clamps what is drawn
+    // without discarding what a tall window was told.
+    const [rememberedHeight, setRememberedHeight] = useState<number | null>(() => readDockHeight(deviceStorage()));
+    const [dragHeight, setDragHeight] = useState<number | null>(null);
+
+    const gripRef = useRef<HTMLDivElement | null>(null);
+    const onGripPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+      const root = rootRef.current;
+      if (root === null) return;
+      event.preventDefault();
+      const grip = gripRef.current;
+      grip?.setPointerCapture?.(event.pointerId);
+      const startY = event.clientY;
+      const startHeight = root.getBoundingClientRect().height;
+      const ceiling = frame?.maxHeight;
+
+      const move = (moveEvent: PointerEvent): void => {
+        setDragHeight(clampDockHeight(startHeight + (startY - moveEvent.clientY), ceiling));
+      };
+      const finish = (): void => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", finish);
+        window.removeEventListener("pointercancel", finish);
+        setDragHeight(current => {
+          if (current !== null) {
+            setRememberedHeight(current);
+            writeDockHeight(deviceStorage(), current);
+          }
+          return null;
+        });
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", finish);
+      window.addEventListener("pointercancel", finish);
+    };
     useEffect(() => {
       const root = rootRef.current;
       if (root === null) return undefined;
@@ -734,7 +807,17 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
       return () => root.removeEventListener("wheel", isolate);
     }, []);
 
-    const height = snapshot.mode === "minimized" ? "auto" : snapshot.mode === "fullscreen" ? "min(72vh, 900px)" : DOCK_REST_HEIGHT;
+    // Rest height: the reader's drag, then their remembered height, then the
+    // clamp the module ships with. Fullscreen keeps its own fraction of the
+    // viewport: it is a mode, not a size the reader dialled.
+    const dialled = dragHeight ?? rememberedHeight;
+    const height = snapshot.mode === "minimized"
+      ? "auto"
+      : snapshot.mode === "fullscreen"
+        ? "min(72vh, 900px)"
+        : dialled === null
+          ? DOCK_REST_HEIGHT
+          : clampDockHeight(dialled, frame?.maxHeight);
     const minimized = snapshot.mode === "minimized";
     const branch = scope === undefined ? undefined : scopeLabel(scope);
     const scopeTitle = scope === undefined
@@ -773,6 +856,21 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
         }}
         onKeyDownCapture={handleKeyDown}
       >
+        {/* The grip resizes the docked card. Minimized has no height and
+            fullscreen is a mode with its own fraction, so neither gets one. */}
+        {snapshot.mode === "docked" ? (
+          <div
+            ref={gripRef}
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label={t("dock.resize")}
+            data-dock-resize="top"
+            onPointerDown={onGripPointerDown}
+            style={gripStyle}
+          >
+            <span aria-hidden="true" style={gripPillStyle} />
+          </div>
+        ) : null}
         <header style={headerStyle}>
           <div style={tabStripStyle}>
             {branch === undefined ? null : (

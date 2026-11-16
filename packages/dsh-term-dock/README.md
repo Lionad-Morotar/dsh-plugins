@@ -37,6 +37,8 @@
 - 布局状态机：卡片 / 最小化 / 全屏三态，卡片高度 `clamp(120px, 32dvh, 300px)`（随窗口高度伸缩，与宿主 inspector 底部面板同一量法），全屏到 `min(72vh, 900px)`，再被 `maxHeight` 夹在 frame 顶部留白之内；`split()` 在当前面板旁新开一个终端（新 id、新 shell），上限每个作用域两栏（别的分支的面板不占本分支的名额）。此前用 `innerHeight − rect.top` 实测余量定高，但 dock 贴底、`rect.top` 编码了刚写入的高度，ResizeObserver 每轮触发都会把间隙常量再扣一次，打开后高度棘轮式压缩到下限，视口比例没有这个回路。
 - 标签栏：一个终端一个标签，点选切换、点 × 关闭；关闭后相邻面板接管选中，全部关掉时 body 为空，用头部的「新建终端」再开一个。点标签、点 `+`、分割、打开 dock 都会把焦点放进对应终端；切换会话导致的自动建面板不会（否则读者一换会话光标就被从输入框拉走）。
 - 实色且单一的表面：终端所在的皮肤可能把 `--dsw-alias-bg-base` 改成带 alpha 的颜色（ascii-rest 就是 `#rrggbbaa`），半透明面板会让壁纸在字符后面流动。dock 在挂载时与主题变化时把 `--dsw-alias-bg-layer-1` 的 alpha 去掉，写成自己的 `--dsh-dock-surface` 供根、面板、状态行和 xterm 主题共用：保留皮肤的色相，得到实色。只有这一个表面色，没有再深一层的面板色；解析不了的颜色格式原样退回 token 值，不会把面板画成黑色。
+- 顶部拖拽改高度：卡片顶边有一条 8px 的命中带（中间一颗 3px 的药丸，`role="separator"`、`data-dock-resize="top"`、`cursor: ns-resize`），按下后按 pointer 序列换算成高度，下限 160px、上限由 `frame.maxHeight` 给出，松手才落盘。只在 `docked` 态出现：最小化没有高度，全屏是另一种模式。
+- 高度记忆：`localStorage` 的 `dsh-term-dock.height`（`{ height }`），全局一份，不按工作区或分支分。读的时候不夹取，用的时候才夹：矮窗口不该覆盖读者在高窗口上选的值。缺省、损坏、过小都当「没有意见」，回落 `clamp(120px, 32dvh, 300px)`。
 - 外部点击收起：卡片在屏上时挂一个 `document` 捕获阶段的 `pointerdown`，落点不在任何浮窗内就调 core 的 `dockVisibility.set(false)`，与键盘命令走同一个状态迁移，进程照旧保留。规则来自 `localStorage` 的 `dsh.float-dismiss`（`dsh-better` 的设置页写入，本包只读，缺省为开），两扇浮窗共用一条规则，点进对方不算外部。
 - 一张卡片：根元素自己画 14px 圆角、1px 描边与 `--dsw-elevation-prominent` 阴影，`overflow: hidden` 把子内容收进圆角（不用 `clip-path`：`inset(0 round …)` 会把描边本身裁掉，四个角连线段一起消失）；表面色仍是单一实色。卡片内部不再叠边框，分栏只留后一栏的 1px 左边线当分隔，单栏时没有线。分割出的终端不会读成「卡片里再放两张卡片」。
 - 滚动隔离：终端嵌套在对话的 scroll body 里。一条轮到自己滚动时不该把对话卷走，因此 xterm 视口、屏幕容器、dock 根都声明 `overscroll-behavior: contain`，根上再挂一个 `wheel` 兜底：只有事件没有被 xterm 消费（`defaultPrevented === false`）且不是 Ctrl/Cmd+滚轮缩放手势时才 `preventDefault`，让终端的 scrollback 仍然按 xterm 自己的路径滚，而对话区不动。
