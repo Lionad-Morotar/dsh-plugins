@@ -25,12 +25,13 @@ function firstTable(): TableBlock {
   return table;
 }
 
-function mount(widths?: Record<number, number>): { wrap: HTMLElement; dispatch: ReturnType<typeof vi.fn>; onWidthChange: ReturnType<typeof vi.fn> } {
+function mount(widths?: Record<number, number>): { wrap: HTMLElement; dispatch: ReturnType<typeof vi.fn>; onWidthChange: ReturnType<typeof vi.fn>; requestMeasure: ReturnType<typeof vi.fn> } {
   const dispatch = vi.fn();
   const onWidthChange = vi.fn();
-  const view = { dispatch, focus: vi.fn() } as unknown as EditorView;
+  const requestMeasure = vi.fn();
+  const view = { dispatch, focus: vi.fn(), requestMeasure } as unknown as EditorView;
   const widget = new TableWidget(firstTable(), DOC, { onWidthChange, widths });
-  return { wrap: widget.toDOM(view), dispatch, onWidthChange };
+  return { wrap: widget.toDOM(view), dispatch, onWidthChange, requestMeasure };
 }
 
 function colsOf(wrap: HTMLElement): NodeListOf<HTMLTableColElement> {
@@ -288,5 +289,66 @@ describe("TableWidget column resizing", () => {
     const resizing = rule("body.fmd-col-resizing");
     expect(resizing.get("user-select")).toBe("none");
     expect(resizing.get("cursor")).toBe("col-resize");
+  });
+});
+
+describe("TableWidget height-map invalidation", () => {
+  // A width write changes the widget's own DOM, and a rewrap that makes the
+  // table taller changes it without any document change. CodeMirror caches
+  // block-widget heights, so every write point must ask it to measure again
+  // or a click on a line below the table maps through stale coordinates into
+  // the table's source. A zero-delta press writes nothing and needs no
+  // measure, so it stays unasserted here.
+
+  it("asks for a re-measure while a drag paints and again when it rests", () => {
+    const { wrap, requestMeasure } = mount({ 0: 120 });
+    handleOf(wrap, 0).dispatchEvent(mouse("mousedown", 100));
+    document.dispatchEvent(mouse("mousemove", 140));
+    expect(requestMeasure.mock.calls.length).toBeGreaterThanOrEqual(1);
+    document.dispatchEvent(mouse("mouseup", 140));
+    expect(requestMeasure.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("asks for a re-measure after a keyboard nudge", () => {
+    const { wrap, requestMeasure } = mount({ 0: 120 });
+    handleOf(wrap, 0).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(requestMeasure.mock.calls.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("asks for a re-measure after the keyboard bounds", () => {
+    const { wrap, requestMeasure } = mount({ 0: 120 });
+    handleOf(wrap, 0).dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    expect(requestMeasure.mock.calls.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("asks for a re-measure after a keyboard reset", () => {
+    const { wrap, requestMeasure } = mount({ 0: 120 });
+    handleOf(wrap, 0).dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+    expect(requestMeasure.mock.calls.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("asks for a re-measure after a double-click reset", () => {
+    const { wrap, requestMeasure } = mount({ 1: 200 });
+    handleOf(wrap, 1).dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(requestMeasure.mock.calls.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("adopts an existing DOM when the pass re-reads new widths, syncing the colgroup", () => {
+    const { wrap, requestMeasure } = mount({ 0: 120 });
+    const secondView = { dispatch: vi.fn(), focus: vi.fn(), requestMeasure: vi.fn() } as unknown as EditorView;
+    const next = new TableWidget(firstTable(), DOC, { widths: { 0: 200 } });
+    // A decoration pass that read the store after a gesture builds a new
+    // widget with a new identity; adopting the live DOM keeps a focused
+    // handle attached, and the colgroup is the only part carrying widths.
+    const adopted = next.updateDOM(wrap, secondView);
+    expect(adopted).toBe(true);
+    expect(colsOf(wrap)[0]?.style.width).toBe("200px");
+    // The adopted DOM keeps its listeners, so a gesture through it still
+    // writes and still asks the editor it knows to measure again.
+    handleOf(wrap, 0).dispatchEvent(mouse("mousedown", 100));
+    document.dispatchEvent(mouse("mousemove", 140));
+    document.dispatchEvent(mouse("mouseup", 140));
+    expect(colsOf(wrap)[0]?.style.width).toBe("240px");
+    expect(requestMeasure.mock.calls.length).toBeGreaterThanOrEqual(1);
   });
 });

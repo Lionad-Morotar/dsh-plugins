@@ -199,4 +199,31 @@ describe("EditorBody table column persistence", () => {
 
     expect(widthsDoc(storage)["notes/a.md"]?.["0"]).toBeUndefined();
   });
+
+  it("rests a drag into a recompute that repaints the other table at once", async () => {
+    await mountBody({ text: TWO_TABLES });
+
+    dragColumn(0, 100, 140);
+
+    // The landing write must drive a decoration pass of its own: a block
+    // widget that reflowed with no doc change leaves the editor's height
+    // cache stale, and the pass is what redraws the block and refreshes it.
+    // The reader-visible half of that is the file-wide table: its column
+    // takes the new width immediately, not after the next selection moves.
+    const tables = host.querySelectorAll('[data-testid="fs-md-table"]');
+    const secondCols = tables[1]?.querySelectorAll<HTMLTableColElement>("colgroup col");
+    expect(secondCols?.[0]?.style.width).toBe("160px");
+  });
+
+  it("keeps a handle usable across the recompute its own write triggers", async () => {
+    await mountBody();
+
+    handleOf(0).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    handleOf(0).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+
+    // Two consecutive nudges must both land: the pass a write triggers
+    // redraws the block, and a rebuilt handle would strand the keyboard
+    // gesture on a detached element after the first key.
+    expect(widthsDoc(storage)["notes/a.md"]?.["0"]).toBe(152);
+  });
 });

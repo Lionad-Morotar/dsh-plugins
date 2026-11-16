@@ -142,6 +142,13 @@ export class TableWidget extends WidgetType {
   private readonly options: Required<TableWidget.Options>;
 
   /**
+   * The editor that mounted this widget's DOM. Width writes reflow this
+   * widget's own DOM without touching the document, so the editor is kept for
+   * the re-measure ask below; null before the first mount and in tests.
+   */
+  private view: EditorView | null = null;
+
+  /**
    * @param table - the parsed table, in document coordinates.
    * @param text - the whole document, for cell slices and inline scanning.
    * @param options - injected widths and the drag-rest callback; all optional.
@@ -177,6 +184,7 @@ export class TableWidget extends WidgetType {
   }
 
   override toDOM(view: EditorView): HTMLElement {
+    this.view = view;
     const wrap = document.createElement("div");
     wrap.className = "fmd-table-block";
     wrap.dataset.testid = "fs-md-table";
@@ -185,6 +193,26 @@ export class TableWidget extends WidgetType {
       this.revealSource(event, view);
     });
     return wrap;
+  }
+
+  /**
+   * Adopt the live DOM when a landed write reran the pass and handed this
+   * widget a new identity.
+   *
+   * The widths live in the colgroup alone, so syncing it is the whole adopt;
+   * every other node keeps its listeners, and a handle the keyboard focused
+   * stays the focused one instead of being replaced by an unfocused twin.
+   * @param dom - the DOM the previous widget built.
+   * @param view - the editor that owns it now.
+   * @returns true, the DOM is adopted rather than rebuilt.
+   */
+  override updateDOM(dom: HTMLElement, view: EditorView): boolean {
+    this.view = view;
+    dom.querySelectorAll<HTMLTableColElement>("colgroup col").forEach((col, index) => {
+      const width = this.options.widths[index];
+      col.style.width = typeof width === "number" && Number.isFinite(width) ? `${width}px` : "";
+    });
+    return true;
   }
 
   /**
@@ -301,6 +329,7 @@ export class TableWidget extends WidgetType {
       // A dropped width leaves the column to the content's own layout, which
       // is no width of its own to announce.
       handle.removeAttribute("aria-valuenow");
+      this.invalidateHeightMap();
       this.options.onWidthChange(index, null);
     });
     handle.addEventListener("keydown", event => {
@@ -338,6 +367,9 @@ export class TableWidget extends WidgetType {
     const onMove = (event: Event): void => {
       width = clampTableColumnWidth(base + (event as MouseEvent).clientX - startX);
       col.style.width = `${width}px`;
+      // The drag reflows the table live, and a rewrap can change its height
+      // mid-gesture; the ask is cheap and CodeMirror coalesces the repeats.
+      this.invalidateHeightMap();
     };
     const onEnd = (): void => finish(true);
     const onCancel = (): void => finish(false);
@@ -373,7 +405,21 @@ export class TableWidget extends WidgetType {
     const width = rendered > 0 ? rendered : candidate;
     edge.col.style.width = `${width}px`;
     edge.handle.setAttribute("aria-valuenow", String(width));
+    this.invalidateHeightMap();
     this.options.onWidthChange(edge.index, width);
+  }
+
+  /**
+   * Tell CodeMirror this widget's DOM may have changed height.
+   *
+   * Block-widget heights are cached against the document, and a width write
+   * reflows the table with no doc change to invalidate that cache. Without
+   * the ask, the editor maps clicks on lines below the table through stale
+   * coordinates and can land them in a place the reader never pointed at.
+   * Duplicate asks are merged by the editor, so every write point calls.
+   */
+  private invalidateHeightMap(): void {
+    this.view?.requestMeasure();
   }
 
   /**
@@ -391,6 +437,7 @@ export class TableWidget extends WidgetType {
     if (action.kind === "reset") {
       col.style.width = "";
       edge.handle.removeAttribute("aria-valuenow");
+      this.invalidateHeightMap();
       this.options.onWidthChange(index, null);
       return;
     }

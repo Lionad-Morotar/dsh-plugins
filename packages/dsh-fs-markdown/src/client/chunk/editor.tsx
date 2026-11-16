@@ -24,7 +24,7 @@ import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
 import { yaml } from "@codemirror/lang-yaml";
 import { syntaxHighlighting } from "@codemirror/language";
-import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, drawSelection, keymap, type KeyBinding } from "@codemirror/view";
 import { useEffect, useRef, useState, type ReactElement } from "react";
 
@@ -122,6 +122,25 @@ interface DecorationDeps {
   readonly table?: (block: TableBlock, text: string, widths: Readonly<Record<number, number>>) => TableWidget;
 }
 
+/** Announces that a table-width gesture landed in the store. */
+const tableWidthsLanded = StateEffect.define<void>();
+
+/**
+ * The decoration pass's third leg besides doc and selection.
+ *
+ * A width write reflows a table block with no document change, and the
+ * editor's height cache for that block goes stale; a plain measure ask skips
+ * the re-read whenever the content box's own height did not change, which a
+ * short document pinned to the viewport never does. Landing the write here
+ * reruns the pass, which gives the block a new identity, redraws it, and so
+ * forces the height re-read. The value itself is only a clock, never read.
+ */
+const tableWidthsRevision = StateField.define<number>({
+  create: () => 0,
+  update: (value, transaction) =>
+    transaction.effects.some(effect => effect.is(tableWidthsLanded)) ? value + 1 : value,
+});
+
 /**
  * Turn the pure plan into CodeMirror decorations.
  *
@@ -130,7 +149,7 @@ interface DecorationDeps {
  * document by the planner before it gets this far.
  */
 function decorationExtension(enabled: boolean, deps: DecorationDeps = {}): Extension {
-  return EditorView.decorations.compute(["doc", "selection"], state => {
+  return EditorView.decorations.compute(["doc", "selection", tableWidthsRevision], state => {
     if (!enabled) return Decoration.none;
     const text = state.doc.toString();
     const selection = state.selection.main;
@@ -532,6 +551,9 @@ function ShellEditorBody(props: EditorBodyProps): ReactElement {
           const storage = tableWidthStorage();
           if (px === null) resetTableColumnWidth(storage, path, index);
           else saveTableColumnWidth(storage, path, index, px);
+          // The landed write must reach the pass on its own: the block it
+          // reflowed still holds its height cache, and nothing else moves.
+          view.current?.dispatch({ effects: tableWidthsLanded.of() });
         },
       }),
   }).current;
@@ -550,6 +572,7 @@ function ShellEditorBody(props: EditorBodyProps): ReactElement {
         extensions: [
           ...(lineSeparator === undefined ? [] : [EditorState.lineSeparator.of(lineSeparator)]),
           history(),
+          tableWidthsRevision,
           keymap.of([saveKeyBinding(() => onSave.current?.())]),
           // Ahead of `defaultKeymap`: both bind the page keys, and the first
           // matching binding wins.
