@@ -661,6 +661,13 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
       }),
     );
 
+    // Mode survives close(), so a panel reopened in regex mode must show whole
+    // word as unavailable from the first paint, not only after the next click.
+    if (wholeWordButton !== null && mode === "regex") {
+      wholeWordButton.disabled = true;
+      wholeWordButton.title = "Whole word applies to plain-text search only";
+    }
+
     countLabel = doc.createElement("span");
     countLabel.setAttribute("data-chat-search-count", "");
     countLabel.setAttribute("aria-live", "polite");
