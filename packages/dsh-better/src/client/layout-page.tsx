@@ -201,7 +201,7 @@ export function insertLayoutPageStyles(doc: Document): () => void {
   tag.dataset.plugin = "dsh-better";
   tag.dataset.pluginCss = STYLE_TAG;
   tag.textContent = PAGE_CSS;
-  doc.head.appendChild(tag);
+  doc.head.append(tag);
   return () => {
     tag.remove();
   };

@@ -48,64 +48,6 @@ export interface ClientContextLike {
 export const inject = ["slots", "locale", "workbench"];
 
 /**
- * The host declarations this plugin has to state, and why.
- *
- * The composer dock row (`[data-composer-dock]`) is a nowrap flex row that
- * centres its entries, and the usage meter is one of them. A terminal panel is a
- * full-width block, not a chip: as a nowrap flex item its `width:100%` only
- * supplies a flex basis, and the default `flex-shrink` hands the row's other
- * entries their space back, so the dock renders narrower than the composer and
- * sits beside the meter. Letting the row wrap (only while this dock is in the
- * DOM, which is what `:has()` scopes) gives the dock a line of its own.
- *
- * `!important` is load-bearing, not decoration: the host declares
- * `flex-wrap: nowrap` from a runtime-inserted stylesheet that outranks a plain
- * rule of ours, and the row measured `nowrap` until this declaration carried the
- * flag.
- *
- * The inset zeroing is what makes the terminal flush instead of framed: the host
- * pads this row, centres it with a gap, and caps its width, so the dock inherited
- * a margin above the meter and gutters at the sides. The panel is the bottom of
- * the column, so it owns the full width and touches its neighbours.
- *
- * `order: 1` is the reader's sentence "the terminal belongs at the bottom": the
- * row's other entries keep the default order and stay above the dock, so the
- * stack reads composer, meter, terminal instead of the dock wedged between them.
- *
- * Two things here are consumed outside this package, so neither is free to change:
- * the attribute this rule selects on (`data-workbench-dock="term-dock"`) and the
- * `order: 1` band. `dsh-better`'s compaction count joins that band and registers
- * ahead of this panel in slot order so it lands beside the context meter, and it
- * re-adds the 12px gap this rule zeroes by keying on the same attribute. Renaming
- * either would fail no test anywhere — the reading would just lose its spacing, or
- * move below the panel.
- */
-export const DOCK_ROW_CSS = [
-  '[data-composer-dock]:has([data-workbench-dock="term-dock"]){flex-wrap:wrap !important;padding:0 !important;gap:0 !important;margin-top:0 !important;margin-bottom:0 !important;margin-left:calc(-1 * var(--dsh-dock-bleed-left,0px)) !important;margin-right:calc(-1 * var(--dsh-dock-bleed-right,0px)) !important;width:calc(100% + var(--dsh-dock-bleed-left,0px) + var(--dsh-dock-bleed-right,0px)) !important;max-width:none !important}',
-  '[data-composer-dock] [data-workbench-dock="term-dock"]{order:1;margin:0 !important;width:100% !important}',
-].join("\n");
-
-/**
- * Publish {@link DOCK_ROW_CSS} once per document.
- *
- * The tag is owned by this plugin (`data-plugin-css`), so a repeat apply on one
- * host process reuses the first tag instead of stacking duplicates, and the
- * disposer only removes the tag it created.
- * @returns a disposer that removes the tag, or a no-op outside a document.
- */
-export function installDockRowCss(): () => void {
-  if (typeof document === "undefined") return () => {};
-  const tagId = `${PACKAGE_NAME}/dock-row.css`;
-  if (document.querySelector(`style[data-plugin-css="${tagId}"]`) !== null) return () => {};
-  const tag = document.createElement("style");
-  tag.dataset.plugin = PACKAGE_NAME;
-  tag.dataset.pluginCss = tagId;
-  tag.textContent = DOCK_ROW_CSS;
-  document.head.appendChild(tag);
-  return () => tag.remove();
-}
-
-/**
  * Mount the terminal dock.
  * @param ctx - the client context, with the core service already injected.
  * @returns a disposer that closes every terminal this plugin started.
@@ -136,7 +78,6 @@ export function apply(ctx: ClientContextLike): () => void {
   // reload of the row builds a fresh one with the rest of the mount.
   const scopes = createHttpScopeSource();
   const Dock = createTermDockView({ dock, rack, host, t, visibility, scopes });
-  const offRowCss = installDockRowCss();
 
   let offSlot: (() => void) | undefined;
   let offDockRow: (() => void) | undefined;
@@ -166,7 +107,6 @@ export function apply(ctx: ClientContextLike): () => void {
     controller.dispose();
     offSlot?.();
     if (typeof offDockRow === "function") offDockRow();
-    offRowCss();
     offLocale();
     if (registeredDictionaries === offLocale) registeredDictionaries = undefined;
     // Unload closes the processes this plugin started instead of disposing the

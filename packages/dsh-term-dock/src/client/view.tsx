@@ -19,7 +19,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 
 import { createTerminalPanel } from "./terminal-panel.tsx";
-import { bleedBetween, pickColumn, type Box } from "./bleed.ts";
+import { pickColumn } from "./column.ts";
+import { dockFrame, type DockFrame } from "./frame.ts";
 import { createDockController, type DockVisibilitySource } from "./dock-controller.ts";
 import { CLOSE_ARM_MS, IDLE_ARM, isArmed, pressClose, reconcileArm, type CloseArm } from "./close-arm.ts";
 import { clearFocus, focusTokenFor, initialFocusState, noteShown, requestFocus, type FocusState } from "./focus-request.ts";
@@ -94,9 +95,17 @@ function useDockVisible(visibility: DockVisibilitySource): boolean {
  */
 const DOCK_REST_HEIGHT = "clamp(120px, 32dvh, 300px)";
 
-/** Custom properties the injected rule reads to widen the dock row. */
-const BLEED_LEFT = "--dsh-dock-bleed-left";
-const BLEED_RIGHT = "--dsh-dock-bleed-right";
+/** Horizontal air between the conversation column and the card, per side. */
+const DOCK_INSET = 16;
+
+/** Air between the card's bottom edge and the composer row it used to sit in. */
+const DOCK_GAP = 8;
+
+/** Air kept above the card at the frame's top. */
+const DOCK_TOP_INSET = 24;
+
+/** Narrower than this and the card stops following the column. */
+const DOCK_MIN_WIDTH = 420;
 
 /**
  * The custom property the dock publishes for its surface.
@@ -109,30 +118,21 @@ const BLEED_RIGHT = "--dsh-dock-bleed-right";
  */
 const SURFACE_PANEL = "--dsh-dock-surface";
 
-/** Read one custom property as a pixel count; unset or garbage reads as zero. */
-function readBleed(wrap: HTMLElement, property: string): number {
-  const value = Number.parseFloat(wrap.style.getPropertyValue(property));
-  return Number.isFinite(value) ? value : 0;
-}
-
 /**
- * Widen the dock row out to the conversation column's edges.
+ * Measure the card's fixed box from the column and the composer row.
  *
- * The row lives inside the composer's centred max-width stack, so it inherits
- * that stack's width and stops short of the column on both sides. CSS cannot
- * reference an ancestor's width, so this measures the gap and publishes it on
- * the row; the injected rule turns it into negative margins.
- *
- * The measurement has to be idempotent: the row it reads already carries the
- * correction it wrote last time, so the applied bleed is added back before
- * comparing (see `bleedBetween`). Without that, a resize observer re-measures
- * the widened row, answers zero, collapses it, and the dock flips between wide
- * and narrow on whatever event happens last.
- * @param ref - the dock root, used to find the row it was placed in.
- * @param visible - whether the dock is on screen; a hidden row has no width.
+ * Runs on the dock's own mount and on every resize of the row or an ancestor:
+ * the composer grows with the draft, and the window moves all of them. The first
+ * frames are re-read because the dock mounts while the session view is still
+ * settling, and a single early reading can catch a column that has not finished
+ * sizing.
+ * @param ref - the card root, used to find the composer row it was placed in.
+ * @param visible - whether the card is on screen; a hidden card has no box.
+ * @returns the frame to render, or undefined before the first measurement.
  */
-function useDockBleed(ref: RefObject<HTMLDivElement | null>, visible: boolean): void {
-  useEffect(() => {
+function useDockFrame(ref: RefObject<HTMLDivElement | null>, visible: boolean): DockFrame | undefined {
+  const [frame, setFrame] = useState<DockFrame | undefined>(undefined);
+  useLayoutEffect(() => {
     if (!visible) return;
     const element = ref.current;
     const wrap = element?.closest("[data-composer-dock]");
@@ -146,25 +146,29 @@ function useDockBleed(ref: RefObject<HTMLDivElement | null>, visible: boolean): 
     }
 
     const measure = (): void => {
-      const row = wrap.getBoundingClientRect();
-      if (row.width === 0) return;
-      const candidates = ancestors.map(ancestor => ({
+      const column = pickColumn(ancestors.map(ancestor => ({
         box: ancestor.getBoundingClientRect(),
         isDocument: ancestor.tagName === "BODY" || ancestor.tagName === "HTML",
-      }));
-      const column = pickColumn(candidates);
+      })));
       if (column === undefined) return;
-      const applied = { left: readBleed(wrap, BLEED_LEFT), right: readBleed(wrap, BLEED_RIGHT) };
-      const bleed = bleedBetween(row, column, applied);
-      const left = `${String(bleed.left)}px`;
-      const right = `${String(bleed.right)}px`;
-      if (wrap.style.getPropertyValue(BLEED_LEFT) !== left) wrap.style.setProperty(BLEED_LEFT, left);
-      if (wrap.style.getPropertyValue(BLEED_RIGHT) !== right) wrap.style.setProperty(BLEED_RIGHT, right);
+      const next = dockFrame({
+        column: { left: column.left, width: column.right - column.left },
+        anchorTop: wrap.getBoundingClientRect().top,
+        viewportHeight: window.innerHeight,
+        inset: DOCK_INSET,
+        gap: DOCK_GAP,
+        minWidth: DOCK_MIN_WIDTH,
+        topInset: DOCK_TOP_INSET,
+      });
+      setFrame(current => current
+        && current.left === next.left
+        && current.width === next.width
+        && current.bottom === next.bottom
+        && current.maxHeight === next.maxHeight
+        ? current
+        : next);
     };
 
-    // The first frames are worth re-reading: the dock mounts while the session
-    // view is still settling, and a single early reading can catch a column that
-    // has not finished sizing.
     measure();
     const frames: number[] = [];
     if (typeof requestAnimationFrame === "function") {
@@ -181,6 +185,7 @@ function useDockBleed(ref: RefObject<HTMLDivElement | null>, visible: boolean): 
       window.removeEventListener("resize", measure);
     };
   }, [ref, visible]);
+  return frame;
 }
 
 /**
@@ -215,14 +220,19 @@ function useDockSurface(ref: RefObject<HTMLDivElement | null>, visible: boolean)
 const rootStyle: CSSProperties = {
   display: "flex",
   flexDirection: "column",
-  // The dock is a panel, not a chip: no margin of its own, so the terminal reads
-  // as part of the column instead of a card floating under the composer. Full
-  // block width matters too: the host's composer dock row is a nowrap flex row,
-  // so this width only sets a flex basis that the row would shrink; entry.ts
-  // lets that row wrap while the dock is mounted, which keeps the dock on a
-  // full-width line of its own.
-  width: "100%",
-  borderTop: "1px solid color-mix(in srgb, currentColor 14%, transparent)",
+  // The card is out of flow on purpose: the conversation keeps its height and
+  // the terminal hangs over the transcript instead of pushing it up. Geometry
+  // comes from `useDockFrame`, one measured box per layout event.
+  position: "fixed",
+  // Above the conversation, below the host's right panel (z 10) and its
+  // fullscreen presentation (40): a side panel the reader opened must not be
+  // covered by a terminal that happens to be open too.
+  zIndex: 8,
+  border: "1px solid color-mix(in srgb, currentColor 14%, transparent)",
+  borderRadius: 14,
+  boxShadow: "var(--dsw-elevation-prominent)",
+  // Children paint to the rounded edge so the card reads as one surface.
+  clipPath: "inset(0 round 14px)",
   // Solid, not a wash: the dock can hang over a skin's moving background, and a
   // terminal needs one stable ground. `--dsh-dock-surface` is the token with its
   // alpha stripped; the token itself is only the first-frame fallback.
@@ -661,7 +671,7 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
     };
 
     const rootRef = useRef<HTMLDivElement | null>(null);
-    useDockBleed(rootRef, visible);
+    const frame = useDockFrame(rootRef, visible);
     useDockSurface(rootRef, visible);
     useEffect(() => {
       const root = rootRef.current;
@@ -713,7 +723,22 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
         data-dock-session={sessionId ?? ""}
         data-dock-scope={scopeKey ?? ""}
         ref={rootRef}
-        style={{ ...rootStyle, height, display: visible ? "flex" : "none" }}
+        style={{
+          ...rootStyle,
+          height,
+          maxHeight: frame?.maxHeight,
+          left: frame?.left,
+          width: frame?.width,
+          bottom: frame?.bottom,
+          // Before the first measurement there is no box to draw in; the layout
+          // effect lands before paint, so this only covers a host that never
+          // renders the composer row.
+          visibility: frame === undefined ? "hidden" : undefined,
+          // Before the first measurement there is no box to draw in; the layout
+          // effect lands before paint, so this only covers a host that never
+          // renders the composer row.
+          display: visible ? "flex" : "none",
+        }}
         onKeyDownCapture={handleKeyDown}
       >
         <header style={headerStyle}>
