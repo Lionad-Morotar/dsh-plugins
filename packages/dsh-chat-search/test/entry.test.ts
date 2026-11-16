@@ -9,6 +9,8 @@
  */
 import { createRequire } from "node:module";
 
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -19,9 +21,9 @@ import {
   apply,
   commandSpec,
   registerCommand,
-  triggerButton,
 } from "../src/client/entry.ts";
 import { HIGHLIGHT_ACTIVE, HIGHLIGHT_ALL } from "../src/client/highlight.ts";
+import { ChatSearchTrigger } from "../src/client/trigger.tsx";
 import { STYLE_ATTR, STYLE_TAG } from "../src/client/styles.ts";
 
 /** jsdom, loaded through `require` because the package ships no declarations. */
@@ -47,12 +49,16 @@ const PROFILES = [
 function withDocument<T>(run: (doc: Document) => T): T {
   const dom = new JSDOM("<!doctype html><body></body>");
   const scope = globalThis as unknown as Record<string, unknown>;
-  const previous = scope["document"];
+  const previous = { document: scope["document"], window: scope["window"] };
   scope["document"] = dom.window.document;
+  // react-dom/client resolves its host config off the global `window`, so the
+  // test has to expose the same one the document came from.
+  scope["window"] = dom.window;
   try {
     return run(dom.window.document);
   } finally {
-    scope["document"] = previous;
+    scope["document"] = previous.document;
+    scope["window"] = previous.window;
   }
 }
 
@@ -80,21 +86,54 @@ function shortcutRegistry(): {
   };
 }
 
-/** A slot registry that records the contribution. */
+/** A slot registry that records the contribution and the component it carries. */
 function slotRegistry(): {
   inject: ReturnType<typeof vi.fn>;
   register: ReturnType<typeof vi.fn>;
-  contributions: Array<{ name: string; id: string; order?: number }>;
+  contributions: Array<{ name: string; id: string; order?: number; inject?: () => unknown }>;
+  components: unknown[];
+  injects: Array<() => unknown>;
 } {
-  const contributions: Array<{ name: string; id: string; order?: number }> = [];
-  const register = vi.fn((options: { name: string; id: string; order?: number }) => {
-    contributions.push(options);
-    return () => undefined;
-  });
+  const contributions: Array<{ name: string; id: string; order?: number; inject?: () => unknown }> = [];
+  const components: unknown[] = [];
+  const injects: Array<() => unknown> = [];
+  const register = vi.fn(
+    (
+      options: { name: string; id: string; order?: number; inject?: () => unknown },
+      component: unknown,
+    ) => {
+      contributions.push(options);
+      components.push(component);
+      if (options.inject !== undefined) injects.push(options.inject);
+      return () => undefined;
+    },
+  );
   const inject = vi.fn((_name: string, contribute: () => () => void) => {
     contribute();
   });
-  return { inject, register, contributions };
+  return { inject, register, contributions, components, injects };
+}
+
+/**
+ * The contribution the plugin registered for the header slot.
+ *
+ * The host renders whatever the slot was handed, so that value is the thing to
+ * assert on: it must be something React can mount, not a DOM node.
+ * @returns the registered component or element.
+ */
+function registeredContribution(): unknown {
+  const slots = slotRegistry();
+  apply({
+    slots: slots as unknown as Parameters<typeof apply>[0]["slots"],
+    effect: setup => {
+      setup();
+    },
+  });
+  const component = slots.components[0] as (props: unknown) => unknown;
+  const props = slots.injects[0]?.() ?? {};
+  // The slot renders the component with the props its inject face produced, so
+  // that composition is what the host actually mounts.
+  return createElement(component as Parameters<typeof createElement>[0], props);
 }
 
 describe("the shortcut command", () => {
@@ -155,14 +194,47 @@ describe("the shortcut command", () => {
   });
 });
 
-describe("the trigger button", () => {
-  it("opens the panel when clicked", () => {
+describe("the header trigger", () => {
+  it("renders markup the host can mount in a list slot", () => {
+    // The utilities band is a list of React children, so the contribution has to
+    // be renderable by React. Asserting the rendered HTML rather than the
+    // component's type is the sturdier check: it fails for a DOM node, for an
+    // element of the wrong shape, and for a component that renders nothing.
+    withDocument(() => {
+      const contribution = registeredContribution();
+      const html = renderToStaticMarkup(contribution as Parameters<typeof renderToStaticMarkup>[0]);
+      expect(html).toContain("data-chat-search-trigger");
+      expect(html).toContain("<button");
+      expect(html).toContain('type="button"');
+      expect(html).toContain("aria-label");
+      expect(html).toContain("⌕");
+    });
+  });
+
+  it("wires the rendered button to the panel", () => {
+    // Rendered through `react-dom/server` rather than the client renderer: the
+    // client renderer schedules work on a task queue that needs a browser event
+    // loop, and what matters here is only that the element it produces carries
+    // the click handler the component was given.
     withDocument(doc => {
-      const open = vi.fn();
-      const button = triggerButton(doc, open);
-      expect(button.getAttribute("data-chat-search-trigger")).toBe("");
-      button.click();
-      expect(open).toHaveBeenCalledTimes(1);
+      const contribution = registeredContribution();
+      const host = doc.createElement("div");
+      host.innerHTML = renderToStaticMarkup(
+        contribution as Parameters<typeof renderToStaticMarkup>[0],
+      );
+      doc.body.append(host);
+      const button = host.querySelector("[data-chat-search-trigger]");
+      expect(button).not.toBeNull();
+      // The static render drops event handlers, so the handler is exercised by
+      // calling the component and invoking the onClick it produced. That is the
+      // same function the host's renderer would attach.
+      const props = (contribution as { props: unknown }).props;
+      const drawn = (ChatSearchTrigger as (p: unknown) => { props: { onClick?: () => void } })(props);
+      expect(typeof drawn.props.onClick).toBe("function");
+      drawn.props.onClick?.();
+      // Opening is observable as the panel appearing, which is the effect the
+      // reader cares about; a spy on `open` would pass even if the panel broke.
+      expect(doc.querySelector("[data-chat-search-panel]")).not.toBeNull();
     });
   });
 });
@@ -184,9 +256,15 @@ describe("mounting", () => {
 
       expect(shortcuts.register).toHaveBeenCalledTimes(1);
       expect(slots.inject).toHaveBeenCalledWith(TRIGGER_SLOT, expect.any(Function));
-      expect(slots.contributions).toEqual([
-        { name: TRIGGER_SLOT, id: TRIGGER_ID, order: TRIGGER_ORDER },
-      ]);
+      expect(slots.contributions).toHaveLength(1);
+      expect(slots.contributions[0]).toMatchObject({
+        name: TRIGGER_SLOT,
+        id: TRIGGER_ID,
+        order: TRIGGER_ORDER,
+      });
+      // The callback travels through the slot's inject face, so the component
+      // itself stays free of any knowledge of how the panel is obtained.
+      expect(typeof slots.contributions[0]?.inject).toBe("function");
       expect(TRIGGER_SLOT).toBe("conversation.session.header.utilities");
       expect(TRIGGER_ID).toBe("chat-search");
       expect(TRIGGER_ORDER).toBe(80);
@@ -203,6 +281,59 @@ describe("mounting", () => {
 });
 
 describe("unmounting", () => {
+  it("leaves no highlight registration when nothing was ever searched", () => {
+    // The highlighter handle is created lazily, so a session that opened the
+    // panel and uninstalled without typing has no handle to clear through.
+    // Teardown must not depend on that handle existing.
+    withDocument(doc => {
+      const registry = new Map<string, unknown>();
+      const scope = globalThis as unknown as Record<string, unknown>;
+      scope["CSS"] = {
+        highlights: {
+          set: (name: string, highlight: unknown) => registry.set(name, highlight),
+          delete: (name: string) => registry.delete(name),
+        },
+      };
+      scope["Highlight"] = class {
+        readonly ranges: Range[];
+        constructor(...ranges: Range[]) {
+          this.ranges = ranges;
+        }
+      };
+
+      const shortcuts = shortcutRegistry();
+      const slots = slotRegistry();
+      const effects: Array<() => void> = [];
+      try {
+        apply({
+          shortcuts: shortcuts as unknown as Parameters<typeof apply>[0]["shortcuts"],
+          slots: slots as unknown as Parameters<typeof apply>[0]["slots"],
+          effect: setup => {
+            const disposer = setup();
+            if (typeof disposer === "function") effects.push(disposer);
+          },
+        });
+
+        // Open and close without typing, so no query ever runs.
+        const spec = shortcuts.specs[0] as ReturnType<typeof commandSpec>;
+        const resolution = spec.resolve({ modal: null });
+        if (resolution.status === "handled") resolution.run();
+        expect(doc.querySelector("[data-chat-search-panel]")).not.toBeNull();
+
+        expect(() => {
+          for (const disposer of effects) disposer();
+        }).not.toThrow();
+
+        expect(registry.has(HIGHLIGHT_ALL)).toBe(false);
+        expect(registry.has(HIGHLIGHT_ACTIVE)).toBe(false);
+        expect(doc.querySelector("[data-chat-search-panel]")).toBeNull();
+      } finally {
+        scope["CSS"] = undefined;
+        scope["Highlight"] = undefined;
+      }
+    });
+  });
+
   it("removes the panel, the stylesheet, the highlights and the shortcut", async () => {
     await withDocument(async doc => {
       const registry = new Map<string, unknown>();

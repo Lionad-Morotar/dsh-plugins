@@ -15,8 +15,10 @@
  * @module dsh-chat-search
  */
 
+import { HIGHLIGHT_ACTIVE, HIGHLIGHT_ALL } from "./highlight.ts";
 import { createPanel, type PanelHandle } from "./panel.ts";
 import { installPanelStyles } from "./styles.ts";
+import { ChatSearchTrigger, type ChatSearchTriggerProps } from "./trigger.tsx";
 
 /** Loader row name; must match the id in `cordis.patch.yml`. */
 export const name = "dsh-chat-search";
@@ -79,9 +81,14 @@ export interface ShortcutRegistryLike {
 /** The slot registry slice this half needs. */
 export interface SlotRegistryLike {
   inject(name: string, contribute: () => () => void): void;
-  register(
-    options: { readonly name: string; readonly id: string; readonly order?: number },
-    component: () => unknown,
+  register<P>(
+    options: {
+      readonly name: string;
+      readonly id: string;
+      readonly order?: number;
+      readonly inject?: () => P;
+    },
+    component: (props: P) => unknown,
   ): () => void;
 }
 
@@ -149,25 +156,27 @@ export function registerCommand(
   }
 }
 
+/** Attribute the highlighter puts on its fallback rectangle. */
+const OVERLAY_ATTRIBUTE = "data-chat-search-overlay";
+
 /**
- * The trigger button rendered into the conversation header.
+ * Remove both highlight registrations and any fallback rectangle.
  *
- * A plain function returning a DOM node rather than a React component: the slot
- * accepts a node, and staying out of React keeps the client bundle free of a
- * platform dependency it would otherwise need for one button.
- * @param doc - the document that owns the button.
- * @param open - opens the panel.
- * @returns the button element.
+ * Idempotent and safe on a page that never painted: deleting a name that was
+ * never set is a no-op, and the rectangle is looked up rather than remembered so
+ * a leftover from an earlier mount is still found.
+ * @param doc - the document to sweep.
  */
-export function triggerButton(doc: Document, open: () => void): HTMLElement {
-  const button = doc.createElement("button");
-  button.type = "button";
-  button.setAttribute("data-chat-search-trigger", "");
-  button.setAttribute("aria-label", "Search this conversation");
-  button.title = "Search this conversation";
-  button.textContent = "⌕";
-  button.addEventListener("click", open);
-  return button;
+export function clearPaintLayers(doc: Document): void {
+  const scope = globalThis as {
+    CSS?: { highlights?: { delete(name: string): boolean } };
+  };
+  const registry = scope.CSS?.highlights;
+  if (registry !== undefined) {
+    registry.delete(HIGHLIGHT_ALL);
+    registry.delete(HIGHLIGHT_ACTIVE);
+  }
+  for (const node of doc.querySelectorAll(`[${OVERLAY_ATTRIBUTE}]`)) node.remove();
 }
 
 /**
@@ -190,11 +199,29 @@ export function apply(ctx: ClientContextLike): void {
   ctx.effect?.(() => installPanelStyles(doc), "dsh-chat-search: stylesheet");
   ctx.effect?.(() => registerCommand(ctx.shortcuts, open, label), "dsh-chat-search: shortcut");
   ctx.effect?.(() => () => panel.dispose(), "dsh-chat-search: panel");
+  // A second, independent sweep of the paint layers. The panel clears them on
+  // close, but that path runs through the highlighter handle, which is created
+  // lazily on the first query; a session that never searched would have nothing
+  // to clear through. Teardown must not depend on that handle existing, so this
+  // sweep is unconditional and idempotent.
+  ctx.effect?.(() => () => clearPaintLayers(doc), "dsh-chat-search: paint layers");
 
   const slots = ctx.slots;
   if (slots !== undefined) {
+    // The slot's second argument is a component, not a factory: the host calls
+    // it as a component and would treat a factory's returned element as the
+    // component's return value, so the callback travels through the `inject`
+    // face instead. That is also how the sibling header action passes its api.
     slots.inject(TRIGGER_SLOT, () =>
-      slots.register({ name: TRIGGER_SLOT, id: TRIGGER_ID, order: TRIGGER_ORDER }, () => triggerButton(doc, open)),
+      slots.register(
+        {
+          name: TRIGGER_SLOT,
+          id: TRIGGER_ID,
+          order: TRIGGER_ORDER,
+          inject: (): ChatSearchTriggerProps => ({ open }),
+        },
+        ChatSearchTrigger,
+      ),
     );
   }
 }
