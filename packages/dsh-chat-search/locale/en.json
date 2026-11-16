@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "In-conversation search",
+    "description": "Search the current conversation by literal text or regular expression, with all hits and the current hit highlighted in two layers and step-by-step jumping; the count covers the whole session, and history that is not loaded yet is paged in and landed on."
+  }
+}
