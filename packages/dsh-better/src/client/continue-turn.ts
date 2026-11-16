@@ -42,6 +42,21 @@ export const CONTINUE_ORDER = 20;
 const STOPPED_REASON_KINDS: ReadonlySet<string> = new Set(["aborted", "interrupted"]);
 
 /**
+ * Failures caused by an allowance that replenishes on its own.
+ *
+ * The host's LLM failures carry a stable machine code for routing, and its
+ * quota notice and retry policy agree on these three. The human-readable part
+ * of a failure is provider prose that changes without notice, so the code is
+ * the only safe discriminator. A turn ending on one of these is resumable in
+ * the same sense as a stop, except that the user may need to wait first.
+ */
+export const CONTINUE_QUOTA_CODES: ReadonlySet<string> = new Set([
+  "RATE_LIMIT",
+  "QUOTA",
+  "ACCOUNT_QUOTA",
+]);
+
+/**
  * What the decision reads.
  *
  * `end` is the turn's closing event, and its absence is meaningful rather than
@@ -63,6 +78,9 @@ export interface ContinueOfferInput {
           | {
               readonly kind?: string;
               readonly reason?: { readonly kind?: string } | undefined;
+              readonly error?:
+                | { readonly code?: string; readonly providerRetryAfterMs?: number }
+                | undefined;
             }
           | undefined;
       }
@@ -81,24 +99,47 @@ export interface ContinueOfferInput {
 /**
  * Whether the turn tail should offer to continue.
  *
- * Three conditions, all required:
+ * Two endings are resumable, and the same three conditions apply to both:
  *
  * - the turn ended with a reason the host paints as 已停止 (`aborted` or
  *   `interrupted`), which is the same test the host uses for that row, so the
- *   button and the row can never disagree;
+ *   button and the row can never disagree; or it failed on a quota code, an
+ *   ending the host does not label as a stop but whose allowance recovers;
  * - it is the last turn, because continuing an older one would append to a
  *   conversation the user has already moved past;
  * - nothing is pending, because a submission being sent or queued means the user
  *   has already answered the stop themselves.
  *
- * Any other reason (`completed`, `blocked`, `error`, `max-tokens`, `forked`) is
- * a turn that reached its own conclusion. Continuing those is a new request, not
- * a resume, and guessing at it would put a button on every finished turn.
+ * Any other reason (`completed`, `blocked`, `max-tokens`, `forked`, or an error
+ * whose code is not a quota one) is a turn that reached its own conclusion.
+ * Continuing those is a new request, not a resume, and guessing at it would put
+ * a button on every finished turn.
  * @param input - the turn's closing state and the conversation's position.
- * @returns true only when all three conditions hold.
+ * @returns true only when the ending is resumable and all three conditions hold.
  */
 export function shouldOfferContinue(input: ContinueOfferInput): boolean {
-  const kind = input.end?.reason?.kind;
-  if (kind === undefined || !STOPPED_REASON_KINDS.has(kind)) return false;
+  const reason = input.end?.reason;
+  const kind = reason?.kind;
+  const stopped = kind !== undefined && STOPPED_REASON_KINDS.has(kind);
+  const code = reason?.error?.code;
+  const quota = kind === "error" && typeof code === "string" && CONTINUE_QUOTA_CODES.has(code);
+  if (!stopped && !quota) return false;
   return input.latest && !input.pending;
+}
+
+/**
+ * How long the provider suggests waiting before a quota turn can resume.
+ *
+ * The hint arrives in milliseconds, while the schedule UI works in whole
+ * minutes. Rounding up keeps the resume behind the allowance's reset instead
+ * of a moment before it, and a floor of one minute avoids queueing a second
+ * failure into the same exhausted window. A missing or unusable hint means the
+ * caller must ask the user rather than invent a number.
+ * @param end - the turn's closing event.
+ * @returns whole seconds, or null when the provider gave no usable hint.
+ */
+export function quotaRetrySeconds(end: ContinueOfferInput["end"]): number | null {
+  const ms = end?.reason?.error?.providerRetryAfterMs;
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return null;
+  return Math.max(1, Math.ceil(ms / 60_000)) * 60;
 }
