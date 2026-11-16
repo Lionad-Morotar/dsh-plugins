@@ -23,6 +23,9 @@ import { TABLE_COLUMN_WIDTHS_KEY } from "../src/client/table-widths.ts";
 /** A three-column table: three edges, each carrying a handle. */
 const DOC = "# t\n\n| a | b | c |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n";
 
+/** Two tables in one file: the decoration pass reads the store once for both. */
+const TWO_TABLES = `${DOC}\nbetween\n\n| d | e | f |\n| --- | --- | --- |\n| 4 | 5 | 6 |\n`;
+
 function props(overrides: Partial<EditorBodyProps> = {}): EditorBodyProps {
   return {
     path: "notes/a.md",
@@ -39,7 +42,11 @@ function props(overrides: Partial<EditorBodyProps> = {}): EditorBodyProps {
 class MemoryStorage {
   private readonly entries = new Map<string, string>();
 
+  /** How many times the store was read; the per-pass read counts as one. */
+  getItemCalls = 0;
+
   getItem(key: string): string | null {
+    this.getItemCalls += 1;
     return this.entries.get(key) ?? null;
   }
 
@@ -167,6 +174,20 @@ describe("EditorBody table column persistence", () => {
     dragColumn(0, 100, 100);
 
     expect(widthsDoc(storage)).toEqual({});
+  });
+
+  it("reads the widths store once per decoration pass for every table in it", async () => {
+    await mountBody({ text: TWO_TABLES });
+    expect(host.querySelectorAll('[data-testid="fs-md-table"]')).toHaveLength(2);
+    const passes = storage.getItemCalls;
+
+    // One document change is one decoration pass that rebuilds both tables.
+    await act(async () => {
+      root?.render(createElement(EditorBody, props({ text: `${TWO_TABLES}tail\n` })));
+    });
+
+    expect(host.querySelectorAll('[data-testid="fs-md-table"]')).toHaveLength(2);
+    expect(storage.getItemCalls - passes).toBe(1);
   });
 
   it("drops the stored entry when the handle is double-clicked", async () => {

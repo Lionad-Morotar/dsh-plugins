@@ -113,8 +113,13 @@ export function grammarFor(id: EditorLanguage): Extension {
 interface DecorationDeps {
   /** Build the widget for one block image; absent leaves the line as source. */
   readonly image?: (block: ImageBlock) => ImageWidget;
-  /** Build the widget for one table; absent paints a table nobody can resize. */
-  readonly table?: (block: TableBlock, text: string) => TableWidget;
+  /**
+   * Read the file's persisted table widths. Called at most once per
+   * decoration pass, whatever it builds; absent paints unresizable tables.
+   */
+  readonly tableWidths?: () => Readonly<Record<number, number>>;
+  /** Build the widget for one table, with the widths the pass read. */
+  readonly table?: (block: TableBlock, text: string, widths: Readonly<Record<number, number>>) => TableWidget;
 }
 
 /**
@@ -136,10 +141,15 @@ function decorationExtension(enabled: boolean, deps: DecorationDeps = {}): Exten
     );
     // Every table the selection does not touch is painted as a block widget in
     // place of its source. The planner leaves those lines unstyled, so a
-    // replacement and a mark can never overlap on the same line.
+    // replacement and a mark can never overlap on the same line. The store is
+    // read once per pass and the widths handed to every widget: a file with
+    // many tables still costs one getItem and one parse per keystroke.
+    let widths: Readonly<Record<number, number>> | undefined;
     for (const table of planTables(text)) {
       if (tableIntersects(table, selection)) continue;
-      const widget = deps.table === undefined ? new TableWidget(table, text) : deps.table(table, text);
+      if (widths === undefined) widths = deps.tableWidths?.() ?? {};
+      const widget =
+        deps.table === undefined ? new TableWidget(table, text, { widths }) : deps.table(table, text, widths);
       ranges.push(Decoration.replace({ widget, block: true }).range(table.from, table.to));
     }
     // An image alone on its line is painted the same way. A selection that
@@ -514,9 +524,10 @@ function ShellEditorBody(props: EditorBodyProps): ReactElement {
           }
         },
       }),
-    table: (block: TableBlock, text: string) =>
+    tableWidths: () => readTableWidths(tableWidthStorage(), path),
+    table: (block: TableBlock, text: string, widths) =>
       new TableWidget(block, text, {
-        widths: readTableWidths(tableWidthStorage(), path),
+        widths,
         onWidthChange: (index, px) => {
           const storage = tableWidthStorage();
           if (px === null) resetTableColumnWidth(storage, path, index);
