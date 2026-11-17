@@ -7,14 +7,19 @@
  * streaming body cannot pin memory in the host process — not because the op
  * ever needs more than a few bytes.
  *
- * Like the other `/better/api` routes, the handler is exported apart from its
- * registration so tests can drive it with stub req/res pairs, and every
- * failure is flattened to an `{ok:false}` JSON body: an exception escaping
- * into the web server would take down the whole route table.
+ * The ops are the two halves of a round: `begin` opens one (remember the
+ * current source, land on latin) and `end` closes it (restore the saved
+ * source). `end` answers 204 no matter whether the restore ran — the client
+ * has nothing to do with a failed restore, and the host's own sweep retries
+ * it until the round closes. Like the other `/better/api` routes, the handler
+ * is exported apart from its registration so tests can drive it with stub
+ * req/res pairs, and every failure is flattened to an `{ok:false}` JSON body:
+ * an exception escaping into the web server would take down the whole route
+ * table.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import type { InputSourceSwitch } from "./ime-switch.ts";
+import type { InputSourceRound } from "./ime-switch.ts";
 
 /** The exact route this module registers. */
 export const IME_ROUTE = "/better/api/ime";
@@ -31,9 +36,9 @@ export interface ImeRouteServer {
   }): () => void;
 }
 
-/** Everything the route needs: the switcher itself. */
+/** Everything the route needs: the round itself. */
 export interface ImeRouteDeps {
-  readonly switch: InputSourceSwitch;
+  readonly round: InputSourceRound;
 }
 
 /** Write one JSON response with the headers every branch shares. */
@@ -84,7 +89,7 @@ function readBody(req: IncomingMessage, limit: number): Promise<string | undefin
 
 /**
  * Build the request handler.
- * @param deps - the input source switch.
+ * @param deps - the input source round.
  * @returns a handler that always answers, never throws.
  */
 export function createImeHandler(
@@ -108,16 +113,23 @@ export function createImeHandler(
         parsed = undefined;
       }
       const op = typeof parsed === "object" && parsed !== null ? (parsed as { op?: unknown }).op : undefined;
-      if (op !== "switch") {
+      if (op !== "begin" && op !== "end") {
         sendJson(res, 400, { ok: false });
         return;
       }
-      const switched = await deps.switch.switch();
-      if (switched) {
-        sendJson(res, 204, { ok: true });
-      } else {
-        sendJson(res, 503, { ok: false, reason: "unavailable" });
+      if (op === "begin") {
+        const began = await deps.round.begin();
+        if (began) {
+          sendJson(res, 204, { ok: true });
+        } else {
+          sendJson(res, 503, { ok: false, reason: "unavailable" });
+        }
+        return;
       }
+      // The restore result is deliberately not surfaced: the client cannot
+      // retry it, and the round keeps its saved source so the sweep will.
+      await deps.round.end();
+      sendJson(res, 204, { ok: true });
     } catch {
       sendJson(res, 500, { ok: false });
     }
@@ -127,7 +139,7 @@ export function createImeHandler(
 /**
  * Register the route on one web server.
  * @param server - host web server.
- * @param deps - the input source switch.
+ * @param deps - the input source round.
  * @returns the disposer that unregisters the route.
  */
 export function registerImeRoute(server: ImeRouteServer, deps: ImeRouteDeps): () => void {

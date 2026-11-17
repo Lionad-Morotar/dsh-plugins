@@ -10,10 +10,12 @@
  * the host's own frontmatter parser and has to be re-read from SKILL.md. The
  * third is model-facing rather than browser-facing: `set_reasoning_effort` lets
  * the model read and change this session's reasoning effort, which is the only
- * way it can act on a level it was never told about. The fourth switches the
- * system input source to a latin layout on the composer's behalf, which only
- * the host process may do. Everything else this package does stays in
- * `dsh.client`.
+ * way it can act on a level it was never told about. The fourth opens and
+ * closes input source rounds on the composer's behalf, which only the host
+ * process may do: the composer's menu lands the machine on a latin layout for
+ * its duration, and the host remembers what the user was on and puts it back
+ * when the menu closes (or when a sweep notices the round outlived its limit).
+ * Everything else this package does stays in `dsh.client`.
  *
  * All four seams are reached through soft probes rather than a plugin-level
  * `inject`: on a host without the projection seam, the web server or the tool
@@ -36,9 +38,9 @@ import {
 } from "./host/image-path-route.ts";
 import { registerImeRoute } from "./host/ime-route.ts";
 import {
-  createInputSourceSwitch,
+  createInputSourceRound,
   IME_SWITCH_TIMEOUT_MS,
-  type ImeExecutor,
+  type ImeRunner,
 } from "./host/ime-switch.ts";
 import { registerSkillProfileRoutes, type WebServerFace } from "./host/skill-profile-routes.ts";
 import { readFrontmatterArgumentHint, readFrontmatterFields } from "./skill-profile.ts";
@@ -151,7 +153,7 @@ export function apply(ctx: HostContextLike): void {
   }
   registerSkillProfile(ctx);
   registerImagePath(ctx);
-  registerImeSwitch(ctx);
+  registerImeRound(ctx);
   registerReasoningEffortTool(ctx);
 }
 
@@ -477,38 +479,54 @@ function registerImagePath(ctx: HostContextLike): void {
 /** Promisified at module scope so each request does not re-wrap the callback. */
 const execFileAsync = promisify(execFile);
 
-/** The one executor the ime route runs: a real, time-boxed process. */
-const imeExecutor: ImeExecutor = async (command, args) => {
+/** The one runner the ime route uses: real, time-boxed im-select processes. */
+const imeRunner: ImeRunner = async (command, args) => {
   try {
-    await execFileAsync(command, args, { timeout: IME_SWITCH_TIMEOUT_MS });
-    return true;
+    const { stdout } = await execFileAsync(command, args, {
+      encoding: "utf8",
+      timeout: IME_SWITCH_TIMEOUT_MS,
+    });
+    return { ok: true, stdout };
   } catch {
     // Non-zero exit, a missing binary and the timeout all reject; each is the
-    // same "not switched" answer, and the route renders it as 503.
-    return false;
+    // same "command did not run" answer, which begin renders as 503 and end
+    // leaves to the sweep to retry.
+    return { ok: false, stdout: "" };
   }
 };
 
 /**
  * Mount the ime route once the host has a web server.
  *
- * The composer wants a latin layout while it types, and nothing inside the
- * browser sandbox can reach the system input source, so the route is the page's
- * only path to it. Same bounded `webServer` wait as the sibling routes: the
- * route arrives with the server or not at all, and a host without one loses
- * just this row.
+ * The composer opens a round when its trigger menu opens and closes it when
+ * the menu closes; the host half owns the one process that may read and
+ * restore the system input source. A 1s sweep runs beside the route so a page
+ * that opened a round and never closed it (crash, navigation, dropped
+ * request) cannot keep the user off their own input method forever: once the
+ * round has held past its limit the sweep restores silently. `unref` keeps
+ * the timer from holding the host process open on its own, and the effect's
+ * disposer stops the sweep and closes the round when the plugin unloads.
+ *
+ * Same bounded `webServer` wait as the sibling routes: the route arrives with
+ * the server or not at all, and a host without one loses just this row.
  * @param ctx - host context.
  */
-function registerImeSwitch(ctx: HostContextLike): void {
+function registerImeRound(ctx: HostContextLike): void {
   const mount = (webServer: WebServerFace): void => {
-    ctx.effect(
-      () => registerImeRoute(webServer, { switch: createInputSourceSwitch(imeExecutor, process.platform) }),
-      "dsh-better: ime switch route",
-    );
+    ctx.effect(() => {
+      const round = createInputSourceRound(imeRunner, process.platform);
+      const disposeRoute = registerImeRoute(webServer, { round });
+      const sweep = setInterval(() => void round.sweep(), 1000);
+      sweep.unref();
+      return () => {
+        clearInterval(sweep);
+        void round.end();
+      };
+    }, "dsh-better: ime round route");
   };
 
   ctx.effect(
     () => whenWebServer(() => readService(ctx, "webServer") as WebServerProbeRead, mount),
-    "dsh-better: webServer wait for ime switch",
+    "dsh-better: webServer wait for ime round",
   );
 }

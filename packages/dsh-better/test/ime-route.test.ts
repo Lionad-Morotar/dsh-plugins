@@ -1,7 +1,7 @@
 /**
  * The `/better/api/ime` handler against stub req/res pairs.
  *
- * The switch dependency is always a stub: the real one would change this
+ * The round dependency is always a stub: the real one would change this
  * machine's input source. What matters is the status and the `{ok}` envelope,
  * not node's http module.
  */
@@ -9,6 +9,7 @@ import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 
+import type { InputSourceRound } from "../src/host/ime-switch.ts";
 import {
   createImeHandler,
   IME_BODY_LIMIT_BYTES,
@@ -65,15 +66,23 @@ function stubRequest(body?: string, method = "POST"): IncomingMessage {
   return req;
 }
 
-/** One JSON body of exactly `totalBytes` bytes whose op is a valid switch. */
+/** One JSON body of exactly `totalBytes` bytes whose op is a valid begin. */
 function paddedBody(totalBytes: number): string {
-  const head = '{"op":"switch","pad":"';
+  const head = '{"op":"begin","pad":"';
   const tail = '"}';
   return head + "x".repeat(totalBytes - head.length - tail.length) + tail;
 }
 
-function deps(switched: boolean): ImeRouteDeps {
-  return { switch: { switch: async () => switched } };
+/** A round stub whose two verbs answer as given, with the calls kept for assertions. */
+function stubRound(begin: boolean, end: boolean): InputSourceRound & {
+  begin: ReturnType<typeof vi.fn>;
+  end: ReturnType<typeof vi.fn>;
+} {
+  return {
+    begin: vi.fn(async () => begin),
+    end: vi.fn(async () => end),
+    sweep: vi.fn(async () => undefined),
+  };
 }
 
 async function drive(
@@ -88,20 +97,20 @@ async function drive(
 
 describe("createImeHandler", () => {
   it("rejects non-POST requests", async () => {
-    const recorded = await drive(createImeHandler(deps(true)), undefined, "GET");
+    const recorded = await drive(createImeHandler({ round: stubRound(true, true) }), undefined, "GET");
     expect(recorded.status).toBe(405);
     expect(recorded.body).toEqual({ ok: false });
   });
 
   it("answers 400 for a body that is not JSON", async () => {
-    const recorded = await drive(createImeHandler(deps(true)), "not json");
+    const recorded = await drive(createImeHandler({ round: stubRound(true, true) }), "not json");
     expect(recorded.status).toBe(400);
     expect(recorded.body).toEqual({ ok: false });
   });
 
-  it("answers 400 for an op other than switch", async () => {
-    for (const body of ['{"op":"focus"}', "null", "[]", '{"op":123}']) {
-      const recorded = await drive(createImeHandler(deps(true)), body);
+  it("answers 400 for an op other than begin or end", async () => {
+    for (const body of ['{"op":"switch"}', '{"op":"focus"}', "null", "[]", '{"op":123}']) {
+      const recorded = await drive(createImeHandler({ round: stubRound(true, true) }), body);
       expect(recorded.status).toBe(400);
       expect(recorded.body).toEqual({ ok: false });
     }
@@ -109,23 +118,36 @@ describe("createImeHandler", () => {
 
   it("answers 413 once the body passes the byte budget", async () => {
     expect(IME_BODY_LIMIT_BYTES).toBe(1024);
-    const within = await drive(createImeHandler(deps(true)), paddedBody(1024));
+    const within = await drive(createImeHandler({ round: stubRound(true, true) }), paddedBody(1024));
     expect(within.status).toBe(204);
-    const over = await drive(createImeHandler(deps(true)), paddedBody(1025));
+    const over = await drive(createImeHandler({ round: stubRound(true, true) }), paddedBody(1025));
     expect(over.status).toBe(413);
     expect(over.body).toEqual({ ok: false });
   });
 
-  it("answers 204 when the switch succeeded", async () => {
-    const recorded = await drive(createImeHandler(deps(true)), '{"op":"switch"}');
+  it("answers 204 for a begin that opened a round", async () => {
+    const round = stubRound(true, true);
+    const recorded = await drive(createImeHandler({ round }), '{"op":"begin"}');
     expect(recorded.status).toBe(204);
     expect(recorded.body).toEqual({ ok: true });
+    expect(round.begin).toHaveBeenCalledTimes(1);
+    expect(round.end).not.toHaveBeenCalled();
   });
 
-  it("answers 503 unavailable when the switch failed", async () => {
-    const recorded = await drive(createImeHandler(deps(false)), '{"op":"switch"}');
+  it("answers 503 unavailable when the begin could not open a round", async () => {
+    const recorded = await drive(createImeHandler({ round: stubRound(false, true) }), '{"op":"begin"}');
     expect(recorded.status).toBe(503);
     expect(recorded.body).toEqual({ ok: false, reason: "unavailable" });
+  });
+
+  it("answers 204 for end even when the restore failed", async () => {
+    const round = stubRound(true, false);
+    const recorded = await drive(createImeHandler({ round }), '{"op":"end"}');
+    // The client has nothing to do with a failed restore; the host's sweep
+    // owns the retry, so the status must not scare the page into one.
+    expect(recorded.status).toBe(204);
+    expect(recorded.body).toEqual({ ok: true });
+    expect(round.end).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -134,7 +156,7 @@ describe("registerImeRoute", () => {
     const dispose = vi.fn();
     const register = vi.fn(() => dispose);
     const server = { register } as unknown as ImeRouteServer;
-    const registered = registerImeRoute(server, deps(true));
+    const registered = registerImeRoute(server, { round: stubRound(true, true) });
     expect(registered).toBe(dispose);
     expect(register).toHaveBeenCalledTimes(1);
     expect(register).toHaveBeenCalledWith(expect.objectContaining({ kind: "exact", path: IME_ROUTE }));
