@@ -163,6 +163,7 @@ const ID_BY_MODE: Readonly<Record<BuiltinPanelMode, string>> = {
   navigate: COMMAND_IDS.navigate,
   command: COMMAND_IDS.commands,
   switch: COMMAND_IDS.switch,
+  recent: COMMAND_IDS.recent,
 };
 
 /** Device platform; the host's `primary` expands by it. */
