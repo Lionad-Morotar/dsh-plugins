@@ -157,18 +157,30 @@ describe("the commit list", () => {
 
   it("truncates past the commit budget and says so", async () => {
     repo = await createRepoWithCommit({ "a.txt": "0\n" });
-    repo.git(["checkout", "-q", "-b", "feature"]);
-    // 405 commits built with commit-tree rather than 405 `git commit` calls: the
-    // history shape is what is under test, and a spawn per commit would make
-    // this the slowest case in the suite for no extra coverage.
     const base = repo.git(["rev-parse", "HEAD"]).trim();
-    let parent = base;
+    // 405 empty commits built by one fast-import process rather than 405
+    // `git commit-tree` spawns: the history shape is what is under test, and a
+    // spawn per commit made this the slowest case in the suite for no extra
+    // coverage — close enough to vitest's five-second default that a full
+    // workspace run's CPU contention tipped it over, and the timeout surfaced
+    // as vitest's unserializable STACK_TRACE_ERROR placeholder, which says
+    // nothing about what actually happened.
+    const lines: string[] = [];
     for (let index = 0; index < 405; index += 1) {
-      parent = repo
-        .git(["commit-tree", `${base}^{tree}`, "-p", parent, "-m", `commit ${String(index)}`])
-        .trim();
+      const message = `commit ${String(index)}`;
+      // The same fixed date the fixture pins through GIT_COMMITTER_DATE, so
+      // the imported history matches what the spawn loop used to produce.
+      lines.push(
+        "commit refs/heads/feature",
+        `mark :${String(index + 1)}`,
+        "committer PR Explorer <pr-explorer@example.com> 1767225600 +0000",
+        `data ${String(message.length)}`,
+        message,
+        index === 0 ? `from ${base}` : `from :${String(index)}`,
+        "",
+      );
     }
-    repo.git(["update-ref", "refs/heads/feature", parent]);
+    repo.fastImport(`${lines.join("\n")}\ndone\n`);
     const { runner } = realRunner(repo.root);
 
     const result = await collectCommits(runner, repo.root, { base: "main", head: "feature" });
