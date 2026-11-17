@@ -117,22 +117,6 @@ export function createSwitchGate(deps: {
   };
 }
 
-/**
- * Whether one read of the composer means "the menu just opened".
- *
- * `snapshot` merges two reads the watcher makes together in one microtask: the
- * trigger menu's `open` flag and the composer's published phase. Already-open
- * is not an opening (the watcher remembers the previous open value), and a
- * non-plain phase is a submission window during which no menu the host opens
- * describes typing intent.
- * @param prevOpen - the open value seen before this read.
- * @param snapshot - the merged menu/composer read.
- * @returns true only on a false→true transition while the composer is plain.
- */
-export function menuOpened(prevOpen: boolean, snapshot: { readonly open: boolean; readonly phase: string }): boolean {
-  return !prevOpen && snapshot.open && snapshot.phase === "plain";
-}
-
 /** The input state this watcher reads; the host publishes more fields. */
 export interface ImeInputState {
   readonly draft: string;
@@ -150,8 +134,9 @@ export interface ImeInputStoreLike {
  * The menu snapshot fields the watcher reads, at the host's real shape.
  *
  * `hit` is optional in this narrow view because the plugin's own controller
- * type declares only `open`; the running host carries the active hit on every
- * open snapshot, and the watcher treats its absence as "nothing to say".
+ * type declares only `open`. The host opens a trigger by seeding the groups
+ * and lands the active hit one reduce later, so an open snapshot can
+ * legitimately lack a hit; the watcher waits for one that carries it.
  */
 export interface ImeMenuSnapshot {
   readonly open: boolean;
@@ -160,7 +145,10 @@ export interface ImeMenuSnapshot {
 
 /** The controller surface this watcher needs. */
 export interface ImeTriggerControllerLike {
-  readonly menu: { getSnapshot(): ImeMenuSnapshot };
+  readonly menu: {
+    getSnapshot(): ImeMenuSnapshot;
+    subscribe(listener: () => void): () => void;
+  };
 }
 
 /** What the watcher needs from the wiring. */
@@ -184,13 +172,16 @@ export interface ImeSwitchWatcherProps {
  *
  * The subscription runs once per session rather than through
  * `useSyncExternalStore`: the watcher makes no rendering decision, and wiring
- * the input store into React would re-render the composer's overlay on every
+ * the menu store into React would re-render the composer's overlay on every
  * keystroke for a notification that fires a few times a day.
  *
- * The menu read is deferred to a microtask because the host sets `menu.open`
- * inside `track()`, which runs in the same task *after* the draft publish this
- * subscription sees — reading immediately would see the previous frame's
- * `false` and miss the transition entirely.
+ * The menu store is watched, not the input store: `open` and `hit` change
+ * there, and a dismissal that leaves the draft alone (Esc) publishes nothing
+ * on the input side, so an input subscription cannot even hear the close and
+ * would mistake the next open for an already-open menu. The input store is
+ * only read at the moment the menu moves — `track()` runs after the draft
+ * publish, in the same task — so that read always pairs this open with the
+ * revision and phase that produced it.
  * @param deps - the gate and the two session resolvers.
  * @returns the slot component; it renders nothing.
  */
@@ -202,33 +193,33 @@ export function createImeSwitchWatcher(deps: ImeSwitchWatcherDeps): ComponentTyp
       const input = deps.inputStoreFor(sessionId);
       const controller = deps.controllerFor(sessionId);
       if (input === undefined || controller === undefined) return;
-      // Seed with the state as it stands: a mount onto an already-open menu is
-      // not an opening, only a later false→true is.
-      let prevOpen = controller.menu.getSnapshot().open;
       let disposed = false;
-      const unsubscribe = input.subscribe(() => {
-        if (input.getSnapshot().phase !== "plain") return;
-        queueMicrotask(() => {
-          if (disposed) return;
-          const latest = deps.controllerFor(sessionId);
-          if (latest === undefined) return;
-          const snapshot = latest.menu.getSnapshot();
-          const state = input.getSnapshot();
-          const opening = menuOpened(prevOpen, { open: snapshot.open, phase: state.phase });
-          prevOpen = snapshot.open;
-          if (!opening) return;
-          const hit = snapshot.hit;
-          if (hit === undefined || hit === null) return;
-          deps.gate.consider({
-            draftRev: state.draftRev,
-            start: hit.span.start,
-            trigger: hit.trigger,
-          });
-        });
+      // The token fed for the current open, held only until the close: the
+      // menu republishes one open several times (group reseeds, highlight
+      // moves), and each publish must not become a fresh offer to the gate.
+      let fedToken: string | undefined;
+      const unsubscribeMenu = controller.menu.subscribe(() => {
+        if (disposed) return;
+        const snapshot = controller.menu.getSnapshot();
+        if (!snapshot.open) {
+          fedToken = undefined;
+          return;
+        }
+        const hit = snapshot.hit;
+        // track() seeds the groups with a hitless snapshot before the hit
+        // reduce lands, so open-without-hit is mid-flight, not a handled
+        // trigger: hold the token back until a snapshot carries one.
+        if (hit === undefined || hit === null) return;
+        const { draftRev, phase } = input.getSnapshot();
+        if (phase !== "plain") return;
+        const token = JSON.stringify([draftRev, hit.span.start, hit.trigger]);
+        if (token === fedToken) return;
+        fedToken = token;
+        deps.gate.consider({ draftRev, start: hit.span.start, trigger: hit.trigger });
       });
       return () => {
         disposed = true;
-        unsubscribe();
+        unsubscribeMenu();
       };
     }, [props.sessionId, deps.gate, deps.inputStoreFor, deps.controllerFor]);
     return null;

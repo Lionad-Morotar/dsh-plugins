@@ -1,22 +1,33 @@
+// @vitest-environment jsdom
 /**
  * The client half of the IME switch: the one-shot POST, the gate that keeps it
  * sparse (token identity, the throttle window, and the settings switch that can
- * silence the whole thing), and the menu-transition predicate the watcher
- * applies.
+ * silence the whole thing), and the watcher that turns trigger-menu
+ * transitions into gate offers.
  *
- * No DOM and no React rendering: the network face runs against a stubbed
- * fetch, the gate against an injected clock, and the watcher's judgment as the
- * pure predicate. An uncaught fetch rejection would fail this run as an
- * unhandled rejection, which is exactly the contract under test.
+ * The network face runs against a stubbed fetch and the gate against an
+ * injected clock; the watcher mounts for real over fake stores, because its
+ * contract lives in which publishes it answers, not in any markup. The cases
+ * drive the publishes the host actually makes: a draft publish, the menu's
+ * hitless seeding, the hit landing a reduce later, and the Esc close that no
+ * input publish announces. An uncaught fetch rejection would fail this run as
+ * an unhandled rejection, which is exactly the contract under test.
  */
-import { describe, expect, it, vi } from "vitest";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  createImeSwitchWatcher,
   createSwitchGate,
   IME_ROUTE,
-  menuOpened,
   notifySwitch,
   SWITCH_THROTTLE_MS,
+  type ImeInputState,
+  type ImeInputStoreLike,
+  type ImeMenuSnapshot,
+  type ImeTriggerControllerLike,
+  type SwitchGate,
 } from "../src/client/ime-switch.ts";
 
 describe("notifySwitch", () => {
@@ -116,24 +127,176 @@ describe("createSwitchGate", () => {
   });
 });
 
-describe("menuOpened", () => {
-  const snapshot = (open: boolean, phase = "plain") => ({ open, phase });
+/** A published menu snapshot always says what its hit is, null when closed. */
+type TestMenuSnapshot = Required<ImeMenuSnapshot>;
 
-  it("fires on the false→true transition", () => {
-    expect(menuOpened(false, snapshot(true))).toBe(true);
+/**
+ * A snapshot store standing in for the session's published input state.
+ * `set` mirrors the host's store discipline: one write, then every listener
+ * once, synchronously.
+ */
+function createInputStore(initial: ImeInputState): ImeInputStoreLike & { set(next: ImeInputState): void } {
+  let snapshot = initial;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => snapshot,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    set(next) {
+      snapshot = next;
+      for (const listener of [...listeners]) listener();
+    },
+  };
+}
+
+/** The same discipline for the trigger controller's menu store. */
+function createMenuStore(
+  initial: TestMenuSnapshot,
+): ImeTriggerControllerLike["menu"] & { set(next: TestMenuSnapshot): void } {
+  let snapshot = initial;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => snapshot,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    set(next) {
+      snapshot = next;
+      for (const listener of [...listeners]) listener();
+    },
+  };
+}
+
+/** React's act flag, shared by every mounted watcher root in this file. */
+const globals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+
+/** Roots to dispose after each watcher case. */
+const roots: Root[] = [];
+
+beforeEach(() => {
+  globals.IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+afterEach(() => {
+  for (const root of roots) act(() => root.unmount());
+  roots.length = 0;
+  document.body.innerHTML = "";
+  globals.IS_REACT_ACT_ENVIRONMENT = false;
+});
+
+/** Mount one watcher session over the given stores. */
+function mountWatcher(args: { gate: SwitchGate; input: ImeInputStoreLike; controller: ImeTriggerControllerLike }): void {
+  const Watcher = createImeSwitchWatcher({
+    gate: args.gate,
+    inputStoreFor: () => args.input,
+    controllerFor: () => args.controller,
+  });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+  act(() => root.render(createElement(Watcher, { sessionId: "session-1" })));
+}
+
+/** Let any deferred read the watcher scheduled settle inside act. */
+async function settle(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+  });
+}
+
+describe("createImeSwitchWatcher", () => {
+  const hit = (trigger = "/", start = 0) => ({ trigger, span: { start } });
+
+  it("notifies again when a draft-blind close precedes the next open", async () => {
+    let now = 0;
+    const notify = vi.fn();
+    const gate = createSwitchGate({ notify, now: () => now });
+    const input = createInputStore({ draft: "", draftRev: 0, phase: "plain" });
+    const menu = createMenuStore({ open: false, hit: null });
+    mountWatcher({ gate, input, controller: { menu } });
+
+    // Typing "/" publishes the draft, then the host seeds the menu and lands
+    // the hit: one open, one notify.
+    act(() => {
+      input.set({ draft: "/", draftRev: 1, phase: "plain" });
+      menu.set({ open: true, hit: null });
+      menu.set({ open: true, hit: hit() });
+    });
+    await settle();
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    // Esc closes the menu; the draft is untouched, so the input store never
+    // publishes and the menu is the only channel that announces the close.
+    act(() => {
+      menu.set({ open: false, hit: null });
+    });
+
+    // Retyping "/" reopens on a fresh draft revision; past the throttle
+    // window this open must notify like the first one did.
+    now += SWITCH_THROTTLE_MS + 1;
+    act(() => {
+      input.set({ draft: "/", draftRev: 2, phase: "plain" });
+      menu.set({ open: true, hit: null });
+      menu.set({ open: true, hit: hit() });
+    });
+    await settle();
+    expect(notify).toHaveBeenCalledTimes(2);
   });
 
-  it("stays silent while the menu is already open", () => {
-    expect(menuOpened(true, snapshot(true))).toBe(false);
+  it("notifies once when the hit lands after the hitless open snapshot", async () => {
+    const notify = vi.fn();
+    const gate = createSwitchGate({ notify, now: () => 0 });
+    const input = createInputStore({ draft: "", draftRev: 0, phase: "plain" });
+    const menu = createMenuStore({ open: false, hit: null });
+    mountWatcher({ gate, input, controller: { menu } });
+
+    // The host's track() seeds the groups with a hitless snapshot before the
+    // hit reduce lands; only the snapshot that carries a hit is one trigger,
+    // and the pair together is still one notify.
+    act(() => {
+      input.set({ draft: "/m", draftRev: 7, phase: "plain" });
+      menu.set({ open: true, hit: null });
+      menu.set({ open: true, hit: hit("@") });
+    });
+    await settle();
+    expect(notify).toHaveBeenCalledTimes(1);
   });
 
-  it("ignores a composer that is not plain", () => {
-    expect(menuOpened(false, snapshot(true, "sending"))).toBe(false);
-    expect(menuOpened(false, snapshot(true, "adjudicating"))).toBe(false);
-    expect(menuOpened(false, snapshot(true, "submitting"))).toBe(false);
-  });
+  it("feeds one open's token once, however often the menu republishes it", async () => {
+    const notify = vi.fn();
+    const gate = createSwitchGate({ notify, now: () => 0 });
+    const input = createInputStore({ draft: "", draftRev: 0, phase: "plain" });
+    const menu = createMenuStore({ open: false, hit: null });
+    mountWatcher({ gate, input, controller: { menu } });
 
-  it("does not fire while closed", () => {
-    expect(menuOpened(false, snapshot(false))).toBe(false);
+    act(() => {
+      input.set({ draft: "/", draftRev: 3, phase: "plain" });
+      menu.set({ open: true, hit: null });
+      menu.set({ open: true, hit: hit() });
+      // A second publish of the same open (a highlight move reseeds the
+      // menu) must not become a second offer to the gate.
+      menu.set({ open: true, hit: hit() });
+    });
+    await settle();
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    // Close and reopen the very same token: the watcher may feed it again,
+    // but token identity lives in the gate, so the user is not switched
+    // twice for one token.
+    act(() => {
+      menu.set({ open: false, hit: null });
+      menu.set({ open: true, hit: null });
+      menu.set({ open: true, hit: hit() });
+    });
+    await settle();
+    expect(notify).toHaveBeenCalledTimes(1);
   });
 });

@@ -65,7 +65,13 @@ export interface AliasMenuSnapshot {
 
 /** The controller surface this watcher needs. */
 export interface AliasTriggerController {
-  readonly menu: { getSnapshot(): AliasMenuSnapshot };
+  readonly menu: {
+    getSnapshot(): AliasMenuSnapshot;
+    // The same host controller object as the IME watcher's view: its menu is
+    // a snapshot store, so the invalidation subscription is always there and
+    // declaring it keeps both narrow views honest about one object.
+    subscribe(listener: () => void): () => void;
+  };
   toggleSource(
     source: string,
     hit: {
