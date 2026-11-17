@@ -11,14 +11,18 @@
  *   services used here. `workbench` is declared although this slice does not
  *   read it yet: the review jumps arrive with the diff slice, and declaring the
  *   core now makes the shell wait for it instead of mounting a view that would
- *   capture undefined once and never draw its jumps.
+ *   capture undefined once and never draw its jumps when the interop slice
+ *   wires them.
  *
  * The view is built once per apply from the strings resolved at that moment;
  * the tab label is a thunk instead, because the shell re-resolves labels on
  * every locale revision and a frozen string would keep the boot language.
  */
+import type { LoaderRequire } from "dsh-text-highlight/contract.ts";
+
 import { LOCALE_NAMESPACE, PACKAGE_NAME, VIEW_ID, VIEW_ORDER, VIEW_SLOT } from "../shared.ts";
 import { EN, ZH } from "./copy.ts";
+import { boot as bootHighlight } from "./highlight.ts";
 import { ensureStyles } from "./styles.ts";
 import { createPrReviewView, type PrReviewViewStrings } from "./view.tsx";
 
@@ -101,7 +105,23 @@ export function apply(ctx: PrReviewClientContext): () => void {
       pullsCount: t("pr-review.pullsCount"),
       truncated: t("pr-review.truncated"),
       detailEmpty: t("pr-review.detailEmpty"),
-      detailPlaceholder: t("pr-review.detailPlaceholder"),
+      filesCount: t("pr-review.filesCount"),
+      filesTruncated: t("pr-review.filesTruncated"),
+      filesEmpty: t("pr-review.filesEmpty"),
+      diffEmpty: t("pr-review.diffEmpty"),
+      diffTruncated: t("pr-review.diffTruncated"),
+      diffBinary: t("pr-review.diffBinary"),
+      diffUnknownSize: t("pr-review.diffUnknownSize"),
+      diffNoChange: t("pr-review.diffNoChange"),
+      diffBadRequest: t("pr-review.diffBadRequest"),
+      assigneesLabel: t("pr-review.assigneesLabel"),
+      accepted: t("pr-review.accepted"),
+      pendingReview: t("pr-review.pendingReview"),
+      fileStatusAdded: t("pr-review.fileStatusAdded"),
+      fileStatusModified: t("pr-review.fileStatusModified"),
+      fileStatusRemoved: t("pr-review.fileStatusRemoved"),
+      fileStatusRenamed: t("pr-review.fileStatusRenamed"),
+      fileStatusUnknown: t("pr-review.fileStatusUnknown"),
       stateOpen: t("pr-review.stateOpen"),
       stateClosed: t("pr-review.stateClosed"),
       stateMerged: t("pr-review.stateMerged"),
@@ -155,6 +175,19 @@ export function apply(ctx: PrReviewClientContext): () => void {
       registeredDictionaries = undefined;
     }
   };
+}
+
+/**
+ * Take the loader require into the startup half.
+ *
+ * The build wrapper calls this right after the module body — the only point
+ * where the factory's `require` is reachable — so the highlight loader can
+ * fetch its chunk later. The chunk itself gets the same require handed over
+ * when it resolves, because it is a separate bundle with a separate copy.
+ * @param require - the factory's require, with `async` attached.
+ */
+export function boot(require: LoaderRequire): void {
+  bootHighlight(require);
 }
 
 export default { name: PACKAGE_NAME, inject, apply };

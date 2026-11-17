@@ -16,8 +16,15 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createPrReviewView, type PrReviewViewStrings } from "../src/client/view.tsx";
+import type { DiffHighlighter } from "../src/client/highlight.ts";
 import type { PrReviewRuntime } from "../src/client/runtime.ts";
-import type { CredentialStatus, PullListResult, PullSummary } from "../src/shared.ts";
+import type {
+  CompareFilesResult,
+  CredentialStatus,
+  FileDiffResult,
+  PullListResult,
+  PullSummary,
+} from "../src/shared.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -38,7 +45,23 @@ const STRINGS: PrReviewViewStrings = {
   pullsCount: "{count} 个开放 PR",
   truncated: "列表已截断，仅显示前 100 条",
   detailEmpty: "选择左侧一个 PR 开始评审",
-  detailPlaceholder: "评审区将在这里铺开该 PR 的改动与讨论。",
+  filesCount: "{count} 个改动文件",
+  filesTruncated: "对比已截断，仅显示部分文件",
+  filesEmpty: "这个 PR 没有文件改动",
+  diffEmpty: "选择左侧一个文件查看改动",
+  diffTruncated: "补丁已截断，仅显示变更块",
+  diffBinary: "二进制文件 {size}",
+  diffUnknownSize: "未知大小",
+  diffNoChange: "该文件没有可显示的差异",
+  diffBadRequest: "无法读取该文件",
+  assigneesLabel: "评审人",
+  accepted: "已接受",
+  pendingReview: "待评审",
+  fileStatusAdded: "新增",
+  fileStatusModified: "修改",
+  fileStatusRemoved: "删除",
+  fileStatusRenamed: "重命名",
+  fileStatusUnknown: "未知",
   stateOpen: "开放",
   stateClosed: "已关闭",
   stateMerged: "已合并",
@@ -82,6 +105,10 @@ const PULL_A = makePull({
   updatedAt: "2026-11-16T10:00:00+08:00",
   head: { ref: "feature/dashboard-style", sha: "c".repeat(40), label: "teammate-a:feature/dashboard-style" },
   base: { ref: "develop", sha: "8".repeat(40), label: "acme:develop" },
+  assignees: [
+    { login: "reviewer-a", accept: true },
+    { login: "reviewer-b", accept: false },
+  ],
 });
 const PULL_B = makePull({
   number: 42,
@@ -93,9 +120,83 @@ const PULL_B = makePull({
 
 const LIST: PullListResult = { ok: true, pulls: [PULL_A, PULL_B], truncated: false };
 
+const FILES: CompareFilesResult = {
+  ok: true,
+  files: [
+    { filename: "src/dashboard/NewPanel.ts", status: "added", additions: 3, deletions: 0, truncated: false },
+    { filename: "src/dashboard/StatCard.ts", status: "modified", additions: 6, deletions: 3, truncated: false },
+    { filename: "assets/logo.png", status: "modified", additions: 0, deletions: 0, truncated: false },
+  ],
+  mergeBaseSha: "8".repeat(40),
+  truncated: false,
+};
+
+/** The whole-file diff the fake runtime answers for StatCard.ts. */
+const STATCARD_DIFF: FileDiffResult = {
+  ok: true,
+  diff: {
+    kind: "text",
+    path: "src/dashboard/StatCard.ts",
+    truncated: false,
+    hunks: [
+      {
+        oldStart: 1,
+        oldLines: 2,
+        newStart: 1,
+        newLines: 3,
+        lines: [
+          { kind: "context", oldLine: 1, newLine: 1, text: "export interface StatCardProps {" },
+          { kind: "add", oldLine: null, newLine: 2, text: "  trend: \"up\" | \"down\";" },
+          { kind: "context", oldLine: 2, newLine: 3, text: "}" },
+        ],
+      },
+    ],
+    full: ["export interface StatCardProps {", "  trend: \"up\" | \"down\";", "}"],
+  },
+};
+
+/** The same change without the whole file: the hunk fallback. */
+const HUNKS_ONLY_DIFF: FileDiffResult = {
+  ok: true,
+  diff: {
+    kind: "text",
+    path: "src/dashboard/StatCard.ts",
+    truncated: false,
+    hunks: [
+      {
+        oldStart: 1,
+        oldLines: 2,
+        newStart: 1,
+        newLines: 3,
+        lines: [
+          { kind: "context", oldLine: 1, newLine: 1, text: "export interface StatCardProps {" },
+          { kind: "add", oldLine: null, newLine: 2, text: "  trend: \"up\" | \"down\";" },
+          { kind: "context", oldLine: 2, newLine: 3, text: "}" },
+        ],
+      },
+    ],
+  },
+};
+
+const DIFFS: Record<string, FileDiffResult> = {
+  "src/dashboard/StatCard.ts": STATCARD_DIFF,
+  "src/dashboard/NewPanel.ts": {
+    ok: true,
+    diff: { kind: "added", path: "src/dashboard/NewPanel.ts", lines: ["export const panel = 1;", "export default panel;"] },
+  },
+  "assets/logo.png": { ok: true, diff: { kind: "binary", path: "assets/logo.png", bytes: 10 } },
+};
+
 /** A fake runtime with controllable answers and a call log. */
-function fakeRuntime(answers: { credential?: CredentialStatus; pulls?: PullListResult } = {}) {
-  const calls: { kind: string; owner?: string; repo?: string }[] = [];
+function fakeRuntime(
+  answers: {
+    credential?: CredentialStatus;
+    pulls?: PullListResult;
+    files?: CompareFilesResult;
+    diffs?: Record<string, FileDiffResult>;
+  } = {},
+) {
+  const calls: { kind: string; owner?: string; repo?: string; number?: number; path?: string }[] = [];
   const runtime: PrReviewRuntime = {
     async loadCredential() {
       calls.push({ kind: "credential" });
@@ -106,7 +207,15 @@ function fakeRuntime(answers: { credential?: CredentialStatus; pulls?: PullListR
       return answers.pulls ?? LIST;
     },
     async loadPull() {
-      throw new Error("not used in this slice");
+      throw new Error("the list summary already carries the meta header's facts");
+    },
+    async loadFiles(owner, repo, number) {
+      calls.push({ kind: "files", owner, repo, number });
+      return answers.files ?? FILES;
+    },
+    async loadDiff(owner, repo, number, path) {
+      calls.push({ kind: "diff", owner, repo, number, path });
+      return (answers.diffs ?? DIFFS)[path] ?? { ok: false, error: "bad-request" };
     },
   };
   return { runtime, calls };
@@ -127,8 +236,8 @@ afterEach(() => {
 });
 
 /** Mount the view and let the mount effects land. */
-async function mount(runtime: PrReviewRuntime, sessionId = "s1") {
-  const View = createPrReviewView({ strings: STRINGS, runtime });
+async function mount(runtime: PrReviewRuntime, sessionId = "s1", highlighter?: DiffHighlighter) {
+  const View = createPrReviewView({ strings: STRINGS, runtime, ...(highlighter === undefined ? {} : { highlighter }) });
   await act(async () => {
     root.render(createElement(View, { sessionId }));
   });
@@ -136,6 +245,14 @@ async function mount(runtime: PrReviewRuntime, sessionId = "s1") {
 
 function rows(): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>('[data-testid="pr-row"]'));
+}
+
+function fileRows(): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>('[data-testid="pr-file-row"]'));
+}
+
+function diffLines(): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>('[data-testid="diff-line"]'));
 }
 
 function input(): HTMLInputElement {
@@ -157,6 +274,22 @@ async function typeRepo(value: string) {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
     setter?.call(element, value);
     element.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+/** Load the fixture repository and select PULL_A (row index 1). */
+async function openPullA(runtime: PrReviewRuntime, highlighter?: DiffHighlighter) {
+  await mount(runtime, "s1", highlighter);
+  await typeRepo("acme/widget");
+  await act(async () => {
+    button("load").click();
+  });
+  await act(async () => {
+    rows()[1]?.click();
+  });
+  // Let the files answer and the auto-opened diff answer settle.
+  await act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 0));
   });
 }
 
@@ -270,23 +403,14 @@ describe("loading a repository", () => {
 });
 
 describe("selecting a pull", () => {
-  it("marks the clicked row selected and echoes it in the review pane placeholder", async () => {
+  it("marks the clicked row selected and opens the review pane on it", async () => {
     const { runtime } = fakeRuntime();
-    await mount(runtime);
-
-    await typeRepo("acme/widget");
-    await act(async () => {
-      button("load").click();
-    });
-    await act(async () => {
-      rows()[1]?.click();
-    });
+    await openPullA(runtime);
 
     expect(rows()[1]?.getAttribute("data-selected")).toBe("true");
     expect(rows()[0]?.getAttribute("data-selected")).toBe("false");
-    const pane = container.querySelector('[data-testid="pr-detail-placeholder"]');
-    expect(pane?.textContent).toContain("feat(apps): unify dashboard layout");
-    expect(pane?.textContent).toContain(STRINGS.detailPlaceholder);
+    const meta = container.querySelector('[data-testid="pr-meta"]');
+    expect(meta?.textContent).toContain("feat(apps): unify dashboard layout");
   });
 
   it("moves the selection with the arrow keys", async () => {
@@ -303,6 +427,269 @@ describe("selecting a pull", () => {
     });
 
     expect(rows()[0]?.getAttribute("data-selected")).toBe("true");
+  });
+});
+
+describe("the meta header", () => {
+  it("reads the pull's identity: number, title, author, branches, state and each reviewer's acceptance", async () => {
+    const { runtime } = fakeRuntime();
+    await openPullA(runtime);
+
+    const meta = container.querySelector('[data-testid="pr-meta"]');
+    const text = meta?.textContent ?? "";
+    expect(text).toContain("#51");
+    expect(text).toContain("feat(apps): unify dashboard layout");
+    expect(text).toContain("Teammate A");
+    expect(text).toContain("feature/dashboard-style → develop");
+    expect(text).toContain(STRINGS.stateOpen);
+    expect(text).toContain(STRINGS.assigneesLabel);
+    expect(text).toContain("reviewer-a");
+    expect(text).toContain(STRINGS.accepted);
+    expect(text).toContain("reviewer-b");
+    expect(text).toContain(STRINGS.pendingReview);
+  });
+});
+
+describe("the file list", () => {
+  it("lists the three-dot changes largest first, with status marks and churn", async () => {
+    const { runtime, calls } = fakeRuntime();
+    await openPullA(runtime);
+
+    expect(calls).toContainEqual({ kind: "files", owner: "acme", repo: "widget", number: 51 });
+    const rendered = fileRows();
+    expect(rendered.map(row => row.getAttribute("data-path"))).toEqual([
+      "src/dashboard/StatCard.ts",
+      "src/dashboard/NewPanel.ts",
+      "assets/logo.png",
+    ]);
+    expect(rendered[0]?.textContent).toContain("StatCard.ts");
+    expect(rendered[0]?.textContent).toContain("+6 −3");
+    expect(rendered[1]?.textContent).toContain("+3");
+    expect(rendered[1]?.textContent).not.toContain("−0");
+    expect(rendered[2]?.textContent).not.toContain("+0");
+    expect(container.textContent).toContain("3 个改动文件");
+  });
+
+  it("opens the largest change automatically, so selecting a pull lands on a diff", async () => {
+    const { runtime, calls } = fakeRuntime();
+    await openPullA(runtime);
+
+    expect(fileRows()[0]?.getAttribute("data-selected")).toBe("true");
+    expect(calls).toContainEqual({ kind: "diff", owner: "acme", repo: "widget", number: 51, path: "src/dashboard/StatCard.ts" });
+    expect(diffLines().length).toBeGreaterThan(0);
+  });
+
+  it("switches the diff when another file is clicked", async () => {
+    const { runtime, calls } = fakeRuntime();
+    await openPullA(runtime);
+
+    await act(async () => {
+      fileRows()[1]?.click();
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(fileRows()[1]?.getAttribute("data-selected")).toBe("true");
+    expect(calls).toContainEqual({ kind: "diff", owner: "acme", repo: "widget", number: 51, path: "src/dashboard/NewPanel.ts" });
+    expect(diffLines().map(line => line.querySelector('[data-testid="diff-text"]')?.textContent)).toEqual([
+      "export const panel = 1;",
+      "export default panel;",
+    ]);
+  });
+
+  it("says so when the comparison was truncated, without hiding the files it did answer", async () => {
+    const { runtime } = fakeRuntime({ files: { ...FILES, truncated: true } });
+    await openPullA(runtime);
+
+    expect(container.querySelector('[data-testid="files-truncated"]')?.textContent).toBe(STRINGS.filesTruncated);
+    expect(fileRows()).toHaveLength(3);
+  });
+
+  it("renders a pull with no changes as an empty state", async () => {
+    const { runtime } = fakeRuntime({ files: { ok: true, files: [], mergeBaseSha: "8".repeat(40), truncated: false } });
+    await openPullA(runtime);
+
+    expect(container.textContent).toContain(STRINGS.filesEmpty);
+    expect(diffLines()).toHaveLength(0);
+  });
+
+  it("renders a file-list failure as a sentence in the review pane", async () => {
+    const { runtime } = fakeRuntime({ files: { ok: false, error: "rate-limited" } });
+    await openPullA(runtime);
+
+    expect(container.querySelector('[data-testid="pr-detail"]')?.textContent).toContain(STRINGS.errorRateLimited);
+    expect(fileRows()).toHaveLength(0);
+  });
+});
+
+describe("the whole-file diff", () => {
+  it("spreads the change through the file with both line-number gutters and tinted rows", async () => {
+    const { runtime } = fakeRuntime();
+    await openPullA(runtime);
+
+    const body = container.querySelector('[data-testid="pr-diff-body"]');
+    expect(body?.getAttribute("data-mode")).toBe("full");
+    const lines = diffLines();
+    expect(lines.map(line => line.getAttribute("data-kind"))).toEqual(["context", "add", "context"]);
+    expect(lines.map(line => line.querySelector('[data-testid="diff-old"]')?.textContent)).toEqual(["1", "", "2"]);
+    expect(lines.map(line => line.querySelector('[data-testid="diff-new"]')?.textContent)).toEqual(["1", "2", "3"]);
+    expect(lines[1]?.querySelector('[data-testid="diff-text"]')?.textContent).toBe("  trend: \"up\" | \"down\";");
+    // A whole file carries no hunk headers: the file itself is the context.
+    expect(container.querySelectorAll('[data-testid="diff-hunk"]')).toHaveLength(0);
+    // The landing target: the first changed row is marked for the scroll.
+    expect(lines[1]?.getAttribute("data-first-change")).toBe("true");
+    expect(lines[0]?.getAttribute("data-first-change")).toBeNull();
+  });
+
+  it("falls back to hunk headers when the whole file could not be read", async () => {
+    const { runtime } = fakeRuntime({
+      diffs: { "src/dashboard/StatCard.ts": HUNKS_ONLY_DIFF },
+    });
+    await openPullA(runtime);
+
+    const body = container.querySelector('[data-testid="pr-diff-body"]');
+    expect(body?.getAttribute("data-mode")).toBe("diff");
+    expect(container.querySelector('[data-testid="diff-hunk"]')?.textContent).toBe("@@ -1,2 +1,3 @@");
+    expect(diffLines()).toHaveLength(3);
+  });
+
+  it("says the patch is truncated instead of pretending the hunks are the file", async () => {
+    const { runtime } = fakeRuntime({
+      diffs: {
+        "src/dashboard/StatCard.ts": {
+          ok: true,
+          diff: {
+            kind: "text",
+            path: "src/dashboard/StatCard.ts",
+            truncated: true,
+            hunks: [
+              {
+                oldStart: 1,
+                oldLines: 1,
+                newStart: 1,
+                newLines: 2,
+                lines: [
+                  { kind: "context", oldLine: 1, newLine: 1, text: "export interface StatCardProps {" },
+                  { kind: "add", oldLine: null, newLine: 2, text: "  trend: \"up\" | \"down\";" },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    });
+    await openPullA(runtime);
+
+    expect(container.querySelector('[data-testid="diff-truncated"]')?.textContent).toBe(STRINGS.diffTruncated);
+  });
+
+  it("draws an added file as a plain file: one gutter, no sign column", async () => {
+    const { runtime } = fakeRuntime();
+    await openPullA(runtime);
+    await act(async () => {
+      fileRows()[1]?.click();
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    const body = container.querySelector('[data-testid="pr-diff-body"]');
+    expect(body?.getAttribute("data-mode")).toBe("file");
+    const lines = diffLines();
+    expect(lines.map(line => line.querySelector('[data-testid="diff-new"]')?.textContent)).toEqual(["1", "2"]);
+    expect(lines[0]?.querySelector('[data-testid="diff-old"]')).toBeNull();
+    expect(lines[0]?.querySelector('[data-testid="diff-sign"]')).toBeNull();
+  });
+
+  it("draws a deleted file as the old side whole, every line a deletion", async () => {
+    const { runtime } = fakeRuntime({
+      files: {
+        ok: true,
+        files: [{ filename: "src/Legacy.ts", status: "removed", additions: 0, deletions: 2, truncated: false }],
+        mergeBaseSha: "8".repeat(40),
+        truncated: false,
+      },
+      diffs: {
+        "src/Legacy.ts": { ok: true, diff: { kind: "deleted", path: "src/Legacy.ts", lines: ["const legacy = true;", "export default legacy;"] } },
+      },
+    });
+    await openPullA(runtime);
+
+    const lines = diffLines();
+    expect(lines.map(line => line.getAttribute("data-kind"))).toEqual(["del", "del"]);
+    expect(lines.map(line => line.querySelector('[data-testid="diff-old"]')?.textContent)).toEqual(["1", "2"]);
+    expect(lines.map(line => line.querySelector('[data-testid="diff-new"]')?.textContent)).toEqual(["", ""]);
+  });
+
+  it("reports a binary by size instead of drawing bytes", async () => {
+    const { runtime } = fakeRuntime();
+    await openPullA(runtime);
+    await act(async () => {
+      fileRows()[2]?.click();
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(container.querySelector('[data-testid="pr-diff"]')?.textContent).toContain("二进制文件 10 B");
+    expect(diffLines()).toHaveLength(0);
+  });
+
+  it("reports an unknown size honestly when even the size could not be read", async () => {
+    const { runtime } = fakeRuntime({
+      diffs: { "assets/logo.png": { ok: true, diff: { kind: "binary", path: "assets/logo.png", bytes: null } } },
+    });
+    await openPullA(runtime);
+    await act(async () => {
+      fileRows()[2]?.click();
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(container.querySelector('[data-testid="pr-diff"]')?.textContent).toContain(STRINGS.diffUnknownSize);
+  });
+
+  it("renders a diff failure as a sentence, keeping the file list readable", async () => {
+    const { runtime } = fakeRuntime({
+      diffs: { "src/dashboard/StatCard.ts": { ok: false, error: "too-large" } },
+    });
+    await openPullA(runtime);
+
+    expect(container.querySelector('[data-testid="pr-diff"]')?.textContent).toContain(STRINGS.errorTooLarge);
+    expect(fileRows()).toHaveLength(3);
+  });
+});
+
+describe("the highlighted diff", () => {
+  it("paints the tokens it is given and leaves the row text whole", async () => {
+    const { runtime } = fakeRuntime();
+    const calls: string[] = [];
+    await openPullA(runtime, {
+      async highlight(path, layout) {
+        calls.push(path);
+        expect(layout.firstLine).toBe("export interface StatCardProps {");
+        return new Map([["x:2", [{ from: 2, to: 7, className: "hl-syn-keyword" }]]]);
+      },
+    });
+
+    expect(calls).toEqual(["src/dashboard/StatCard.ts"]);
+    const added = diffLines()[1];
+    expect(added?.querySelector('[data-testid="diff-text"]')?.textContent).toBe("  trend: \"up\" | \"down\";");
+    expect(added?.querySelector('.hl-syn-keyword')?.textContent).toBe("trend");
+  });
+
+  it("shows plain text when the highlighter rejects", async () => {
+    const { runtime } = fakeRuntime();
+    await openPullA(runtime, {
+      async highlight() {
+        throw new Error("chunk 404");
+      },
+    });
+
+    expect(diffLines()[1]?.querySelector('[data-testid="diff-text"]')?.textContent).toBe("  trend: \"up\" | \"down\";");
+    expect(container.querySelectorAll(".hl-syn-keyword")).toHaveLength(0);
   });
 });
 
@@ -326,6 +713,12 @@ describe("answers that arrive out of order", () => {
       },
       async loadPull() {
         throw new Error("not used in this slice");
+      },
+      async loadFiles() {
+        return FILES;
+      },
+      async loadDiff() {
+        return STATCARD_DIFF;
       },
     };
     await mount(runtime);
@@ -352,10 +745,51 @@ describe("answers that arrive out of order", () => {
     expect(rows()).toHaveLength(1);
     expect(rows()[0]?.textContent).toContain("second repo pull");
   });
+
+  it("shows only the newest file's diff when two reads race", async () => {
+    let resolveStatCard: ((value: FileDiffResult) => void) | undefined;
+    let resolveNewPanel: ((value: FileDiffResult) => void) | undefined;
+    const { runtime } = fakeRuntime();
+    const racing: PrReviewRuntime = {
+      ...runtime,
+      loadDiff(_owner, _repo, _number, path) {
+        return new Promise<FileDiffResult>(resolve => {
+          if (path === "src/dashboard/StatCard.ts") resolveStatCard = resolve;
+          else resolveNewPanel = resolve;
+        });
+      },
+    };
+    await mount(racing);
+    await typeRepo("acme/widget");
+    await act(async () => {
+      button("load").click();
+    });
+    await act(async () => {
+      rows()[1]?.click();
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    // The auto-opened StatCard read is in flight; click NewPanel before it lands.
+    await act(async () => {
+      fileRows()[1]?.click();
+    });
+    await act(async () => {
+      resolveNewPanel?.(DIFFS["src/dashboard/NewPanel.ts"] as FileDiffResult);
+    });
+    await act(async () => {
+      resolveStatCard?.(STATCARD_DIFF);
+    });
+
+    expect(diffLines().map(line => line.querySelector('[data-testid="diff-text"]')?.textContent)).toEqual([
+      "export const panel = 1;",
+      "export default panel;",
+    ]);
+  });
 });
 
 describe("returning to the tab", () => {
-  it("remembers the repository and selection across a remount of the same session", async () => {
+  it("remembers the repository, the pull and the open file across a remount of the same session", async () => {
     const { runtime, calls } = fakeRuntime();
     const View = createPrReviewView({ strings: STRINGS, runtime });
 
@@ -370,6 +804,15 @@ describe("returning to the tab", () => {
       rows()[1]?.click();
     });
     await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      fileRows()[1]?.click();
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    await act(async () => {
       root.unmount();
     });
 
@@ -377,10 +820,18 @@ describe("returning to the tab", () => {
     await act(async () => {
       root.render(createElement(View, { sessionId: "s1" }));
     });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
 
     expect(input().value).toBe("acme/widget");
     expect(rows()).toHaveLength(2);
     expect(rows()[1]?.getAttribute("data-selected")).toBe("true");
+    expect(fileRows()[1]?.getAttribute("data-selected")).toBe("true");
     expect(calls.filter(call => call.kind === "pulls")).toHaveLength(2);
+    expect(diffLines().map(line => line.querySelector('[data-testid="diff-text"]')?.textContent)).toEqual([
+      "export const panel = 1;",
+      "export default panel;",
+    ]);
   });
 });

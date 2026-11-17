@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * The bundle as the loader actually receives it.
  *
@@ -6,6 +7,10 @@
  * that returns the wrong object, a registration literal minified away, a second
  * React smuggled into the startup half. So these cases evaluate the real files
  * against a fake loader and a fake page, then mount and import them.
+ *
+ * The environment is jsdom because a language chunk carries its own CodeMirror
+ * core, which reads a real document at module scope; the startup half is still
+ * evaluated against the minimal fake page, which is the stricter contract.
  *
  * Run `node scripts/build.mjs` first; the tests read what it wrote.
  */
@@ -23,7 +28,24 @@ const require = createRequire(join(packageRoot, "package.json"));
 /** One `__ModuleLoader__.load` call, captured from the fake window. */
 interface LoadCall {
   readonly id: string;
+  readonly chunk?: string;
   readonly factory: (require: (specifier: string) => unknown) => unknown;
+}
+
+/** Evaluate one lazy chunk artifact against the same fake loader. */
+function evaluateChunk(file: string): LoadCall {
+  const text = readFileSync(join(packageRoot, "lib", file), "utf8");
+  let call: LoadCall | undefined;
+  const window = {
+    __ModuleLoader__: {
+      load: (value: LoadCall) => {
+        call = value;
+      },
+    },
+  };
+  new Function("window", "document", text)(window, document);
+  if (call === undefined) throw new Error(`${file} never called __ModuleLoader__.load`);
+  return call;
 }
 
 /** The plugin object the factory is required to return. */
@@ -147,6 +169,64 @@ describe("the client bundle", () => {
     expect(bundle).not.toContain("node:");
     expect(bundle).not.toContain("react.production.min.js");
     expect(Buffer.byteLength(bundle)).toBeLessThan(48 * 1024);
+  });
+
+  it("keeps the catalogue and the grammars out of the boot bundle", () => {
+    // The catalogue rows and the editor are the two things the split exists to
+    // defer; their presence here would mean every page pays for a review.
+    expect(bundle).not.toContain("@codemirror");
+    expect(bundle).not.toContain("dockercompose");
+    expect(bundle).not.toContain("jsx-tags");
+    // The startup half must still name the chunk it promises to fetch.
+    expect(bundle).toContain("client.highlight.js");
+  });
+
+  it("hands the loader require over inside the factory, where it is reachable", () => {
+    // The hand-over must run in the wrapper itself: the returned plugin object
+    // is the default export, and the factory's `require` is unreachable after
+    // the factory returns. A missing hand-over leaves every diff monochrome.
+    expect(bundle).toContain("module.exports.boot?.(require);");
+  });
+});
+
+describe("the highlight chunk", () => {
+  it("loads under the package name with its chunk file, and decides languages", () => {
+    const call = evaluateChunk("client.highlight.js");
+    expect(call.id).toBe("dsh-pr-review");
+    expect(call.chunk).toBe("client.highlight.js");
+    const chunk = call.factory(require) as {
+      renderer: string;
+      boot?: (require: unknown) => void;
+      languageOf: (path: string, firstLine: string | undefined) => string | null;
+      tokenize: (text: string, id: string) => Promise<unknown>;
+    };
+    expect(chunk.renderer).toBe("highlight");
+    expect(typeof chunk.boot).toBe("function");
+    expect(typeof chunk.tokenize).toBe("function");
+    expect(chunk.languageOf("src/卡片.ts", undefined)).toBe("typescript");
+    expect(chunk.languageOf("logo.png", undefined)).toBeNull();
+    // An extensionless file is decided from its first line when the diff shows it.
+    expect(chunk.languageOf("run", "#!/bin/bash")).toBe("shellscript");
+  });
+});
+
+describe("a language chunk", () => {
+  it("tokenizes real text with the grammar it carries", async () => {
+    const call = evaluateChunk("client.lang-typescript.js");
+    expect(call.id).toBe("dsh-pr-review");
+    expect(call.chunk).toBe("client.lang-typescript.js");
+    const chunk = call.factory(require) as {
+      renderer: string;
+      tokenize: (text: string, id: string) => Promise<readonly (readonly { from: number; to: number; className: string }[])[]>;
+    };
+    expect(chunk.renderer).toBe("typescript");
+
+    const lines = await chunk.tokenize("const a = 1;\n// note", "typescript");
+
+    expect(lines).toHaveLength(2);
+    const classes = (lines[0] ?? []).map(span => span.className);
+    expect(classes).toContain("hl-syn-keyword");
+    expect((lines[1] ?? []).some(span => span.className === "hl-syn-comment")).toBe(true);
   });
 });
 

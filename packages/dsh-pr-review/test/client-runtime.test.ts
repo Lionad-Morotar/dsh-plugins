@@ -55,6 +55,29 @@ describe("the urls", () => {
 
     expect(urls[0]).toBe(`${ROUTE_PREFIX}/pull?owner=acme&repo=widget&number=51`);
   });
+
+  it("asks for the pull's file list by number", async () => {
+    const { fetchImpl, urls } = answering({ ok: true, files: [], mergeBaseSha: "", truncated: false });
+    const runtime = createHttpRuntime(fetchImpl);
+
+    await runtime.loadFiles("acme", "widget", 51);
+
+    expect(urls[0]).toBe(`${ROUTE_PREFIX}/files?owner=acme&repo=widget&number=51`);
+  });
+
+  it("asks for one file's diff with the path surviving the query round trip", async () => {
+    const { fetchImpl, urls } = answering({ ok: true, diff: { kind: "binary", path: "a.png", bytes: null } });
+    const runtime = createHttpRuntime(fetchImpl);
+
+    await runtime.loadDiff("acme", "widget", 51, "src/卡片 1.ts");
+
+    const url = new URL(urls[0] ?? "", "http://dsh.local");
+    expect(url.pathname).toBe(`${ROUTE_PREFIX}/diff`);
+    expect(url.searchParams.get("owner")).toBe("acme");
+    expect(url.searchParams.get("number")).toBe("51");
+    // The repository's slashes and a non-ASCII name are data, not URL structure.
+    expect(url.searchParams.get("path")).toBe("src/卡片 1.ts");
+  });
 });
 
 describe("the answers", () => {

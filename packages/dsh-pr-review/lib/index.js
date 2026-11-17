@@ -17,6 +17,25 @@ function pullStateOf(raw) {
   if (raw === null || raw === "") return "open";
   return PULL_STATES.includes(raw) ? raw : void 0;
 }
+function isSha(raw) {
+  return /^[0-9a-fA-F]{4,64}$/u.test(raw);
+}
+function safeRelativePath(raw) {
+  if (raw === "" || raw.includes("\0")) return void 0;
+  const unified = raw.split("\\").join("/");
+  if (unified.startsWith("/")) return void 0;
+  const kept = [];
+  for (const part of unified.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (kept.length === 0) return void 0;
+      kept.pop();
+      continue;
+    }
+    kept.push(part);
+  }
+  return kept.length === 0 ? void 0 : kept.join("/");
+}
 
 // src/host/contract.ts
 var PER_PAGE = 100;
@@ -33,6 +52,22 @@ function pullPath(owner, repo, number) {
   if (ownerSegment === void 0 || repoSegmentValue === void 0 || pull === void 0) return void 0;
   return `/repos/${ownerSegment}/${repoSegmentValue}/pulls/${String(pull)}`;
 }
+function comparePath(owner, repo, baseSha, headSha) {
+  const ownerSegment = repoSegment(owner);
+  const repoSegmentValue = repoSegment(repo);
+  if (ownerSegment === void 0 || repoSegmentValue === void 0) return void 0;
+  if (!isSha(baseSha) || !isSha(headSha)) return void 0;
+  return `/repos/${ownerSegment}/${repoSegmentValue}/compare/${baseSha}...${headSha}`;
+}
+function contentsPath(owner, repo, path, ref) {
+  const ownerSegment = repoSegment(owner);
+  const repoSegmentValue = repoSegment(repo);
+  const relative = safeRelativePath(path);
+  if (ownerSegment === void 0 || repoSegmentValue === void 0 || relative === void 0) return void 0;
+  if (!isSha(ref)) return void 0;
+  const encoded = relative.split("/").map((segment) => encodeURIComponent(segment)).join("/");
+  return `/repos/${ownerSegment}/${repoSegmentValue}/contents/${encoded}?ref=${ref}`;
+}
 async function readGiteeToken(credentials) {
   const record = await credentials.readRecord(CREDENTIAL_KEY);
   if (record === void 0 || record.kind !== "api-key") return void 0;
@@ -45,6 +80,109 @@ async function describeGiteeCredential(credentials) {
 function giteeUrl(path, token) {
   const separator = path.includes("?") ? "&" : "?";
   return `${GITEE_API_BASE}${path}${separator}access_token=${encodeURIComponent(token)}`;
+}
+
+// src/host/diff.ts
+var MAX_DIFF_BYTES = 1024 * 1024;
+var MAX_DIFF_LINES = 5e3;
+function splitLines(text) {
+  if (text === "") return [];
+  const lines = text.split("\n");
+  if (lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+function parseHunkHeader(line) {
+  const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/u.exec(line);
+  if (match === null) return null;
+  const heading = match[5] ?? "";
+  return {
+    oldStart: Number.parseInt(match[1] ?? "0", 10),
+    oldLines: Number.parseInt(match[2] ?? "1", 10),
+    newStart: Number.parseInt(match[3] ?? "0", 10),
+    newLines: Number.parseInt(match[4] ?? "1", 10),
+    ...heading === "" ? {} : { heading }
+  };
+}
+function parseHunks(text) {
+  const hunks = [];
+  let current = null;
+  const flush = () => {
+    if (current === null) return;
+    hunks.push({ ...current.header, lines: current.lines });
+    current = null;
+  };
+  for (const line of splitLines(text)) {
+    const header = parseHunkHeader(line);
+    if (header !== null) {
+      flush();
+      current = { header, lines: [], oldLine: header.oldStart, newLine: header.newStart };
+      continue;
+    }
+    if (current === null) continue;
+    if (line.startsWith("\\")) continue;
+    const marker = line[0];
+    const body = line.slice(1);
+    if (marker === "+") {
+      current.lines.push({ kind: "add", oldLine: null, newLine: current.newLine, text: body });
+      current.newLine += 1;
+    } else if (marker === "-") {
+      current.lines.push({ kind: "del", oldLine: current.oldLine, newLine: null, text: body });
+      current.oldLine += 1;
+    } else {
+      current.lines.push({ kind: "context", oldLine: current.oldLine, newLine: current.newLine, text: body });
+      current.oldLine += 1;
+      current.newLine += 1;
+    }
+  }
+  flush();
+  return hunks;
+}
+function byteLength(text) {
+  return new TextEncoder().encode(text).length;
+}
+function overBudget(text) {
+  if (byteLength(text) > MAX_DIFF_BYTES) return true;
+  return splitLines(text).length > MAX_DIFF_LINES;
+}
+function wholeFileLines(text) {
+  if (overBudget(text)) return void 0;
+  return splitLines(text);
+}
+function clampHunks(hunks) {
+  const kept = [];
+  let lines = 0;
+  for (const hunk of hunks) {
+    const room = MAX_DIFF_LINES - lines;
+    if (room <= 0) break;
+    if (hunk.lines.length <= room) {
+      kept.push(hunk);
+      lines += hunk.lines.length;
+      continue;
+    }
+    kept.push({ ...hunk, lines: hunk.lines.slice(0, room) });
+    break;
+  }
+  return kept;
+}
+function covers(full, hunks) {
+  for (const hunk of hunks) {
+    if (hunk.newLines > 0 && hunk.newStart + hunk.newLines - 1 > full.length) return false;
+  }
+  return true;
+}
+function assembleTextDiff(path, file, patch, full) {
+  const hunks = parseHunks(patch);
+  const lineCount = hunks.reduce((total, hunk) => total + hunk.lines.length, 0);
+  const truncated = file.truncated || byteLength(patch) > MAX_DIFF_BYTES || lineCount > MAX_DIFF_LINES;
+  const kept = truncated ? clampHunks(hunks) : hunks;
+  const attachable = !truncated && full !== void 0 && !overBudget(full.join("\n")) && covers(full, kept) ? full : void 0;
+  return {
+    kind: "text",
+    path,
+    hunks: kept,
+    truncated,
+    ...attachable === void 0 ? {} : { full: attachable }
+  };
 }
 
 // src/host/gitee.ts
@@ -95,6 +233,63 @@ function projectPull(raw) {
     updatedAt: stringOf(record.updated_at),
     assignees: assigneesOf(record.assignees)
   };
+}
+var COMPARE_STATUSES = ["added", "modified", "removed", "renamed"];
+function countOf(value) {
+  const parsed = typeof value === "number" ? value : Number.parseInt(stringOf(value), 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+}
+function projectCompareFile(record) {
+  if (record === void 0) return void 0;
+  const filename = stringOf(record.filename);
+  if (filename === "") return void 0;
+  const status = stringOf(record.status);
+  return {
+    filename,
+    status: COMPARE_STATUSES.includes(status) ? status : "unknown",
+    additions: countOf(record.additions),
+    deletions: countOf(record.deletions),
+    truncated: record.truncated === true
+  };
+}
+function projectCompare(raw) {
+  const record = asRecord(raw);
+  if (record === void 0 || !Array.isArray(record.files)) return void 0;
+  const files = [];
+  for (const entry of record.files) {
+    const file = projectCompareFile(asRecord(entry));
+    if (file !== void 0) files.push(file);
+  }
+  const commits = [];
+  if (Array.isArray(record.commits)) {
+    for (const entry of record.commits) {
+      const commit = asRecord(entry);
+      const sha = stringOf(commit?.sha);
+      if (sha === "") continue;
+      const message = stringOf(asRecord(commit?.commit)?.message) || stringOf(commit?.message);
+      commits.push({ sha, message });
+    }
+  }
+  return {
+    files,
+    mergeBaseSha: stringOf(asRecord(record.merge_base_commit)?.sha),
+    truncated: record.truncated === true,
+    ...Array.isArray(record.commits) ? { commits } : {}
+  };
+}
+function contentsText(raw) {
+  const record = asRecord(raw);
+  if (record === void 0 || !("content" in record) && !("encoding" in record)) return void 0;
+  const sizeValue = record.size;
+  const size = typeof sizeValue === "number" && Number.isFinite(sizeValue) && sizeValue >= 0 ? sizeValue : null;
+  if (record.encoding !== "base64" || typeof record.content !== "string") return { text: void 0, size };
+  try {
+    const binary = atob(record.content.replace(/\s/gu, ""));
+    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), size };
+  } catch {
+    return { text: void 0, size };
+  }
 }
 async function readBounded(response, maxBytes) {
   const declared = Number(response.headers.get("content-length") ?? "");
@@ -167,6 +362,31 @@ function createGiteeClient(options = {}) {
       }
     }
   }
+  async function readPull(owner, repo, number, token, signal) {
+    const path = pullPath(owner, repo, number);
+    if (path === void 0) return { ok: false, error: "bad-request" };
+    const outcome = await read(path, token, signal);
+    if (!outcome.ok) return outcome;
+    const summary = projectPull(outcome.body);
+    if (summary === void 0) return { ok: false, error: "upstream" };
+    const record = asRecord(outcome.body);
+    const detail = { ...summary, body: stringOf(record?.body) };
+    return { ok: true, pull: detail };
+  }
+  async function readContents(owner, repo, path, ref, token, signal) {
+    const built = contentsPath(owner, repo, path, ref);
+    if (built === void 0) return { ok: false, error: "bad-request" };
+    const outcome = await read(built, token, signal);
+    if (!outcome.ok) return outcome;
+    const decoded = contentsText(outcome.body);
+    if (decoded === void 0) return { ok: false, error: "upstream" };
+    return { ok: true, text: decoded.text, size: decoded.size };
+  }
+  async function readWholeFile(owner, repo, path, ref, token, signal) {
+    const contents = await readContents(owner, repo, path, ref, token, signal);
+    if (!contents.ok || contents.text === void 0) return void 0;
+    return wholeFileLines(contents.text);
+  }
   return {
     async listPulls(owner, repo, state, token, signal) {
       const path = pullsPath(owner, repo, state);
@@ -181,16 +401,47 @@ function createGiteeClient(options = {}) {
       }
       return { ok: true, pulls, truncated: outcome.body.length >= PER_PAGE };
     },
-    async getPull(owner, repo, number, token, signal) {
-      const path = pullPath(owner, repo, number);
+    getPull: readPull,
+    contents: readContents,
+    async listFiles(owner, repo, number, token, signal) {
+      const detail = await readPull(owner, repo, number, token, signal);
+      if (!detail.ok) return detail;
+      const path = comparePath(owner, repo, detail.pull.base.sha, detail.pull.head.sha);
       if (path === void 0) return { ok: false, error: "bad-request" };
       const outcome = await read(path, token, signal);
       if (!outcome.ok) return outcome;
-      const summary = projectPull(outcome.body);
-      if (summary === void 0) return { ok: false, error: "upstream" };
+      const compare = projectCompare(outcome.body);
+      if (compare === void 0) return { ok: false, error: "upstream" };
+      return { ok: true, ...compare };
+    },
+    async fileDiff(owner, repo, number, path, token, signal) {
+      const detail = await readPull(owner, repo, number, token, signal);
+      if (!detail.ok) return detail;
+      const compareUrl = comparePath(owner, repo, detail.pull.base.sha, detail.pull.head.sha);
+      if (compareUrl === void 0) return { ok: false, error: "bad-request" };
+      const outcome = await read(compareUrl, token, signal);
+      if (!outcome.ok) return outcome;
       const record = asRecord(outcome.body);
-      const detail = { ...summary, body: stringOf(record?.body) };
-      return { ok: true, pull: detail };
+      const rawFiles = Array.isArray(record?.files) ? record.files : [];
+      const fileRecord = asRecord(rawFiles.find((entry) => asRecord(entry)?.filename === path));
+      const file = projectCompareFile(fileRecord);
+      if (file === void 0 || fileRecord === void 0) return { ok: false, error: "bad-request" };
+      const patch = typeof fileRecord.patch === "string" ? fileRecord.patch : "";
+      const ref = file.status === "removed" ? detail.pull.base.sha : detail.pull.head.sha;
+      if (patch === "") {
+        const contents = await readContents(owner, repo, path, ref, token, signal);
+        return { ok: true, diff: { kind: "binary", path, bytes: contents.ok ? contents.size : null } };
+      }
+      if (file.status === "removed" || file.status === "added") {
+        const contents = await readContents(owner, repo, path, ref, token, signal);
+        if (!contents.ok) return contents;
+        if (contents.text === void 0) return { ok: true, diff: { kind: "binary", path, bytes: contents.size } };
+        const lines = wholeFileLines(contents.text);
+        if (lines === void 0) return { ok: false, error: "too-large" };
+        return { ok: true, diff: { kind: file.status === "removed" ? "deleted" : "added", path, lines } };
+      }
+      const full = file.truncated || overBudget(patch) ? void 0 : await readWholeFile(owner, repo, path, ref, token, signal);
+      return { ok: true, diff: assembleTextDiff(path, file, patch, full) };
     }
   };
 }
@@ -221,6 +472,21 @@ async function handlePrReviewRequest(deps, request) {
       const number = pullNumber(url.searchParams.get("number") ?? "");
       if (owner === void 0 || repo === void 0 || number === void 0) return badRequest();
       return { status: 200, body: await deps.loadPull({ owner, repo, number }) };
+    }
+    if (suffix === "files") {
+      const owner = repoSegment(url.searchParams.get("owner") ?? "");
+      const repo = repoSegment(url.searchParams.get("repo") ?? "");
+      const number = pullNumber(url.searchParams.get("number") ?? "");
+      if (owner === void 0 || repo === void 0 || number === void 0) return badRequest();
+      return { status: 200, body: await deps.loadFiles({ owner, repo, number }) };
+    }
+    if (suffix === "diff") {
+      const owner = repoSegment(url.searchParams.get("owner") ?? "");
+      const repo = repoSegment(url.searchParams.get("repo") ?? "");
+      const number = pullNumber(url.searchParams.get("number") ?? "");
+      const path = safeRelativePath(url.searchParams.get("path") ?? "");
+      if (owner === void 0 || repo === void 0 || number === void 0 || path === void 0) return badRequest();
+      return { status: 200, body: await deps.loadDiff({ owner, repo, number, path }) };
     }
     return { status: 404, body: { ok: false, error: "bad-request" } };
   } catch {
@@ -295,6 +561,16 @@ function apply(ctx) {
       const token = credentials === void 0 ? void 0 : await readGiteeToken(credentials);
       if (token === void 0) return { ok: false, error: "no-credential" };
       return client.getPull(query.owner, query.repo, query.number, token, signal);
+    },
+    async loadFiles(query, signal) {
+      const token = credentials === void 0 ? void 0 : await readGiteeToken(credentials);
+      if (token === void 0) return { ok: false, error: "no-credential" };
+      return client.listFiles(query.owner, query.repo, query.number, token, signal);
+    },
+    async loadDiff(query, signal) {
+      const token = credentials === void 0 ? void 0 : await readGiteeToken(credentials);
+      if (token === void 0) return { ok: false, error: "no-credential" };
+      return client.fileDiff(query.owner, query.repo, query.number, query.path, token, signal);
     }
   };
   whenWebServer(host, (webServer) => {

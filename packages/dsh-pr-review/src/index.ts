@@ -89,7 +89,7 @@ function whenWebServer(ctx: HostContext, onReady: (webServer: WebServerFace) => 
 }
 
 /**
- * Mount the host half: the Gitee data layer behind three read routes.
+ * Mount the host half: the Gitee data layer behind five read routes.
  * @param ctx - the Cordis context the Loader provides.
  */
 export function apply(ctx: Context): void {
@@ -114,6 +114,18 @@ export function apply(ctx: Context): void {
       const token = credentials === undefined ? undefined : await readGiteeToken(credentials);
       if (token === undefined) return { ok: false, error: "no-credential" };
       return client.getPull(query.owner, query.repo, query.number, token, signal);
+    },
+
+    async loadFiles(query, signal) {
+      const token = credentials === undefined ? undefined : await readGiteeToken(credentials);
+      if (token === undefined) return { ok: false, error: "no-credential" };
+      return client.listFiles(query.owner, query.repo, query.number, token, signal);
+    },
+
+    async loadDiff(query, signal) {
+      const token = credentials === undefined ? undefined : await readGiteeToken(credentials);
+      if (token === undefined) return { ok: false, error: "no-credential" };
+      return client.fileDiff(query.owner, query.repo, query.number, query.path, token, signal);
     },
   };
 

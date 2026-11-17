@@ -4,20 +4,23 @@
  * the host.
  *
  * The path builders are the whitelist. A caller cannot hand this package a raw
- * URL or a path fragment: the only two shapes it can construct are the pull
- * list and one pull's detail, both GET reads, so "this package cannot write"
- * is a property of the code rather than of the callers' discipline.
+ * URL or a path fragment: the only shapes it can construct are the pull list,
+ * one pull's detail, one three-dot compare and one file's contents, all GET
+ * reads, so "this package cannot write" is a property of the code rather than
+ * of the callers' discipline.
  */
 import { describe, expect, it } from "vitest";
 
 import {
+  comparePath,
+  contentsPath,
   describeGiteeCredential,
   pullPath,
   pullsPath,
   readGiteeToken,
   type CredentialsFace,
 } from "../src/host/contract.ts";
-import { CREDENTIAL_KEY, ROUTE_PREFIX } from "../src/shared.ts";
+import { CREDENTIAL_KEY, ROUTE_PREFIX, safeRelativePath } from "../src/shared.ts";
 
 /** A fake credentials service over one stored record. */
 function credentials(record: unknown, info?: { configured: boolean; writable: boolean }): CredentialsFace {
@@ -54,6 +57,71 @@ describe("the read-only endpoint whitelist", () => {
   it("refuses a pull number that is not a positive integer", () => {
     for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(pullPath("acme", "widget", bad)).toBeUndefined();
+    }
+  });
+});
+
+describe("the compare endpoint", () => {
+  const BASE = "89eb5416a1b2c3d4e5f60718293a4b5c6d7e8f90";
+  const HEAD = "c50a3b77d94e2f1a8b6c5d4e3f2a1b0c9d8e7f6a";
+
+  it("builds the three-dot path, base first, so the merge base pins the file set", () => {
+    expect(comparePath("acme", "widget", BASE, HEAD)).toBe(`/repos/acme/widget/compare/${BASE}...${HEAD}`);
+  });
+
+  it("refuses a sha that is not hexadecimal, so revision syntax never reaches the URL", () => {
+    for (const bad of ["", "main", "HEAD", "abc", "g".repeat(40), `${BASE}..${HEAD}`, "a b", "a?b"]) {
+      expect(comparePath("acme", "widget", bad, HEAD)).toBeUndefined();
+      expect(comparePath("acme", "widget", BASE, bad)).toBeUndefined();
+    }
+  });
+
+  it("refuses repository segments that could climb out of the path", () => {
+    expect(comparePath("../etc", "widget", BASE, HEAD)).toBeUndefined();
+    expect(comparePath("acme", "a/b", BASE, HEAD)).toBeUndefined();
+  });
+});
+
+describe("the contents endpoint", () => {
+  const HEAD = "c50a3b77d94e2f1a8b6c5d4e3f2a1b0c9d8e7f6a";
+
+  it("builds the path with the ref as a query parameter", () => {
+    expect(contentsPath("acme", "widget", "src/dashboard/StatCard.ts", HEAD)).toBe(
+      `/repos/acme/widget/contents/src/dashboard/StatCard.ts?ref=${HEAD}`,
+    );
+  });
+
+  it("percent-encodes each segment, so a space or a Chinese name stays one segment", () => {
+    expect(contentsPath("acme", "widget", "src/卡片 1.ts", HEAD)).toBe(
+      `/repos/acme/widget/contents/src/${encodeURIComponent("卡片 1.ts")}?ref=${HEAD}`,
+    );
+  });
+
+  it("refuses a path that escapes the repository, however it is spelled", () => {
+    for (const bad of ["", "/etc/passwd", "../secret", "a/../../secret", "a\\..\\..\\secret", "a\0b", ".", "a/.."]) {
+      expect(contentsPath("acme", "widget", bad, HEAD)).toBeUndefined();
+    }
+  });
+
+  it("refuses a ref that is not a commit sha", () => {
+    expect(contentsPath("acme", "widget", "a.ts", "main")).toBeUndefined();
+    expect(contentsPath("acme", "widget", "a.ts", "")).toBeUndefined();
+  });
+});
+
+describe("safeRelativePath", () => {
+  it("keeps a repository-relative path as itself", () => {
+    expect(safeRelativePath("src/client/view.tsx")).toBe("src/client/view.tsx");
+    expect(safeRelativePath("README.md")).toBe("README.md");
+  });
+
+  it("normalizes interior dot segments without climbing out", () => {
+    expect(safeRelativePath("src/./client/../host/diff.ts")).toBe("src/host/diff.ts");
+  });
+
+  it("refuses absolute paths, escapes and NUL", () => {
+    for (const bad of ["", "/abs", "../up", "a/../../up", "..", "a\0b"]) {
+      expect(safeRelativePath(bad)).toBeUndefined();
     }
   });
 });

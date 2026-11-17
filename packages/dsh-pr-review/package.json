@@ -59,6 +59,8 @@
     }
   },
   "dependencies": {
+    "dsh-text-highlight": "workspace:*",
+    "dsh-text-languages": "workspace:*",
     "dsh-workbench-core": "workspace:*"
   }
 }

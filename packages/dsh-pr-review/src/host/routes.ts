@@ -10,8 +10,10 @@
  *   GET /pr-review/api/credential                          presence and writability, never a value
  *   GET /pr-review/api/pulls?owner=&repo=&state=           the pull list projection
  *   GET /pr-review/api/pull?owner=&repo=&number=           one pull's detail projection
+ *   GET /pr-review/api/files?owner=&repo=&number=          the pull's three-dot file list
+ *   GET /pr-review/api/diff?owner=&repo=&number=&path=     one changed file's whole-file diff
  *
- * Two conventions run through all three and are worth stating once.
+ * Two conventions run through all of them and are worth stating once.
  *
  * A domain failure is a 200 carrying an error code. "No token configured",
  * "that repository is not visible to this token", "the platform is rate
@@ -31,7 +33,10 @@ import {
   pullNumber,
   pullStateOf,
   repoSegment,
+  safeRelativePath,
+  type CompareFilesResult,
   type CredentialStatus,
+  type FileDiffResult,
   type PullDetailResult,
   type PullListResult,
   type PullState,
@@ -60,6 +65,12 @@ export interface PullDetailQuery {
   readonly number: number;
 }
 
+/** The single file diff question, after validation. */
+export interface PullDiffQuery extends PullDetailQuery {
+  /** The repository-relative path, normalized and refused when it escapes. */
+  readonly path: string;
+}
+
 /** Everything the routes need from the host-half assembly. */
 export interface PrReviewRouteDeps {
   /** The credential's configuration surface; never carries a value. */
@@ -68,6 +79,10 @@ export interface PrReviewRouteDeps {
   loadPulls(query: PullListQuery, signal?: AbortSignal): Promise<PullListResult>;
   /** One pull's detail. */
   loadPull(query: PullDetailQuery, signal?: AbortSignal): Promise<PullDetailResult>;
+  /** One pull's three-dot file list. */
+  loadFiles(query: PullDetailQuery, signal?: AbortSignal): Promise<CompareFilesResult>;
+  /** One changed file's diff. */
+  loadDiff(query: PullDiffQuery, signal?: AbortSignal): Promise<FileDiffResult>;
 }
 
 /** One request, as the pure handler sees it. */
@@ -123,6 +138,25 @@ export async function handlePrReviewRequest(
       const number = pullNumber(url.searchParams.get("number") ?? "");
       if (owner === undefined || repo === undefined || number === undefined) return badRequest();
       return { status: 200, body: await deps.loadPull({ owner, repo, number }) };
+    }
+
+    if (suffix === "files") {
+      const owner = repoSegment(url.searchParams.get("owner") ?? "");
+      const repo = repoSegment(url.searchParams.get("repo") ?? "");
+      const number = pullNumber(url.searchParams.get("number") ?? "");
+      if (owner === undefined || repo === undefined || number === undefined) return badRequest();
+      return { status: 200, body: await deps.loadFiles({ owner, repo, number }) };
+    }
+
+    if (suffix === "diff") {
+      const owner = repoSegment(url.searchParams.get("owner") ?? "");
+      const repo = repoSegment(url.searchParams.get("repo") ?? "");
+      const number = pullNumber(url.searchParams.get("number") ?? "");
+      // The path is validated before any read: an escaping path must not even
+      // spend the pull detail request, let alone reach the contents URL.
+      const path = safeRelativePath(url.searchParams.get("path") ?? "");
+      if (owner === undefined || repo === undefined || number === undefined || path === undefined) return badRequest();
+      return { status: 200, body: await deps.loadDiff({ owner, repo, number, path }) };
     }
 
     return { status: 404, body: { ok: false, error: "bad-request" } };

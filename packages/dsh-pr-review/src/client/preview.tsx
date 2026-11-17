@@ -14,12 +14,39 @@
  * and a scripted repository load so each state can be reached directly.
  */
 import { createRoot } from "react-dom/client";
+import type { LoaderRequire } from "dsh-text-highlight/contract.ts";
+import * as typescriptChunk from "dsh-text-highlight/chunks/typescript.tsx";
 
 import { ZH } from "./copy.ts";
 import { createFixtureRuntime } from "./fixture-runtime.ts";
+import { boot as bootHighlight } from "./highlight.ts";
+import * as highlightChunk from "./highlight-chunk.ts";
 import type { PrReviewRuntime } from "./runtime.ts";
 import { ensureStyles } from "./styles.ts";
 import { createPrReviewView, type PrReviewViewStrings } from "./view.tsx";
+
+/**
+ * Hand the highlight loader a require that answers from this bundle.
+ *
+ * The shipped tab fetches `client.highlight.js` and then one grammar chunk
+ * over the loader; the preview has no loader and no network, so the same two
+ * modules are bundled in and served from memory. The loader, the router and
+ * the chunk contract it exercises are the shipped ones — only the transport
+ * is replaced, which is exactly the seam the host owns.
+ */
+const previewRequire: LoaderRequire = Object.assign(
+  (specifier: string): unknown => {
+    throw new Error(`preview: unexpected sync require ${specifier}`);
+  },
+  {
+    async: async (specifier: string): Promise<unknown> => {
+      if (specifier === "./client.highlight.js") return highlightChunk;
+      if (specifier === "./client.lang-typescript.js") return typescriptChunk;
+      throw new Error(`preview: no chunk bundled for ${specifier}`);
+    },
+  },
+);
+bootHighlight(previewRequire);
 
 /** The attribute the host writes on `body` to select the dark palette. */
 const DARK_ATTRIBUTE = "data-ds-dark-theme";
@@ -47,7 +74,23 @@ const STRINGS: PrReviewViewStrings = {
   pullsCount: t("pullsCount"),
   truncated: t("truncated"),
   detailEmpty: t("detailEmpty"),
-  detailPlaceholder: t("detailPlaceholder"),
+  filesCount: t("filesCount"),
+  filesTruncated: t("filesTruncated"),
+  filesEmpty: t("filesEmpty"),
+  diffEmpty: t("diffEmpty"),
+  diffTruncated: t("diffTruncated"),
+  diffBinary: t("diffBinary"),
+  diffUnknownSize: t("diffUnknownSize"),
+  diffNoChange: t("diffNoChange"),
+  diffBadRequest: t("diffBadRequest"),
+  assigneesLabel: t("assigneesLabel"),
+  accepted: t("accepted"),
+  pendingReview: t("pendingReview"),
+  fileStatusAdded: t("fileStatusAdded"),
+  fileStatusModified: t("fileStatusModified"),
+  fileStatusRemoved: t("fileStatusRemoved"),
+  fileStatusRenamed: t("fileStatusRenamed"),
+  fileStatusUnknown: t("fileStatusUnknown"),
   stateOpen: t("stateOpen"),
   stateClosed: t("stateClosed"),
   stateMerged: t("stateMerged"),
@@ -66,7 +109,7 @@ const STRINGS: PrReviewViewStrings = {
 };
 
 /** Which static state the page should show. */
-type PreviewState = "list" | "empty" | "no-credential" | "error" | "loading" | "idle";
+type PreviewState = "list" | "diff" | "empty" | "no-credential" | "error" | "loading" | "idle";
 
 /**
  * Read the requested state from the query string.
@@ -75,7 +118,8 @@ type PreviewState = "list" | "empty" | "no-credential" | "error" | "loading" | "
  */
 function requestedState(search: string): PreviewState {
   const value = new URLSearchParams(search).get("state");
-  return value === "empty" ||
+  return value === "diff" ||
+    value === "empty" ||
     value === "no-credential" ||
     value === "error" ||
     value === "loading" ||
@@ -155,9 +199,42 @@ function driveLoad(): void {
   button.click();
 }
 
-/** Select the first row, so the list state shows the review pane's echo too. */
-function selectFirstRow(): void {
-  document.querySelector<HTMLElement>('[data-testid="pr-row"]')?.click();
+/**
+ * Select the first row, so the list state shows the review pane's echo too.
+ * Verified and retried for the same reason as the fixture pull's selection.
+ * @param attempts - how many frames left to try.
+ */
+function selectFirstRow(attempts = 60): void {
+  const row = document.querySelector<HTMLElement>('[data-testid="pr-row"]');
+  if (row === null) {
+    if (attempts > 0) requestAnimationFrame(() => selectFirstRow(attempts - 1));
+    return;
+  }
+  row.click();
+  if (row.getAttribute("data-selected") !== "true" && attempts > 0) {
+    requestAnimationFrame(() => selectFirstRow(attempts - 1));
+  }
+}
+
+/**
+ * Select the pull the compare fixture belongs to, so the diff state opens a
+ * whole-file review with a patch and a full new side behind it.
+ *
+ * The click is verified and retried: under a fast-forwarded clock the row can
+ * exist a frame before its handler answers, and a preview that silently shows
+ * the empty pane would be worse than one that waits.
+ * @param attempts - how many frames left to try.
+ */
+function selectFixturePull(attempts = 60): void {
+  const row = document.querySelector<HTMLElement>('[data-testid="pr-row"][data-number="51"]');
+  if (row === null) {
+    if (attempts > 0) requestAnimationFrame(() => selectFixturePull(attempts - 1));
+    return;
+  }
+  row.click();
+  if (row.getAttribute("data-selected") !== "true" && attempts > 0) {
+    requestAnimationFrame(() => selectFixturePull(attempts - 1));
+  }
 }
 
 /**
@@ -171,12 +248,14 @@ function mount(host: HTMLElement, state: PreviewState): void {
   createRoot(host).render(<View sessionId="preview" />);
 
   if (state === "idle") return;
-  // Wait for the commit, then drive the load. The populated list also selects
-  // its first row once the rows exist, so a screenshot of the default state
-  // shows both panes doing their job.
+  // Wait for the commit, then drive the load. The populated states also select
+  // a row once the rows exist, so a screenshot shows both panes doing their
+  // job; the diff state opens the fixture pull, whose file list auto-opens the
+  // largest change and lands on its first edit.
   whenPresent('[data-testid="repo-input"]', () => {
     driveLoad();
     if (state === "list") whenPresent('[data-testid="pr-row"]', selectFirstRow);
+    if (state === "diff") selectFixturePull();
   });
 }
 

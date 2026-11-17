@@ -15,7 +15,7 @@
 import { describe, expect, it } from "vitest";
 
 import { EN, ZH } from "../src/client/copy.ts";
-import clientPlugin, { apply, inject } from "../src/client/entry.ts";
+import clientPlugin, { apply, boot, inject } from "../src/client/entry.ts";
 import { LOCALE_NAMESPACE, PACKAGE_NAME, ROUTE_PREFIX, VIEW_ID, VIEW_ORDER, VIEW_SLOT } from "../src/shared.ts";
 import enMeta from "../locale/en.json" with { type: "json" };
 import zhMeta from "../locale/zh.json" with { type: "json" };
@@ -99,6 +99,14 @@ describe("pr review contract", () => {
     expect(clientPlugin.name).toBe(PACKAGE_NAME);
     expect(clientPlugin.inject).toBe(inject);
     expect(clientPlugin.apply).toBe(apply);
+  });
+
+  it("exports the boot hand-over the build wrapper calls", () => {
+    // The wrapper reaches `module.exports.boot` right after the module body;
+    // without it the highlight loader never receives the loader require.
+    expect(typeof boot).toBe("function");
+    const fakeRequire = Object.assign(() => undefined, { async: async () => undefined });
+    expect(() => boot(fakeRequire)).not.toThrow();
   });
 });
 

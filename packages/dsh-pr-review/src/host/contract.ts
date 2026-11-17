@@ -1,5 +1,5 @@
 /**
- * The read-only contract: the only two upstream paths this package can build,
+ * The read-only contract: the only upstream paths this package can build,
  * and the credential read that feeds them.
  *
  * Two things live here because they are the same decision seen twice. Building
@@ -17,8 +17,10 @@
 import {
   CREDENTIAL_KEY,
   GITEE_API_BASE,
+  isSha,
   pullNumber,
   repoSegment,
+  safeRelativePath,
   type CredentialStatus,
   type PullState,
 } from "../shared.ts";
@@ -74,6 +76,49 @@ export function pullPath(owner: string, repo: string, number: number): string | 
   const pull = pullNumber(number);
   if (ownerSegment === undefined || repoSegmentValue === undefined || pull === undefined) return undefined;
   return `/repos/${ownerSegment}/${repoSegmentValue}/pulls/${String(pull)}`;
+}
+
+/**
+ * Build the three-dot compare path, or refuse the arguments.
+ *
+ * Base first, head second: the URL itself carries the merge-base semantics,
+ * so the file set is what this pull changed, not what the target branch did
+ * afterwards. Both ends must be commit shas; a branch name here would let the
+ * platform re-resolve the range on every read.
+ * @param owner - the repository owner segment.
+ * @param repo - the repository name segment.
+ * @param baseSha - the pull's base commit.
+ * @param headSha - the pull's head commit.
+ * @returns the path under the API base, or undefined.
+ */
+export function comparePath(owner: string, repo: string, baseSha: string, headSha: string): string | undefined {
+  const ownerSegment = repoSegment(owner);
+  const repoSegmentValue = repoSegment(repo);
+  if (ownerSegment === undefined || repoSegmentValue === undefined) return undefined;
+  if (!isSha(baseSha) || !isSha(headSha)) return undefined;
+  return `/repos/${ownerSegment}/${repoSegmentValue}/compare/${baseSha}...${headSha}`;
+}
+
+/**
+ * Build one file's contents path at a pinned ref, or refuse the arguments.
+ *
+ * Each path segment is percent-encoded separately so a space or a non-ASCII
+ * name stays one segment; the slashes between segments are the repository's
+ * own structure and are not encoded. The ref rides the query string.
+ * @param owner - the repository owner segment.
+ * @param repo - the repository name segment.
+ * @param path - the repository-relative file path.
+ * @param ref - the commit sha to read the file at.
+ * @returns the path under the API base, or undefined.
+ */
+export function contentsPath(owner: string, repo: string, path: string, ref: string): string | undefined {
+  const ownerSegment = repoSegment(owner);
+  const repoSegmentValue = repoSegment(repo);
+  const relative = safeRelativePath(path);
+  if (ownerSegment === undefined || repoSegmentValue === undefined || relative === undefined) return undefined;
+  if (!isSha(ref)) return undefined;
+  const encoded = relative.split("/").map(segment => encodeURIComponent(segment)).join("/");
+  return `/repos/${ownerSegment}/${repoSegmentValue}/contents/${encoded}?ref=${ref}`;
 }
 
 /**

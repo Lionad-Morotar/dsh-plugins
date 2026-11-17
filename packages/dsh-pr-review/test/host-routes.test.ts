@@ -21,7 +21,14 @@ import {
   type WebServerFace,
 } from "../src/host/routes.ts";
 import { ROUTE_PREFIX } from "../src/shared.ts";
-import type { CredentialStatus, PullDetailResult, PullListResult, PullSummary } from "../src/shared.ts";
+import type {
+  CompareFilesResult,
+  CredentialStatus,
+  FileDiffResult,
+  PullDetailResult,
+  PullListResult,
+  PullSummary,
+} from "../src/shared.ts";
 
 const STATUS: CredentialStatus = { configured: true, writable: true };
 
@@ -44,9 +51,21 @@ const LIST: PullListResult = { ok: true, pulls: [PULL], truncated: false };
 
 const DETAIL: PullDetailResult = { ok: true, pull: { ...PULL, body: "## What\n\nThe description." } };
 
+const FILES: CompareFilesResult = {
+  ok: true,
+  files: [{ filename: "src/a.ts", status: "modified", additions: 2, deletions: 1, truncated: false }],
+  mergeBaseSha: "8".repeat(40),
+  truncated: false,
+};
+
+const DIFF: FileDiffResult = {
+  ok: true,
+  diff: { kind: "text", path: "src/a.ts", hunks: [], truncated: false },
+};
+
 /** One recorded call into the data layer. */
 interface Call {
-  readonly kind: "credential" | "pulls" | "pull";
+  readonly kind: "credential" | "pulls" | "pull" | "files" | "diff";
   readonly query?: Record<string, string | number>;
 }
 
@@ -64,6 +83,14 @@ function deps(overrides: Partial<PrReviewRouteDeps> = {}) {
     async loadPull(query) {
       calls.push({ kind: "pull", query: { ...query } });
       return DETAIL;
+    },
+    async loadFiles(query) {
+      calls.push({ kind: "files", query: { ...query } });
+      return FILES;
+    },
+    async loadDiff(query) {
+      calls.push({ kind: "diff", query: { ...query } });
+      return DIFF;
     },
     ...overrides,
   };
@@ -209,6 +236,96 @@ describe("the pull route", () => {
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ ok: false, error: "not-found" });
+  });
+});
+
+describe("the files route", () => {
+  it("answers with the three-dot file list the data layer produced", async () => {
+    const { deps: d, calls } = deps();
+
+    const response = await handlePrReviewRequest(d, get(`${ROUTE_PREFIX}/files?owner=acme&repo=widget&number=51`));
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual(FILES);
+    expect(calls).toEqual([{ kind: "files", query: { owner: "acme", repo: "widget", number: 51 } }]);
+  });
+
+  it("rejects missing or malformed arguments with 400", async () => {
+    const { deps: d, calls } = deps();
+    const bad = [
+      `${ROUTE_PREFIX}/files`,
+      `${ROUTE_PREFIX}/files?owner=acme&repo=widget`,
+      `${ROUTE_PREFIX}/files?owner=acme&repo=widget&number=abc`,
+      `${ROUTE_PREFIX}/files?owner=../etc&repo=widget&number=51`,
+    ];
+    for (const url of bad) {
+      const response = await handlePrReviewRequest(d, get(url));
+      expect(response.status).toBe(400);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("passes a domain failure through with 200", async () => {
+    const { deps: d } = deps({
+      async loadFiles() {
+        return { ok: false, error: "rate-limited" };
+      },
+    });
+
+    const response = await handlePrReviewRequest(d, get(`${ROUTE_PREFIX}/files?owner=acme&repo=widget&number=51`));
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ ok: false, error: "rate-limited" });
+  });
+});
+
+describe("the diff route", () => {
+  it("answers with the file diff, passing the validated path through", async () => {
+    const { deps: d, calls } = deps();
+
+    const response = await handlePrReviewRequest(
+      d,
+      get(`${ROUTE_PREFIX}/diff?owner=acme&repo=widget&number=51&path=src%2Fa.ts`),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual(DIFF);
+    expect(calls).toEqual([{ kind: "diff", query: { owner: "acme", repo: "widget", number: 51, path: "src/a.ts" } }]);
+  });
+
+  it("rejects a path that escapes the repository with 400, before any read", async () => {
+    const { deps: d, calls } = deps();
+    const bad = [
+      `${ROUTE_PREFIX}/diff?owner=acme&repo=widget&number=51`,
+      `${ROUTE_PREFIX}/diff?owner=acme&repo=widget&number=51&path=`,
+      `${ROUTE_PREFIX}/diff?owner=acme&repo=widget&number=51&path=%2Fetc%2Fpasswd`,
+      `${ROUTE_PREFIX}/diff?owner=acme&repo=widget&number=51&path=..%2Fsecret`,
+      `${ROUTE_PREFIX}/diff?owner=acme&repo=widget&number=51&path=a%2F..%2F..%2Fsecret`,
+      `${ROUTE_PREFIX}/diff?owner=acme&repo=widget&number=51&path=a%00b`,
+    ];
+    for (const url of bad) {
+      const response = await handlePrReviewRequest(d, get(url));
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ ok: false, error: "bad-request" });
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("answers a dependency throw with 500 and no token in the body", async () => {
+    const { deps: d } = deps({
+      async loadDiff() {
+        throw new Error("contents quoted access_token=pat-secret in its message");
+      },
+    });
+
+    const response = await handlePrReviewRequest(
+      d,
+      get(`${ROUTE_PREFIX}/diff?owner=acme&repo=widget&number=51&path=src%2Fa.ts`),
+    );
+
+    expect(response.status).toBe(500);
+    expect(JSON.stringify(response.body)).not.toContain("pat-secret");
+    expect(response.body).toEqual({ ok: false, error: "unreadable" });
   });
 });
 

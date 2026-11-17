@@ -131,6 +131,100 @@ export type PullDetailResult =
   | { readonly ok: true; readonly pull: PullDetail }
   | { readonly ok: false; readonly error: PrReviewErrorCode };
 
+/**
+ * What happened to one path between the merge base and the head.
+ *
+ * Gitee's compare spells a deletion `removed` (the pulls/files endpoint's
+ * boolean flags do not); `unknown` keeps a status this package does not model
+ * as a row rather than dropping a file the reader cannot see.
+ */
+export type CompareFileStatus = "added" | "modified" | "removed" | "renamed" | "unknown";
+
+/**
+ * One changed file as the three-dot compare reports it.
+ *
+ * The counts arrive as strings on the wire and are parsed here once, so the
+ * client sorts on numbers. `truncated` is the platform's own admission that
+ * this file's patch was cut; the whole-file read is skipped for it.
+ */
+export interface CompareFile {
+  readonly filename: string;
+  readonly status: CompareFileStatus;
+  readonly additions: number;
+  readonly deletions: number;
+  readonly truncated: boolean;
+}
+
+/** One commit in the compare's range; the message is the subject line. */
+export interface CompareCommit {
+  readonly sha: string;
+  readonly message: string;
+}
+
+/**
+ * The three-dot comparison's answer: the file set is merge-base..head, so the
+ * base branch's own later commits are not this pull's changes.
+ */
+export interface CompareResult {
+  readonly files: readonly CompareFile[];
+  readonly mergeBaseSha: string;
+  /** The platform cut the comparison itself, not just one patch. */
+  readonly truncated: boolean;
+  readonly commits?: readonly CompareCommit[];
+}
+
+/** The file list's answer. */
+export type CompareFilesResult =
+  | ({ readonly ok: true } & CompareResult)
+  | { readonly ok: false; readonly error: PrReviewErrorCode };
+
+/** One diff row: which side it belongs to, and its number on each side. */
+export interface DiffLine {
+  readonly kind: "add" | "del" | "context";
+  readonly oldLine: number | null;
+  readonly newLine: number | null;
+  readonly text: string;
+}
+
+/** One parsed `@@` block with absolute line numbers on both sides. */
+export interface DiffHunk {
+  readonly oldStart: number;
+  readonly oldLines: number;
+  readonly newStart: number;
+  readonly newLines: number;
+  readonly heading?: string;
+  readonly lines: readonly DiffLine[];
+}
+
+/**
+ * One file's diff, in whichever shape the read could establish.
+ *
+ * - `text` has two sides: hunks, plus the whole new side (`full`) when the
+ *   patch is complete and the contents read covered it. Without `full` the
+ *   reader gets hunks only, which is the honest degradation.
+ * - `deleted` has one side (the old one, read at the base sha): a hunk list of
+ *   "everything removed" would force the reader to reassemble a file the
+ *   platform can hand over intact.
+ * - `added` has one side (the new one): drawn as a plain file, no sign column.
+ * - `binary` reports a size, or null when even the size could not be read.
+ */
+export type FileDiff =
+  | {
+      readonly kind: "text";
+      readonly path: string;
+      readonly hunks: readonly DiffHunk[];
+      readonly truncated: boolean;
+      readonly full?: readonly string[];
+    }
+  | { readonly kind: "deleted"; readonly path: string; readonly lines: readonly string[] }
+  | { readonly kind: "added"; readonly path: string; readonly lines: readonly string[] }
+  | { readonly kind: "binary"; readonly path: string; readonly bytes: number | null };
+
+/** The single file diff's answer. */
+export type FileDiffResult =
+  | { readonly ok: true; readonly diff: FileDiff }
+  | { readonly ok: false; readonly error: PrReviewErrorCode };
+
 /** The states the list route accepts; Gitee's own filter vocabulary. */
 export const PULL_STATES = ["open", "closed", "merged", "all"] as const;
 
@@ -170,4 +264,46 @@ export function pullNumber(raw: string | number): number | undefined {
 export function pullStateOf(raw: string | null): PullState | undefined {
   if (raw === null || raw === "") return "open";
   return (PULL_STATES as readonly string[]).includes(raw) ? (raw as PullState) : undefined;
+}
+
+/**
+ * Whether a string can be a commit sha in an upstream URL.
+ *
+ * Hexadecimal only, 4 to 64 characters: revision syntax (`HEAD`, `main..x`)
+ * and query injection never reach the compare or contents path.
+ * @param raw - the candidate.
+ * @returns true when it is a sha this package will address.
+ */
+export function isSha(raw: string): boolean {
+  return /^[0-9a-fA-F]{4,64}$/u.test(raw);
+}
+
+/**
+ * One repository-relative file path, or undefined when it cannot be one.
+ *
+ * The path becomes part of the contents URL, so an absolute path, a `..` that
+ * climbs out, or a NUL is refused here rather than escaped later. Interior
+ * `.` and cancelling `..` segments are normalized, and backslashes are read
+ * as separators so a Windows-spelled escape cannot slip past the check.
+ *
+ * Pure string logic on purpose: this module is shared with the browser half,
+ * which has no `node:path`.
+ * @param raw - the path as the caller spelled it.
+ * @returns the normalized relative path, or undefined.
+ */
+export function safeRelativePath(raw: string): string | undefined {
+  if (raw === "" || raw.includes("\0")) return undefined;
+  const unified = raw.split("\\").join("/");
+  if (unified.startsWith("/")) return undefined;
+  const kept: string[] = [];
+  for (const part of unified.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (kept.length === 0) return undefined;
+      kept.pop();
+      continue;
+    }
+    kept.push(part);
+  }
+  return kept.length === 0 ? undefined : kept.join("/");
 }

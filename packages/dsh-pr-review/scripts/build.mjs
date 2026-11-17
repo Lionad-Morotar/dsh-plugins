@@ -7,20 +7,39 @@
  *
  *   lib/index.js             Host half, plain ESM (Node imports it directly).
  *   lib/client.js            Browser half, CJS wrapped in a ModuleLoader factory.
+ *   lib/client.highlight.js  Lazy chunk: the language router and the catalogue.
+ *   lib/client.lang-*.js     Lazy chunk: one grammar block each, shared sources.
  *
- * Two artifacts, no lazy chunk: this slice renders a list and fetches three
- * small JSON answers, so there is nothing to defer. The diff and highlight
- * slices will add lazy chunks; the startup half stays a frame. The host half
- * stays unminified so the committed output remains readable evidence of what
- * `src/` produced; only the browser half pays for minification, and it is the
- * one with a size budget.
+ * The split is the tab's cost model. `client.js` is parsed on every page boot
+ * whether or not the review tab is ever opened, so it may not carry the language
+ * catalogue (74 rows) or a grammar. The catalogue rides in `client.highlight.js`,
+ * fetched when the first diff opens, and the grammar of the file being reviewed
+ * is a third fetch. A reader who never opens a review pays for none of it.
+ *
+ * The host half stays unminified so the committed output remains readable
+ * evidence of what `src/` produced; only the browser halves pay for
+ * minification, and the startup one is the one with a size budget.
+ *
+ * With `--check` nothing is written: the build runs into memory and the script
+ * exits non-zero when the committed `lib/` differs from what `src/` produces.
+ * That flag is the only defence against a stale committed product, which is a
+ * real failure mode here because profiles never rebuild.
  */
 import { build } from "esbuild";
 import { createRequire } from "node:module";
 import { gzipSync } from "node:zlib";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+import {
+  assertBatchIds,
+  assertLanguageChunkMarkers,
+  assertLanguageChunkSet,
+  buildLanguageChunks,
+  languageChunkIds,
+  languagesOfChunk,
+} from "dsh-text-languages/build/lang-chunks.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const packageRoot = join(here, "..");
@@ -38,12 +57,35 @@ const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-
  * Startup-bundle budget. `client.js` is evaluated on every page boot whether or
  * not the tab is ever opened, so growth here is a cost every user pays.
  *
- * 48KB is roughly four times what this frame needs; the ceiling is there to
- * catch a dependency creeping into the startup half (a renderer, a charting
- * library, a parser), not to be approached. When a slice needs more, the answer
- * is a lazy chunk, not a bigger number.
+ * 48KB is roughly twice what the frame plus the whole-file diff layout needs;
+ * the ceiling is there to catch a dependency creeping into the startup half (a
+ * renderer, a charting library, a parser), not to be approached. When a slice
+ * needs more, the answer is a lazy chunk, not a bigger number.
  */
 const CLIENT_MAX_BYTES = 48 * 1024;
+
+/** The catalogue chunk's name; must match `HIGHLIGHT_CHUNK` in src/client/highlight.ts. */
+const HIGHLIGHT_CHUNK = "client.highlight.js";
+
+/**
+ * Gzipped ceiling for the catalogue chunk.
+ *
+ * It carries the 74-row language catalogue and the router, nothing else. The
+ * ceiling leaves room for a few catalogue rows without letting an engine in:
+ * the day a grammar lands here, this fails.
+ */
+const HIGHLIGHT_MAX_GZIP = 24 * 1024;
+
+/**
+ * Where the language chunk entries live.
+ *
+ * They come from `dsh-text-highlight`, the package this one shares with the
+ * file explorer and the review map: the entries and the palette behind them
+ * are one source, packaged once per consumer because a chunk is package-local.
+ * The ids come from the catalogue, so a language added there cannot be
+ * forgotten here.
+ */
+const LANG_ENTRY_DIR = join(dirname(require.resolve("dsh-text-highlight/package.json")), "src", "chunks");
 
 /**
  * Literals that must survive bundling. The slot name and the view id are the
@@ -53,12 +95,28 @@ const CLIENT_MAX_BYTES = 48 * 1024;
 const REQUIRED_LITERALS = ["conversation.view", "pr-review"];
 
 /**
- * The ModuleLoader wrapper for the client half.
+ * Symbols that must never reach the startup bundle.
  *
- * `window.__ModuleLoader__.load` accepts only `{id, factory}` and the id must
- * equal the package name, because the loader keys its module table on it. The
- * factory must return the plugin object `{name, inject, apply}`; an IIFE result
- * is rejected at mount.
+ * `@codemirror` is the editor and every grammar; `dockercompose` and
+ * `jsx-tags` are catalogue rows nothing else names, so their presence is proof
+ * the 74-row table arrived. Both belong to `client.highlight.js`, not to the
+ * bundle every page parses.
+ */
+const STARTUP_BANNED = ["@codemirror", "dockercompose", "jsx-tags", "markdown_latex_combined"];
+
+/**
+ * The catalogue's own vocabulary, which proves `client.highlight.js` really
+ * carries the table instead of an empty stub.
+ */
+const HIGHLIGHT_MARKERS = ["dockercompose", "jsx-tags", "markdown_latex_combined"];
+
+/**
+ * The ModuleLoader wrapper for one client artifact.
+ *
+ * `window.__ModuleLoader__.load` accepts `{id, factory}` plus an optional
+ * `chunk` file name. A chunk's id stays the package name because the loader
+ * keys it as `<id>/<chunk>`; only the entry may add the `boot` hand-over, which
+ * is the one place the factory's `require` is reachable.
  *
  * The bundle text is inserted verbatim and deliberately NOT re-indented: the
  * minified code may contain multi-line template literals, and padding every
@@ -66,15 +124,18 @@ const REQUIRED_LITERALS = ["conversation.view", "pr-review"];
  * default export as `module.exports.default`, hence the unwrap.
  * @param id - module-table id, the package name.
  * @param code - bundled CJS text.
+ * @param options - `boot` adds the require hand-over, `chunk` marks a lazy chunk.
  * @returns the script text the browser evaluates.
  */
-function wrap(id, code) {
+function wrap(id, code, { boot = false, chunk } = {}) {
+  const handover = boot ? "\nmodule.exports.boot?.(require);" : "";
+  const chunkField = chunk === undefined ? "" : `  chunk: ${JSON.stringify(chunk)},\n`;
   return `window.__ModuleLoader__.load({
   id: ${JSON.stringify(id)},
-  factory: (require) => {
+${chunkField}  factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
-${code}
+${code}${handover}
     return module.exports.default ?? module.exports;
   }
 });
@@ -117,8 +178,13 @@ async function bundle(entry, format, { external = [], minify = false } = {}) {
 /**
  * Assert the client half still carries the registration the host keys on and
  * fits its boot budget.
+ *
+ * Also asserts the two things that make the split real: the editor and the
+ * language catalogue must not be in the bundle a page parses at boot, and the
+ * startup half must still name the chunk it promises to fetch.
  * @param clientText - built `client.js`, wrapper included.
- * @throws when a literal is missing or the bundle is over budget.
+ * @throws when a literal is missing, a heavy dependency arrived, or the bundle
+ *   is over budget.
  */
 function assertClientHalf(clientText) {
   for (const literal of REQUIRED_LITERALS) {
@@ -129,9 +195,45 @@ function assertClientHalf(clientText) {
   if (!clientText.includes("__ModuleLoader__")) {
     throw new Error("lib/client.js is not wrapped in the ModuleLoader factory");
   }
+  for (const symbol of STARTUP_BANNED) {
+    if (clientText.includes(symbol)) {
+      throw new Error(`lib/client.js contains ${symbol}; it belongs to ${HIGHLIGHT_CHUNK}`);
+    }
+  }
+  if (!clientText.includes(`"${HIGHLIGHT_CHUNK}"`)) {
+    throw new Error(`lib/client.js no longer names ${HIGHLIGHT_CHUNK}; a diff would fetch a file nobody built`);
+  }
   const bytes = Buffer.byteLength(clientText);
   if (bytes > CLIENT_MAX_BYTES) {
     throw new Error(`lib/client.js is ${bytes}B (> ${CLIENT_MAX_BYTES}B); the startup bundle blew its budget`);
+  }
+}
+
+/**
+ * Assert the catalogue chunk is the file it claims.
+ *
+ * The marker is the catalogue's own vocabulary; the negative check is the
+ * reason the split exists — a grammar in this chunk would mean the language
+ * entry points were inlined instead of fetched.
+ * @param text - built `client.highlight.js`, wrapper included.
+ * @throws when a marker is missing or a grammar arrived.
+ */
+function assertHighlightChunk(text) {
+  for (const marker of HIGHLIGHT_MARKERS) {
+    if (!text.includes(marker)) throw new Error(`${HIGHLIGHT_CHUNK} does not carry ${marker}; the catalogue is not inlined`);
+  }
+  if (text.includes("@codemirror")) {
+    throw new Error(`${HIGHLIGHT_CHUNK} contains @codemirror; grammars belong to the language chunks`);
+  }
+  // The artifact names are derived (`client.lang-<block>.js`), so the prefix is
+  // what survives minification; the catalogue marker above proves the block table
+  // behind it arrived.
+  if (!text.includes("client.lang-")) {
+    throw new Error(`${HIGHLIGHT_CHUNK} does not name a language chunk; the router would fetch nothing`);
+  }
+  const gzipped = gzipSync(Buffer.from(text, "utf8")).length;
+  if (gzipped > HIGHLIGHT_MAX_GZIP) {
+    throw new Error(`${HIGHLIGHT_CHUNK} is ${gzipped}B gzipped (> ${HIGHLIGHT_MAX_GZIP}B)`);
   }
 }
 
@@ -153,27 +255,113 @@ async function assertHostHalf(file) {
   }
 }
 
-await rm(libRoot, { recursive: true, force: true });
-await mkdir(libRoot, { recursive: true });
+/**
+ * Build every artifact and report sizes.
+ *
+ * With `--check` nothing is written and `lib/` is never deleted: the build runs
+ * into memory and the script exits non-zero when the committed tree differs
+ * byte-for-byte from what `src/` produces. The write path still starts from an
+ * empty directory, because an artifact `src/` no longer produces would otherwise
+ * survive forever; the check path reaches the same guarantee by comparing the
+ * other direction too.
+ * @param checkOnly - compare against the committed tree instead of writing it.
+ */
+async function main(checkOnly) {
+  if (!checkOnly) {
+    await rm(libRoot, { recursive: true, force: true });
+    await mkdir(libRoot, { recursive: true });
+  }
 
-const hostText = await bundle(join(packageRoot, "src", "index.ts"), "esm", { external: HOST_EXTERNALS });
-await writeFile(join(libRoot, "index.js"), hostText, "utf8");
+  /** Artifacts held in memory while only comparing. */
+  const produced = new Map();
 
-const client = await bundle(join(packageRoot, "src", "client", "entry.ts"), "cjs", {
-  external: CLIENT_EXTERNALS,
-  minify: true,
-});
-const clientText = wrap(manifest.name, client);
-await writeFile(join(libRoot, "client.js"), clientText, "utf8");
+  /** Write one artifact, or keep it in memory when only comparing. */
+  const emit = async (file, text) => {
+    if (checkOnly) {
+      produced.set(file, text);
+      return;
+    }
+    await writeFile(join(libRoot, file), text, "utf8");
+  };
 
-assertClientHalf(clientText);
-await assertHostHalf(join(libRoot, "index.js"));
+  const hostText = await bundle(join(packageRoot, "src", "index.ts"), "esm", { external: HOST_EXTERNALS });
+  await emit("index.js", hostText);
 
-const written = ["index.js", "client.js"];
-const sizes = await Promise.all(
-  written.map(async file => {
-    const bytes = await readFile(join(libRoot, file));
-    return `${file.padEnd(16)} ${String(bytes.length).padStart(8)} B  ${(gzipSync(bytes).length / 1024).toFixed(1)} KB gzip`;
-  }),
-);
-process.stdout.write(`${written.length} files\n${sizes.join("\n")}\n`);
+  const client = await bundle(join(packageRoot, "src", "client", "entry.ts"), "cjs", {
+    external: CLIENT_EXTERNALS,
+    minify: true,
+  });
+  const clientText = wrap(manifest.name, client, { boot: true });
+  await emit("client.js", clientText);
+  assertClientHalf(clientText);
+
+  const highlight = await bundle(join(packageRoot, "src", "client", "highlight-chunk.ts"), "cjs", {
+    external: CLIENT_EXTERNALS,
+    minify: true,
+  });
+  const highlightText = wrap(manifest.name, highlight, { chunk: HIGHLIGHT_CHUNK });
+  await emit(HIGHLIGHT_CHUNK, highlightText);
+  assertHighlightChunk(highlightText);
+
+  const languageIds = await languageChunkIds();
+  const languages = await buildLanguageChunks({
+    ids: languageIds,
+    entryDir: LANG_ENTRY_DIR,
+    bundle: entry => bundle(entry, "cjs", { external: CLIENT_EXTERNALS, minify: true }),
+    wrap: (code, file) => wrap(manifest.name, code, { chunk: file }),
+  });
+  for (const file of languages.written) await emit(file, languages.texts[file]);
+  assertLanguageChunkSet({ ids: languageIds, emitted: languages.written });
+  assertLanguageChunkMarkers({ emitted: languages.written, texts: languages.texts });
+
+  // A batch entry carries a table keyed by language id, and the catalogue carries
+  // the same list. They have to agree element for element: a language listed in
+  // one and missing from the other mounts a monochrome surface with no error
+  // anywhere, which is exactly the kind of gap nobody reports.
+  for (const block of languageIds.filter(name => name.startsWith("batch-"))) {
+    const expected = await languagesOfChunk(block);
+    // Read the entry's source rather than importing it: this is a plain Node
+    // script and the entry is TSX, which Node cannot load. The `ids` export is a
+    // literal array, so parsing it here is exact rather than approximate.
+    const source = await readFile(join(LANG_ENTRY_DIR, `${block}.tsx`), "utf8");
+    const declared = /export const ids = \[([\s\S]*?)\] as const;/u.exec(source);
+    if (declared === null) throw new Error(`${block}.tsx does not export an ids array`);
+    const ids = [...declared[1].matchAll(/"([^"]+)"/gu)].map(match => match[1]);
+    assertBatchIds({ block, ids, expected });
+  }
+
+  const written = ["index.js", "client.js", HIGHLIGHT_CHUNK, ...languages.written];
+
+  if (checkOnly) {
+    const stale = [];
+    for (const file of written) {
+      const next = Buffer.from(produced.get(file) ?? "", "utf8");
+      const committed = await readFile(join(libRoot, file)).catch(() => null);
+      if (committed === null || !committed.equals(next)) stale.push(file);
+    }
+    // The reverse direction matters as much: an artifact src/ no longer produces
+    // stays in the package forever if only the produced files are compared.
+    for (const entry of await readdir(libRoot).catch(() => [])) {
+      if (!written.includes(entry)) stale.push(`${entry} (present in lib/, not produced by src/)`);
+    }
+    if (stale.length > 0) {
+      process.stderr.write(`lib/ is stale for: ${stale.join(", ")}\ncommit the rebuilt lib/ or the installed plugin runs the old code\n`);
+      process.exitCode = 1;
+      return;
+    }
+    process.stdout.write(`lib/ matches src/ (${String(written.length)} files)\n`);
+    return;
+  }
+
+  await assertHostHalf(join(libRoot, "index.js"));
+
+  const sizes = await Promise.all(
+    written.map(async file => {
+      const bytes = await readFile(join(libRoot, file));
+      return `${file.padEnd(34)} ${String(bytes.length).padStart(9)} B  ${(gzipSync(bytes).length / 1024).toFixed(1)} KB gzip`;
+    }),
+  );
+  process.stdout.write(`${written.length} files\n${sizes.join("\n")}\n`);
+}
+
+await main(process.argv.includes("--check"));

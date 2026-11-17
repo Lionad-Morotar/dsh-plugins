@@ -13,11 +13,17 @@
  * The rules live in a template literal rather than a `.css` file imported as
  * text because this package has no build-time CSS step: a string literal is
  * shipped verbatim by the bundler, which is what a stylesheet this size needs.
+ *
+ * The syntax palette comes from `dsh-text-highlight` under this panel's own
+ * prefix (`--prr-syn-*`), so a theme that repaints the file explorer or the
+ * review map does not repaint this diff, and the ten roles stay one table.
  */
+import { syntaxStyles } from "dsh-text-highlight/palette.ts";
 
 const STYLE_ATTRIBUTE = "data-dsh-pr-review";
 
-const STYLESHEET = `[data-testid="pr-review"] {
+const STYLESHEET = `${syntaxStyles('[data-testid="pr-review"]', "prr")}
+[data-testid="pr-review"] {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -43,6 +49,8 @@ const STYLESHEET = `[data-testid="pr-review"] {
   --rm-code: var(--dsh-code-font-size, 11px);
   --rm-accent: var(--dsw-alias-accent-primary, #1a7f37);
   --rm-warn: var(--dsw-alias-state-warning-primary, #9a6700);
+  --rm-add: var(--dsw-alias-state-success-primary, #1a7f37);
+  --rm-del: var(--dsw-alias-state-error-primary, #cf222e);
 }
 
 /* Header: identity, the credential badge, the repository input, the actions. */
@@ -235,26 +243,344 @@ const STYLESHEET = `[data-testid="pr-review"] {
   padding: 0 6px;
 }
 
+/* The detail pane: meta header on top, the file list and the diff below.
+   It is a size container so the inner split can stack when the pane is too
+   narrow for two columns — the host's panel width is not ours to assume. */
 [data-testid="pr-review"] [data-rm="detail-pane"] {
+  container-type: inline-size;
   min-height: 0;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
   border-radius: 6px;
-  padding: 16px 18px;
+  padding: 14px 16px;
+}
+
+[data-testid="pr-review"] [data-rm="detail-empty"] {
+  margin: auto;
+  text-align: center;
+  font-size: calc(var(--dsh-content-font-size, 14px) * 12 / 14);
   color: var(--dsw-alias-label-secondary, #6b655c);
 }
 
-[data-testid="pr-review"] [data-rm="detail-title"] {
-  margin: 0 0 8px;
-  font-size: var(--dsh-content-font-size, 14px);
+/* Meta header: the pull's identity, read before any of its files. */
+[data-testid="pr-review"] [data-rm="pull-meta"] {
+  flex: none;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
+}
+
+[data-testid="pr-review"] [data-rm="meta-title"] {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+[data-testid="pr-review"] [data-rm="meta-number"] {
+  flex: none;
+  font-family: var(--rm-mono);
+  font-size: var(--rm-code);
+  color: var(--dsw-alias-label-tertiary, #a39c91);
+}
+
+[data-testid="pr-review"] [data-rm="meta-name"] {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(var(--dsh-content-font-size, 14px) * 15 / 14);
   font-weight: 600;
+}
+
+[data-testid="pr-review"] [data-rm="meta-state"] {
+  flex: none;
+  font-family: var(--rm-mono);
+  font-size: var(--rm-code);
+  color: var(--rm-accent);
+}
+
+[data-testid="pr-review"] [data-rm="meta-sub"] {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 4px;
+  font-family: var(--rm-mono);
+  font-size: var(--rm-code);
+  color: var(--dsw-alias-label-secondary, #6b655c);
+}
+
+[data-testid="pr-review"] [data-rm="meta-branches"] {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-testid="pr-review"] [data-rm="meta-assignees"] {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+[data-testid="pr-review"] [data-rm="assignees-label"] {
+  color: var(--dsw-alias-label-tertiary, #a39c91);
+}
+
+[data-testid="pr-review"] [data-rm="assignee"][data-accept="true"] {
+  color: var(--rm-add);
+}
+
+/* The inner split: the file list beside the diff, each scrolling alone. */
+[data-testid="pr-review"] [data-rm="review-split"] {
+  flex: 1 1 auto;
+  display: flex;
+  gap: 16px;
+  min-height: 0;
+  padding-top: 10px;
+}
+
+[data-testid="pr-review"] [data-rm="files-pane"] {
+  /* Shrinks before the diff does: a clipped path is readable, a zero-width
+     diff column wraps every character onto its own line. */
+  flex: 0 1 250px;
+  box-sizing: border-box;
+  min-width: 150px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding-right: 12px;
+  border-right: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
+}
+
+/* Too narrow for two columns: the file list becomes a band above the diff. */
+@container (max-width: 560px) {
+  [data-testid="pr-review"] [data-rm="review-split"] {
+    flex-direction: column;
+    gap: 10px;
+  }
+  [data-testid="pr-review"] [data-rm="files-pane"] {
+    flex: none;
+    width: auto;
+    min-width: 0;
+    max-height: 160px;
+    padding-right: 0;
+    padding-bottom: 8px;
+    border-right: none;
+    border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
+  }
+}
+
+[data-testid="pr-review"] [data-rm="files-summary"] {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 2px 8px;
+  font-family: var(--rm-mono);
+  font-size: var(--rm-code);
+  color: var(--dsw-alias-label-secondary, #6b655c);
+}
+
+[data-testid="pr-review"] [data-rm="files-truncated"] {
+  color: var(--rm-warn);
+}
+
+[data-testid="pr-review"] [data-rm="files-empty"] {
+  margin: 16px 2px;
+  color: var(--dsw-alias-label-secondary, #6b655c);
+}
+
+[data-testid="pr-review"] [data-rm="files"] {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  outline: none;
+}
+
+[data-testid="pr-review"] [data-rm="file-row"] {
+  display: grid;
+  grid-template-columns: 1.4em minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+[data-testid="pr-review"] [data-rm="file-row"]:hover {
+  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.02));
+}
+
+[data-testid="pr-review"] [data-rm="file-row"][data-selected="true"] {
+  background: color-mix(in srgb, var(--rm-accent) 10%, transparent);
+  box-shadow: inset 2px 0 0 var(--rm-accent);
+}
+
+[data-testid="pr-review"] [data-rm="file-mark"] {
+  font-family: var(--rm-mono);
+  font-size: var(--rm-code);
+  text-align: center;
+  color: var(--dsw-alias-label-secondary, #6b655c);
+}
+
+[data-testid="pr-review"] [data-rm="file-mark"][data-status="added"] {
+  color: var(--rm-add);
+}
+
+[data-testid="pr-review"] [data-rm="file-mark"][data-status="removed"] {
+  color: var(--rm-del);
+}
+
+[data-testid="pr-review"] [data-rm="file-mark"][data-status="renamed"] {
+  color: var(--rm-warn);
+}
+
+[data-testid="pr-review"] [data-rm="file-path"] {
+  display: flex;
+  min-width: 0;
+  font-family: var(--rm-mono);
+  font-size: var(--rm-code);
+}
+
+/* The directory yields its tail to the ellipsis; the file name is what a
+   reviewer scans for, so it never truncates while the directory still can. */
+[data-testid="pr-review"] [data-rm="file-dir"] {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary, #a39c91);
+}
+
+[data-testid="pr-review"] [data-rm="file-name"] {
+  flex: none;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+[data-testid="pr-review"] [data-rm="file-churn"] {
+  font-family: var(--rm-mono);
+  font-size: var(--rm-code);
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-secondary, #6b655c);
+  white-space: nowrap;
+}
+
+/* The diff pane. */
+[data-testid="pr-review"] [data-rm="diff-pane"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+[data-testid="pr-review"] [data-rm="diff-empty"],
+[data-testid="pr-review"] [data-rm="diff-nochange"],
+[data-testid="pr-review"] [data-rm="diff-binary"] {
+  margin: 24px 0;
+  text-align: center;
+  color: var(--dsw-alias-label-secondary, #6b655c);
+}
+
+[data-testid="pr-review"] [data-rm="diff-truncated"] {
+  flex: none;
+  margin: 0 0 6px;
+  font-size: var(--rm-code);
+  color: var(--rm-warn);
+}
+
+/* Diff rows: two number gutters, a sign, then the text. A whole-file view
+   keeps both gutters: the old number is what a reviewer cross-references
+   against the base branch. */
+[data-testid="pr-review"] [data-rm="diff"] {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-family: var(--rm-mono);
+  font-size: var(--rm-code);
+  /* No horizontal scroll: a long line wraps rather than turning the pane
+     into a two-axis scroller. */
+  overflow-x: hidden;
+  outline: none;
+}
+
+[data-testid="pr-review"] [data-rm="diff-hunk"] {
+  padding: 2px 10px;
+  color: var(--dsw-alias-label-tertiary, #a39c91);
+  background: var(--dsw-alias-bg-layer-3, rgba(0, 0, 0, 0.05));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+[data-testid="pr-review"] [data-rm="diff-line"] {
+  display: grid;
+  grid-template-columns: 3.2em 3.2em 1.2em minmax(0, 1fr);
+  align-items: baseline;
+  /* Compact: a diff is read by scanning, and 20px is the tightest line that
+     still separates two rows of a mono face at this size. */
+  line-height: 20px;
+  min-height: 20px;
+}
+
+/* One gutter for an added file: every line is new, so the second column,
+   the sign and the tint would repeat the header's +N three ways. */
+[data-testid="pr-review"] [data-rm="diff"][data-mode="file"] [data-rm="diff-line"] {
+  grid-template-columns: 3.2em minmax(0, 1fr);
+}
+
+[data-testid="pr-review"] [data-rm="diff"][data-mode="file"] [data-rm="diff-line"][data-kind="add"] {
+  background: none;
+}
+
+[data-testid="pr-review"] [data-rm="diff-old"],
+[data-testid="pr-review"] [data-rm="diff-new"] {
+  text-align: right;
+  padding-right: 6px;
+  color: var(--dsw-alias-label-tertiary, #a39c91);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+[data-testid="pr-review"] [data-rm="diff-sign"] {
+  text-align: center;
+  color: var(--dsw-alias-label-secondary, #6b655c);
+  user-select: none;
+}
+
+[data-testid="pr-review"] [data-rm="diff-text"] {
+  padding-right: 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: var(--dsw-alias-label-primary, #14110d);
 }
 
-[data-testid="pr-review"] [data-rm="detail-hint"],
-[data-testid="pr-review"] [data-rm="detail-empty"] {
-  margin: 0;
-  font-size: calc(var(--dsh-content-font-size, 14px) * 12 / 14);
+/* The two state colours are mixed with the surface rather than used at full
+   strength: a solid green block behind every added line is unreadable in a
+   dark theme, and the mix keeps the text's contrast against the panel. */
+[data-testid="pr-review"] [data-rm="diff-line"][data-kind="add"] {
+  background: color-mix(in srgb, var(--rm-add) 14%, transparent);
+}
+
+[data-testid="pr-review"] [data-rm="diff-line"][data-kind="add"] [data-rm="diff-sign"] {
+  color: var(--rm-add);
+}
+
+[data-testid="pr-review"] [data-rm="diff-line"][data-kind="del"] {
+  background: color-mix(in srgb, var(--rm-del) 14%, transparent);
+}
+
+[data-testid="pr-review"] [data-rm="diff-line"][data-kind="del"] [data-rm="diff-sign"] {
+  color: var(--rm-del);
 }
 
 /* The states that are not a list: idle, loading, error, empty. */

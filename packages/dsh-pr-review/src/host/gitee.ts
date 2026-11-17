@@ -15,11 +15,21 @@
  */
 import {
   PER_PAGE,
+  comparePath,
+  contentsPath,
   giteeUrl,
   pullPath,
   pullsPath,
 } from "./contract.ts";
+import { assembleTextDiff, overBudget, wholeFileLines } from "./diff.ts";
 import type {
+  CompareCommit,
+  CompareFile,
+  CompareFileStatus,
+  CompareFilesResult,
+  CompareResult,
+  FileDiffResult,
+  PrReviewErrorCode,
   PullAssignee,
   PullDetail,
   PullDetailResult,
@@ -51,10 +61,21 @@ export interface GiteeClientOptions {
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
-/** The two reads this slice serves. */
+/** One contents read: the decoded text when the bytes are UTF-8, and the size. */
+export type ContentsResult =
+  | { readonly ok: true; readonly text: string | undefined; readonly size: number | null }
+  | { readonly ok: false; readonly error: PrReviewErrorCode };
+
+/** The reads this package serves; all GET, all against the one origin. */
 export interface GiteeClient {
   listPulls(owner: string, repo: string, state: PullState, token: string, signal?: AbortSignal): Promise<PullListResult>;
   getPull(owner: string, repo: string, number: number, token: string, signal?: AbortSignal): Promise<PullDetailResult>;
+  /** One file's bytes at a pinned ref, decoded when they are text. */
+  contents(owner: string, repo: string, path: string, ref: string, token: string, signal?: AbortSignal): Promise<ContentsResult>;
+  /** The pull's three-dot file list: pull detail for the shas, then compare. */
+  listFiles(owner: string, repo: string, number: number, token: string, signal?: AbortSignal): Promise<CompareFilesResult>;
+  /** One changed file's diff: compare for the patch, contents for the whole file. */
+  fileDiff(owner: string, repo: string, number: number, path: string, token: string, signal?: AbortSignal): Promise<FileDiffResult>;
 }
 
 /** One upstream read's outcome: a parsed body or a wire code. */
@@ -129,6 +150,91 @@ export function projectPull(raw: unknown): PullSummary | undefined {
   };
 }
 
+/** The compare statuses this package models; anything else stays a row. */
+const COMPARE_STATUSES: readonly CompareFileStatus[] = ["added", "modified", "removed", "renamed"];
+
+/** One count the wire may spell as a number or a numeric string. */
+function countOf(value: unknown): number {
+  const parsed = typeof value === "number" ? value : Number.parseInt(stringOf(value), 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+}
+
+/** One compare file row, or undefined when it has no filename to address. */
+function projectCompareFile(record: Record<string, unknown> | undefined): CompareFile | undefined {
+  if (record === undefined) return undefined;
+  const filename = stringOf(record.filename);
+  if (filename === "") return undefined;
+  const status = stringOf(record.status);
+  return {
+    filename,
+    status: (COMPARE_STATUSES as readonly string[]).includes(status) ? (status as CompareFileStatus) : "unknown",
+    additions: countOf(record.additions),
+    deletions: countOf(record.deletions),
+    truncated: record.truncated === true,
+  };
+}
+
+/**
+ * Project one raw compare body into the wire shape, or refuse it.
+ *
+ * Exported for the same reason as `projectPull`: the preview answers through
+ * the host's own projection, so the mock cannot drift from the real read.
+ * @param raw - the compare endpoint's body.
+ * @returns the comparison, or undefined when the body is not one.
+ */
+export function projectCompare(raw: unknown): CompareResult | undefined {
+  const record = asRecord(raw);
+  if (record === undefined || !Array.isArray(record.files)) return undefined;
+  const files: CompareFile[] = [];
+  for (const entry of record.files) {
+    const file = projectCompareFile(asRecord(entry));
+    if (file !== undefined) files.push(file);
+  }
+  const commits: CompareCommit[] = [];
+  if (Array.isArray(record.commits)) {
+    for (const entry of record.commits) {
+      const commit = asRecord(entry);
+      const sha = stringOf(commit?.sha);
+      if (sha === "") continue;
+      const message = stringOf(asRecord(commit?.commit)?.message) || stringOf(commit?.message);
+      commits.push({ sha, message });
+    }
+  }
+  return {
+    files,
+    mergeBaseSha: stringOf(asRecord(record.merge_base_commit)?.sha),
+    truncated: record.truncated === true,
+    ...(Array.isArray(record.commits) ? { commits } : {}),
+  };
+}
+
+/**
+ * Decode one contents body: base64 into UTF-8 text, with the declared size.
+ *
+ * A binary file's bytes are not UTF-8, and the decode says so (text undefined)
+ * rather than replacement characters: the caller reports a size, not mojibake.
+ * Whitespace is stripped first because a base64 body may arrive line-wrapped.
+ * @param raw - the contents endpoint's body.
+ * @returns the text and size, or undefined when the body is not a contents record.
+ */
+export function contentsText(raw: unknown): { readonly text: string | undefined; readonly size: number | null } | undefined {
+  const record = asRecord(raw);
+  // An error body is a record too; only a body carrying the contents fields
+  // is a file answer. Without this check a 200 error shape would read as an
+  // empty binary file.
+  if (record === undefined || (!("content" in record) && !("encoding" in record))) return undefined;
+  const sizeValue = record.size;
+  const size = typeof sizeValue === "number" && Number.isFinite(sizeValue) && sizeValue >= 0 ? sizeValue : null;
+  if (record.encoding !== "base64" || typeof record.content !== "string") return { text: undefined, size };
+  try {
+    const binary = atob(record.content.replace(/\s/gu, ""));
+    const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), size };
+  } catch {
+    return { text: undefined, size };
+  }
+}
+
 /**
  * Read one response body under the byte budget.
  *
@@ -166,7 +272,7 @@ async function readBounded(response: Response, maxBytes: number): Promise<string
 /**
  * Build the client.
  * @param options - the injectable seams and budgets.
- * @returns the two reads.
+ * @returns the read layer: list, detail, contents, file list and file diff.
  */
 export function createGiteeClient(options: GiteeClientOptions = {}): GiteeClient {
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -228,6 +334,37 @@ export function createGiteeClient(options: GiteeClientOptions = {}): GiteeClient
     }
   }
 
+  /** One pull's detail; shared by the detail route and the two compositions. */
+  async function readPull(owner: string, repo: string, number: number, token: string, signal?: AbortSignal): Promise<PullDetailResult> {
+    const path = pullPath(owner, repo, number);
+    if (path === undefined) return { ok: false, error: "bad-request" };
+    const outcome = await read(path, token, signal);
+    if (!outcome.ok) return outcome;
+    const summary = projectPull(outcome.body);
+    if (summary === undefined) return { ok: false, error: "upstream" };
+    const record = asRecord(outcome.body);
+    const detail: PullDetail = { ...summary, body: stringOf(record?.body) };
+    return { ok: true, pull: detail };
+  }
+
+  /** One contents read under the same budgets as every other read. */
+  async function readContents(owner: string, repo: string, path: string, ref: string, token: string, signal?: AbortSignal): Promise<ContentsResult> {
+    const built = contentsPath(owner, repo, path, ref);
+    if (built === undefined) return { ok: false, error: "bad-request" };
+    const outcome = await read(built, token, signal);
+    if (!outcome.ok) return outcome;
+    const decoded = contentsText(outcome.body);
+    if (decoded === undefined) return { ok: false, error: "upstream" };
+    return { ok: true, text: decoded.text, size: decoded.size };
+  }
+
+  /** The whole new side when it can be established; undefined is the hunk fallback. */
+  async function readWholeFile(owner: string, repo: string, path: string, ref: string, token: string, signal?: AbortSignal): Promise<readonly string[] | undefined> {
+    const contents = await readContents(owner, repo, path, ref, token, signal);
+    if (!contents.ok || contents.text === undefined) return undefined;
+    return wholeFileLines(contents.text);
+  }
+
   return {
     async listPulls(owner, repo, state, token, signal) {
       const path = pullsPath(owner, repo, state);
@@ -244,16 +381,67 @@ export function createGiteeClient(options: GiteeClientOptions = {}): GiteeClient
       return { ok: true, pulls, truncated: outcome.body.length >= PER_PAGE };
     },
 
-    async getPull(owner, repo, number, token, signal) {
-      const path = pullPath(owner, repo, number);
+    getPull: readPull,
+
+    contents: readContents,
+
+    async listFiles(owner, repo, number, token, signal) {
+      // The shas come from the pull itself, not from branch names: a branch
+      // ref would let the platform re-resolve the range on every read, and
+      // the review would drift under the reader.
+      const detail = await readPull(owner, repo, number, token, signal);
+      if (!detail.ok) return detail;
+      const path = comparePath(owner, repo, detail.pull.base.sha, detail.pull.head.sha);
       if (path === undefined) return { ok: false, error: "bad-request" };
       const outcome = await read(path, token, signal);
       if (!outcome.ok) return outcome;
-      const summary = projectPull(outcome.body);
-      if (summary === undefined) return { ok: false, error: "upstream" };
+      const compare = projectCompare(outcome.body);
+      if (compare === undefined) return { ok: false, error: "upstream" };
+      return { ok: true, ...compare };
+    },
+
+    async fileDiff(owner, repo, number, path, token, signal) {
+      const detail = await readPull(owner, repo, number, token, signal);
+      if (!detail.ok) return detail;
+      const compareUrl = comparePath(owner, repo, detail.pull.base.sha, detail.pull.head.sha);
+      if (compareUrl === undefined) return { ok: false, error: "bad-request" };
+      const outcome = await read(compareUrl, token, signal);
+      if (!outcome.ok) return outcome;
       const record = asRecord(outcome.body);
-      const detail: PullDetail = { ...summary, body: stringOf(record?.body) };
-      return { ok: true, pull: detail };
+      const rawFiles = Array.isArray(record?.files) ? record.files : [];
+      const fileRecord = asRecord(rawFiles.find(entry => asRecord(entry)?.filename === path));
+      const file = projectCompareFile(fileRecord);
+      // A path this pull does not change is a question the compare cannot
+      // answer; the client renders it as a bad request, not an empty diff.
+      if (file === undefined || fileRecord === undefined) return { ok: false, error: "bad-request" };
+
+      const patch = typeof fileRecord.patch === "string" ? fileRecord.patch : "";
+      // A deleted file has no new side: its whole text lives at the base.
+      const ref = file.status === "removed" ? detail.pull.base.sha : detail.pull.head.sha;
+
+      if (patch === "") {
+        // No patch is the platform's binary signal. The size is the only fact
+        // worth reporting; a contents read that fails leaves it unknown rather
+        // than failing the whole diff.
+        const contents = await readContents(owner, repo, path, ref, token, signal);
+        return { ok: true, diff: { kind: "binary", path, bytes: contents.ok ? contents.size : null } };
+      }
+
+      if (file.status === "removed" || file.status === "added") {
+        const contents = await readContents(owner, repo, path, ref, token, signal);
+        if (!contents.ok) return contents;
+        if (contents.text === undefined) return { ok: true, diff: { kind: "binary", path, bytes: contents.size } };
+        const lines = wholeFileLines(contents.text);
+        if (lines === undefined) return { ok: false, error: "too-large" };
+        return { ok: true, diff: { kind: file.status === "removed" ? "deleted" : "added", path, lines } };
+      }
+
+      // A truncated patch has no whole file to read; spending the contents
+      // request on it would buy nothing and cost quota.
+      const full = file.truncated || overBudget(patch)
+        ? undefined
+        : await readWholeFile(owner, repo, path, ref, token, signal);
+      return { ok: true, diff: assembleTextDiff(path, file, patch, full) };
     },
   };
 }

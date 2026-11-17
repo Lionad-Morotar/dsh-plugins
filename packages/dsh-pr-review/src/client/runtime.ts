@@ -13,7 +13,9 @@
  */
 import {
   ROUTE_PREFIX,
+  type CompareFilesResult,
   type CredentialStatus,
+  type FileDiffResult,
   type PullDetailResult,
   type PullListResult,
   type PullState,
@@ -27,6 +29,10 @@ export interface PrReviewRuntime {
   loadPulls(owner: string, repo: string, state?: PullState): Promise<PullListResult>;
   /** One pull's detail. */
   loadPull(owner: string, repo: string, number: number): Promise<PullDetailResult>;
+  /** One pull's three-dot file list. */
+  loadFiles(owner: string, repo: string, number: number): Promise<CompareFilesResult>;
+  /** One changed file's whole-file diff. */
+  loadDiff(owner: string, repo: string, number: number, path: string): Promise<FileDiffResult>;
 }
 
 /**
@@ -72,6 +78,20 @@ export function createHttpRuntime(fetchImpl: typeof fetch = fetch): PrReviewRunt
       const query = new URLSearchParams({ owner, repo, number: String(number) });
       const body = await requestJson(fetchImpl, `${ROUTE_PREFIX}/pull?${query.toString()}`);
       return body as PullDetailResult;
+    },
+
+    async loadFiles(owner, repo, number) {
+      const query = new URLSearchParams({ owner, repo, number: String(number) });
+      const body = await requestJson(fetchImpl, `${ROUTE_PREFIX}/files?${query.toString()}`);
+      return body as CompareFilesResult;
+    },
+
+    async loadDiff(owner, repo, number, path) {
+      // The path rides the query string, percent-encoded as one value: the
+      // repository's slashes are data here, not URL structure.
+      const query = new URLSearchParams({ owner, repo, number: String(number), path });
+      const body = await requestJson(fetchImpl, `${ROUTE_PREFIX}/diff?${query.toString()}`);
+      return body as FileDiffResult;
     },
   };
 }

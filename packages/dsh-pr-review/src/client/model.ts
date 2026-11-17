@@ -1,16 +1,24 @@
 /**
- * The read model: pure projections over one pull list.
+ * The read model: pure projections over one pull list and its diffs.
  *
  * Everything the view has to decide is decided here, so the component only
  * places values. The split is not tidiness: the awkward cases (a queue ordered
  * by the wrong clock, an author shown as a login when a name exists, a repo
- * input that accepts a path it cannot address) are the ones that get a
- * component wrong, and none of them need a DOM to test.
+ * input that accepts a path it cannot address, a deleted line drawn at the
+ * wrong position in the whole file) are the ones that get a component wrong,
+ * and none of them need a DOM to test.
  *
  * No React and no DOM import: this module is the part a preview, a test and
  * the tab all share.
  */
-import { repoSegment, type PullSummary } from "../shared.ts";
+import {
+  repoSegment,
+  type CompareFile,
+  type CompareFileStatus,
+  type DiffHunk,
+  type FileDiff,
+  type PullSummary,
+} from "../shared.ts";
 
 /**
  * The review queue order: freshest activity first, newer number breaking a tie.
@@ -91,4 +99,343 @@ export function parseRepoInput(text: string): { readonly owner: string; readonly
  */
 export function fill(template: string, values: Readonly<Record<string, string>>): string {
   return template.replace(/\{(\w+)\}/gu, (whole, key: string) => values[key] ?? whole);
+}
+
+/**
+ * The file list order: the largest change first, path breaking a tie.
+ *
+ * A reviewer opens the file most likely to hold the substance of the pull;
+ * the platform's order is the diff's, which is alphabetical and says nothing
+ * about where to start. Churn is additions plus deletions: a rewrite of equal
+ * size is as much work to read as an addition of that size.
+ * @param files - the compare's file list.
+ * @returns a new sorted list; the input is not mutated.
+ */
+export function sortFiles(files: readonly CompareFile[]): CompareFile[] {
+  return [...files].sort((left, right) => {
+    const byChurn = right.additions + right.deletions - (left.additions + left.deletions);
+    if (byChurn !== 0) return byChurn;
+    return left.filename < right.filename ? -1 : left.filename > right.filename ? 1 : 0;
+  });
+}
+
+/**
+ * The one-letter status mark a file row leads with.
+ * @param status - the compare's status.
+ * @returns the letter; `?` for a status this package does not model.
+ */
+export function statusMark(status: CompareFileStatus): "A" | "M" | "D" | "R" | "?" {
+  if (status === "added") return "A";
+  if (status === "modified") return "M";
+  if (status === "removed") return "D";
+  if (status === "renamed") return "R";
+  return "?";
+}
+
+/** One file's churn, with a zero side omitted rather than printed as +0. */
+export interface FileChurn {
+  readonly additions: number | null;
+  readonly deletions: number | null;
+}
+
+/**
+ * Read one file's churn for the row.
+ * @param file - the compare's row.
+ * @returns the two sides, null where the count is zero.
+ */
+export function fileChurn(file: CompareFile): FileChurn {
+  return {
+    additions: file.additions > 0 ? file.additions : null,
+    deletions: file.deletions > 0 ? file.deletions : null,
+  };
+}
+
+/** The minus a deletion count uses: a real minus sign, not a hyphen. */
+const MINUS = "\u2212";
+
+/**
+ * Spell one file's churn the way the row reads it.
+ * @param churn - the two sides.
+ * @returns `+6 −3`, `+6`, `−3`, or empty for a pure rename.
+ */
+export function churnText(churn: FileChurn): string {
+  const parts: string[] = [];
+  if (churn.additions !== null) parts.push(`+${String(churn.additions)}`);
+  if (churn.deletions !== null) parts.push(`${MINUS}${String(churn.deletions)}`);
+  return parts.join(" ");
+}
+
+/** A path split for the row: a weak directory and a strong name. */
+export interface PathParts {
+  readonly dir: string;
+  readonly name: string;
+}
+
+/**
+ * Split a repository path so the row can de-emphasize the directory.
+ * @param path - the repository-relative path.
+ * @returns the directory with its trailing slash, and the file name.
+ */
+export function splitPath(path: string): PathParts {
+  const index = path.lastIndexOf("/");
+  return index === -1 ? { dir: "", name: path } : { dir: path.slice(0, index + 1), name: path.slice(index + 1) };
+}
+
+/**
+ * A byte count as a reader would say it.
+ *
+ * Binary sizes span orders of magnitude; one decimal tells a 2MB icon from a
+ * 2KB one without implying precision nobody has.
+ * @param bytes - the size in bytes.
+ * @returns the formatted size.
+ */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${String(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * One row of the diff reading.
+ *
+ * Two shapes, because a diff is two things on screen: a hunk header that says
+ * where in the file the reader is, and a line. Flattening them into one list
+ * keeps the render a single map and the header's position meaningful.
+ */
+export type DiffRow =
+  | { readonly kind: "hunk"; readonly header: string }
+  | {
+      readonly kind: "line";
+      readonly key: string;
+      readonly lineKind: "add" | "del" | "context";
+      readonly oldLine: number | null;
+      readonly newLine: number | null;
+      /** The gutter character: `+`, `−`, or a space for context. */
+      readonly sign: string;
+      readonly text: string;
+    };
+
+/**
+ * The `@@` header of one hunk, spelled the way git spells it.
+ * @param hunk - one hunk.
+ * @returns the header line, with the function heading when the hunk has one.
+ */
+export function hunkHeader(hunk: DiffHunk): string {
+  const range = `@@ -${String(hunk.oldStart)},${String(hunk.oldLines)} +${String(hunk.newStart)},${String(hunk.newLines)} @@`;
+  return hunk.heading === undefined || hunk.heading === "" ? range : `${range} ${hunk.heading}`;
+}
+
+/** The sign a line shows in the gutter; a space keeps context aligned. */
+function signOf(kind: "add" | "del" | "context"): string {
+  if (kind === "add") return "+";
+  if (kind === "del") return MINUS;
+  return " ";
+}
+
+/**
+ * One line row, keyed by its number pair rather than an index: a diff can
+ * repeat a line's text, and an index would let React reuse a row across a
+ * hunk boundary when the list changes.
+ */
+function lineRow(
+  lineKind: "add" | "del" | "context",
+  oldLine: number | null,
+  newLine: number | null,
+  text: string,
+): Extract<DiffRow, { kind: "line" }> {
+  return {
+    kind: "line",
+    key: `${String(oldLine ?? "x")}:${String(newLine ?? "x")}`,
+    lineKind,
+    oldLine,
+    newLine,
+    sign: signOf(lineKind),
+    text,
+  };
+}
+
+/** One side of one hunk, as contiguous text the tokenizer can parse. */
+export interface DiffHighlightBlock {
+  readonly old: string;
+  readonly new: string;
+}
+
+/** Where one rendered line sits in the block its tokens come from. */
+export interface DiffHighlightLine {
+  readonly key: string;
+  /** Index into {@link DiffHighlightLayout.blocks}. */
+  readonly block: number;
+  readonly side: "old" | "new";
+  /** 0-based line index inside that block's side text. */
+  readonly line: number;
+}
+
+/**
+ * The tokenizing plan for one diff.
+ *
+ * A diff is not a document: hunks jump, and each side of a hunk is a different
+ * contiguous run. The plan hands the tokenizer one string per side per hunk
+ * and remembers where each rendered line landed. A context line belongs to
+ * both sides; it is coloured from the new side, the version the reader keeps.
+ */
+export interface DiffHighlightLayout {
+  readonly blocks: readonly DiffHighlightBlock[];
+  readonly lines: readonly DiffHighlightLine[];
+  /**
+   * First line of the file, when this diff shows it. Only used for
+   * extensionless files: a shebang decides the language there.
+   */
+  readonly firstLine: string | undefined;
+}
+
+/**
+ * How the diff is drawn.
+ *
+ * - `diff`: hunks with both gutters, or a deleted file's old side.
+ * - `file`: one side whole (an added file): one gutter, no sign, no tint.
+ * - `full`: the change spread through the whole new file, deleted lines at
+ *   their old position; both gutters stay, because a line's old number is
+ *   exactly what a reviewer cross-references against the base branch.
+ */
+export type DiffMode = "diff" | "file" | "full";
+
+/** The rows plus the highlight plan, built in one pass so they cannot disagree. */
+export interface DiffLayout {
+  readonly mode: DiffMode;
+  readonly rows: readonly DiffRow[];
+  readonly highlight: DiffHighlightLayout | null;
+}
+
+/**
+ * Lay one two-sided diff over the file it changed.
+ *
+ * The hunk list says where the edits are, the new side says what the file
+ * looks like around them. Everything between two hunks is a plain line, and
+ * its old number is the new one shifted by how many lines the edits so far
+ * added or removed: a deletion moves every later old number down by one, an
+ * addition up.
+ *
+ * The whole new side is one tokenizing block, because that is what it is: one
+ * document. A hunk's deleted lines are tokenized from that hunk's own old
+ * side, where they are contiguous; they have no position in the new file to
+ * borrow.
+ */
+function wholeFileLayout(diff: Extract<FileDiff, { kind: "text" }>, full: readonly string[]): DiffLayout {
+  const rows: DiffRow[] = [];
+  const blocks: DiffHighlightBlock[] = [{ old: "", new: full.join("\n") }];
+  const plans: DiffHighlightLine[] = [];
+  // Line numbers: old = new + shift, where shift counts deletions minus additions.
+  let shift = 0;
+  let emitted = 0;
+  const plain = (newLine: number): void => {
+    const row = lineRow("context", newLine + shift, newLine, full[newLine - 1] ?? "");
+    rows.push(row);
+    plans.push({ key: row.key, block: 0, side: "new", line: newLine - 1 });
+    emitted = newLine;
+  };
+
+  for (const hunk of diff.hunks) {
+    const firstNew = hunk.lines.find(line => line.newLine !== null)?.newLine ?? hunk.newStart + 1;
+    for (let line = emitted + 1; line < firstNew; line += 1) plain(line);
+    const deleted = hunk.lines.some(line => line.kind === "del");
+    const oldBlock = deleted
+      ? blocks.push({ old: hunk.lines.filter(line => line.kind !== "add").map(line => line.text).join("\n"), new: "" }) - 1
+      : 0;
+    let oldIndex = 0;
+    for (const line of hunk.lines) {
+      const row = lineRow(line.kind, line.oldLine, line.newLine, line.text);
+      rows.push(row);
+      if (line.kind === "del") {
+        plans.push({ key: row.key, block: oldBlock, side: "old", line: oldIndex });
+        oldIndex += 1;
+        shift += 1;
+      } else {
+        plans.push({ key: row.key, block: 0, side: "new", line: (line.newLine ?? 1) - 1 });
+        // A context line is on both sides; an added one only on the new side,
+        // which is why it moves every later old number up by one.
+        if (line.kind === "context") oldIndex += 1;
+        else shift -= 1;
+        emitted = line.newLine ?? emitted;
+      }
+    }
+  }
+  for (let line = emitted + 1; line <= full.length; line += 1) plain(line);
+  return { mode: "full", rows, highlight: { blocks, lines: plans, firstLine: full[0] } };
+}
+
+/**
+ * Flatten one file's diff into the rows the pane renders, with the highlight
+ * plan built alongside.
+ *
+ * The whole-file layout is chosen only when the patch is complete and the
+ * full text covers every hunk's new-side range; otherwise the hunks stand
+ * alone. A binary has no rows and no plan: there is nothing to tokenize.
+ * @param diff - one file's diff.
+ * @returns the layout.
+ */
+export function diffLayout(diff: FileDiff): DiffLayout {
+  if (diff.kind === "binary") return { mode: "diff", rows: [], highlight: null };
+
+  if (diff.kind === "deleted") {
+    const rows = diff.lines.map((text, index) => lineRow("del", index + 1, null, text));
+    return {
+      mode: "diff",
+      rows,
+      highlight: {
+        blocks: [{ old: diff.lines.join("\n"), new: "" }],
+        lines: rows.map((row, index) => ({ key: row.key, block: 0, side: "old" as const, line: index })),
+        firstLine: diff.lines[0],
+      },
+    };
+  }
+
+  if (diff.kind === "added") {
+    const rows = diff.lines.map((text, index) => lineRow("add", null, index + 1, text));
+    return {
+      mode: "file",
+      rows,
+      highlight: {
+        blocks: [{ old: "", new: diff.lines.join("\n") }],
+        lines: rows.map((row, index) => ({ key: row.key, block: 0, side: "new" as const, line: index })),
+        firstLine: diff.lines[0],
+      },
+    };
+  }
+
+  const rows: DiffRow[] = [];
+  const blocks: DiffHighlightBlock[] = [];
+  const highlightLines: DiffHighlightLine[] = [];
+  let firstLine: string | undefined;
+  diff.hunks.forEach((hunk, blockIndex) => {
+    rows.push({ kind: "hunk", header: hunkHeader(hunk) });
+    const oldText: string[] = [];
+    const newText: string[] = [];
+    for (const line of hunk.lines) {
+      const row = lineRow(line.kind, line.oldLine, line.newLine, line.text);
+      rows.push(row);
+      if (line.kind === "del") {
+        highlightLines.push({ key: row.key, block: blockIndex, side: "old", line: oldText.length });
+        oldText.push(line.text);
+      } else if (line.kind === "add") {
+        highlightLines.push({ key: row.key, block: blockIndex, side: "new", line: newText.length });
+        newText.push(line.text);
+      } else {
+        highlightLines.push({ key: row.key, block: blockIndex, side: "new", line: newText.length });
+        oldText.push(line.text);
+        newText.push(line.text);
+      }
+      // An extensionless file's language can only come from its first line,
+      // and only when the diff actually shows that line.
+      if (firstLine === undefined && (line.oldLine === 1 || line.newLine === 1)) firstLine = line.text;
+    }
+    blocks.push({ old: oldText.join("\n"), new: newText.join("\n") });
+  });
+
+  const full = diff.full;
+  const covers =
+    full !== undefined &&
+    !diff.truncated &&
+    diff.hunks.every(hunk => hunk.newLines === 0 || hunk.newStart + hunk.newLines - 1 <= full.length);
+  if (covers && full !== undefined) return wholeFileLayout(diff, full);
+  return { mode: "diff", rows, highlight: { blocks, lines: highlightLines, firstLine } };
 }
