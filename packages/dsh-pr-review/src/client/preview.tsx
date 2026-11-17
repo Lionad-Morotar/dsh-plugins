@@ -1,0 +1,447 @@
+/**
+ * The PR review view mounted outside the host, for looking at it.
+ *
+ * The tab normally lives inside a DSH profile, which means installing the
+ * plugin and restarting the host to see a change. This entry renders the same
+ * view, the same stylesheet and the same copy in a plain page against the
+ * committed fixtures, so the panel can be opened, screenshotted and compared
+ * with nothing else running.
+ *
+ * It is a preview, not a second implementation: the view, the styles and the
+ * strings are the shipped ones, and the fixture runtime answers through the
+ * host's own projection. The only things this file supplies are the seams the
+ * host would otherwise provide — the runtime, the theme attribute on `body`,
+ * and a scripted repository load so each state can be reached directly.
+ */
+import { createRoot } from "react-dom/client";
+import type { LoaderRequire } from "dsh-text-highlight/contract.ts";
+import * as typescriptChunk from "dsh-text-highlight/chunks/typescript.tsx";
+
+import { ZH } from "./copy.ts";
+import { createFixtureRuntime } from "./fixture-runtime.ts";
+import { boot as bootHighlight } from "./highlight.ts";
+import * as highlightChunk from "./highlight-chunk.ts";
+import { boot as bootDetail } from "./detail.ts";
+import * as detailChunk from "./detail-chunk.tsx";
+import { boot as bootViewStyles } from "./styles-face.ts";
+import * as stylesChunk from "./styles-chunk.ts";
+import { createReadStateStore } from "./read-state.ts";
+import { createUnreadBadge } from "./unread-badge.ts";
+import type { PrReviewRuntime } from "./runtime.ts";
+import { ensureStyles } from "./styles.ts";
+import { createPrReviewView, type PrReadStateFace, type PrReviewViewStrings } from "./view.tsx";
+import pullsRaw from "../../test/fixtures/gitee-pulls.raw.json" with { type: "json" };
+import { projectPull } from "../host/gitee.ts";
+import type { PullSummary } from "../shared.ts";
+
+/**
+ * Hand the lazy loaders a require that answers from this bundle.
+ *
+ * The shipped tab fetches `client.highlight.js`, one grammar chunk and
+ * `client.detail.js` over the loader; the preview has no loader and no
+ * network, so the same modules are bundled in and served from memory. The
+ * loaders, the router and the chunk contracts they exercise are the shipped
+ * ones — only the transport is replaced, which is exactly the seam the host
+ * owns.
+ */
+const previewRequire: LoaderRequire = Object.assign(
+  (specifier: string): unknown => {
+    throw new Error(`preview: unexpected sync require ${specifier}`);
+  },
+  {
+    async: async (specifier: string): Promise<unknown> => {
+      if (specifier === "./client.highlight.js") return highlightChunk;
+      if (specifier === "./client.lang-typescript.js") return typescriptChunk;
+      if (specifier === "./client.detail.js") return detailChunk;
+      if (specifier === "./client.styles.js") return stylesChunk;
+      throw new Error(`preview: no chunk bundled for ${specifier}`);
+    },
+  },
+);
+bootHighlight(previewRequire);
+bootDetail(previewRequire);
+bootViewStyles(previewRequire);
+
+/** The attribute the host writes on `body` to select the dark palette. */
+const DARK_ATTRIBUTE = "data-ds-dark-theme";
+
+/** The host's own default type scale, so the preview matches what users see. */
+const HOST_DEFAULTS = "--dsh-content-font-size: 14px; --dsh-code-font-size: 11px;";
+
+/** Bind one runtime string from the shipped Chinese table. */
+const t = (key: string): string => ZH[`pr-review.${key}`] ?? "";
+
+/** The strings the preview binds; the same keys the entry resolves through `t`. */
+const STRINGS: PrReviewViewStrings = {
+  title: t("title"),
+  repoLabel: t("repoLabel"),
+  repoPlaceholder: t("repoPlaceholder"),
+  load: t("load"),
+  refresh: t("refresh"),
+  credentialConfigured: t("credentialConfigured"),
+  credentialMissing: t("credentialMissing"),
+  loading: t("loading"),
+  idleTitle: t("idleTitle"),
+  idleHint: t("idleHint"),
+  listEmpty: t("listEmpty"),
+  listEmptyHint: t("listEmptyHint"),
+  pullsCount: t("pullsCount"),
+  truncated: t("truncated"),
+  detailEmpty: t("detailEmpty"),
+  filesCount: t("filesCount"),
+  filesTruncated: t("filesTruncated"),
+  filesEmpty: t("filesEmpty"),
+  diffEmpty: t("diffEmpty"),
+  diffTruncated: t("diffTruncated"),
+  diffBinary: t("diffBinary"),
+  diffUnknownSize: t("diffUnknownSize"),
+  diffNoChange: t("diffNoChange"),
+  diffBadRequest: t("diffBadRequest"),
+  assigneesLabel: t("assigneesLabel"),
+  testersLabel: t("testersLabel"),
+  mergeableConflict: t("mergeableConflict"),
+  accepted: t("accepted"),
+  pendingReview: t("pendingReview"),
+  fileStatusAdded: t("fileStatusAdded"),
+  fileStatusModified: t("fileStatusModified"),
+  fileStatusRemoved: t("fileStatusRemoved"),
+  fileStatusRenamed: t("fileStatusRenamed"),
+  fileStatusUnknown: t("fileStatusUnknown"),
+  stateOpen: t("stateOpen"),
+  stateClosed: t("stateClosed"),
+  stateMerged: t("stateMerged"),
+  stateUnknown: t("stateUnknown"),
+  draft: t("draft"),
+  errorNoCredential: t("errorNoCredential"),
+  errorUnauthorized: t("errorUnauthorized"),
+  errorNotFound: t("errorNotFound"),
+  errorRateLimited: t("errorRateLimited"),
+  errorTooLarge: t("errorTooLarge"),
+  errorTimeout: t("errorTimeout"),
+  errorUpstream: t("errorUpstream"),
+  errorBadRequest: t("errorBadRequest"),
+  errorUnreadable: t("errorUnreadable"),
+  errorUnknown: t("errorUnknown"),
+  commentsGeneral: t("commentsGeneral"),
+  detailUnavailable: t("detailUnavailable"),
+  detailRetry: t("detailRetry"),
+  quotePull: t("quotePull"),
+  quoteFile: t("quoteFile"),
+  quoteLines: t("quoteLines"),
+  referenceFailed: t("referenceFailed"),
+};
+
+/** Which static state the page should show. */
+type PreviewState =
+  | "list" | "diff" | "comments" | "focus" | "select" | "empty" | "no-credential" | "error" | "loading" | "idle"
+  | "detail" | "conflict" | "detail-failed" | "unread";
+
+/** The focus the focus state arrives with: the fixture pull's StatCard, lines 4-8. */
+const FOCUS_PREVIEW = "pr:gitee:acme/widget:51:src/dashboard/StatCard.ts#L4-L8";
+
+/**
+ * Read the requested state from the query string.
+ * @param search - the page's query string.
+ * @returns the requested state; the populated list is the default.
+ */
+function requestedState(search: string): PreviewState {
+  const value = new URLSearchParams(search).get("state");
+  return value === "diff" ||
+    value === "comments" ||
+    value === "focus" ||
+    value === "select" ||
+    value === "empty" ||
+    value === "no-credential" ||
+    value === "error" ||
+    value === "loading" ||
+    value === "idle" ||
+    value === "detail" ||
+    value === "conflict" ||
+    value === "detail-failed" ||
+    value === "unread"
+    ? value
+    : "list";
+}
+
+/**
+ * Read the requested theme from the query string.
+ * @param search - the page's query string.
+ * @returns the theme to apply; light is the default.
+ */
+function requestedTheme(search: string): "dark" | "light" {
+  return new URLSearchParams(search).get("theme") === "dark" ? "dark" : "light";
+}
+
+/** Apply a theme the way the host does, by writing the body attribute. */
+function applyTheme(theme: "dark" | "light"): void {
+  if (theme === "dark") document.body.setAttribute(DARK_ATTRIBUTE, "");
+  else document.body.removeAttribute(DARK_ATTRIBUTE);
+}
+
+/** Wire the theme switch in the page's own bottom bar. */
+function wireThemeToggle(): void {
+  const button = document.getElementById("theme-toggle");
+  if (button === null) return;
+  button.addEventListener("click", () => {
+    applyTheme(document.body.hasAttribute(DARK_ATTRIBUTE) ? "light" : "dark");
+  });
+}
+
+/** The runtime for one requested state, built from the fixture seam. */
+function runtimeFor(state: PreviewState): PrReviewRuntime {
+  if (state === "no-credential") {
+    return createFixtureRuntime({ credential: { configured: false, writable: true }, listError: "no-credential" });
+  }
+  if (state === "error") return createFixtureRuntime({ listError: "rate-limited" });
+  if (state === "conflict") return createFixtureRuntime({ detailPatch: { mergeable: false } });
+  if (state === "loading") return createFixtureRuntime({ latencyMs: 600_000 });
+  if (state === "empty") {
+    return { ...createFixtureRuntime(), loadPulls: async () => ({ ok: true, pulls: [], truncated: false }) };
+  }
+  return createFixtureRuntime();
+}
+
+/**
+ * Run a callback once the view has committed the given selector to the DOM.
+ *
+ * `createRoot().render` commits asynchronously, so a bare `setTimeout(0)` can
+ * run before the input exists and silently do nothing. Polling on animation
+ * frames waits for the actual commit rather than guessing a delay.
+ * @param selector - the element that must exist.
+ * @param callback - what to do once it does.
+ */
+function whenPresent(selector: string, callback: () => void): void {
+  const tick = (): void => {
+    if (document.querySelector(selector) !== null) callback();
+    else requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+/**
+ * Type a repository and press load, the way a reader does.
+ *
+ * The states other than idle are states of the view after a load attempt, so
+ * the preview drives the same input and button rather than inventing a private
+ * back door into the component.
+ */
+function driveLoad(): void {
+  const input = document.querySelector<HTMLInputElement>('[data-testid="repo-input"]');
+  const button = document.querySelector<HTMLButtonElement>('[data-testid="load"]');
+  if (input === null || button === null) return;
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(input, "acme/widget");
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  button.click();
+}
+
+/**
+ * Select the first row, so the list state shows the review pane's echo too.
+ * Verified and retried for the same reason as the fixture pull's selection.
+ * @param attempts - how many frames left to try.
+ */
+function selectFirstRow(attempts = 60): void {
+  const row = document.querySelector<HTMLElement>('[data-testid="pr-row"]');
+  if (row === null) {
+    if (attempts > 0) requestAnimationFrame(() => selectFirstRow(attempts - 1));
+    return;
+  }
+  row.click();
+  if (row.getAttribute("data-selected") !== "true" && attempts > 0) {
+    requestAnimationFrame(() => selectFirstRow(attempts - 1));
+  }
+}
+
+/**
+ * Select the pull the compare fixture belongs to, so the diff state opens a
+ * whole-file review with a patch and a full new side behind it.
+ *
+ * The click is verified and retried: under a fast-forwarded clock the row can
+ * exist a frame before its handler answers, and a preview that silently shows
+ * the empty pane would be worse than one that waits.
+ * @param attempts - how many frames left to try.
+ */
+function selectFixturePull(attempts = 60): void {
+  const row = document.querySelector<HTMLElement>('[data-testid="pr-row"][data-number="51"]');
+  if (row === null) {
+    if (attempts > 0) requestAnimationFrame(() => selectFixturePull(attempts - 1));
+    return;
+  }
+  row.click();
+  if (row.getAttribute("data-selected") !== "true" && attempts > 0) {
+    requestAnimationFrame(() => selectFixturePull(attempts - 1));
+  }
+}
+
+/**
+ * Drag across the focus-marked lines the way a reader quotes a range.
+ *
+ * The gesture is pointer down on one line row and up on another; the rows
+ * carry the new-side anchors the view reads. Verified and retried because the
+ * diff commits a frame after the toolbar exists.
+ * @param attempts - how many frames left to try.
+ */
+function dragFocusRange(attempts = 60): void {
+  const from = document.querySelector<HTMLElement>('[data-new-line="2"]');
+  const to = document.querySelector<HTMLElement>('[data-new-line="5"]');
+  const label = document.querySelector<HTMLElement>('[data-testid="selection-label"]');
+  if (from === null || to === null || label === null) {
+    if (attempts > 0) requestAnimationFrame(() => dragFocusRange(attempts - 1));
+    return;
+  }
+  from.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  to.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  if (label.textContent === "" && attempts > 0) requestAnimationFrame(() => dragFocusRange(attempts - 1));
+}
+
+/** The fixture queue, projected through the host's own code like the runtime. */
+function fixturePulls(): PullSummary[] {
+  const pulls: PullSummary[] = [];
+  for (const raw of pullsRaw) {
+    const pull = projectPull(raw);
+    if (pull !== undefined) pulls.push(pull);
+  }
+  return pulls;
+}
+
+/**
+ * A storage double for the preview.
+ *
+ * The static states must be deterministic across reloads: a real localStorage
+ * would remember a scripted selection and change the next screenshot. The
+ * store, the judgment and the injector are the shipped ones; only the
+ * persistence face is replaced, which is the seam the store owns.
+ * @returns an in-memory Storage.
+ */
+function previewStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (key: string) => map.get(key) ?? null,
+    key: (index: number) => [...map.keys()][index] ?? null,
+    removeItem: (key: string) => {
+      map.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      map.set(key, value);
+    },
+  };
+}
+
+/**
+ * Wire the tab strip replica to the shipped read state and badge injector.
+ *
+ * The unread state seeds one read pull (#37, at its current watermark) and
+ * leaves the queue unselected, so the strip shows the two unread pulls the
+ * reader has not opened. The list state seeds every pull read: the same strip
+ * with nothing to announce renders no badge. Other states leave the replica
+ * hidden and the view unwired, exactly as before.
+ * @param state - the requested static state.
+ * @returns the read-state face for the view, or undefined outside the two states.
+ */
+function wireUnreadBadge(state: PreviewState): PrReadStateFace | undefined {
+  if (state !== "unread" && state !== "list") return undefined;
+  const strip = document.getElementById("tabstrip");
+  if (strip === null) return undefined;
+  strip.removeAttribute("hidden");
+  document.body.setAttribute("data-preview-tabs", "");
+  const store = createReadStateStore(previewStorage());
+  const pulls = fixturePulls();
+  if (state === "list") {
+    for (const pull of pulls) store.markRead("acme/widget", pull);
+  } else {
+    const read = pulls.find(pull => pull.number === 37);
+    if (read !== undefined) store.markRead("acme/widget", read);
+  }
+  store.rememberPulls("acme/widget", pulls);
+  const badge = createUnreadBadge({
+    labels: [ZH["pr-review.tabTitle"] ?? "PR 评审"],
+    count: () => store.unreadCount(),
+  });
+  badge.refresh();
+  return {
+    observe(repo, observed) {
+      store.rememberPulls(repo, observed);
+      badge.refresh();
+    },
+    markRead(repo, pull, comments) {
+      store.markRead(repo, pull, comments);
+      badge.refresh();
+    },
+  };
+}
+
+/**
+ * Mount the view into the page.
+ * @param host - the element the view renders into.
+ * @param state - the requested static state.
+ */
+function mount(host: HTMLElement, state: PreviewState): void {
+  ensureStyles();
+  const readState = wireUnreadBadge(state);
+  // The focus state exercises the queue delivery path end to end: the view
+  // takes the focus at mount, loads the repository, selects the pull, opens
+  // the named file and marks the named lines, with no scripted click. The
+  // select state adds the quote gesture on top, so a screenshot shows the
+  // dragged range marked and the line quote enabled.
+  const focusQueue =
+    state === "focus" || state === "select"
+      ? {
+          take: (view: string) => (view === "pr-review" ? FOCUS_PREVIEW : undefined),
+          subscribe: () => () => undefined,
+        }
+      : undefined;
+  // The detail-failed state forces the lazy chunk to reject, so a screenshot
+  // shows the retry entry the reader uses to recover the detail pane.
+  const detailSurface =
+    state === "detail-failed"
+      ? { load: () => Promise.reject(new Error("preview: detail chunk unavailable")) }
+      : undefined;
+  const View = createPrReviewView({
+    strings: STRINGS,
+    runtime: runtimeFor(state),
+    ...(focusQueue === undefined ? {} : { focusQueue }),
+    ...(detailSurface === undefined ? {} : { detail: detailSurface }),
+    ...(readState === undefined ? {} : { readState }),
+  });
+  createRoot(host).render(<View sessionId="preview" />);
+
+  if (state === "idle" || state === "focus") return;
+  if (state === "select") {
+    whenPresent('[data-testid="quote-lines"]', () => dragFocusRange());
+    return;
+  }
+  // Wait for the commit, then drive the load. The populated states also select
+  // a row once the rows exist, so a screenshot shows both panes doing their
+  // job; the diff state opens the fixture pull, whose file list auto-opens the
+  // largest change and lands on its first edit.
+  whenPresent('[data-testid="repo-input"]', () => {
+    driveLoad();
+    if (state === "list") whenPresent('[data-testid="pr-row"]', selectFirstRow);
+    // The comments state opens the same fixture pull as the diff state: its
+    // StatCard change carries the fixture threads, one rooted on the added
+    // line with two replies, one orphan tolerated as a root, and a general
+    // conversation under the meta header.
+    if (
+      state === "diff" || state === "comments" ||
+      state === "detail" || state === "conflict" || state === "detail-failed"
+    ) {
+      selectFixturePull();
+    }
+  });
+}
+
+const host = document.getElementById("root");
+if (host === null) throw new Error("preview: #root is missing");
+
+applyTheme(requestedTheme(window.location.search));
+mount(host, requestedState(window.location.search));
+wireThemeToggle();
+
+// The page carries its own type scale; the host normally publishes these on the
+// document root, and without them the view would fall back to its own defaults
+// and stop matching the real tab's proportions.
+document.documentElement.style.cssText = HOST_DEFAULTS;

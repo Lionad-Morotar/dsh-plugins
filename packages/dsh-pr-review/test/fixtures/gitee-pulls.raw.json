@@ -1,0 +1,77 @@
+[
+  {
+    "number": 51,
+    "title": "feat(apps): unify dashboard layout and tab styles",
+    "state": "open",
+    "draft": false,
+    "mergeable": true,
+    "created_at": "2026-11-12T14:00:00+08:00",
+    "updated_at": "2026-11-16T10:00:00+08:00",
+    "user": { "login": "teammate-a", "name": "Teammate A" },
+    "head": {
+      "label": "teammate-a:feature/dashboard-style",
+      "ref": "feature/dashboard-style",
+      "sha": "c50a3b77d94e2f1a8b6c5d4e3f2a1b0c9d8e7f6a",
+      "repo": { "full_name": "acme/widget" },
+      "user": { "login": "teammate-a" }
+    },
+    "base": {
+      "label": "acme:develop",
+      "ref": "develop",
+      "sha": "89eb5416a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "repo": { "full_name": "acme/widget" }
+    },
+    "assignees": [
+      { "login": "reviewer-a", "accept": true, "code_owner": false },
+      { "login": "reviewer-b", "accept": false, "code_owner": true }
+    ],
+    "testers": [{ "login": "tester-a", "accept": false }],
+    "labels": [{ "name": "frontend" }],
+    "milestone": null
+  },
+  {
+    "number": 42,
+    "title": "wip: draft of the billing export",
+    "state": "open",
+    "draft": true,
+    "mergeable": false,
+    "created_at": "2026-11-08T09:00:00+08:00",
+    "updated_at": "2026-11-17T09:30:00+08:00",
+    "user": { "login": "teammate-b", "name": "" },
+    "head": {
+      "label": "teammate-b:feature/billing-export",
+      "ref": "feature/billing-export",
+      "sha": "1111222233334444555566667777888899990000",
+      "repo": { "full_name": "acme/widget" }
+    },
+    "base": {
+      "label": "acme:develop",
+      "ref": "develop",
+      "sha": "89eb5416a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    },
+    "assignees": [],
+    "labels": []
+  },
+  {
+    "number": 37,
+    "title": "fix(api): clamp the page size on the list endpoint",
+    "state": "open",
+    "draft": false,
+    "mergeable": true,
+    "created_at": "2026-11-02T11:00:00+08:00",
+    "updated_at": "2026-11-10T08:00:00+08:00",
+    "user": { "login": "teammate-c", "name": "Teammate C" },
+    "head": {
+      "label": "teammate-c:fix/list-page-size",
+      "ref": "fix/list-page-size",
+      "sha": "aaaaBBBBccccDDDDeeeeFFFF0000111122223333",
+      "repo": { "full_name": "acme/widget" }
+    },
+    "base": {
+      "label": "acme:main",
+      "ref": "main",
+      "sha": "ffffeeeeddddccccbbbbaaaa9999888877776666"
+    },
+    "assignees": [{ "login": "reviewer-a", "accept": false, "code_owner": false }]
+  }
+]
