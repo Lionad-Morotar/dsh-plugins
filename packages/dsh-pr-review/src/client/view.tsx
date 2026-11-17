@@ -42,9 +42,24 @@ import {
 import { createHttpRuntime, type PrReviewRuntime } from "./runtime.ts";
 import { createDiffHighlighter, type DiffHighlighter } from "./highlight.ts";
 import { createDetailSurface, type DetailModule, type DetailSurface } from "./detail.ts";
+import { createViewStylesSurface, type ViewStylesSurface } from "./styles-face.ts";
 
 export type { DetailModule, DetailSurface } from "./detail.ts";
 import type { PrInputActions, PrReferenceResolver, PrViewFocusFace } from "./interop.ts";
+
+/**
+ * The read-state face the entry wires to the badge.
+ *
+ * The view reports facts, never counts: a landed list and the pull a reader
+ * opened. The store decides unread, the badge paints it, and both live in the
+ * startup half because the tab strip shows the count before this view mounts.
+ */
+export interface PrReadStateFace {
+  /** A fresh list landed for the repository; recompute the unread count. */
+  observe(repo: string, pulls: readonly PullSummary[]): void;
+  /** The reader opened a pull; write its current watermark (and comment high-water). */
+  markRead(repo: string, pull: PullSummary, comments?: number): void;
+}
 import {
   branchLabel,
   churnText,
@@ -148,6 +163,10 @@ export interface PrReviewViewOptions {
   readonly referenceSourceAvailable?: () => boolean;
   /** The workbench focus queue, for arrivals without the host capability. */
   readonly focusQueue?: PrViewFocusFace;
+  /** The read-state reporting face; absent when no badge is wired (tests). */
+  readonly readState?: PrReadStateFace;
+  /** The view stylesheet source; tests inject the chunk, the tab fetches it. */
+  readonly viewStyles?: ViewStylesSurface;
 }
 
 /** Owner props the host passes to a `conversation.view` entry. */
@@ -350,9 +369,11 @@ export function createPrReviewView({
   runtime = createHttpRuntime(),
   highlighter = createDiffHighlighter(),
   detail = createDetailSurface(),
+  viewStyles = createViewStylesSurface(),
   resolveReference,
   referenceSourceAvailable,
   focusQueue,
+  readState,
 }: PrReviewViewOptions): (props: ConversationViewProps) => ReactElement {
   const memoryRegistry = createMemoryRegistry();
 
@@ -422,6 +443,9 @@ export function createPrReviewView({
               setPhase({ kind: "error", code: result.error });
               return;
             }
+            // The badge reads the same landed list; the strip's count updates
+            // even while this panel is the one that fetched it.
+            readState?.observe(`${parsed.owner}/${parsed.repo}`, result.pulls);
             const pulls = sortPulls(result.pulls);
             setPhase({ kind: "ready", pulls, truncated: result.truncated });
             // A selection the new list no longer contains is dropped rather
@@ -436,7 +460,7 @@ export function createPrReviewView({
             if (id === listRequest.current) setPhase({ kind: "error", code: "unreadable" });
           });
       },
-      [runtime, memory],
+      [runtime, memory, readState],
     );
 
     /** Read one file's diff; only the newest answer may land. */
@@ -494,8 +518,36 @@ export function createPrReviewView({
       if (remembered !== undefined) load(remembered);
     }, [sessionId, runtime, memoryRegistry, load]);
 
+    // The panel's polish rides a lazy chunk: fetch it on mount and install it
+    // once per document. A failed fetch leaves the panel functional but
+    // unpolished (the startup root rule still sizes it); the next mount retries.
+    useEffect(() => {
+      let live = true;
+      viewStyles.load().then(
+        module => {
+          if (live) module.ensureViewStyles();
+        },
+        () => {
+          // Silence is the stated degradation: no error pane for missing paint.
+        },
+      );
+      return () => {
+        live = false;
+      };
+    }, [viewStyles]);
+
     const ready = phase.kind === "ready" ? phase : undefined;
     const selectedPull = ready?.pulls.find(pull => pull.number === selected);
+
+    // Opening a pull is the read: write its current watermark so the badge
+    // clears it. A refresh re-runs this with the fresh facts, which is what
+    // keeps a re-read pull read at its new activity level.
+    useEffect(() => {
+      if (selectedPull === undefined || readState === undefined) return;
+      const parsed = parseRepoInput(memory.repo ?? "");
+      if (parsed === undefined) return;
+      readState.markRead(`${parsed.owner}/${parsed.repo}`, selectedPull);
+    }, [selectedPull, memory, readState]);
 
     // The selected pull's file list. Selecting a pull opens its largest change
     // automatically: a review starts at the substance, not at an empty pane.
@@ -599,11 +651,15 @@ export function createPrReviewView({
             return;
           }
           setCommentsPhase({ kind: "ready", comments: result.comments });
+          // The conversation is now read too: record its high-water id so a
+          // later comment beyond it can make the pull unread again.
+          const highest = result.comments.reduce((max, comment) => Math.max(max, comment.id), 0);
+          if (highest > 0) readState?.markRead(`${parsed.owner}/${parsed.repo}`, selectedPull, highest);
         })
         .catch(() => {
           if (id === commentsRequest.current) setCommentsPhase({ kind: "error", code: "unreadable" });
         });
-    }, [selectedPull, runtime, memory]);
+    }, [selectedPull, runtime, memory, readState]);
 
     // The selected pull's detail, read from /pull beside its files and comments.
     // The meta header draws the list summary immediately and fills the body,

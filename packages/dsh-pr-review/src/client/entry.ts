@@ -24,6 +24,7 @@ import { LOCALE_NAMESPACE, PACKAGE_NAME, VIEW_ID, VIEW_ORDER, VIEW_SLOT } from "
 import { EN, ZH } from "./copy.ts";
 import { boot as bootHighlight } from "./highlight.ts";
 import { boot as bootDetail } from "./detail.ts";
+import { boot as bootViewStyles } from "./styles-face.ts";
 import {
   createPrReferenceResolver,
   prReviewSeam,
@@ -31,7 +32,11 @@ import {
   registerPrReferenceSource,
   type PrReferenceContextLike,
 } from "./interop.ts";
+import { parseRepoInput } from "./model.ts";
+import { createReadStateStore, type ReadStateStore } from "./read-state.ts";
+import { createHttpRuntime } from "./runtime.ts";
 import { ensureStyles } from "./styles.ts";
+import { createUnreadBadge, type UnreadBadge } from "./unread-badge.ts";
 import { createPrReviewView, type PrReviewViewStrings } from "./view.tsx";
 
 /** The slice of the client context this entry uses. */
@@ -91,12 +96,68 @@ function activeLocale(ctx: PrReviewClientContext): string {
 }
 
 /**
+ * The document's read state and tab badge, shared by every apply.
+ *
+ * The badge belongs to the tab strip, not to the view: the strip is visible
+ * before the review panel is ever mounted, so the count is computed here in
+ * the startup half. The desktop applies the plugin twice on one document;
+ * both applications share one store and one observer, and the last disposer
+ * tears them down (a reference count, because the first disposer runs while
+ * the second application is still live).
+ */
+let unreadState: { readonly store: ReadStateStore; readonly badge: UnreadBadge; refs: number } | undefined;
+
+/**
+ * Take the shared handle, creating it (and spending the one startup read) on
+ * the first apply.
+ *
+ * The startup read is a single pulls request for the last repository the
+ * reader loaded, persisted by the store. A missing credential or a failed
+ * read leaves the badge silent; there is no polling, the next page boot or
+ * panel load reads again.
+ * @returns the shared store and badge.
+ */
+function ensureUnread(): { readonly store: ReadStateStore; readonly badge: UnreadBadge; refs: number } {
+  if (unreadState === undefined) {
+    const store = createReadStateStore();
+    const labels = [ZH["pr-review.tabTitle"], EN["pr-review.tabTitle"]].filter(
+      (label): label is string => typeof label === "string" && label !== "",
+    );
+    const badge = createUnreadBadge({ labels, count: () => store.unreadCount() });
+    const handle = { store, badge, refs: 0 };
+    unreadState = handle;
+    const parsed = parseRepoInput(store.lastRepo() ?? "");
+    if (parsed !== undefined) {
+      const repo = `${parsed.owner}/${parsed.repo}`;
+      void createHttpRuntime()
+        .loadPulls(parsed.owner, parsed.repo)
+        .then(result => {
+          // A disposer may have run while the read was in flight; a stale
+          // answer must not repaint a handle that is no longer the document's.
+          if (result.ok && unreadState === handle) {
+            store.rememberPulls(repo, result.pulls);
+            badge.refresh();
+          }
+        })
+        .catch(() => {
+          // A failed startup read is silence, not an error state: the panel
+          // states its own failures when the reader opens it.
+        });
+    }
+  }
+  unreadState.refs += 1;
+  return unreadState;
+}
+
+/**
  * Register the PR review tab.
  * @param ctx - the client context, with `slots` and `locale` injected.
  * @returns a disposer that unregisters the tab and the dictionary.
  */
 export function apply(ctx: PrReviewClientContext): () => void {
   ensureStyles();
+  const unread = ensureUnread();
+  const ownUnread = unread;
   const t = ctx.locale.bind(LOCALE_NAMESPACE);
   registeredDictionaries?.();
   const offLocale = ctx.locale.register(LOCALE_NAMESPACE, { zh: ZH, en: EN });
@@ -113,6 +174,16 @@ export function apply(ctx: PrReviewClientContext): () => void {
     resolveReference,
     referenceSourceAvailable: () => referenceSource.available,
     focusQueue: prViewFocusFace(ctx.workbench),
+    readState: {
+      observe(repo, pulls) {
+        unread.store.rememberPulls(repo, pulls);
+        unread.badge.refresh();
+      },
+      markRead(repo, pull, comments) {
+        unread.store.markRead(repo, pull, comments);
+        unread.badge.refresh();
+      },
+    },
     strings: {
       title: t("pr-review.title"),
       repoLabel: t("pr-review.repoLabel"),
@@ -204,6 +275,13 @@ export function apply(ctx: PrReviewClientContext): () => void {
   return () => {
     ownSlot?.();
     referenceSource.dispose();
+    if (unreadState === ownUnread) {
+      ownUnread.refs -= 1;
+      if (ownUnread.refs === 0) {
+        ownUnread.badge.dispose();
+        unreadState = undefined;
+      }
+    }
     if (registeredDictionaries === offLocale) {
       offLocale();
       registeredDictionaries = undefined;
@@ -223,6 +301,7 @@ export function apply(ctx: PrReviewClientContext): () => void {
 export function boot(require: LoaderRequire): void {
   bootHighlight(require);
   bootDetail(require);
+  bootViewStyles(require);
 }
 
 export default { name: PACKAGE_NAME, inject, apply };

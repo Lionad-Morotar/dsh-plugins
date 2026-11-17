@@ -1,6 +1,6 @@
 # dsh-pr-review
 
-会话顶栏的「PR 评审」标签：把一个 Gitee 仓库的开放 pull request 读成一个评审队列，选中一个 PR 即铺开它的改动文件、整文件 diff 与行评论线程。宿主只读数据层读 Gitee 的 compare、contents 与 comments 接口，客户端把补丁拼进新侧全文，按语言懒加载着色，评论按新侧行号锚在对应代码行下。PR、文件与拖选的行区间能以引用 chip 插进会话输入框；外部以 `pr:gitee:` focus 到达时本视图加载仓库、选中 PR、打开文件并定位行区间。
+会话顶栏的「PR 评审」标签：把一个 Gitee 仓库的开放 pull request 读成一个评审队列，选中一个 PR 即铺开它的改动文件、整文件 diff 与行评论线程。宿主只读数据层读 Gitee 的 compare、contents 与 comments 接口，客户端把补丁拼进新侧全文，按语言懒加载着色，评论按新侧行号锚在对应代码行下。PR、文件与拖选的行区间能以引用 chip 插进会话输入框；外部以 `pr:gitee:` focus 到达时本视图加载仓库、选中 PR、打开文件并定位行区间。队列有阅读状态：没读过的开放 PR 与读后又有新活动的 PR 算未读，标签右上角以红色数量徽标透出，选中即清除。
 
 与 `dsh-pr-explorer` 的分工：那个读本地 git 的 x...y 区间，这个读远端 Gitee 平台的 PR。两者都是 `conversation.view` 标签，order 116 排在 PR 对比 115 之后。
 
@@ -22,6 +22,7 @@
 - 引用到输入框：元信息头的「引用」写整个 PR，文件清单头的「引用文件」写打开的文件，diff 工具栏的「引用行」写拖选区间（在行上按下、另一行抬起即成区间，单击即单行；工具栏左侧显示当前区间）。chip 标签读作「PR #51 · src/StatCard.ts#L4-L8」，模型文本读作 `[gitee pr owner/repo#51] path#L4-L8`。写入只经宿主 composer 接缝：span 来自 `captureInsertion()`，chip 经会话 facade 的 `insertReference`，修订过期被拒就重取 span 再试一次，两次都拒才退化为纯文本；触发器 source 未注册时直接走文本，因为无 codec 的 chip 会在发送时搁浅整份草稿。facade 每次点击现解，会话代际释放后不缓存旧引用。点击 chip 按 request、switch、take-if-delivered 的顺序跳回本视图并定位。
 - focus 入站：`pr:gitee:owner/repo:number[:path][#La-Lb]`，两条交付路径都消费（持宿主 `openView` 能力的调用方经 owner props 的 `viewRequest` 直交并 ack，没有该能力的走 `viewFocus` 队列，挂载时 take 并持续订阅）。到达即加载仓库、选中 PR；path 须在文件清单里，赢过自动打开的最大改动；行区间在 diff 落地后标记并滚动定位（新侧行号，反序区间自动排序）。畸形 focus（多段、绝对路径、`..` 逃逸、零负行号、无文件的锚）整条拒绝而不是截断；不认识的 focus 也 ack，不让 shell 空等；PR 不在列表里则静默丢弃，队列不坏。
 - 按会话记住仓库、选中 PR 与打开的文件：宿主切标签会卸载视图，记忆放在视图工厂闭包的 per-session 记录里，切回来仍停在原处并重读该文件；记录只在内存，页面重载从头开始。
+- 未读与标签徽标：每个仓库按 PR 记阅读水位（`updated_at` 时刻、head sha、评论最高 id），落 `localStorage` 的 `dsh-pr-review.read-state`（版本化文档，坏形状逐字段丢弃，隐私模式退内存）。未读 = 从未读过的开放 PR，或活动新于水位的 PR（时刻按 instant 比，不认偏移拼写；head 变了时刻没变也算；评论水位只在两边都记过时比）。选中 PR 即写当前水位，刷新以新事实重写，评论落地补记最高 id。徽标是未读 PR 的个数，画在标签条「PR 评审」按钮右上角：宿主 `conversation.view` 契约只有 `{id, label}`，没有原生徽标面，故按 dsh-better 同一接缝寻址（`[data-conversation-tabs]` 容器、`role="tab"` 子按钮、语义 `tabLabel` span 的文本，不认哈希类名），注入一个绝对定位 span，MutationObserver 在宿主重建标签条时补画，宿主把标签挪进 More 或改名时静默消失而不是误标。计数与注入在启动半：标签条先于视图可见，启动时对上次仓库拉一次列表（无凭据或失败即静默，不轮询），视图落地列表、选中、刷新时重算。0 不渲染。颜色走 `--dsw-alias-state-error-primary` 与 `--dsw-alias-label-on-color`，亮暗自随。
 - 降级态各有自己的句子：未配置凭据、凭据无效、仓库或 PR 不存在、限流、响应过大、超时、读取失败、格式错误。域失败是 200 带错误码，客户端渲染成态而不是坏面板；文件读失败保留清单，只换 diff 区的句子。
 - 窄面板让步：详情 pane 是尺寸容器，窄于 560px 时文件清单折成 diff 上方的一条横带，而不是把 diff 列挤成零宽。
 
@@ -79,13 +80,13 @@ profile 的 `package.json` 里用 `link:` 指向本包：
 在包目录下直跑 `.bin`（本 worktree 不跑 pnpm）：
 
 ```bash
-node scripts/build.mjs                    # 产出 lib/ 18 个文件（启动半 ≤48KB）
+node scripts/build.mjs                    # 产出 lib/ 19 个文件（启动半 ≤48KB）
 node scripts/build.mjs --check            # 不写盘，比对 committed lib/ 是否过期
 ../../node_modules/.bin/vitest run        # 全部测试
 ../../node_modules/.bin/tsc -p tsconfig.json
 ```
 
-`lib/` 是提交入库的构建产物，profile 安装态不跑构建。宿主半保持未压缩以便阅读，客户端半压缩并受启动预算约束。启动半之外是懒 chunk：`client.detail.js` 带 diff 行渲染、评论卡、语法调色板、PR 身份头、选区工具栏、引用写入状态机与 focus 语法解析（引用只能从渲染出的 diff 发起，字节随 chunk 按需取），选中 PR 时取；focus 入站也先取本 chunk 再由其解析交付，外部焦点不触发取 chunk。`client.highlight.js` 带语言目录与路由，14 个 `client.lang-*.js` 各带一个语法块（与文件面板、评审地图共用 `dsh-text-highlight` 的源码，按消费包各打一份）。启动半保留引用 codec 与 chip 点击的同步交付（发送期与首次点击不依赖 chunk）、PR 与文件列表（chunk 取失败仍渲染）。构建断言目录、语法、详情渲染与 meta/工具栏词汇不进启动半、chunk 集合与目录逐块对齐。
+`lib/` 是提交入库的构建产物，profile 安装态不跑构建。宿主半保持未压缩以便阅读，客户端半压缩并受启动预算约束。启动半之外是懒 chunk：`client.detail.js` 带 diff 行渲染、评论卡、语法调色板、PR 身份头、选区工具栏、引用写入状态机与 focus 语法解析（引用只能从渲染出的 diff 发起，字节随 chunk 按需取），选中 PR 时取；focus 入站也先取本 chunk 再由其解析交付，外部焦点不触发取 chunk。`client.styles.js` 带视图样式表，首次挂载视图时取：表里每条规则都 scoped 在视图根下，启动页花不到它；启动半只留根尺寸规则（宿主先于 chunk 量面板高度，`--rm-*` 变量也定义在这）与徽标规则（标签条先于视图可见）。样式取失败静默：面板功能完整只是少了修饰，根规则仍撑住尺寸，下次挂载重试。`client.highlight.js` 带语言目录与路由，14 个 `client.lang-*.js` 各带一个语法块（与文件面板、评审地图共用 `dsh-text-highlight` 的源码，按消费包各打一份）。启动半保留引用 codec 与 chip 点击的同步交付（发送期与首次点击不依赖 chunk）、PR 与文件列表（chunk 取失败仍渲染）、阅读状态判定与徽标注入（标签条的未读数先于视图挂载）。构建断言目录、语法、详情渲染、meta/工具栏词汇与视图布局网格不进启动半、chunk 集合与目录逐块对齐。
 
 ## 预览
 
@@ -96,8 +97,8 @@ node scripts/preview.mjs                  # 产出 ../../temp/pr-review-preview�
 node scripts/serve-preview.mjs            # 构建并起 http://127.0.0.1:5853/
 ```
 
-`?state=` 直达各态：`list`（默认，自动选中首行）、`diff`（选中 fixture PR，自动打开最大改动并落在第一处变化）、`comments`（同 diff，另渲染 fixture 评论：行 4 双线程含孤儿根、行 8 单线程、总评区一问一答）、`focus`（经队列交付 `pr:gitee:acme/widget:51:src/dashboard/StatCard.ts#L4-L8`，无脚本点击，自动加载并标记行区间）、`select`（focus 之上再模拟拖选 L2-L5，展示选中标记与启用的引用行按钮）、`empty`、`no-credential`、`error`、`loading`、`idle`；`?theme=dark` 切暗色。页面也可从 `file://` 打开。端口 5853 是本 worktree 的唯一端口（`npx -y @lionad/port-key gitee-pr-review`）。
+`?state=` 直达各态：`list`（默认，自动选中首行；阅读状态全已读，标签条 replica 无徽标）、`unread`（#37 已读、#51 与 #42 未读，标签条 replica 右上角徽标读 2，不自动选中）、`diff`（选中 fixture PR，自动打开最大改动并落在第一处变化）、`comments`（同 diff，另渲染 fixture 评论：行 4 双线程含孤儿根、行 8 单线程、总评区一问一答）、`focus`（经队列交付 `pr:gitee:acme/widget:51:src/dashboard/StatCard.ts#L4-L8`，无脚本点击，自动加载并标记行区间）、`select`（focus 之上再模拟拖选 L2-L5，展示选中标记与启用的引用行按钮）、`empty`、`no-credential`、`error`、`loading`、`idle`；`?theme=dark` 切暗色。`unread` 与 `list` 两态渲染宿主标签条的同构 replica（`data-conversation-tabs` + `role="tab"` + 语义 `tabLabel` span，几何照宿主 `.tab` 规则），跑的是出厂同一份徽标注入代码；阅读状态用内存存储双替身保证静态态跨刷新确定。页面也可从 `file://` 打开。端口 5853 是本 worktree 的唯一端口（`npx -y @lionad/port-key gitee-pr-review`）。
 
 ## 当前范围
 
-已交付列表与详情投影、凭据状态、三点文件清单、整文件 diff 与懒加载语法高亮、行评论线程与总评、引用 chip（PR / 文件 / 行区间三级，两次被拒退纯文本）、focus 入站双路径与行定位、会话记忆与预览。当前范围不含：评论写回（只读是代码性质）、resolved 态（Gitee 不下发）、跨 PR 的引用候选菜单（source 只给 chip 身份，不产 `@` 候选行）。fixture 为合成数据（`acme/widget`），不含真实仓库数据或真实 token。
+已交付列表与详情投影、凭据状态、三点文件清单、整文件 diff 与懒加载语法高亮、行评论线程与总评、引用 chip（PR / 文件 / 行区间三级，两次被拒退纯文本）、focus 入站双路径与行定位、会话记忆、阅读状态与标签未读徽标、预览。当前范围不含：评论写回（只读是代码性质）、resolved 态（Gitee 不下发）、跨 PR 的引用候选菜单（source 只给 chip 身份，不产 `@` 候选行）、未读的自动轮询（启动拉一次，视图动作重算）。fixture 为合成数据（`acme/widget`），不含真实仓库数据或真实 token。

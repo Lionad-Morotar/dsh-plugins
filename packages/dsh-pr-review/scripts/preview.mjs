@@ -79,6 +79,7 @@ function pageHtml() {
     --dsw-alias-state-success-primary: #1a7f37;
     --dsw-alias-state-business-primary: #0550ae;
     --dsw-alias-state-warn-primary: #9a6700;
+    --dsw-alias-label-on-color: #ffffff;
   }
   body[data-ds-dark-theme] {
     --dsw-alias-bg-base: #151517;
@@ -98,6 +99,7 @@ function pageHtml() {
     --dsw-alias-state-success-primary: #3fb950;
     --dsw-alias-state-business-primary: #79c0ff;
     --dsw-alias-state-warn-primary: #d29922;
+    --dsw-alias-label-on-color: #ffffff;
   }
   body {
     background: var(--dsw-alias-bg-base);
@@ -108,6 +110,65 @@ function pageHtml() {
     display: flex;
     flex-direction: column;
     height: calc(100% - 30px);
+  }
+  /* The tab strip replica stands in for the host's conversation header when a
+     state wires the unread badge; the view's height chain shrinks by the
+     strip's 35px content plus its 1px rule. */
+  body[data-preview-tabs] #root {
+    height: calc(100% - 78px);
+  }
+  #tabstrip {
+    /* The host's header sits below the window's title bar; the badge overhangs
+       the tab's top-right corner into that space. The replica needs the same
+       headroom or the page edge clips the badge's upper half. */
+    margin-top: 12px;
+    padding: 10px 28px 0 20px;
+    background: var(--dsw-alias-bg-layer-1);
+    border-bottom: 1px solid var(--dsw-alias-border-l1);
+  }
+  #tabstrip [data-conversation-tabs] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 32px;
+  }
+  #tabstrip button[role="tab"] {
+    --dsh-tab-hit-inline: 10px;
+    position: relative;
+    box-sizing: border-box;
+    min-height: 35px;
+    margin: -10px calc(-1 * var(--dsh-tab-hit-inline)) 0;
+    padding: 10px var(--dsh-tab-hit-inline) 9px;
+    border: none;
+    background: transparent;
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 16px;
+    font-weight: 500;
+    color: var(--dsw-alias-label-tertiary);
+    cursor: pointer;
+  }
+  #tabstrip button[role="tab"]::after {
+    content: "";
+    position: absolute;
+    right: var(--dsh-tab-hit-inline);
+    bottom: -1px;
+    left: var(--dsh-tab-hit-inline);
+    height: 2px;
+    border-radius: 2px;
+    background: transparent;
+  }
+  #tabstrip button[aria-selected="true"] {
+    color: var(--dsw-alias-state-business-primary);
+  }
+  #tabstrip button[aria-selected="true"]::after {
+    background: var(--dsw-alias-state-business-primary);
+  }
+  #tabstrip [class*="tabLabel"] {
+    display: block;
+    max-width: 88px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   #chrome {
     display: flex;
@@ -135,6 +196,18 @@ function pageHtml() {
 </style>
 </head>
 <body>
+<div id="tabstrip" hidden>
+  <div class="tabs_replica">
+    <div class="viewTabs_replica" role="tablist" data-conversation-tabs>
+      <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">对话</span></button>
+      <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">文件</span></button>
+      <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">Git</span></button>
+      <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">PR</span></button>
+      <button type="button" role="tab" aria-selected="true" class="tab_replica tabActive_replica"><span class="tabLabel_replica">PR 评审</span></button>
+      <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">架构</span></button>
+    </div>
+  </div>
+</div>
 <div id="root"></div>
 <div id="chrome"><button type="button" id="theme-toggle" data-testid="theme-toggle">theme</button></div>
 <script src="./assets.js"></script>

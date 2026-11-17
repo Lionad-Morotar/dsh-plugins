@@ -23,9 +23,16 @@ import { boot as bootHighlight } from "./highlight.ts";
 import * as highlightChunk from "./highlight-chunk.ts";
 import { boot as bootDetail } from "./detail.ts";
 import * as detailChunk from "./detail-chunk.tsx";
+import { boot as bootViewStyles } from "./styles-face.ts";
+import * as stylesChunk from "./styles-chunk.ts";
+import { createReadStateStore } from "./read-state.ts";
+import { createUnreadBadge } from "./unread-badge.ts";
 import type { PrReviewRuntime } from "./runtime.ts";
 import { ensureStyles } from "./styles.ts";
-import { createPrReviewView, type PrReviewViewStrings } from "./view.tsx";
+import { createPrReviewView, type PrReadStateFace, type PrReviewViewStrings } from "./view.tsx";
+import pullsRaw from "../../test/fixtures/gitee-pulls.raw.json" with { type: "json" };
+import { projectPull } from "../host/gitee.ts";
+import type { PullSummary } from "../shared.ts";
 
 /**
  * Hand the lazy loaders a require that answers from this bundle.
@@ -46,12 +53,14 @@ const previewRequire: LoaderRequire = Object.assign(
       if (specifier === "./client.highlight.js") return highlightChunk;
       if (specifier === "./client.lang-typescript.js") return typescriptChunk;
       if (specifier === "./client.detail.js") return detailChunk;
+      if (specifier === "./client.styles.js") return stylesChunk;
       throw new Error(`preview: no chunk bundled for ${specifier}`);
     },
   },
 );
 bootHighlight(previewRequire);
 bootDetail(previewRequire);
+bootViewStyles(previewRequire);
 
 /** The attribute the host writes on `body` to select the dark palette. */
 const DARK_ATTRIBUTE = "data-ds-dark-theme";
@@ -125,7 +134,7 @@ const STRINGS: PrReviewViewStrings = {
 /** Which static state the page should show. */
 type PreviewState =
   | "list" | "diff" | "comments" | "focus" | "select" | "empty" | "no-credential" | "error" | "loading" | "idle"
-  | "detail" | "conflict" | "detail-failed";
+  | "detail" | "conflict" | "detail-failed" | "unread";
 
 /** The focus the focus state arrives with: the fixture pull's StatCard, lines 4-8. */
 const FOCUS_PREVIEW = "pr:gitee:acme/widget:51:src/dashboard/StatCard.ts#L4-L8";
@@ -148,7 +157,8 @@ function requestedState(search: string): PreviewState {
     value === "idle" ||
     value === "detail" ||
     value === "conflict" ||
-    value === "detail-failed"
+    value === "detail-failed" ||
+    value === "unread"
     ? value
     : "list";
 }
@@ -284,6 +294,86 @@ function dragFocusRange(attempts = 60): void {
   if (label.textContent === "" && attempts > 0) requestAnimationFrame(() => dragFocusRange(attempts - 1));
 }
 
+/** The fixture queue, projected through the host's own code like the runtime. */
+function fixturePulls(): PullSummary[] {
+  const pulls: PullSummary[] = [];
+  for (const raw of pullsRaw) {
+    const pull = projectPull(raw);
+    if (pull !== undefined) pulls.push(pull);
+  }
+  return pulls;
+}
+
+/**
+ * A storage double for the preview.
+ *
+ * The static states must be deterministic across reloads: a real localStorage
+ * would remember a scripted selection and change the next screenshot. The
+ * store, the judgment and the injector are the shipped ones; only the
+ * persistence face is replaced, which is the seam the store owns.
+ * @returns an in-memory Storage.
+ */
+function previewStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (key: string) => map.get(key) ?? null,
+    key: (index: number) => [...map.keys()][index] ?? null,
+    removeItem: (key: string) => {
+      map.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      map.set(key, value);
+    },
+  };
+}
+
+/**
+ * Wire the tab strip replica to the shipped read state and badge injector.
+ *
+ * The unread state seeds one read pull (#37, at its current watermark) and
+ * leaves the queue unselected, so the strip shows the two unread pulls the
+ * reader has not opened. The list state seeds every pull read: the same strip
+ * with nothing to announce renders no badge. Other states leave the replica
+ * hidden and the view unwired, exactly as before.
+ * @param state - the requested static state.
+ * @returns the read-state face for the view, or undefined outside the two states.
+ */
+function wireUnreadBadge(state: PreviewState): PrReadStateFace | undefined {
+  if (state !== "unread" && state !== "list") return undefined;
+  const strip = document.getElementById("tabstrip");
+  if (strip === null) return undefined;
+  strip.removeAttribute("hidden");
+  document.body.setAttribute("data-preview-tabs", "");
+  const store = createReadStateStore(previewStorage());
+  const pulls = fixturePulls();
+  if (state === "list") {
+    for (const pull of pulls) store.markRead("acme/widget", pull);
+  } else {
+    const read = pulls.find(pull => pull.number === 37);
+    if (read !== undefined) store.markRead("acme/widget", read);
+  }
+  store.rememberPulls("acme/widget", pulls);
+  const badge = createUnreadBadge({
+    labels: [ZH["pr-review.tabTitle"] ?? "PR 评审"],
+    count: () => store.unreadCount(),
+  });
+  badge.refresh();
+  return {
+    observe(repo, observed) {
+      store.rememberPulls(repo, observed);
+      badge.refresh();
+    },
+    markRead(repo, pull, comments) {
+      store.markRead(repo, pull, comments);
+      badge.refresh();
+    },
+  };
+}
+
 /**
  * Mount the view into the page.
  * @param host - the element the view renders into.
@@ -291,6 +381,7 @@ function dragFocusRange(attempts = 60): void {
  */
 function mount(host: HTMLElement, state: PreviewState): void {
   ensureStyles();
+  const readState = wireUnreadBadge(state);
   // The focus state exercises the queue delivery path end to end: the view
   // takes the focus at mount, loads the repository, selects the pull, opens
   // the named file and marks the named lines, with no scripted click. The
@@ -314,6 +405,7 @@ function mount(host: HTMLElement, state: PreviewState): void {
     runtime: runtimeFor(state),
     ...(focusQueue === undefined ? {} : { focusQueue }),
     ...(detailSurface === undefined ? {} : { detail: detailSurface }),
+    ...(readState === undefined ? {} : { readState }),
   });
   createRoot(host).render(<View sessionId="preview" />);
 

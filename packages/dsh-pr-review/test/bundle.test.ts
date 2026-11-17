@@ -233,6 +233,30 @@ describe("the startup slimming", () => {
   });
 });
 
+describe("the read state and the view stylesheet split", () => {
+  it("keeps the badge and the read-state judgment in boot: the strip shows them before the view mounts", () => {
+    // The tab strip is visible on every page; the unread count and the storage
+    // it reads are first-screen weight and must survive minification here.
+    expect(bundle).toContain("pr-unread-badge");
+    expect(bundle).toContain("data-conversation-tabs");
+    expect(bundle).toContain("dsh-pr-review.read-state");
+  });
+
+  it("keeps the view stylesheet out of boot, in its own chunk", () => {
+    // Every rule in the view sheet is scoped under the view root: a booting
+    // page cannot spend it, so it rides a chunk fetched on first mount.
+    const styles = readFileSync(join(packageRoot, "lib", "client.styles.js"), "utf8");
+    expect(bundle).not.toContain("grid-template-areas");
+    expect(bundle).toContain("client.styles.js");
+    expect(styles).toContain("grid-template-areas");
+    expect(styles).toContain("data-dsh-pr-review-view");
+    expect(styles).toContain('"view-styles"');
+    // The startup sheet keeps the root sizing rule and the badge paint.
+    expect(bundle).toContain("data-dsh-pr-review");
+    expect(bundle).toContain("--rm-mono");
+  });
+});
+
 describe("the highlight chunk", () => {
   it("loads under the package name with its chunk file, and decides languages", () => {
     const call = evaluateChunk("client.highlight.js");

@@ -9,6 +9,7 @@
  *   lib/client.js            Browser half, CJS wrapped in a ModuleLoader factory.
  *   lib/client.detail.js     Lazy chunk: the diff body, comment threads, palette.
  *   lib/client.highlight.js  Lazy chunk: the language router and the catalogue.
+ *   lib/client.styles.js     Lazy chunk: the view's stylesheet, fetched on mount.
  *   lib/client.lang-*.js     Lazy chunk: one grammar block each, shared sources.
  *
  * The split is the tab's cost model. `client.js` is parsed on every page boot
@@ -16,8 +17,10 @@
  * catalogue (74 rows), a grammar, or the detail's rows and comment cards. The
  * detail rides in `client.detail.js`, fetched when a pull is selected; the
  * catalogue rides in `client.highlight.js`, fetched when the first diff opens,
- * and the grammar of the file being reviewed is a further fetch. A reader who
- * never opens a review pays for none of it.
+ * and the grammar of the file being reviewed is a further fetch. The panel's
+ * stylesheet rides in `client.styles.js`, fetched on first mount: every rule
+ * in it is scoped under the view root, so it is weight a booting page cannot
+ * spend. A reader who never opens a review pays for none of it.
  *
  * The host half stays unminified so the committed output remains readable
  * evidence of what `src/` produced; only the browser halves pay for
@@ -69,6 +72,9 @@ const CLIENT_MAX_BYTES = 48 * 1024;
 
 /** The detail chunk's name; must match `DETAIL_CHUNK` in src/client/detail.ts. */
 const DETAIL_CHUNK = "client.detail.js";
+
+/** The view stylesheet chunk's name; must match `STYLES_CHUNK` in src/client/styles-face.ts. */
+const STYLES_CHUNK = "client.styles.js";
 
 /** The catalogue chunk's name; must match `HIGHLIGHT_CHUNK` in src/client/highlight.ts. */
 const HIGHLIGHT_CHUNK = "client.highlight.js";
@@ -212,12 +218,20 @@ function assertClientHalf(clientText) {
   if (!clientText.includes(`"${DETAIL_CHUNK}"`)) {
     throw new Error(`lib/client.js no longer names ${DETAIL_CHUNK}; a detail would fetch a file nobody built`);
   }
+  if (!clientText.includes(`"${STYLES_CHUNK}"`)) {
+    throw new Error(`lib/client.js no longer names ${STYLES_CHUNK}; a mount would fetch a file nobody built`);
+  }
   // The detail's own vocabulary proves the split: these markers belong to the
   // chunk a selected pull fetches, not to the bundle every page parses.
   for (const symbol of ["line-threads", "comment-thread"]) {
     if (clientText.includes(symbol)) {
       throw new Error(`lib/client.js contains ${symbol}; it belongs to ${DETAIL_CHUNK}`);
     }
+  }
+  // The view layout's grid is the stylesheet chunk's own vocabulary: its
+  // presence here would mean the panel's polish crept back into boot weight.
+  if (clientText.includes("grid-template-areas")) {
+    throw new Error(`lib/client.js contains grid-template-areas; it belongs to ${STYLES_CHUNK}`);
   }
   const bytes = Buffer.byteLength(clientText);
   if (bytes > CLIENT_MAX_BYTES) {
@@ -267,6 +281,24 @@ function assertHighlightChunk(text) {
   const gzipped = gzipSync(Buffer.from(text, "utf8")).length;
   if (gzipped > HIGHLIGHT_MAX_GZIP) {
     throw new Error(`${HIGHLIGHT_CHUNK} is ${gzipped}B gzipped (> ${HIGHLIGHT_MAX_GZIP}B)`);
+  }
+}
+
+/**
+ * Assert the view stylesheet chunk is the sheet it claims.
+ *
+ * The grid marker is the layout only this sheet draws; the attribute and the
+ * renderer marker are what the loader and the installer key on. A stub would
+ * mount a panel with no polish and no error anywhere.
+ * @param text - built `client.styles.js`, wrapper included.
+ * @throws when a marker is missing.
+ */
+function assertViewStylesChunk(text) {
+  for (const marker of ["grid-template-areas", "data-dsh-pr-review-view", "ensureViewStyles"]) {
+    if (!text.includes(marker)) throw new Error(`${STYLES_CHUNK} does not carry ${marker}; the view stylesheet is not inlined`);
+  }
+  if (!text.includes('"view-styles"')) {
+    throw new Error(`${STYLES_CHUNK} lost its renderer marker; the loader would refuse it`);
   }
 }
 
@@ -336,6 +368,14 @@ async function main(checkOnly) {
   await emit(DETAIL_CHUNK, detailText);
   assertDetailChunk(detailText);
 
+  const styles = await bundle(join(packageRoot, "src", "client", "styles-chunk.ts"), "cjs", {
+    external: CLIENT_EXTERNALS,
+    minify: true,
+  });
+  const stylesText = wrap(manifest.name, styles, { chunk: STYLES_CHUNK });
+  await emit(STYLES_CHUNK, stylesText);
+  assertViewStylesChunk(stylesText);
+
   const highlight = await bundle(join(packageRoot, "src", "client", "highlight-chunk.ts"), "cjs", {
     external: CLIENT_EXTERNALS,
     minify: true,
@@ -371,7 +411,7 @@ async function main(checkOnly) {
     assertBatchIds({ block, ids, expected });
   }
 
-  const written = ["index.js", "client.js", DETAIL_CHUNK, HIGHLIGHT_CHUNK, ...languages.written];
+  const written = ["index.js", "client.js", DETAIL_CHUNK, STYLES_CHUNK, HIGHLIGHT_CHUNK, ...languages.written];
 
   if (checkOnly) {
     const stale = [];
