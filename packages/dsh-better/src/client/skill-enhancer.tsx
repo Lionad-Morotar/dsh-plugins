@@ -40,8 +40,10 @@ import {
 import {
   filterParams,
   matchParamDraft,
+  paramBackspaceSpan,
   paramCompletionSpan,
   paramCompletionText,
+  paramKeyAction,
   type OccurrenceLike,
   type ParamDraftMatch,
 } from "./skill-param.ts";
@@ -451,6 +453,8 @@ export interface ParamPanelInput {
   readonly match: ParamDraftMatch;
   /** The already-filtered candidates, in profile order. */
   readonly params: readonly SkillParam[];
+  /** Index of the highlighted row; the keyboard moves it, the pointer may not. */
+  readonly selected: number;
   /** Read at click time, so the panel never holds a stale action surface. */
   readonly getActions: () => InputActionsLike | undefined;
   /** Read at click time, for the same reason. */
@@ -644,9 +648,9 @@ export function renderParamPanel(doc: Document, input: ParamPanelInput): HTMLEle
   // No action surface means no insertion path, and a row that cannot insert
   // teaches a gesture that does nothing.
   if (input.getActions()?.insertText !== undefined) {
-    for (const param of input.params) {
-      panel.append(paramCandidate(doc, input, param.flag, param.detail));
-    }
+    input.params.forEach((param, index) => {
+      panel.append(paramCandidate(doc, input, param.flag, param.detail, index === input.selected));
+    });
   }
 
   panel.style.width = `${paramPanelWidth(doc)}px`;
@@ -695,10 +699,15 @@ function paramCandidate(
   input: ParamPanelInput,
   flag: string,
   detail: string,
+  selected: boolean,
 ): HTMLElement {
   const row = doc.createElement("button");
   row.type = "button";
-  row.className = "dsh-better-skill-panel-param";
+  // The highlighted row is the one Right takes and the click inserts, so the
+  // class has to say which one it is even with the pointer somewhere else.
+  row.className = selected
+    ? "dsh-better-skill-panel-param dsh-better-skill-panel-param-selected"
+    : "dsh-better-skill-panel-param";
   // The composer must keep focus; see the module note.
   row.addEventListener("pointerdown", event => event.preventDefault());
 
@@ -766,6 +775,10 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
     // changes the string, so the dismissal cannot outlive the text it applied to.
     const [paramDismissed, setParamDismissed] = useState<string | undefined>(undefined);
     const [paramBox, setParamBox] = useState<TokenBox | undefined>(undefined);
+    // The row the keyboard highlight sits on. The pointer never moves it: a row
+    // that jumped under a stationary pointer would take a click meant for the
+    // row the user was reading.
+    const [paramIndex, setParamIndex] = useState<number | undefined>(undefined);
     // The same dismissal rule as the flag list, kept separate because the two
     // panels close independently: dismissing one must not reopen the other.
     const [catalogDismissed, setCatalogDismissed] = useState<string | undefined>(undefined);
@@ -1013,6 +1026,7 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
         name: paramMatch.name,
         match: paramMatch,
         params: candidates,
+        selected: catalogHighlight(paramIndex, candidates.length) ?? 0,
         getActions: () => actionsRef.current,
         getDraft: () => draftRef.current,
         getOccurrences: () => occurrencesRef.current,
@@ -1026,7 +1040,14 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
         paramNodeRef.current = undefined;
         node.remove();
       };
-    }, [doc, paramOpen, paramMatch, profile, paramBox]);
+    }, [doc, paramOpen, paramMatch, profile, paramBox, paramIndex]);
+
+    // The highlighted row follows the list, for the same reason as the
+    // catalogue's: a new query makes a new list, so the highlight goes back to
+    // the first row rather than pointing at whatever used to be at that index.
+    useEffect(() => {
+      setParamIndex(undefined);
+    }, [paramMatch?.query]);
 
     // Escape closes the candidate list. It never takes focus, so this listens on
     // the document; the draft is recorded so the next keystroke reopens it.
@@ -1038,6 +1059,53 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
       doc.addEventListener("keydown", onKey);
       return () => doc.removeEventListener("keydown", onKey);
     }, [doc, paramOpen]);
+
+    // The candidate list answers the arrows while it is on screen. Up and Down
+    // walk the rows, Right takes the highlighted one, and Left unwinds one
+    // character of the token — the panel is only ever open on a token at the end
+    // of the draft, so that is the character the user just typed, and a caret
+    // that slid back into the text would be a caret the panel cannot anchor to
+    // anyway. Claimed keys are cancelled in the capture phase so the composer
+    // does not also move its caret or hand them to a shortcut underneath.
+    useEffect(() => {
+      if (doc === undefined || !paramOpen || paramMatch === undefined) return;
+      const onKey = (event: KeyboardEvent): void => {
+        const action = paramKeyAction(event.key, profile?.params ?? [], paramMatch.query, event.isComposing);
+        if (action === "pass") return;
+        event.preventDefault();
+        event.stopPropagation();
+        const candidates = filterParams(profile?.params ?? [], paramMatch.query);
+        if (action === "move") {
+          const count = candidates.length;
+          const direction = event.key === "ArrowUp" ? "up" : "down";
+          // Step from the painted row; stepping from unset would treat the
+          // first ArrowUp as a move onto row 0.
+          setParamIndex(current => catalogSelection(catalogHighlight(current, count), count, direction));
+          return;
+        }
+        const actions = actionsRef.current;
+        const captured = actions?.captureInsertion?.();
+        if (actions?.insertText === undefined || captured === undefined) return;
+        if (action === "insert") {
+          // The row Right takes is the row the paint marks, and a click and a
+          // keypress land through the same revision-checked span.
+          const index = catalogHighlight(paramIndex, candidates.length);
+          const param = index === undefined ? undefined : candidates[index];
+          if (param === undefined) return;
+          const span = paramCompletionSpan(draftRef.current, occurrencesRef.current, paramMatch, captured.draftRev);
+          if (span === undefined) return;
+          actions.insertText(paramCompletionText(param.flag), span);
+          return;
+        }
+        const span = paramBackspaceSpan(draftRef.current, occurrencesRef.current, captured.draftRev);
+        // A refused or unmappable delete changes nothing: the key was claimed,
+        // but a wrong deletion would be worse than a dead one.
+        if (span === undefined) return;
+        actions.insertText("", span);
+      };
+      doc.addEventListener("keydown", onKey, true);
+      return () => doc.removeEventListener("keydown", onKey, true);
+    }, [doc, paramOpen, paramMatch, profile, paramIndex]);
 
     // A pointerdown outside the list closes it. Capture phase, because the row's
     // own handler cancels the event's default action and a bubble-phase listener

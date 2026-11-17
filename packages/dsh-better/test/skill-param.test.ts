@@ -17,8 +17,10 @@ import { describe, expect, it } from "vitest";
 import {
   filterParams,
   matchParamDraft,
+  paramBackspaceSpan,
   paramCompletionSpan,
   paramCompletionText,
+  paramKeyAction,
 } from "../src/client/skill-param.ts";
 import type { OccurrenceLike, ParamDraftMatch } from "../src/client/skill-param.ts";
 import type { SkillParam } from "../src/skill-profile.ts";
@@ -236,5 +238,81 @@ describe("paramCompletionText", () => {
 
   it("appends the space even for an empty flag", () => {
     expect(paramCompletionText("")).toBe(" ");
+  });
+});
+
+describe("paramKeyAction", () => {
+  const PARAMS: readonly SkillParam[] = [param("--search"), param("--hear")];
+
+  it("claims the arrows when a row matches", () => {
+    expect(paramKeyAction("ArrowDown", PARAMS, "--s", false)).toBe("move");
+    expect(paramKeyAction("ArrowUp", PARAMS, "--s", false)).toBe("move");
+  });
+
+  it("claims ArrowRight as the accept gesture", () => {
+    // Right is the choice the panel is for: the list already shows what the
+    // half-typed token narrows to, so taking the highlighted row belongs on the
+    // key that points into the list.
+    expect(paramKeyAction("ArrowRight", PARAMS, "--s", false)).toBe("insert");
+  });
+
+  it("claims ArrowLeft as the backtracking gesture", () => {
+    // The panel only ever opens on a token at the end of the draft, so Left
+    // (which would otherwise push the caret out of the token the panel is
+    // anchored to) is free to mean "undo one character of what I typed".
+    expect(paramKeyAction("ArrowLeft", PARAMS, "--s", false)).toBe("delete");
+  });
+
+  it("leaves every key to the host when nothing matches", () => {
+    // An invisible panel owns no keys: the composer keeps its caret moves and
+    // its submit, exactly as if the panel had never opened.
+    for (const key of ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "Tab", "a", "Escape"]) {
+      expect(paramKeyAction(key, PARAMS, "--zzz", false)).toBe("pass");
+    }
+  });
+
+  it("leaves the keys to the input method while composing", () => {
+    for (const key of ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]) {
+      expect(paramKeyAction(key, PARAMS, "--s", true)).toBe("pass");
+    }
+  });
+
+  it("leaves Enter and Tab to the host so the draft can still be sent", () => {
+    // The composer's Enter submits; Tab moves focus. The panel's choice gesture
+    // is Right alone: swallowing Enter would turn every half-typed flag into a
+    // draft the user cannot leave by sending.
+    expect(paramKeyAction("Enter", PARAMS, "--s", false)).toBe("pass");
+    expect(paramKeyAction("Tab", PARAMS, "--s", false)).toBe("pass");
+  });
+
+  it("claims nothing for an empty parameter list", () => {
+    expect(paramKeyAction("ArrowDown", [], "--", false)).toBe("pass");
+    expect(paramKeyAction("ArrowRight", [], "--", false)).toBe("pass");
+    expect(paramKeyAction("ArrowLeft", [], "--", false)).toBe("pass");
+  });
+});
+
+describe("paramBackspaceSpan", () => {
+  it("covers the draft's last character when there are no chips", () => {
+    expect(paramBackspaceSpan("/flow --ad", [], 7)).toEqual({ start: 9, end: 10, draftRev: 7 });
+  });
+
+  it("shifts for a chip earlier in the draft", () => {
+    // `/flow @a.md --ad`: the chip is 5 characters in the draft and 1 in the
+    // editor, so the last character sits at 11 in detect coordinates. Deleting
+    // at a guessed draft offset would cut one character short of the token.
+    const chips: readonly OccurrenceLike[] = [{ offset: 6, length: 5 }];
+    expect(paramBackspaceSpan("/flow @a.md --ad", chips, 2)).toEqual({ start: 11, end: 12, draftRev: 2 });
+  });
+
+  it("refuses to guess when the last character falls inside a chip", () => {
+    // A draft that ends in a chip has no honest answer; the panel would not be
+    // open on one, but a stale call must not delete half a chip.
+    const chips: readonly OccurrenceLike[] = [{ offset: 4, length: 5 }];
+    expect(paramBackspaceSpan("abc @a.md", chips, 0)).toBeUndefined();
+  });
+
+  it("answers nothing for an empty draft", () => {
+    expect(paramBackspaceSpan("", [], 0)).toBeUndefined();
   });
 });

@@ -178,7 +178,8 @@ function scanUnit(state, unit) {
           kind: unit.kind,
           start,
           end,
-          snippet: snippetOf(text, start, end)
+          snippet: snippetOf(text, start, end),
+          text: match[0]
         });
         perEvent += 1;
       } else if (perEvent >= MAX_HITS_PER_EVENT) {

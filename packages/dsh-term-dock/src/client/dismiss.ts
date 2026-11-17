@@ -84,6 +84,52 @@ export const POPUP_SELECTOR = [
 ].join(",");
 
 /**
+ * Whether one matched layer is really on screen.
+ *
+ * Presence is not openness. A host may keep a dialog shell or a settings sheet
+ * mounted and merely hidden; a rule that reads the DOM shape alone then hands
+ * every Escape to a layer nobody can see, and the float never closes. Hidden
+ * attributes answer for the cheap cases, the engine's own visibility answer for
+ * the rest — `checkVisibility` covers `display:none`, `visibility:hidden` and
+ * `content-visibility`, which is what a shell between animations looks like.
+ * @param node - one element matched by the popup selector.
+ * @returns true when the layer is visible; unknown shapes count as visible.
+ */
+export function isLayerOnScreen(node: unknown): boolean {
+  const el = node as {
+    hidden?: unknown;
+    getAttribute?(name: string): string | null;
+    checkVisibility?(): boolean;
+    getClientRects?(): { readonly length: number };
+  } | null;
+  if (el === null || typeof el !== "object") return false;
+  if (el.hidden === true) return false;
+  if (typeof el.getAttribute === "function" && el.getAttribute("aria-hidden") === "true") return false;
+  if (typeof el.checkVisibility === "function") return el.checkVisibility();
+  if (typeof el.getClientRects === "function") return el.getClientRects().length > 0;
+  return true;
+}
+
+/** The query surface the popup guard reads; a real document satisfies it. */
+export interface PopupQuery {
+  querySelector(selector: string): unknown;
+  querySelectorAll?(selector: string): ArrayLike<unknown>;
+}
+
+/**
+ * Whether another layer is open and therefore owns the next Escape.
+ * @param root - the document (or dock element) to look in.
+ * @returns true only when at least one matched layer is on screen.
+ */
+export function hasOpenPopup(root: PopupQuery): boolean {
+  if (typeof root.querySelectorAll === "function") {
+    return Array.from(root.querySelectorAll(POPUP_SELECTOR)).some(isLayerOnScreen);
+  }
+  const only = root.querySelector(POPUP_SELECTOR);
+  return only !== null && isLayerOnScreen(only);
+}
+
+/**
  * Whether a press landed outside every floating surface.
  * @param target - the event target.
  * @returns true when the card should collapse.
