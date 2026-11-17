@@ -66,6 +66,7 @@ interface FakeStore {
   readonly store: BranchStoreFace;
   readonly switches: { sessionId: string; name: string }[];
   readonly loads: string[];
+  readonly refreshes: string[];
   /** Replace the inventory the way a host refresh would. */
   setList(list: GitBranchList): void;
 }
@@ -78,12 +79,14 @@ function createFakeStore(
   const listeners = new Set<() => void>();
   const switches: { sessionId: string; name: string }[] = [];
   const loads: string[] = [];
+  const refreshes: string[] = [];
   const emit = (): void => {
     for (const listener of [...listeners]) listener();
   };
   return {
     switches,
     loads,
+    refreshes,
     setList(list) {
       state = { ...state, list };
       emit();
@@ -98,6 +101,10 @@ function createFakeStore(
       getSnapshot: () => state,
       load(sessionId) {
         loads.push(sessionId);
+        return Promise.resolve();
+      },
+      refresh(sessionId) {
+        refreshes.push(sessionId);
         return Promise.resolve();
       },
       async switchTo(sessionId, name) {
@@ -460,6 +467,19 @@ describe("header branch worktree reading", () => {
     expect(reading()).toBeNull();
   });
 
+  it("re-reads the inventory when the popover opens and the window regains focus", async () => {
+    const fake = await renderReady();
+    const refreshesBefore = fake.refreshes.length;
+
+    await click(trigger());
+    expect(fake.refreshes.length).toBe(refreshesBefore + 1);
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(fake.refreshes.length).toBe(refreshesBefore + 2);
+  });
+
   it("reloads the inventory after a successful switch so the reading follows the worktree", async () => {
     const fake = await renderReady();
     await click(trigger());
@@ -477,6 +497,93 @@ describe("header branch worktree reading", () => {
     expect(GIT_STYLES).toMatch(/\.gx-branch-add \{[^}]*--dsw-alias-state-success-primary/u);
     expect(GIT_STYLES).toMatch(/\.gx-branch-del \{[^}]*--dsw-alias-state-error-primary/u);
     expect(GIT_STYLES).toMatch(/\.gx-branch-warning \{[^}]*--dsw-alias-state-warn-primary/u);
+  });
+});
+
+describe("header branch upstream drift", () => {
+  const withDiverge = (diverge: GitBranchList["diverge"]): GitBranchList => ({ ...LIST, diverge });
+  const drift = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-testid="gx-branch-diverge"]');
+  const delta = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-testid="gx-branch-delta"]');
+  const reading = (): HTMLElement | null =>
+    document.querySelector<HTMLElement>('[data-testid="gx-branch-dirty"]');
+
+  it("reads behind then ahead inside the parentheses", async () => {
+    await renderReady(undefined, withDiverge({
+      upstream: "origin/main",
+      behind: 5,
+      ahead: 10,
+      changes: { additions: 9511, deletions: 9313 },
+    }));
+
+    expect(drift()?.textContent).toBe("（↓5 ↑10）");
+    expect(delta()?.textContent).toBe("+9511−9313");
+    const name = trigger()?.querySelector(".gx-branch-name");
+    expect(name?.nextElementSibling).toBe(drift());
+    expect(drift()?.nextElementSibling).toBe(delta());
+  });
+
+  it("keeps only the side that has commits", async () => {
+    await renderReady(undefined, withDiverge({ upstream: "origin/main", behind: 0, ahead: 71 }));
+
+    expect(drift()?.textContent).toBe("（↑71）");
+    expect(delta()).toBeNull();
+  });
+
+  it("shows a behind-only branch as ↓ without inventing an ↑0", async () => {
+    await renderReady(undefined, withDiverge({
+      upstream: "origin/develop",
+      behind: 56,
+      ahead: 0,
+      changes: { additions: 15991, deletions: 5076 },
+    }));
+
+    expect(drift()?.textContent).toBe("（↓56）");
+    expect(drift()?.textContent).not.toContain("↑");
+    expect(delta()?.textContent).toBe("+15991−5076");
+  });
+
+  it("stays silent without an upstream or a non-zero reading", async () => {
+    await renderReady();
+    expect(drift()).toBeNull();
+    expect(delta()).toBeNull();
+
+    await renderReady(undefined, withDiverge({ upstream: "origin/main", behind: 0, ahead: 0, changes: { additions: 0, deletions: 0 } }));
+    expect(drift()).toBeNull();
+    expect(delta()).toBeNull();
+  });
+
+  it("separates the drift line pair from a dirty worktree reading", async () => {
+    await renderReady(undefined, {
+      ...withDiverge({ upstream: "origin/main", behind: 2, ahead: 3, changes: { additions: 10, deletions: 4 } }),
+      worktree: { dirty: true, additions: 128, deletions: 34, trackedFiles: 3, untrackedFiles: 1 },
+    });
+
+    const sep = document.querySelector<HTMLElement>(".gx-branch-sep");
+    expect(sep?.textContent).toBe("·");
+    expect(delta()?.nextElementSibling).toBe(sep);
+    expect(sep?.nextElementSibling).toBe(reading());
+    expect(reading()?.textContent).toBe("+128−34");
+    expect(reading()?.nextElementSibling).toBe(trigger()?.querySelector(".gx-branch-chevron"));
+  });
+
+  it("describes the drift in the title and the accessible name", async () => {
+    await renderReady(
+      undefined,
+      withDiverge({ upstream: "origin/main", behind: 5, ahead: 10, changes: { additions: 9511, deletions: 9313 } }),
+      zh,
+    );
+
+    expect(trigger()?.title).toContain("相对 origin/main 落后 5 个提交");
+    expect(trigger()?.title).toContain("领先 10 个提交");
+    expect(trigger()?.title).toContain("改动 +9511 −9313 行");
+    expect(trigger()?.getAttribute("aria-label")).toContain("相对 origin/main 落后 5 个提交");
+    expect(drift()?.title).toContain("相对 origin/main");
+  });
+
+  it("pins the drift and delta styles next to the worktree reading", () => {
+    expect(GIT_STYLES).toMatch(/\.gx-branch-diverge \{[^}]*color: var\(--dsw-alias-label-caption/u);
+    expect(GIT_STYLES).toMatch(/\.gx-branch-diverge,[\s\S]*?font-variant-numeric: tabular-nums/u);
+    expect(GIT_STYLES).toMatch(/\.gx-branch-delta \{[^}]*gap: 4px/u);
   });
 });
 
@@ -759,6 +866,47 @@ describe("branch store", () => {
     expect(ready.status).toBe("ready");
     expect(ready.list?.branches).toHaveLength(3);
     expect(store.getSnapshot()).toBe(ready);
+  });
+
+  it("re-reads on refresh even when the snapshot is already fresh", async () => {
+    let reads = 0;
+    const store = createBranchStore(() =>
+      face({
+        branches: () => {
+          reads += 1;
+          return Promise.resolve({ ok: true, value: { ok: true, list: LIST } });
+        },
+      }),
+    );
+
+    await store.load("s1");
+    await store.load("s1");
+    expect(reads).toBe(1);
+
+    await store.refresh("s1");
+    expect(reads).toBe(2);
+  });
+
+  it("keeps the last inventory when a refresh fails", async () => {
+    let call = 0;
+    const store = createBranchStore(() =>
+      face({
+        branches: () => {
+          call += 1;
+          return call === 1
+            ? Promise.resolve({ ok: true, value: { ok: true, list: LIST } })
+            : Promise.resolve({ ok: false, error: { code: "gateway/offline", message: "offline" } });
+        },
+      }),
+    );
+
+    await store.load("s1");
+    const listed = store.getSnapshot().list;
+
+    await store.refresh("s1");
+
+    expect(store.getSnapshot().error).toBe("offline");
+    expect(store.getSnapshot().list).toBe(listed);
   });
 
   it("surfaces the host message and keeps the list when a switch is refused", async () => {

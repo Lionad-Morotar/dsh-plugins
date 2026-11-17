@@ -6,13 +6,15 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { collectBranches, parseBranchRefs, parseWorktreeList } from "../src/host/branches.ts";
+import { collectBranches, parseBranchRefs, parseDivergeCount, parseWorktreeList } from "../src/host/branches.ts";
 import type { GitRunner, GitRunResult } from "../src/host/git.ts";
-import type { GitWorktreeDirty } from "../src/host/types.ts";
+import type { GitBranchDivergence, GitWorktreeDirty } from "../src/host/types.ts";
 
 const BRANCH_FORMAT = "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(upstream)";
 const STATUS_ARGS = ["status", "--porcelain=v2", "-z", "--untracked-files=normal"];
 const NUMSTAT_ARGS = ["diff", "HEAD", "--numstat"];
+const DIVERGE_COUNT_ARGS = ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"];
+const DIVERGE_NUMSTAT_ARGS = ["diff", "--no-ext-diff", "--no-textconv", "--numstat", "@{upstream}", "HEAD"];
 const CLEAN: GitWorktreeDirty = { dirty: false, additions: 0, deletions: 0, trackedFiles: 0, untrackedFiles: 0 };
 
 function ok(argv: readonly string[], stdout: string): GitRunResult {
@@ -39,9 +41,9 @@ function fakeRunner(reply: (args: readonly string[]) => GitRunResult): { runner:
   return { runner, calls };
 }
 
-/** Answer the two dirty probes with a clean worktree. */
+/** Answer the dirty and drift probes with empty reads: no change, no drift. */
 function cleanProbe(args: readonly string[]): GitRunResult | null {
-  if (args[0] === "status" || args[0] === "diff") return ok(["git", ...args], "");
+  if (args[0] === "status" || args[0] === "diff" || args[0] === "rev-list") return ok(["git", ...args], "");
   return null;
 }
 
@@ -156,6 +158,8 @@ describe("collectBranches", () => {
       ["worktree", "list", "--porcelain"],
       STATUS_ARGS,
       NUMSTAT_ARGS,
+      DIVERGE_COUNT_ARGS,
+      DIVERGE_NUMSTAT_ARGS,
     ]);
     expect(calls.every(call => call.cwd === "/repo")).toBe(true);
   });
@@ -180,7 +184,7 @@ describe("collectBranches", () => {
       { name: "feat/one", hash: "bbb", current: true, upstream: "origin/feat/one" },
       { name: "main", hash: "aaa", current: false, upstream: "origin/main", worktreePath: "/repo" },
     ]);
-    expect(calls).toHaveLength(5);
+    expect(calls).toHaveLength(7);
   });
 
   it("reports a detached HEAD with a short hash and no current branch", async () => {
@@ -206,10 +210,21 @@ describe("collectBranches", () => {
     if (!result.ok) return;
     expect(result.list).toMatchObject({ root: "/repo", isRepository: true, detached: true, headHash: "aaa1234", worktree: CLEAN });
     expect(result.list.branches.some(branch => branch.current)).toBe(false);
-    expect(calls.map(call => call.argv[0])).toEqual(["rev-parse", "for-each-ref", "worktree", "status", "diff", "rev-parse"]);
+    expect(calls.map(call => call.argv[0])).toEqual([
+      "rev-parse",
+      "for-each-ref",
+      "worktree",
+      "status",
+      "diff",
+      "rev-list",
+      "diff",
+      "rev-parse",
+    ]);
     expect(calls[3]?.argv).toEqual(STATUS_ARGS);
     expect(calls[4]?.argv).toEqual(NUMSTAT_ARGS);
-    expect(calls[5]?.argv).toEqual(["rev-parse", "--short", "HEAD"]);
+    expect(calls[5]?.argv).toEqual(DIVERGE_COUNT_ARGS);
+    expect(calls[6]?.argv).toEqual(DIVERGE_NUMSTAT_ARGS);
+    expect(calls[7]?.argv).toEqual(["rev-parse", "--short", "HEAD"]);
   });
 
   it("keeps a repository with no commits unborn and its line counts at zero", async () => {
@@ -221,6 +236,7 @@ describe("collectBranches", () => {
         return ok(["git", ...args], ["worktree /repo", "HEAD 0000000000000000000000000000000000000000", "branch refs/heads/main", ""].join("\n"));
       }
       if (args[0] === "status") return ok(["git", ...args], "1 A. N... 000000 100644 100644 0000000 1111111 staged.txt\0");
+      if (args[0] === "rev-list") return ok(["git", ...args], "");
       if (args[0] === "diff") {
         // The translated message is deliberate: the all-zero HEAD in the worktree
         // list is what has to carry this state, not git's wording.
@@ -275,6 +291,7 @@ describe("worktree dirtiness", () => {
         return ok(["git", ...args], ["worktree /repo", "HEAD aaa", "branch refs/heads/main", ""].join("\n"));
       }
       if (args[0] === "status") return ok(["git", ...args], replies.status ?? "");
+      if (args[0] === "rev-list") return ok(["git", ...args], "");
       if (args[0] === "diff") return ok(["git", ...args], replies.numstat ?? "");
       throw new Error(`unexpected command ${args[0]}`);
     });
@@ -340,6 +357,96 @@ describe("worktree dirtiness", () => {
   });
 });
 
+describe("parseDivergeCount", () => {
+  it("reads the upstream-first pair as behind then ahead", () => {
+    expect(parseDivergeCount("5\t10\n")).toEqual({ behind: 5, ahead: 10 });
+    expect(parseDivergeCount("0 0")).toEqual({ behind: 0, ahead: 0 });
+  });
+
+  it("rejects anything that is not two non-negative integers", () => {
+    expect(parseDivergeCount("")).toBeUndefined();
+    expect(parseDivergeCount("5")).toBeUndefined();
+    expect(parseDivergeCount("5\t10\t1")).toBeUndefined();
+    expect(parseDivergeCount("-1\t2")).toBeUndefined();
+    expect(parseDivergeCount("a\tb")).toBeUndefined();
+  });
+});
+
+describe("upstream divergence", () => {
+  interface DriftReplies {
+    readonly refs?: string;
+    readonly count?: GitRunResult;
+    readonly numstat?: GitRunResult;
+  }
+
+  function driftRunner(replies: DriftReplies = {}): GitRunner {
+    return fakeRunner(args => {
+      if (args[0] === "rev-parse") return ok(["git", ...args], "/repo\n");
+      if (args[0] === "for-each-ref") {
+        return ok(["git", ...args], replies.refs ?? "refs/heads/main\0aaa\0*\0refs/remotes/origin/main\n");
+      }
+      if (args[0] === "worktree") {
+        return ok(["git", ...args], ["worktree /repo", "HEAD aaa", "branch refs/heads/main", ""].join("\n"));
+      }
+      if (args[0] === "status") return ok(["git", ...args], "");
+      if (args[0] === "rev-list") {
+        return replies.count ?? ok(["git", ...args], "0\t0\n");
+      }
+      if (args[0] === "diff") {
+        if (args.includes("--no-ext-diff")) return replies.numstat ?? ok(["git", ...args], "");
+        return ok(["git", ...args], "");
+      }
+      throw new Error(`unexpected command ${args[0]}`);
+    }).runner;
+  }
+
+  async function driftOf(replies: DriftReplies = {}): Promise<GitBranchDivergence | undefined> {
+    const result = await collectBranches({ runner: driftRunner(replies), cwd: "/repo" });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected a branch list");
+    return result.list.diverge;
+  }
+
+  it("reads behind/ahead and sums the net line delta of the two tips", async () => {
+    const drift = await driftOf({
+      count: ok(["git", "rev-list"], "5\t10\n"),
+      numstat: ok(["git", "diff"], "100\t20\tsrc/a.ts\n3\t0\tsrc/b.ts\n-\t-\tlogo.png\n"),
+    });
+
+    expect(drift).toEqual({
+      upstream: "origin/main",
+      behind: 5,
+      ahead: 10,
+      changes: { additions: 103, deletions: 20 },
+    });
+  });
+
+  it("keeps the commit counts when the line probe could not run", async () => {
+    const drift = await driftOf({
+      count: ok(["git", "rev-list"], "0\t71\n"),
+      numstat: failed(["git", "diff"], 128, "fatal: bad object\n"),
+    });
+
+    expect(drift).toEqual({ upstream: "origin/main", behind: 0, ahead: 71 });
+  });
+
+  it("keeps the commit counts when the line probe overflows its budget", async () => {
+    const lossy = { ...ok(["git", "diff"], "1\t0\tsrc/a.ts\n"), stdoutLossy: true };
+    const drift = await driftOf({ count: ok(["git", "rev-list"], "2\t3\n"), numstat: lossy });
+
+    expect(drift).toEqual({ upstream: "origin/main", behind: 2, ahead: 3 });
+  });
+
+  it("stays silent when the branch has no upstream", async () => {
+    const drift = await driftOf({
+      refs: "refs/heads/main\0aaa\0*\0\n",
+      count: failed(["git", "rev-list"], 128, "fatal: no upstream configured for branch 'main'\n"),
+    });
+
+    expect(drift).toBeUndefined();
+  });
+});
+
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const hasGit = existsSync(resolve(repoRoot, ".git"));
 
@@ -381,6 +488,17 @@ describe.runIf(hasGit)("real repository branch list", () => {
     for (const branch of list.branches) {
       expect(branch.hash).toMatch(/^[0-9a-f]{40,64}$/u);
       expect(branch.worktreePath).not.toBe(list.root);
+    }
+    if (list.diverge !== undefined) {
+      const pair = execFileSync("git", ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"], {
+        cwd: repoRoot,
+        encoding: "utf8",
+      })
+        .trim()
+        .split(/\s+/u)
+        .map(Number);
+      expect(list.diverge.behind).toBe(pair[0]);
+      expect(list.diverge.ahead).toBe(pair[1]);
     }
   });
 });

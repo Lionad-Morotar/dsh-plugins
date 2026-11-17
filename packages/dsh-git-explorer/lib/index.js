@@ -158,6 +158,16 @@ var BRANCH_FORMAT = "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(upstream)
 var WORKTREE_PREFIX = "worktree ";
 var WORKTREE_STATUS_ARGS = ["status", "--porcelain=v2", "-z", "--untracked-files=normal"];
 var WORKTREE_NUMSTAT_ARGS = ["diff", "HEAD", "--numstat"];
+var DIVERGE_COUNT_ARGS = ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"];
+var DIVERGE_NUMSTAT_ARGS = [
+  "diff",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--numstat",
+  "@{upstream}",
+  "HEAD"
+];
+var DIVERGE_TIMEOUT_MS = 5e3;
 var ZERO_HEAD = /^0+$/u;
 var UNSET_HEAD_STDERR = /unknown revision|ambiguous argument 'HEAD'/iu;
 function cleanWorktree() {
@@ -275,6 +285,21 @@ function sumNumStat(text) {
   }
   return { additions, deletions };
 }
+function parseDivergeCount(text) {
+  const fields = text.trim().split(/\s+/u);
+  if (fields.length !== 2) return void 0;
+  const behind = Number(fields[0]);
+  const ahead = Number(fields[1]);
+  if (!Number.isInteger(behind) || !Number.isInteger(ahead) || behind < 0 || ahead < 0) return void 0;
+  return { behind, ahead };
+}
+function readDiverge(upstream, count, numstat) {
+  if (runFailure(count) !== null || count.stdoutLossy) return void 0;
+  const counts = parseDivergeCount(count.stdout);
+  if (counts === void 0) return void 0;
+  const changes = runFailure(numstat) === null && !numstat.stdoutLossy ? sumNumStat(numstat.stdout) : void 0;
+  return { upstream, ...counts, ...changes === void 0 ? {} : { changes } };
+}
 function summarizeWorktreeDirty(statusText, numstatText) {
   const counts = countStatusEntries(statusText);
   const lines = sumNumStat(numstatText);
@@ -301,11 +326,13 @@ async function collectBranches(options, request = {}, signal) {
   }
   const root = probe.stdout.trim();
   if (root === "") return { ok: true, list: emptyList(cwd) };
-  const [refsRun, worktreesRun, statusRun, numstatRun] = await Promise.all([
+  const [refsRun, worktreesRun, statusRun, numstatRun, divergeCountRun, divergeNumstatRun] = await Promise.all([
     options.runner.run(["for-each-ref", BRANCH_FORMAT, "refs/heads"], { cwd: root, signal }),
     options.runner.run(["worktree", "list", "--porcelain"], { cwd: root, signal }),
     options.runner.run([...WORKTREE_STATUS_ARGS], { cwd: root, signal }),
-    options.runner.run([...WORKTREE_NUMSTAT_ARGS], { cwd: root, signal })
+    options.runner.run([...WORKTREE_NUMSTAT_ARGS], { cwd: root, signal }),
+    options.runner.run([...DIVERGE_COUNT_ARGS], { cwd: root, signal, timeoutMs: DIVERGE_TIMEOUT_MS }),
+    options.runner.run([...DIVERGE_NUMSTAT_ARGS], { cwd: root, signal, timeoutMs: DIVERGE_TIMEOUT_MS })
   ]);
   for (const result of [refsRun, worktreesRun, statusRun]) {
     const failure2 = runFailure(result);
@@ -330,8 +357,11 @@ async function collectBranches(options, request = {}, signal) {
     const worktreePath = occupied.get(branch.name);
     return worktreePath === void 0 ? branch : { ...branch, worktreePath };
   });
-  if (branches.some((branch) => branch.current)) {
-    return { ok: true, list: { root, isRepository: true, detached: false, headHash: null, branches, worktree } };
+  const currentBranch = branches.find((branch) => branch.current);
+  const diverge = currentBranch?.upstream === void 0 ? void 0 : readDiverge(currentBranch.upstream, divergeCountRun, divergeNumstatRun);
+  const drift = diverge === void 0 ? {} : { diverge };
+  if (currentBranch !== void 0) {
+    return { ok: true, list: { root, isRepository: true, detached: false, headHash: null, branches, worktree, ...drift } };
   }
   const headRun = await options.runner.run(["rev-parse", "--short", "HEAD"], { cwd: root, signal });
   const headFailure = runFailure(headRun);
@@ -350,7 +380,8 @@ async function collectBranches(options, request = {}, signal) {
       detached: true,
       headHash: headHash === "" ? null : headHash,
       branches,
-      worktree
+      worktree,
+      ...drift
     }
   };
 }
@@ -1711,7 +1742,7 @@ function createGitRunner(options) {
       assertArgv(args);
       const argv = ["git", ...args];
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const timer = setTimeout(() => controller.abort(), runOptions.timeoutMs ?? timeoutMs);
       const callerSignal = runOptions.signal;
       const signal = callerSignal === void 0 ? controller.signal : AbortSignal.any([controller.signal, callerSignal]);
       try {

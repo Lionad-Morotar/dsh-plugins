@@ -410,6 +410,35 @@ export interface GitWorktreeDirty {
 }
 
 /**
+ * Line delta between HEAD and the branch it tracks.
+ *
+ * The pair comes from `git diff --numstat @{upstream} HEAD`, so the numbers
+ * describe the net difference between the two tips, not just the commits this
+ * branch added: a branch that is only behind still shows the lines it is
+ * missing as deletions.
+ */
+export interface GitBranchChanges {
+  readonly additions: number;
+  readonly deletions: number;
+}
+
+/**
+ * How far the current branch has drifted from the branch it tracks.
+ *
+ * Only the checked-out branch carries this reading. `behind` counts commits the
+ * upstream has that HEAD does not (`↓`), `ahead` counts the other direction
+ * (`↑`). `changes` is absent when the optional line probe timed out or produced
+ * too much output: the commit counts still stand on their own.
+ */
+export interface GitBranchDivergence {
+  /** Upstream as git spells it (`origin/main`). */
+  readonly upstream: string;
+  readonly behind: number;
+  readonly ahead: number;
+  readonly changes?: GitBranchChanges;
+}
+
+/**
  * Branch inventory for one session working directory.
  *
  * `headHash` is the short object id only when HEAD is detached: on a branch the
@@ -423,6 +452,8 @@ export interface GitBranchList {
   readonly branches: readonly GitBranch[];
   /** Current working-tree state, so the header can show `+N -M` before a switch. */
   readonly worktree: GitWorktreeDirty;
+  /** Drift of the current branch from its upstream; absent without one. */
+  readonly diverge?: GitBranchDivergence;
 }
 
 export type GitBranchListResult =

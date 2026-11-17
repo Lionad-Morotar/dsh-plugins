@@ -53,6 +53,14 @@ export interface GitRunOptions {
   readonly signal?: AbortSignal;
   /** Bytes handed to the child on stdin; absent closes stdin. */
   readonly stdinData?: string;
+  /**
+   * Per-command deadline override.
+   *
+   * Optional readings that only decorate a control use a shorter deadline than
+   * the panel's own data, so a pathological repository cannot make the whole
+   * branch inventory wait on them.
+   */
+  readonly timeoutMs?: number;
 }
 
 export interface GitRunResult {
@@ -111,7 +119,7 @@ export function createGitRunner(options: GitRunnerOptions): GitRunner {
       assertArgv(args);
       const argv = ["git", ...args];
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const timer = setTimeout(() => controller.abort(), runOptions.timeoutMs ?? timeoutMs);
       const callerSignal = runOptions.signal;
       const signal = callerSignal === undefined ? controller.signal : AbortSignal.any([controller.signal, callerSignal]);
       try {
