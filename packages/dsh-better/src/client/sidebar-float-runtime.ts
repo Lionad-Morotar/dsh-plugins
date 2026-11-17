@@ -200,7 +200,7 @@ export function installSidebarFloat(deps: SidebarFloatDeps): () => void {
     event.stopPropagation?.();
     doc.querySelector(TOGGLE_CONTROL)?.click?.();
   };
-  doc.addEventListener?.("keydown", onKeyDown, true);
+  view.addEventListener?.("keydown", onKeyDown, true);
 
   const openRightbar = (track: boolean, fullscreen: boolean): void => {
     const floating = readSidebarFloat(storage).float;
@@ -233,7 +233,7 @@ export function installSidebarFloat(deps: SidebarFloatDeps): () => void {
     disposed = true;
     unmarkFrame(doc);
     view.removeEventListener?.("pointerdown", onPointerDown, true);
-    doc.removeEventListener?.("keydown", onKeyDown, true);
+    view.removeEventListener?.("keydown", onKeyDown, true);
     if (layout.openRightbar === openRightbar) layout.openRightbar = previousOpen;
     if (layout.closeRightbar === closeRightbar) layout.closeRightbar = previousClose;
     if (installationOf(layout)?.open === openRightbar) Reflect.deleteProperty(layout, INSTALLED);

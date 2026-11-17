@@ -910,8 +910,10 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
         event.preventDefault();
         event.stopPropagation();
       };
-      document.addEventListener("keydown", onKeyDown, true);
-      return () => document.removeEventListener("keydown", onKeyDown, true);
+      // Same layer as the press rule: window capture is the first stop, so a
+      // host that swallows Escape at its own root cannot take it from the dock.
+      window.addEventListener("keydown", onKeyDown, true);
+      return () => window.removeEventListener("keydown", onKeyDown, true);
     }, [visible, visibility, host]);
 
     useEffect(() => {
