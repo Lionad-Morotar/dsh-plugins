@@ -20,7 +20,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, typ
 
 import { createTerminalPanel } from "./terminal-panel.tsx";
 import { pickColumn } from "./column.ts";
-import { isOutsideFloats, POPUP_SELECTOR, readDismissOutside } from "./dismiss.ts";
+import { hasOpenPopup, isOutsideFloats, readDismissOutside } from "./dismiss.ts";
 import { clampDockHeight, readDockHeight, writeDockHeight } from "./dock-height.ts";
 import { dockFrame, type DockFrame } from "./frame.ts";
 import { resolvePortal } from "./platform.ts";
@@ -44,17 +44,6 @@ import { scopeLabel, sessionScope, type ScopeResolution, type ScopeSource } from
 import type { DockHost } from "./host.ts";
 import type { TerminalRack } from "./rack.ts";
 import type { Translate } from "./copy.ts";
-
-/** Popup surfaces that own Escape while they are open. */
-
-/**
- * Whether an open popup inside the dock should keep Escape.
- * @param root - the dock element.
- * @returns true when a menu, listbox or modal is open inside.
- */
-export function hasOpenPopup(root: ParentNode): boolean {
-  return root.querySelector(POPUP_SELECTOR) !== null;
-}
 
 /** What one dock mount closes over. */
 export interface DockWiring {

@@ -11,6 +11,7 @@ import {
   DEFAULT_DISMISS_OUTSIDE,
   FLOAT_DISMISS_STORAGE_KEY,
   FLOAT_SURFACE_SELECTOR,
+  hasOpenPopup,
   isOutsideFloats,
   readDismissOutside,
 } from "../src/client/dismiss.ts";
@@ -55,5 +56,38 @@ describe("terminal dismissal preference", () => {
     expect(isOutsideFloats(target([]))).toBe(true);
     expect(isOutsideFloats(null)).toBe(false);
     expect(FLOAT_SURFACE_SELECTOR).toContain("[data-dsh-float-surface]");
+  });
+});
+
+describe("escape ownership", () => {
+  /** A document stub whose matches answer the three visibility signals. */
+  function doc(layers: readonly { hidden?: boolean; ariaHidden?: string; clientRects?: number }[]) {
+    const nodes = layers.map(layer => ({
+      hidden: layer.hidden === true,
+      getAttribute: (name: string) => (name === "aria-hidden" ? (layer.ariaHidden ?? null) : null),
+      getClientRects: () => ({ length: layer.clientRects ?? (layer.hidden === true ? 0 : 1) }),
+    }));
+    return {
+      querySelector: () => nodes[0] ?? null,
+      querySelectorAll: () => nodes,
+    };
+  }
+
+  it("ignores a mounted-but-hidden layer", () => {
+    expect(hasOpenPopup(doc([{ hidden: true }]))).toBe(false);
+    expect(hasOpenPopup(doc([{ ariaHidden: "true" }]))).toBe(false);
+    expect(hasOpenPopup(doc([{ clientRects: 0 }]))).toBe(false);
+  });
+
+  it("yields Escape to a layer that is on screen", () => {
+    expect(hasOpenPopup(doc([{ clientRects: 1 }]))).toBe(true);
+    expect(hasOpenPopup(doc([{ hidden: true }, { clientRects: 1 }]))).toBe(true);
+  });
+
+  it("reads a document that cannot enumerate matches", () => {
+    const one = { querySelector: () => ({ hidden: true }) };
+    expect(hasOpenPopup(one)).toBe(false);
+    const none = { querySelector: () => null };
+    expect(hasOpenPopup(none)).toBe(false);
   });
 });
