@@ -1,7 +1,7 @@
 /**
  * Host half.
  *
- * Three contributions. The `sessionCompaction` projection unit counts how often
+ * Four contributions. The `sessionCompaction` projection unit counts how often
  * this session's context was compressed; that figure cannot be derived from
  * anything the shell publishes — occupancy says how full the context is, never
  * how often it was rebuilt — so it is folded host-side over the session log and
@@ -10,10 +10,12 @@
  * the host's own frontmatter parser and has to be re-read from SKILL.md. The
  * third is model-facing rather than browser-facing: `set_reasoning_effort` lets
  * the model read and change this session's reasoning effort, which is the only
- * way it can act on a level it was never told about. Everything else this
- * package does stays in `dsh.client`.
+ * way it can act on a level it was never told about. The fourth switches the
+ * system input source to a latin layout on the composer's behalf, which only
+ * the host process may do. Everything else this package does stays in
+ * `dsh.client`.
  *
- * All three seams are reached through soft probes rather than a plugin-level
+ * All four seams are reached through soft probes rather than a plugin-level
  * `inject`: on a host without the projection seam, the web server or the tool
  * registry the whole browser half (the picker search, the focus chord, the
  * attachment clipboard) must still mount, and a hard dependency would leave the
@@ -21,8 +23,10 @@
  * practice, because a headless composition has no `llm` and would otherwise take
  * the rest of the plugin down with it.
  */
+import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
+import { promisify } from "node:util";
 
 import { sessionCompactionProjection } from "./compaction.ts";
 import { createSetEffortTool, type EffortLlmFace } from "./host/reasoning-effort.ts";
@@ -30,6 +34,12 @@ import {
   registerImagePathRoute,
   type AttachmentHostFace,
 } from "./host/image-path-route.ts";
+import { registerImeRoute } from "./host/ime-route.ts";
+import {
+  createInputSourceSwitch,
+  IME_SWITCH_TIMEOUT_MS,
+  type ImeExecutor,
+} from "./host/ime-switch.ts";
 import { registerSkillProfileRoutes, type WebServerFace } from "./host/skill-profile-routes.ts";
 import { readFrontmatterArgumentHint, readFrontmatterFields } from "./skill-profile.ts";
 import type { SkillFrontmatter } from "./skill-profile.ts";
@@ -141,6 +151,7 @@ export function apply(ctx: HostContextLike): void {
   }
   registerSkillProfile(ctx);
   registerImagePath(ctx);
+  registerImeSwitch(ctx);
   registerReasoningEffortTool(ctx);
 }
 
@@ -460,5 +471,44 @@ function registerImagePath(ctx: HostContextLike): void {
   ctx.effect(
     () => whenWebServer(() => readService(ctx, "webServer") as WebServerProbeRead, mount),
     "dsh-better: webServer wait for image path",
+  );
+}
+
+/** Promisified at module scope so each request does not re-wrap the callback. */
+const execFileAsync = promisify(execFile);
+
+/** The one executor the ime route runs: a real, time-boxed process. */
+const imeExecutor: ImeExecutor = async (command, args) => {
+  try {
+    await execFileAsync(command, args, { timeout: IME_SWITCH_TIMEOUT_MS });
+    return true;
+  } catch {
+    // Non-zero exit, a missing binary and the timeout all reject; each is the
+    // same "not switched" answer, and the route renders it as 503.
+    return false;
+  }
+};
+
+/**
+ * Mount the ime route once the host has a web server.
+ *
+ * The composer wants a latin layout while it types, and nothing inside the
+ * browser sandbox can reach the system input source, so the route is the page's
+ * only path to it. Same bounded `webServer` wait as the sibling routes: the
+ * route arrives with the server or not at all, and a host without one loses
+ * just this row.
+ * @param ctx - host context.
+ */
+function registerImeSwitch(ctx: HostContextLike): void {
+  const mount = (webServer: WebServerFace): void => {
+    ctx.effect(
+      () => registerImeRoute(webServer, { switch: createInputSourceSwitch(imeExecutor, process.platform) }),
+      "dsh-better: ime switch route",
+    );
+  };
+
+  ctx.effect(
+    () => whenWebServer(() => readService(ctx, "webServer") as WebServerProbeRead, mount),
+    "dsh-better: webServer wait for ime switch",
   );
 }
