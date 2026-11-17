@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createInputSourceSwitch,
   IME_SWITCH_TIMEOUT_MS,
-  LATIN_SOURCE,
+  LATIN_SOURCES,
   type ImeExecutor,
 } from "../src/host/ime-switch.ts";
 
@@ -26,7 +26,33 @@ describe("createInputSourceSwitch", () => {
     const exec = vi.fn(async (_command: string, _args: readonly string[]) => true);
     const result = await createInputSourceSwitch(exec, "darwin").switch();
     expect(result).toBe(true);
-    expect(exec).toHaveBeenCalledWith("im-select", [LATIN_SOURCE]);
+    expect(exec).toHaveBeenCalledWith("im-select", [LATIN_SOURCES[0]]);
+  });
+
+  it("stops at the first enabled source and never calls the rest", async () => {
+    // 本机启用哪个英文布局不可预知，候选必须按序退让，命中即停。
+    const exec = vi.fn(async (_command: string, _args: readonly string[]) => true);
+    const result = await createInputSourceSwitch(exec, "darwin").switch();
+    expect(result).toBe(true);
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(exec).toHaveBeenCalledWith("im-select", [LATIN_SOURCES[0]]);
+  });
+
+  it("falls through to the next source when the first is not enabled", async () => {
+    const exec = vi.fn(
+      async (_command: string, args: readonly string[]) => args[0] === LATIN_SOURCES[1],
+    );
+    const result = await createInputSourceSwitch(exec, "darwin").switch();
+    expect(result).toBe(true);
+    expect(exec).toHaveBeenCalledTimes(2);
+    expect(exec).toHaveBeenNthCalledWith(2, "im-select", [LATIN_SOURCES[1]]);
+  });
+
+  it("resolves false when no candidate source is enabled", async () => {
+    const exec = vi.fn(async (_command: string, _args: readonly string[]) => false);
+    const result = await createInputSourceSwitch(exec, "darwin").switch();
+    expect(result).toBe(false);
+    expect(exec).toHaveBeenCalledTimes(LATIN_SOURCES.length);
   });
 
   it("resolves false when the process fails or the executor throws", async () => {

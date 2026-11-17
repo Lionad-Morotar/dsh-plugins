@@ -12,6 +12,18 @@
 /** The macOS input source id for the plain ABC latin layout. */
 export const LATIN_SOURCE = "com.apple.keylayout.ABC";
 
+/**
+ * Candidate latin layout ids, tried in order. Which English layout a machine
+ * has enabled is not knowable from here: ABC ships with macOS but ships
+ * disabled by default on several installs, where the plain US layout is the
+ * one `im-select` can actually select. The first candidate the executor
+ * reports as applied wins.
+ */
+export const LATIN_SOURCES: readonly string[] = Object.freeze([
+  LATIN_SOURCE,
+  "com.apple.keylayout.US",
+]);
+
 /** Milliseconds before the switch process is killed and reported as failed. */
 export const IME_SWITCH_TIMEOUT_MS = 1500;
 
@@ -45,13 +57,17 @@ export function createInputSourceSwitch(exec: ImeExecutor, platform: string): In
     switch(): Promise<boolean> {
       if (platform !== "darwin") return Promise.resolve(false);
       // Composer focus events can arrive in bursts; one attempt per instant is
-      // both cheaper and race-free against the system input source.
+      // both cheaper and race-free against the system input source. A whole
+      // candidate chain counts as that one attempt.
       if (inFlight !== undefined) return inFlight;
-      inFlight = exec(IM_SELECT_COMMAND, [LATIN_SOURCE])
-        .catch(() => false)
-        .finally(() => {
-          inFlight = undefined;
-        });
+      inFlight = (async () => {
+        for (const source of LATIN_SOURCES) {
+          if (await exec(IM_SELECT_COMMAND, [source]).catch(() => false)) return true;
+        }
+        return false;
+      })().finally(() => {
+        inFlight = undefined;
+      });
       return inFlight;
     },
   };
