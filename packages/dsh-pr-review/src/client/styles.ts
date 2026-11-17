@@ -60,7 +60,11 @@ const STYLESHEET = `[data-testid="pr-review"] {
 }
 
 /* The unread badge on the host tab strip: positioned by the injector, painted
-   here. It lives outside the view root, so its rule is not scoped under it. */
+   here. It lives outside the view root, so its rule is not scoped under it.
+   The transform straddles the tab's top-right corner (50%, -50%) and then
+   applies the reader's offset: half an em left and down, em riding the badge's
+   own font-size. The injector keeps only position/top/right inline, so this
+   paint is never overridden by an inline transform. */
 [data-testid="pr-unread-badge"] {
   display: inline-flex;
   align-items: center;
@@ -78,6 +82,14 @@ const STYLESHEET = `[data-testid="pr-review"] {
   line-height: 1;
   pointer-events: none;
   user-select: none;
+  transform: translate(calc(50% - 0.5em), calc(-50% + 0.5em));
+}
+
+/* The count inside the badge: a block so the lift moves only the number,
+   1.5px above the box's vertical center while the box keeps its geometry. */
+[data-testid="pr-unread-badge-num"] {
+  display: block;
+  transform: translateY(-1.5px);
 }
 `;
 

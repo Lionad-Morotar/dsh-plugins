@@ -358,7 +358,7 @@ function wireUnreadBadge(state: PreviewState): PrReadStateFace | undefined {
   }
   store.rememberPulls("acme/widget", pulls);
   const badge = createUnreadBadge({
-    labels: [ZH["pr-review.tabTitle"] ?? "PR 评审"],
+    labels: [ZH["pr-review.tabTitle"] ?? "Gitee PR"],
     count: () => store.unreadCount(),
   });
   badge.refresh();

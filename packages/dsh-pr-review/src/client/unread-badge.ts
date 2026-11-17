@@ -7,7 +7,9 @@
  * tab ordering does — the stable `[data-conversation-tabs]` container, its
  * `button[role="tab"]` children, and the label text inside the semantic
  * `tabLabel` span — and appends one absolutely positioned span to the review
- * tab's top-right corner. No hashed class name is ever keyed on.
+ * tab's top-right corner; the package sheet then shifts the box half an em
+ * left and down and lifts the count 1.5px inside it. No hashed class name is
+ * ever keyed on.
  *
  * The badge is boot-half weight on purpose: the strip is visible before the
  * review view is ever mounted, and the count must already be there. A
@@ -19,6 +21,9 @@
 
 /** The badge's test id; also the stylesheet's hook and the observer's own-write filter. */
 export const BADGE_TESTID = "pr-unread-badge";
+
+/** The count span inside the badge; the stylesheet lifts it above the box center. */
+export const BADGE_NUM_TESTID = "pr-unread-badge-num";
 
 /** The host's stable strip container (shared seam with dsh-better/workbench). */
 const STRIP_SELECTOR = "[data-conversation-tabs]";
@@ -128,16 +133,23 @@ export function createUnreadBadge(options: UnreadBadgeOptions): UnreadBadge {
       existing?.remove();
       span = doc.createElement("span");
       span.setAttribute("data-testid", BADGE_TESTID);
-      // The corner geometry is inline so it holds without the stylesheet; the
-      // palette and type ride the package sheet's token rules.
+      // The corner placement is inline so it holds without the stylesheet; the
+      // straddle and the reader's offset are paint and ride the package sheet.
       span.style.position = "absolute";
       span.style.top = "0";
       span.style.right = "0";
-      span.style.transform = "translate(50%, -50%)";
       button.append(span);
     }
+    // The count rides its own span so the sheet can lift the number without
+    // moving the box; the badge's textContent stays the count itself.
+    let num = span.querySelector<HTMLElement>(`[data-testid="${BADGE_NUM_TESTID}"]`);
+    if (num === null) {
+      num = doc.createElement("span");
+      num.setAttribute("data-testid", BADGE_NUM_TESTID);
+      span.append(num);
+    }
     const text = String(count);
-    if (span.textContent !== text) span.textContent = text;
+    if (num.textContent !== text) num.textContent = text;
   };
 
   paint();

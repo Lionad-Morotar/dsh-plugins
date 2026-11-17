@@ -42,7 +42,7 @@ import type {
 
 /** The strings the entry would resolve, spelled out so a case can read them. */
 const STRINGS: PrReviewViewStrings = {
-  title: "PR 评审",
+  title: "Gitee PR",
   repoLabel: "仓库",
   repoPlaceholder: "owner/repo",
   load: "加载",

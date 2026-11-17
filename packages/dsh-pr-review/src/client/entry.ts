@@ -1,5 +1,5 @@
 /**
- * Client half entry: the "PR 评审" conversation view tab.
+ * Client half entry: the "Gitee PR" conversation view tab.
  *
  * Two host behaviours shape this file:
  * - The desktop applies a client plugin twice on one host process (the sync

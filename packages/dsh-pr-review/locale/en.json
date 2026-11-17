@@ -1,4 +1,4 @@
 {
-  "meta.title": "PR Review",
+  "meta.title": "Gitee PR",
   "meta.description": "Review a Gitee repository's open pulls from the conversation top bar: a list ordered by latest activity with title, number, author and source/target branches; read-only, credentials stay in the host"
 }

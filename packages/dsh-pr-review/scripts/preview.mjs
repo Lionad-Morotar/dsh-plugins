@@ -51,7 +51,7 @@ function pageHtml() {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PR 评审预览</title>
+<title>Gitee PR 预览</title>
 <style>
   html, body {
     margin: 0;
@@ -202,9 +202,10 @@ function pageHtml() {
       <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">对话</span></button>
       <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">文件</span></button>
       <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">Git</span></button>
-      <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">PR</span></button>
-      <button type="button" role="tab" aria-selected="true" class="tab_replica tabActive_replica"><span class="tabLabel_replica">PR 评审</span></button>
+      <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">分支对比</span></button>
+      <button type="button" role="tab" aria-selected="true" class="tab_replica tabActive_replica"><span class="tabLabel_replica">Gitee PR</span></button>
       <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">架构</span></button>
+      <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">本地评审</span></button>
     </div>
   </div>
 </div>

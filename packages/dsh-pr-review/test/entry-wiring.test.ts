@@ -70,16 +70,35 @@ describe("pr review contract", () => {
     expect(PACKAGE_NAME).toBe("dsh-pr-review");
     expect(VIEW_SLOT).toBe("conversation.view");
     expect(VIEW_ID).toBe("pr-review");
-    // Files 100, Git 110, PR 115, PR review 116: the remote review tab sits
-    // immediately after the local range comparison.
+    // Files 100, Git 110, Branch Compare 115, Gitee PR 116: the remote review
+    // tab sits immediately after the local range comparison.
     expect(VIEW_ORDER).toBe(116);
     expect(LOCALE_NAMESPACE).toBe("pr-review");
     expect(ROUTE_PREFIX).toBe("/pr-review/api");
   });
 
-  it("translates the tab label in both locales", () => {
-    expect(ZH["pr-review.tabTitle"]).toBe("PR 评审");
-    expect(EN["pr-review.tabTitle"]).toBe("PR Review");
+  it("names the tab after its data source in both locales", () => {
+    // Gitee PR, not "PR Review": the strip also carries the local review and
+    // the branch comparison, so the name says where the pulls come from.
+    expect(ZH["pr-review.tabTitle"]).toBe("Gitee PR");
+    expect(EN["pr-review.tabTitle"]).toBe("Gitee PR");
+  });
+
+  it("keeps the badge labels and the rendered tab label the same string", () => {
+    // The unread badge addresses the tab by label text (entry builds its
+    // labels from the two dictionaries' tabTitle). The tab renders one of
+    // those same values per locale; a drift between the two keys would leave
+    // the count silent on a strip that shows the tab.
+    const labels = [ZH["pr-review.tabTitle"], EN["pr-review.tabTitle"]].filter(
+      (label): label is string => typeof label === "string" && label !== "",
+    );
+    for (const active of ["zh", "en"] as const) {
+      const { ctx, slots } = createContext({ active });
+      const dispose = apply(ctx);
+      const label = (slots[0]?.options.label as () => string)();
+      expect(labels).toContain(label);
+      dispose();
+    }
   });
 
   it("keeps the two runtime dictionaries on the same key set", () => {
@@ -138,7 +157,7 @@ describe("apply", () => {
     // The shell re-resolves labels on every locale revision; a frozen boot
     // string would keep the first language forever.
     const label = slots[0]?.options.label as () => string;
-    expect(label()).toBe("PR Review");
+    expect(label()).toBe("Gitee PR");
     dispose();
   });
 

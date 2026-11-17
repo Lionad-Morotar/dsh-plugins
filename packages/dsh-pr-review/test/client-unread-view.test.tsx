@@ -26,7 +26,7 @@ import type { PullListResult, PullSummary } from "../src/shared.ts";
 
 /** The strings the entry resolves, spelled out so a case can read them. */
 const STRINGS: PrReviewViewStrings = {
-  title: "PR 评审",
+  title: "Gitee PR",
   repoLabel: "仓库",
   repoPlaceholder: "owner/repo",
   load: "加载",
@@ -138,7 +138,7 @@ function mountStrip(): void {
   const strip = document.createElement("div");
   strip.setAttribute("role", "tablist");
   strip.setAttribute("data-conversation-tabs", "");
-  for (const label of ["对话", "文件", "Git", "PR", "PR 评审", "架构"]) {
+  for (const label of ["对话", "文件", "Git", "分支对比", "Gitee PR", "架构"]) {
     const button = document.createElement("button");
     button.type = "button";
     button.setAttribute("role", "tab");
@@ -195,7 +195,7 @@ afterEach(() => {
 /** Mount the view wired to the real store and the real badge. */
 async function mountWithReadState(runtime: PrReviewRuntime, storage: Storage) {
   const store = createReadStateStore(storage);
-  control = createUnreadBadge({ labels: ["PR 评审", "PR Review"], count: () => store.unreadCount() });
+  control = createUnreadBadge({ labels: ["Gitee PR"], count: () => store.unreadCount() });
   const View = createPrReviewView({
     strings: STRINGS,
     runtime,

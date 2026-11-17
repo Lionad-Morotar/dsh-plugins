@@ -1,8 +1,8 @@
 # dsh-pr-review
 
-会话顶栏的「PR 评审」标签：把一个 Gitee 仓库的开放 pull request 读成一个评审队列，选中一个 PR 即铺开它的改动文件、整文件 diff 与行评论线程。宿主只读数据层读 Gitee 的 compare、contents 与 comments 接口，客户端把补丁拼进新侧全文，按语言懒加载着色，评论按新侧行号锚在对应代码行下。PR、文件与拖选的行区间能以引用 chip 插进会话输入框；外部以 `pr:gitee:` focus 到达时本视图加载仓库、选中 PR、打开文件并定位行区间。队列有阅读状态：没读过的开放 PR 与读后又有新活动的 PR 算未读，标签右上角以红色数量徽标透出，选中即清除。
+会话顶栏的「Gitee PR」标签：把一个 Gitee 仓库的开放 pull request 读成一个评审队列，选中一个 PR 即铺开它的改动文件、整文件 diff 与行评论线程。宿主只读数据层读 Gitee 的 compare、contents 与 comments 接口，客户端把补丁拼进新侧全文，按语言懒加载着色，评论按新侧行号锚在对应代码行下。PR、文件与拖选的行区间能以引用 chip 插进会话输入框；外部以 `pr:gitee:` focus 到达时本视图加载仓库、选中 PR、打开文件并定位行区间。队列有阅读状态：没读过的开放 PR 与读后又有新活动的 PR 算未读，标签右上角以红色数量徽标透出（盒整体自角点向左下偏 0.5em，数字在盒内上移 1.5px），选中即清除。
 
-与 `dsh-pr-explorer` 的分工：那个读本地 git 的 x...y 区间，这个读远端 Gitee 平台的 PR。两者都是 `conversation.view` 标签，order 116 排在 PR 对比 115 之后。
+与 `dsh-pr-explorer` 的分工：那个读本地 git 的 x...y 区间，这个读远端 Gitee 平台的 PR。两者都是 `conversation.view` 标签，order 116 排在分支对比 115 之后。
 
 ## 只读是代码性质
 
@@ -22,7 +22,7 @@
 - 引用到输入框：元信息头的「引用」写整个 PR，文件清单头的「引用文件」写打开的文件，diff 工具栏的「引用行」写拖选区间（在行上按下、另一行抬起即成区间，单击即单行；工具栏左侧显示当前区间）。chip 标签读作「PR #51 · src/StatCard.ts#L4-L8」，模型文本读作 `[gitee pr owner/repo#51] path#L4-L8`。写入只经宿主 composer 接缝：span 来自 `captureInsertion()`，chip 经会话 facade 的 `insertReference`，修订过期被拒就重取 span 再试一次，两次都拒才退化为纯文本；触发器 source 未注册时直接走文本，因为无 codec 的 chip 会在发送时搁浅整份草稿。facade 每次点击现解，会话代际释放后不缓存旧引用。点击 chip 按 request、switch、take-if-delivered 的顺序跳回本视图并定位。
 - focus 入站：`pr:gitee:owner/repo:number[:path][#La-Lb]`，两条交付路径都消费（持宿主 `openView` 能力的调用方经 owner props 的 `viewRequest` 直交并 ack，没有该能力的走 `viewFocus` 队列，挂载时 take 并持续订阅）。到达即加载仓库、选中 PR；path 须在文件清单里，赢过自动打开的最大改动；行区间在 diff 落地后标记并滚动定位（新侧行号，反序区间自动排序）。畸形 focus（多段、绝对路径、`..` 逃逸、零负行号、无文件的锚）整条拒绝而不是截断；不认识的 focus 也 ack，不让 shell 空等；PR 不在列表里则静默丢弃，队列不坏。
 - 按会话记住仓库、选中 PR 与打开的文件：宿主切标签会卸载视图，记忆放在视图工厂闭包的 per-session 记录里，切回来仍停在原处并重读该文件；记录只在内存，页面重载从头开始。
-- 未读与标签徽标：每个仓库按 PR 记阅读水位（`updated_at` 时刻、head sha、评论最高 id），落 `localStorage` 的 `dsh-pr-review.read-state`（版本化文档，坏形状逐字段丢弃，隐私模式退内存）。未读 = 从未读过的开放 PR，或活动新于水位的 PR（时刻按 instant 比，不认偏移拼写；head 变了时刻没变也算；评论水位只在两边都记过时比）。选中 PR 即写当前水位，刷新以新事实重写，评论落地补记最高 id。徽标是未读 PR 的个数，画在标签条「PR 评审」按钮右上角：宿主 `conversation.view` 契约只有 `{id, label}`，没有原生徽标面，故按 dsh-better 同一接缝寻址（`[data-conversation-tabs]` 容器、`role="tab"` 子按钮、语义 `tabLabel` span 的文本，不认哈希类名），注入一个绝对定位 span，MutationObserver 在宿主重建标签条时补画，宿主把标签挪进 More 或改名时静默消失而不是误标。计数与注入在启动半：标签条先于视图可见，启动时对上次仓库拉一次列表（无凭据或失败即静默，不轮询），视图落地列表、选中、刷新时重算。0 不渲染。颜色走 `--dsw-alias-state-error-primary` 与 `--dsw-alias-label-on-color`，亮暗自随。
+- 未读与标签徽标：每个仓库按 PR 记阅读水位（`updated_at` 时刻、head sha、评论最高 id），落 `localStorage` 的 `dsh-pr-review.read-state`（版本化文档，坏形状逐字段丢弃，隐私模式退内存）。未读 = 从未读过的开放 PR，或活动新于水位的 PR（时刻按 instant 比，不认偏移拼写；head 变了时刻没变也算；评论水位只在两边都记过时比）。选中 PR 即写当前水位，刷新以新事实重写，评论落地补记最高 id。徽标是未读 PR 的个数，画在标签条「Gitee PR」按钮右上角：盒整体自角点向左下偏 0.5em（em 随徽标自身字号），计数包一层内 span 在盒内上移 1.5px，`badge.textContent` 仍是计数本身。宿主 `conversation.view` 契约只有 `{id, label}`，没有原生徽标面，故按 dsh-better 同一接缝寻址（`[data-conversation-tabs]` 容器、`role="tab"` 子按钮、语义 `tabLabel` span 的文本，不认哈希类名），注入一个绝对定位 span（角点定位走内联 top/right，跨角与偏移走启动样式表的 transform），MutationObserver 在宿主重建标签条时补画，宿主把标签挪进 More 或改名时静默消失而不是误标。计数与注入在启动半：标签条先于视图可见，启动时对上次仓库拉一次列表（无凭据或失败即静默，不轮询），视图落地列表、选中、刷新时重算。0 不渲染。颜色走 `--dsw-alias-state-error-primary` 与 `--dsw-alias-label-on-color`，亮暗自随。
 - 降级态各有自己的句子：未配置凭据、凭据无效、仓库或 PR 不存在、限流、响应过大、超时、读取失败、格式错误。域失败是 200 带错误码，客户端渲染成态而不是坏面板；文件读失败保留清单，只换 diff 区的句子。
 - 窄面板让步：详情 pane 是尺寸容器，窄于 560px 时文件清单折成 diff 上方的一条横带，而不是把 diff 列挤成零宽。
 
@@ -73,7 +73,7 @@ profile 的 `package.json` 里用 `link:` 指向本包：
       name: 'dsh-pr-review'
 ```
 
-宿主按包名同时挂载两半：宿主半 `lib/index.js` 注册六条只读路由，客户端半 `lib/client.js` 注册 `conversation.view` 的「PR 评审」标签（order 116）。`dsh.client.inject` 声明 `dsh-workbench-core`，focus 队列与 chip 回跳经它；触发器 source 经 `inputTriggers` 的软探针注册，缺席时引用退化为纯文本。装完要重启宿主。
+宿主按包名同时挂载两半：宿主半 `lib/index.js` 注册六条只读路由，客户端半 `lib/client.js` 注册 `conversation.view` 的「Gitee PR」标签（order 116）。`dsh.client.inject` 声明 `dsh-workbench-core`，focus 队列与 chip 回跳经它；触发器 source 经 `inputTriggers` 的软探针注册，缺席时引用退化为纯文本。装完要重启宿主。
 
 ## 开发
 

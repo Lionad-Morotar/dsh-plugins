@@ -12,8 +12,8 @@
 
 /** The Chinese table. */
 export const ZH: Readonly<Record<string, string>> = {
-  "pr-review.tabTitle": "PR 评审",
-  "pr-review.title": "PR 评审",
+  "pr-review.tabTitle": "Gitee PR",
+  "pr-review.title": "Gitee PR",
   "pr-review.repoLabel": "仓库",
   "pr-review.repoPlaceholder": "owner/repo",
   "pr-review.load": "加载",
@@ -73,8 +73,8 @@ export const ZH: Readonly<Record<string, string>> = {
 
 /** The English table; the same key set as the Chinese one. */
 export const EN: Readonly<Record<string, string>> = {
-  "pr-review.tabTitle": "PR Review",
-  "pr-review.title": "PR Review",
+  "pr-review.tabTitle": "Gitee PR",
+  "pr-review.title": "Gitee PR",
   "pr-review.repoLabel": "Repository",
   "pr-review.repoPlaceholder": "owner/repo",
   "pr-review.load": "Load",
