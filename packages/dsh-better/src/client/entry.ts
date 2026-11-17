@@ -28,6 +28,7 @@ import {
 import { createAliasStore } from "./alias-store.ts";
 import { insertAliasPageStyles } from "./alias-styles.ts";
 import { createAliasWatcher, type AliasTriggerController } from "./alias-watcher.tsx";
+import { createImeSwitchWatcher, createSwitchGate, notifySwitch } from "./ime-switch.ts";
 import { type ComposerPhase, type ComposerPhaseStoreLike } from "./composer-phase.ts";
 import {
   createSkillEnhancer,
@@ -119,6 +120,12 @@ const SKILL_ENHANCER_ID = "skill-enhancer";
 
 /** Sits just after the alias watcher, which also renders nothing. */
 const SKILL_ENHANCER_ORDER = ALIAS_WATCHER_ORDER + 1;
+
+/** The invisible overlay entry that asks the host to switch the input source. */
+const IME_SWITCH_WATCHER_ID = "dsh-better:ime-switch-watcher";
+
+/** Sits just after the skill enhancer; also renders nothing. */
+const IME_SWITCH_WATCHER_ORDER = SKILL_ENHANCER_ORDER + 1;
 
 /** The composer seat whose trigger opens the picker instead of its own menu. */
 const SEAT_SLOT = "conversation.input.model";
@@ -926,6 +933,54 @@ export const clientPlugin = {
           );
         }),
       "dsh-better: alias selector watcher",
+    );
+
+    // The IME switch watcher. When the shipped trigger menu genuinely opens, the
+    // page asks the host to move the system input source to a latin layout —
+    // the browser sandbox cannot, so the host's `/better/api/ime` route is the
+    // only path. One gate per plugin application: the throttle window is a
+    // courtesy budget for the machine, not per-session behavior.
+    const imeGate = createSwitchGate({ notify: () => notifySwitch() });
+    ctx.effect(
+      () =>
+        ctx.slots.inject(OVERLAY_SLOT, () => {
+          const ImeSwitchWatcher = createImeSwitchWatcher({
+            gate: imeGate,
+            inputStoreFor: sessionId => {
+              const actx = ctx.sessions.scope?.(sessionId);
+              if (actx === undefined || ctx.conversation === undefined) return undefined;
+              try {
+                return ctx.conversation.input?.for?.(actx)?.state;
+              } catch {
+                return undefined;
+              }
+            },
+            controllerFor: sessionId => {
+              const actx = ctx.sessions.scope?.(sessionId);
+              if (actx === undefined) return undefined;
+              const triggers = (readHostService(ctx, "inputTriggers") ?? inputTriggers) as
+                | InputTriggersLike
+                | undefined;
+              if (triggers === undefined) return undefined;
+              try {
+                return triggers.sessionOf(actx);
+              } catch {
+                return undefined;
+              }
+            },
+          });
+          return registerComponent(
+            ctx.slots,
+            {
+              name: OVERLAY_SLOT,
+              id: IME_SWITCH_WATCHER_ID,
+              order: IME_SWITCH_WATCHER_ORDER,
+              inject: (sessionId) => ({ sessionId }),
+            },
+            ImeSwitchWatcher,
+          );
+        }),
+      "dsh-better: ime switch watcher",
     );
 
     // The skill enhancer. Two surfaces over one registration: the argument ghost
