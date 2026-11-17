@@ -19,7 +19,7 @@
 
 ## 凭据
 
-宿主注入 `credentials` 服务，键为 `dsh-pr-review/gitee.com`。记录格式是 api-key：
+宿主注入 `credentials` 服务，键为 `dsh-pr-review/gitee`（两段都符合 seam 键文法 `^[a-z][a-z0-9-]*$`，平台 host 由插件用途隐含，id 不带域名）。记录格式是 api-key：
 
 ```json
 { "kind": "api-key", "key": "<Gitee 私人令牌>" }

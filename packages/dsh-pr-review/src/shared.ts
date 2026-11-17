@@ -42,10 +42,15 @@ export const ROUTE_PREFIX = "/pr-review/api";
 
 /**
  * The credential record address: this package's own scope plus the platform
- * domain. The seam brands this string at runtime; the brand is nominal, so the
- * host half passes the literal and never imports the seam's runtime code.
+ * id. Both segments obey the seam's key grammar (`^[a-z][a-z0-9-]*$`), so a
+ * record configured under this id has a legal write path and can be read back
+ * at runtime; a domain-bearing id like `gitee.com` would be rejected by
+ * `credentialKey` and never storable. The platform host is implied by the
+ * plugin's purpose, so the id need not carry the domain. The seam brands this
+ * string at runtime; the brand is nominal, so the host half passes the literal
+ * and never imports the seam's runtime code.
  */
-export const CREDENTIAL_KEY = "dsh-pr-review/gitee.com";
+export const CREDENTIAL_KEY = "dsh-pr-review/gitee";
 
 /** Gitee API v5 base; the only origin this package talks to. */
 export const GITEE_API_BASE = "https://gitee.com/api/v5";

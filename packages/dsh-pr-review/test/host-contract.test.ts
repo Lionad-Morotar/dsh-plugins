@@ -60,8 +60,21 @@ describe("the read-only endpoint whitelist", () => {
 
 describe("the credential read", () => {
   it("pins the record address to this package's own scope", () => {
-    expect(CREDENTIAL_KEY).toBe("dsh-pr-review/gitee.com");
+    expect(CREDENTIAL_KEY).toBe("dsh-pr-review/gitee");
     expect(ROUTE_PREFIX).toBe("/pr-review/api");
+  });
+
+  it("uses a record address the credential seam can legally store", () => {
+    // The seam's key grammar (KEY_SEGMENT_PATTERN) is replicated here, not
+    // imported: the host half keeps a structural face and never pulls the
+    // seam's runtime code. A segment the grammar rejects has no legal write
+    // path (modifyRecord goes through credentialKey), so a token configured
+    // under such an id could never be read back at runtime. The platform host
+    // is implied by the plugin's purpose; the id need not carry the domain.
+    const segment = /^[a-z][a-z0-9-]*$/u;
+    const parts = CREDENTIAL_KEY.split("/");
+    expect(parts).toHaveLength(2);
+    for (const part of parts) expect(part).toMatch(segment);
   });
 
   it("reads the token from an api-key record", async () => {

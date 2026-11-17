@@ -1,7 +1,7 @@
 // src/shared.ts
 var PACKAGE_NAME = "dsh-pr-review";
 var ROUTE_PREFIX = "/pr-review/api";
-var CREDENTIAL_KEY = "dsh-pr-review/gitee.com";
+var CREDENTIAL_KEY = "dsh-pr-review/gitee";
 var GITEE_API_BASE = "https://gitee.com/api/v5";
 var PULL_STATES = ["open", "closed", "merged", "all"];
 function repoSegment(raw) {
