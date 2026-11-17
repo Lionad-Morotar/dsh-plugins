@@ -113,14 +113,22 @@ export interface SidebarFloatElementFace {
   readonly parentElement?: SidebarFloatElementFace | null;
 }
 
+/** Anything that can carry the window-level listeners this module needs. */
+export interface SidebarFloatEventTarget {
+  addEventListener?(type: "pointerdown" | "keydown", listener: (event: SidebarFloatInputEvent) => void, capture?: boolean): void;
+  removeEventListener?(type: "pointerdown" | "keydown", listener: (event: SidebarFloatInputEvent) => void, capture?: boolean): void;
+}
+
 /** The document surface: the panel, the frame around it, and the sheet's home. */
-export interface SidebarFloatDocumentFace {
+export interface SidebarFloatDocumentFace extends SidebarFloatEventTarget {
   querySelector(selector: string): SidebarFloatElementFace | null;
   createElement?(tag: string): { id: string; textContent: string | null };
   head?: { appendChild(node: unknown): void };
   getElementById?(id: string): unknown;
   addEventListener?(type: "pointerdown" | "keydown", listener: (event: SidebarFloatInputEvent) => void, capture?: boolean): void;
   removeEventListener?(type: "pointerdown" | "keydown", listener: (event: SidebarFloatInputEvent) => void, capture?: boolean): void;
+  /** The window above this document; present on every real document. */
+  readonly defaultView?: SidebarFloatEventTarget | null;
 }
 
 /** Everything one installation needs; the host supplies these, the tests fake them. */
@@ -169,7 +177,10 @@ export function installSidebarFloat(deps: SidebarFloatDeps): () => void {
     if (!isOutsideFloats(event.target)) return;
     doc.querySelector(TOGGLE_CONTROL)?.click?.();
   };
-  doc.addEventListener?.("pointerdown", onPointerDown, true);
+  // Window capture, not document: it is the first stop on the way down, so a
+  // host that stops the press at its own root still reaches this rule.
+  const view = doc.defaultView ?? doc;
+  view.addEventListener?.("pointerdown", onPointerDown, true);
 
   /**
    * Escape, on the same terms as a pointer press outside.
@@ -221,7 +232,7 @@ export function installSidebarFloat(deps: SidebarFloatDeps): () => void {
     if (disposed) return;
     disposed = true;
     unmarkFrame(doc);
-    doc.removeEventListener?.("pointerdown", onPointerDown, true);
+    view.removeEventListener?.("pointerdown", onPointerDown, true);
     doc.removeEventListener?.("keydown", onKeyDown, true);
     if (layout.openRightbar === openRightbar) layout.openRightbar = previousOpen;
     if (layout.closeRightbar === closeRightbar) layout.closeRightbar = previousClose;

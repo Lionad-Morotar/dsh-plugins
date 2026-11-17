@@ -35,6 +35,8 @@ export interface WorkbenchFace {
   /** Observable dock switch; present from core contract version 1 onward. */
   readonly dockVisibility?: DockVisibilitySource & { set?: (visible: boolean) => void };
   readonly dockVisible?: () => boolean;
+  /** Compatibility write of the same switch; the pair older cores publish. */
+  readonly setDockVisible?: (visible: boolean) => void;
   readonly currentSessionId?: () => string | undefined;
   readonly views?: { showChat?: (sessionId: string) => boolean };
   /** Announce the dock to the core's own registry; the core owns its ledger. */
@@ -49,6 +51,8 @@ export interface DockHost {
   currentSessionId(): string | undefined;
   /** Return one session to the resident chat view; false when nothing is bound. */
   showChat(sessionId: string): boolean;
+  /** Write the dock switch through the compat pair; false when the core has none. */
+  setDockVisible(visible: boolean): boolean;
   /** The terminal service, or undefined when this deployment has none. */
   terminals(): WebTerminalsFace | undefined;
   /** Panel kinds feature packages registered on the core; empty when none. */
@@ -134,6 +138,12 @@ export function createDockHost(ctx: unknown): DockHost {
     showChat(sessionId) {
       if (sessionId === "") return false;
       return workbench()?.views?.showChat?.(sessionId) === true;
+    },
+    setDockVisible(visible) {
+      const write = workbench()?.setDockVisible;
+      if (typeof write !== "function") return false;
+      write.call(workbench(), visible);
+      return true;
     },
     terminals() {
       const service = readHostService(ctx, "webTerminals");
