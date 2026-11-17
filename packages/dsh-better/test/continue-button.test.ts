@@ -29,6 +29,7 @@ import {
   type ContinueSessionSnapshotLike,
 } from "../src/client/continue-button.tsx";
 import { DICTIONARIES } from "../src/client/dictionaries.ts";
+import type { ContinueRetryAttemptLike, ContinueRetryChainLike } from "../src/client/continue-turn.ts";
 import {
   CONTINUE_BUTTON_CLASS,
   CONTINUE_BUTTON_STANDALONE_CLASS,
@@ -67,6 +68,22 @@ function translate(key: string): string {
 function chatEndingAt(last: number) {
   return (select: (snapshot: ContinueChatSnapshotLike) => unknown): unknown =>
     select({ timeline: { turnOrder: [1, last] } });
+}
+
+/** Format one instant the way this provider writes its quota reset notice. */
+function providerStamp(instant: number): string {
+  const at = new Date(instant);
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`;
+}
+
+/** A chat snapshot whose last turn carries one retry chain of failed attempts. */
+function chatWithRetryChain(last: number, attempts: readonly ContinueRetryAttemptLike[]) {
+  // Identity-stable, as the host guarantees: the same array until its members change.
+  const chains: readonly ContinueRetryChainLike[] = [{ attempts }];
+  const source = { getSnapshot: (): readonly ContinueRetryChainLike[] => chains, subscribe: () => () => {} };
+  return (select: (snapshot: ContinueChatSnapshotLike) => unknown): unknown =>
+    select({ timeline: { turnOrder: [1, last] }, nodes: { turnDataSource: () => source } });
 }
 
 /** A session snapshot with the given number of queued submissions. */
@@ -350,6 +367,27 @@ describe("ContinueButton dropdown gestures", () => {
     click(byTestId("better-continue-retry-after"));
     expect(byTestId<HTMLInputElement>("better-continue-hours").value).toBe("1");
     expect(byTestId<HTMLInputElement>("better-continue-minutes").value).toBe("30");
+  });
+
+  it("fills the fields from the quota notice of a turn the user stopped", () => {
+    const reset = providerStamp(Date.now() + 2 * 3_600_000 + 63_000);
+    open({
+      turn: { turn: 2, end: { data: { reason: { kind: "aborted", reason: { kind: "user" } } } } },
+      useChat: chatWithRetryChain(2, [
+        { failure: { code: "RATE_LIMIT", message: `[1308][已达到 5 小时的使用上限。您的限额将在 ${reset} 重置。]` } },
+      ]),
+    });
+    click(byTestId("better-continue-retry-after"));
+    expect(byTestId<HTMLInputElement>("better-continue-hours").value).toBe("2");
+    expect(byTestId<HTMLInputElement>("better-continue-minutes").value).toBe("2");
+  });
+
+  it("offers no suggested wait when the retry chain did not end on a quota failure", () => {
+    open({
+      turn: { turn: 2, end: { data: { reason: { kind: "aborted", reason: { kind: "user" } } } } },
+      useChat: chatWithRetryChain(2, [{ failure: { code: "SERVER", message: "upstream unavailable" } }]),
+    });
+    expect(document.querySelector('[data-testid="better-continue-retry-after"]')).toBeNull();
   });
 
   it("rejects an invalid delay without calling the host", async () => {

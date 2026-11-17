@@ -18,7 +18,13 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { composerBusy } from "./composer-phase.ts";
 import { delaySecondsOf } from "./continue-schedule.ts";
-import { quotaRetrySeconds, shouldOfferContinue, type ContinueOfferInput } from "./continue-turn.ts";
+import {
+  quotaRetrySeconds,
+  shouldOfferContinue,
+  suggestedRetrySeconds,
+  type ContinueOfferInput,
+  type ContinueRetryChainLike,
+} from "./continue-turn.ts";
 import {
   CONTINUE_BUTTON_CLASS,
   CONTINUE_BUTTON_STANDALONE_CLASS,
@@ -55,7 +61,28 @@ export interface ContinueTurnLike {
  */
 export interface ContinueChatSnapshotLike {
   readonly timeline: { readonly turnOrder: readonly number[] };
+  /**
+   * The chat node store, read for one turn's retry chains.
+   *
+   * Optional because the host owns this seam: an older build without the store
+   * leaves the suggestion absent and every other part of the row intact.
+   */
+  readonly nodes?: ContinueChatNodesLike | undefined;
 }
+
+/** The host's retry-chain reader for one turn, as this component consumes it. */
+export interface ContinueChatNodesLike {
+  readonly turnDataSource?:
+    | ((turn: number, kind: string) => { readonly getSnapshot: () => readonly ContinueRetryChainLike[]; readonly subscribe: (listener: () => void) => () => void })
+    | undefined;
+}
+
+/** The node kind the host publishes one turn's failed model requests under. */
+const RETRY_NODE_KIND = "model-retry";
+
+/** No chains: the answer for a host that offers no node store, or no turn yet. */
+const NO_RETRY_CHAINS: readonly ContinueRetryChainLike[] = [];
+
 
 /** The session snapshot this component reads: anything still unsettled. */
 export interface ContinueSessionSnapshotLike {
@@ -278,6 +305,14 @@ export function ContinueButton({
   const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [scheduled, setScheduled] = useState(false);
   const root = useRef<HTMLDivElement | null>(null);
+  // A turn the user stopped while a quota retry was pending ends as `aborted`,
+  // so its closing event carries no failure; the allowance evidence is in the
+  // retry chain instead. Read it during render rather than subscribing: the
+  // host publishes a retry before the closing event that ends its turn, and
+  // this row re-renders on every chat publication anyway. A host without the
+  // reader, or a row rendered before its turn, reads as no chains.
+  const retryChains =
+    turn === undefined ? NO_RETRY_CHAINS : (chat?.nodes?.turnDataSource?.(turn.turn, RETRY_NODE_KIND)?.getSnapshot() ?? NO_RETRY_CHAINS);
 
   useEffect(() => {
     if (!open || typeof document === "undefined") return;
@@ -311,7 +346,8 @@ export function ContinueButton({
   // The owner's turn reaches this component directly, while the registration's
   // inject sees only the session id. Deriving here keeps the provider's wait
   // visible on hosts that pass no owner-shaped argument to the injection.
-  const waiting = retryAfterSeconds ?? quotaRetrySeconds(turn.end?.data);
+  const waiting =
+    retryAfterSeconds ?? quotaRetrySeconds(turn.end?.data) ?? suggestedRetrySeconds(retryChains, Date.now());
   const suggested = typeof waiting === "number" && Number.isFinite(waiting) && waiting > 0 ? waiting : null;
   const schedule = scheduleContinue;
   // The arrow joins the main button into one control; without it the main
