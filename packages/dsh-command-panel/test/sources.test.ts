@@ -297,6 +297,40 @@ describe("loadRows: switch", () => {
   });
 });
 
+describe("loadRows: recent", () => {
+  it("carries the pinned sessions ahead of the recency order", async () => {
+    const result = await loadRows(
+      services({
+        workspaces: () => fakeWorkspaces({ ...workspaceSnapshot(), pinnedSessionIds: [SESSION_A.id] }),
+      }),
+      request({ mode: "recent" }),
+    );
+    expect(result.status).toBe("ready");
+    expect(result.rows.map(row => row.action)).toEqual([
+      { kind: "open-session", sessionId: SESSION_A.id },
+      { kind: "open-session", sessionId: SESSION_B.id },
+      { kind: "open-session", sessionId: SESSION_C.id },
+    ]);
+  });
+
+  it("lists the live sessions in updatedAt order when nothing is pinned", async () => {
+    const result = await loadRows(services(), request({ mode: "recent" }));
+    expect(result.rows.map(row => row.label)).toEqual([
+      SESSION_B.displayTitle,
+      SESSION_C.displayTitle,
+      SESSION_A.displayTitle,
+    ]);
+  });
+
+  it("reports the missing services instead of an empty list", async () => {
+    for (const override of [{ sessions: () => undefined }, { workspaces: () => undefined }] as const) {
+      const result = await loadRows(services(override), request({ mode: "recent" }));
+      expect(result.status).toBe("error");
+      expect(result.message).toBe(copy.failed);
+    }
+  });
+});
+
 describe("loadRows: navigate with a parent-step query", () => {
   it("browses the filesystem against the session cwd", async () => {
     let seen: { query: string; base?: string } | undefined;

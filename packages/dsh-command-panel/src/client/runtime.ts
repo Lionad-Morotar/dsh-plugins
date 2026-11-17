@@ -153,7 +153,16 @@ const MODE_BY_ID: ReadonlyMap<string, PanelMode> = new Map([
   [COMMAND_IDS.navigate, "navigate"],
   [COMMAND_IDS.commands, "command"],
   [COMMAND_IDS.switch, "switch"],
+  [COMMAND_IDS.recent, "recent"],
 ] as const);
+
+/** Search vocabulary per mode; the settings search reads these aliases. */
+const ALIASES_BY_MODE: Readonly<Record<BuiltinPanelMode, readonly string[]>> = {
+  navigate: ["command panel", "quick open", "files", "navigate"],
+  command: ["command panel", "palette", "commands"],
+  switch: ["command panel", "switch", "workspaces", "sessions"],
+  recent: ["command panel", "recent", "sessions", "recents"],
+};
 
 /** Cordis can apply the desktop bundle twice; the newest provider replaces ours. */
 let providedCommandPanel: Unsubscribe | undefined;
@@ -181,6 +190,12 @@ export interface PanelConfig {
    * would do by hand.
    */
   readonly takeoverSwitch?: boolean;
+  /**
+   * Whether `⌘⇧O` may displace an existing binding, mirroring
+   * `takeoverSwitch`. Off by default for the same reason: the host names
+   * `workspace.add` on that chord, and clearing it is the reader's call.
+   */
+  readonly takeoverRecent?: boolean;
   /**
    * Whether the settings page and shortcut reference rows are offered.
    *
@@ -1216,12 +1231,14 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
    * row starts one, the archive row drills), so the chord means the same thing
    * there as Enter: one key, one intention, no row where it silently dies.
    *
-   * Mode-gated because the same chord owns the file workbench in navigate mode;
-   * command mode has no scope to resolve and stays a no-op.
+   * The recent mode is every row already a destination, so the chord reads as
+   * plain Enter there. Mode-gated because the same chord owns the file
+   * workbench in navigate mode; command mode has no scope to resolve and stays
+   * a no-op.
    */
   function acceptFirst(): void {
     const snapshot = store.getSnapshot();
-    if (snapshot.model.mode !== "switch") return;
+    if (snapshot.model.mode !== "switch" && snapshot.model.mode !== "recent") return;
     const row = snapshot.rows[clampHighlight(snapshot.model.highlight, snapshot.rows.length)];
     if (row === undefined) return;
     if (row.action.kind !== "drill") {
@@ -1749,12 +1766,7 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
         shortcuts.register({
           id,
           label: () => `${copy().title}：${copy().modeNames[mode]}`,
-          aliases:
-            mode === "navigate"
-              ? ["command panel", "quick open", "files", "navigate"]
-              : mode === "command"
-                ? ["command panel", "palette", "commands"]
-                : ["command panel", "switch", "workspaces", "sessions"],
+          aliases: ALIASES_BY_MODE[mode],
           defaults: mode === "command" ? COMMAND_MODE_DEFAULTS : {},
           // The panel is a dialog: its own keys must keep working while it is
           // open, and `editable` is the region the focused query box reports.
@@ -1788,6 +1800,7 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     const targets: readonly ClaimTarget[] = [
       { id: COMMAND_IDS.navigate, binding: { code: "KeyP", modifiers: ["primary"] } },
       { id: COMMAND_IDS.switch, binding: { code: "KeyO", modifiers: ["primary"] } },
+      { id: COMMAND_IDS.recent, binding: { code: "KeyO", modifiers: ["primary", "shift"] } },
     ];
 
     for (const target of targets) {
@@ -1798,7 +1811,12 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
       };
 
       let plan = planClaim(target, probe, deps.platform);
-      if (plan.kind === "blocked" && target.id === COMMAND_IDS.switch && deps.config?.takeoverSwitch === true) {
+      const takeover = target.id === COMMAND_IDS.switch
+        ? deps.config?.takeoverSwitch === true
+        : target.id === COMMAND_IDS.recent
+          ? deps.config?.takeoverRecent === true
+          : false;
+      if (plan.kind === "blocked" && takeover) {
         const holder = shortcuts.describeBinding(target.binding).conflicts[0];
         if (holder !== undefined) {
           await shortcuts.edit({ type: "set", id: holder, binding: null }, shortcuts.config.getSnapshot().revision);
@@ -1911,9 +1929,10 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
   function onCatalogChange(): void {
     const snapshot = store.getSnapshot();
     if (!snapshot.open) return;
-    // Only the switch mode renders catalogue data. File and command results come
-    // from the host's index and registry, which a catalogue publish cannot change.
-    if (snapshot.model.mode !== "switch") return;
+    // Only the session-catalogue modes render this data: switch two levels
+    // deep, recent as one flat list. File and command results come from the
+    // host's index and registry, which a catalogue publish cannot change.
+    if (snapshot.model.mode !== "switch" && snapshot.model.mode !== "recent") return;
     const signature = catalogSignature();
     if (signature === lastSignature) return;
     lastSignature = signature;
@@ -1940,13 +1959,14 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
    *
    * Ages and tier rungs are functions of `now`, but no host notification fires
    * when the clock alone moves a row across a boundary; the tick reloads the
-   * switch mode directly, bypassing the signature gate for the same reason.
+   * session-catalogue modes (switch and recent) directly, bypassing the
+   * signature gate for the same reason.
    */
   function startStatusTick(): () => void {
     const timer = setInterval(() => {
       const snapshot = store.getSnapshot();
       if (!snapshot.open || disposed) return;
-      if (snapshot.model.mode !== "switch") return;
+      if (snapshot.model.mode !== "switch" && snapshot.model.mode !== "recent") return;
       if (loading) {
         queued = true;
         return;
