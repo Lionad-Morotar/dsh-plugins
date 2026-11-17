@@ -170,6 +170,21 @@ const STYLESHEET = `${syntaxStyles('[data-testid="pr-review"]', "prr")}
   padding-left: 10px;
   border-left: 2px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
 }
+
+/* The quote gesture's range: an accent tint and inset rule, distinct from the
+   add/del tints and readable over both. Later in the sheet than the kind
+   tints at equal specificity, so a selected add line shows the selection. */
+[data-testid="pr-review"] [data-rm="diff-line"][data-selected="true"] {
+  box-shadow: inset 2px 0 0 var(--rm-accent);
+  background: color-mix(in srgb, var(--rm-accent) 10%, transparent);
+}
+
+/* A focus arrival's lines: the same accent, stronger, so the landing is
+   visible even on a context line. */
+[data-testid="pr-review"] [data-rm="diff-line"][data-focus="true"] {
+  box-shadow: inset 3px 0 0 var(--rm-accent);
+  background: color-mix(in srgb, var(--rm-accent) 16%, transparent);
+}
 `;
 
 /**

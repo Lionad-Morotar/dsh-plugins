@@ -406,9 +406,32 @@ const STYLESHEET = `[data-testid="pr-review"] {
 [data-testid="pr-review"] [data-rm="files-summary"] {
   flex: none;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 8px;
   padding: 0 2px 8px;
+  font-family: var(--rm-mono);
+  font-size: var(--rm-code);
+  color: var(--dsw-alias-label-secondary, #6b655c);
+}
+
+[data-testid="pr-review"] [data-rm="quote"] {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 8px;
+  font-size: var(--rm-code);
+  color: var(--dsw-alias-label-secondary, #6b655c);
+}
+
+[data-testid="pr-review"] [data-rm="diff-toolbar"] {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 2px 6px;
+}
+
+[data-testid="pr-review"] [data-rm="selection-label"] {
   font-family: var(--rm-mono);
   font-size: var(--rm-code);
   color: var(--dsw-alias-label-secondary, #6b655c);

@@ -11,9 +11,38 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { ThreadList, renderer } from "../src/client/detail-chunk.tsx";
+import { DiffBody, ThreadList, renderer } from "../src/client/detail-chunk.tsx";
 import { buildCommentThreads } from "../src/client/model.ts";
-import type { PrComment } from "../src/shared.ts";
+import type { FileDiff, PrComment } from "../src/shared.ts";
+
+/** The strings the diff body reads; the view's full table satisfies this. */
+const STRINGS = {
+  diffBinary: "二进制文件 {size}",
+  diffUnknownSize: "未知大小",
+  diffNoChange: "该文件没有可显示的差异",
+  diffTruncated: "补丁已截断，仅显示变更块",
+};
+
+/** A whole-file diff with one added line on new side 2. */
+const DIFF: FileDiff = {
+  kind: "text",
+  path: "src/StatCard.ts",
+  truncated: false,
+  hunks: [
+    {
+      oldStart: 1,
+      oldLines: 2,
+      newStart: 1,
+      newLines: 3,
+      lines: [
+        { kind: "context", oldLine: 1, newLine: 1, text: "export interface StatCardProps {" },
+        { kind: "add", oldLine: null, newLine: 2, text: '  trend: "up" | "down";' },
+        { kind: "context", oldLine: 2, newLine: 3, text: "}" },
+      ],
+    },
+  ],
+  full: ["export interface StatCardProps {", '  trend: "up" | "down";', "}"],
+};
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -86,5 +115,68 @@ describe("a comment card", () => {
     expect(replies?.[0]?.querySelector('[data-testid="comment-author"]')?.textContent).toBe("Teammate A");
     expect(replies?.[0]?.getAttribute("data-comment-id")).toBe("902");
     expect(replies?.[1]?.getAttribute("data-comment-id")).toBe("903");
+  });
+});
+describe("line selection", () => {
+  it("reports a same-line click as a one-line range", async () => {
+    const ranges: ({ from: number; to: number } | undefined)[] = [];
+    await act(async () => {
+      root.render(
+        createElement(DiffBody, {
+          diff: DIFF,
+          strings: STRINGS,
+          highlighter: { highlight: async () => new Map() },
+          onSelectionChange: range => ranges.push(range),
+        }),
+      );
+    });
+    const line = container.querySelector<HTMLElement>('[data-new-line="2"]');
+    await act(async () => {
+      line?.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      line?.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+    });
+    expect(ranges.at(-1)).toEqual({ from: 2, to: 2 });
+  });
+
+  it("orders a drag that lands above its start", async () => {
+    const ranges: ({ from: number; to: number } | undefined)[] = [];
+    await act(async () => {
+      root.render(
+        createElement(DiffBody, {
+          diff: DIFF,
+          strings: STRINGS,
+          highlighter: { highlight: async () => new Map() },
+          onSelectionChange: range => ranges.push(range),
+        }),
+      );
+    });
+    const lines = container.querySelectorAll<HTMLElement>('[data-testid="diff-line"]');
+    await act(async () => {
+      lines[2]?.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      lines[1]?.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+    });
+    expect(ranges.at(-1)).toEqual({ from: 2, to: 3 });
+  });
+
+  it("marks the selected rows and the focus range without touching the text", async () => {
+    await act(async () => {
+      root.render(
+        createElement(DiffBody, {
+          diff: DIFF,
+          strings: STRINGS,
+          highlighter: { highlight: async () => new Map() },
+          selection: { from: 2, to: 3 },
+          focusRange: { from: 2, to: 2 },
+        }),
+      );
+    });
+    const selected = container.querySelectorAll('[data-testid="diff-line"][data-selected="true"]');
+    expect(selected).toHaveLength(2);
+    const focused = container.querySelectorAll('[data-testid="diff-line"][data-focus="true"]');
+    expect(focused).toHaveLength(1);
+    expect(focused[0]?.getAttribute("data-new-line")).toBe("2");
+    expect(container.querySelector('[data-new-line="2"] [data-testid="diff-text"]')?.textContent).toBe(
+      '  trend: "up" | "down";',
+    );
   });
 });

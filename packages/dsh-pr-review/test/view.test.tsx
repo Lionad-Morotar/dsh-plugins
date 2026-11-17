@@ -13,9 +13,16 @@
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createPrReviewView, type DetailSurface, type PrReviewViewStrings } from "../src/client/view.tsx";
+import {
+  createPrReviewView,
+  type ConversationViewProps,
+  type DetailSurface,
+  type PrReviewViewOptions,
+  type PrReviewViewStrings,
+} from "../src/client/view.tsx";
+import { PR_REFERENCE_SOURCE, type PrReferenceWiring } from "../src/client/interop.ts";
 import * as detailChunk from "../src/client/detail-chunk.tsx";
 import type { DiffHighlighter } from "../src/client/highlight.ts";
 import type { PrReviewRuntime } from "../src/client/runtime.ts";
@@ -82,6 +89,10 @@ const STRINGS: PrReviewViewStrings = {
   errorUnknown: "读取列表时出错",
   commentsGeneral: "总评",
   detailUnavailable: "详情组件加载失败，重新选择该 PR 重试",
+  quotePull: "引用",
+  quoteFile: "引用文件",
+  quoteLines: "引用行",
+  referenceFailed: "引用写入失败",
 };
 
 /** One pull with the fields a case cares about. */
@@ -272,15 +283,18 @@ async function mount(
   sessionId = "s1",
   highlighter?: DiffHighlighter,
   detail: DetailSurface = TEST_DETAIL,
+  wiring?: Partial<PrReviewViewOptions>,
+  props?: Partial<ConversationViewProps>,
 ) {
   const View = createPrReviewView({
     strings: STRINGS,
     runtime,
     detail,
     ...(highlighter === undefined ? {} : { highlighter }),
+    ...wiring,
   });
   await act(async () => {
-    root.render(createElement(View, { sessionId }));
+    root.render(createElement(View, { sessionId, ...props }));
   });
 }
 
@@ -991,5 +1005,259 @@ describe("the detail chunk", () => {
     expect(fileRows()).toHaveLength(3);
     expect(container.querySelector('[data-testid="detail-unavailable"]')?.textContent).toBe(STRINGS.detailUnavailable);
     expect(diffLines()).toHaveLength(0);
+  });
+});
+
+/** A composer facade fake that records every structured write. */
+function fakeFacade(answers: { reference?: boolean[] } = {}) {
+  const writes: { source: string; ref: string; label: string; clipboardText: string }[] = [];
+  let attempt = 0;
+  const wiring: PrReferenceWiring = {
+    insertReference: insert => {
+      writes.push(insert);
+      return answers.reference?.[attempt++] ?? true;
+    },
+    focus: () => undefined,
+  };
+  return { wiring, writes };
+}
+
+/** The composer's own capture and text channel, as the host hands them. */
+function fakeInputActions(textAnswer = true) {
+  const texts: string[] = [];
+  const actions = {
+    captureInsertion: () => ({ start: 5, end: 5, draftRev: 1 }),
+    insertText: (text: string) => {
+      texts.push(text);
+      return textAnswer;
+    },
+  };
+  return { actions, texts };
+}
+
+describe("quoting into the composer", () => {
+  it("writes the pull as a chip through the session facade", async () => {
+    const { runtime } = fakeRuntime();
+    const { wiring, writes } = fakeFacade();
+    const { actions, texts } = fakeInputActions();
+    await mount(runtime, "s1", undefined, TEST_DETAIL, {
+      resolveReference: () => wiring,
+      referenceSourceAvailable: () => true,
+    }, { inputActions: actions });
+    await typeRepo("acme/widget");
+    await act(async () => {
+      button("load").click();
+    });
+    await act(async () => {
+      rows()[1]?.click();
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    await act(async () => {
+      button("quote-pull").click();
+    });
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.source).toBe(PR_REFERENCE_SOURCE);
+    expect(writes[0]?.label).toBe("PR #51 · acme/widget");
+    expect(JSON.parse(writes[0]?.ref ?? "{}")).toMatchObject({ owner: "acme", repo: "widget", number: 51 });
+    expect(texts).toHaveLength(0);
+  });
+
+  it("quotes the open file with its path", async () => {
+    const { runtime } = fakeRuntime();
+    const { wiring, writes } = fakeFacade();
+    const { actions } = fakeInputActions();
+    await mount(runtime, "s1", undefined, TEST_DETAIL, {
+      resolveReference: () => wiring,
+      referenceSourceAvailable: () => true,
+    }, { inputActions: actions });
+    await typeRepo("acme/widget");
+    await act(async () => {
+      button("load").click();
+    });
+    await act(async () => {
+      rows()[1]?.click();
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    await act(async () => {
+      button("quote-file").click();
+    });
+
+    expect(writes[0]?.label).toBe("PR #51 · src/dashboard/StatCard.ts");
+  });
+
+  it("quotes a dragged line range and disables the row quote without a selection", async () => {
+    const { runtime } = fakeRuntime();
+    const { wiring, writes } = fakeFacade();
+    const { actions } = fakeInputActions();
+    await mount(runtime, "s1", undefined, TEST_DETAIL, {
+      resolveReference: () => wiring,
+      referenceSourceAvailable: () => true,
+    }, { inputActions: actions });
+    await typeRepo("acme/widget");
+    await act(async () => {
+      button("load").click();
+    });
+    await act(async () => {
+      rows()[1]?.click();
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(button("quote-lines").disabled).toBe(true);
+
+    // Drag from the added line (new side 2) to the closing brace (new side 3).
+    const lines = diffLines();
+    await act(async () => {
+      lines[1]?.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      lines[2]?.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+    });
+
+    expect(button("quote-lines").disabled).toBe(false);
+    await act(async () => {
+      button("quote-lines").click();
+    });
+
+    expect(writes[0]?.label).toBe("PR #51 · src/dashboard/StatCard.ts#L2-L3");
+    expect(JSON.parse(writes[0]?.ref ?? "{}")).toMatchObject({ path: "src/dashboard/StatCard.ts", lines: [2, 3] });
+  });
+
+  it("degrades to plain text after the chip path failed twice", async () => {
+    const { runtime } = fakeRuntime();
+    const { wiring, writes } = fakeFacade({ reference: [false, false] });
+    const { actions, texts } = fakeInputActions();
+    await mount(runtime, "s1", undefined, TEST_DETAIL, {
+      resolveReference: () => wiring,
+      referenceSourceAvailable: () => true,
+    }, { inputActions: actions });
+    await typeRepo("acme/widget");
+    await act(async () => {
+      button("load").click();
+    });
+    await act(async () => {
+      rows()[1]?.click();
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    await act(async () => {
+      button("quote-pull").click();
+    });
+
+    expect(writes).toHaveLength(2);
+    expect(texts).toEqual(["[gitee pr acme/widget#51]"]);
+  });
+});
+
+describe("focus arrivals", () => {
+  // NewPanel is not the largest change, so a focus that opens it proves the
+  // named file wins over the automatic largest-change landing.
+  const FOCUS = "pr:gitee:acme/widget:51:src/dashboard/NewPanel.ts#L2-L2";
+
+  it("opens the repository, the pull, the file and marks the lines from a view request", async () => {
+    const { runtime, calls } = fakeRuntime();
+    const completeViewRequest = vi.fn();
+    await mount(runtime, "s1", undefined, TEST_DETAIL, {}, {
+      viewRequest: { view: "pr-review", focus: FOCUS },
+      completeViewRequest,
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(input().value).toBe("acme/widget");
+    expect(calls.filter(call => call.kind === "pulls")).toHaveLength(1);
+    expect(rows()[1]?.getAttribute("data-selected")).toBe("true");
+    expect(fileRows()[1]?.getAttribute("data-selected")).toBe("true");
+    const marked = container.querySelectorAll('[data-testid="diff-line"][data-focus="true"]');
+    expect(marked).toHaveLength(1);
+    expect(marked[0]?.getAttribute("data-new-line")).toBe("2");
+    expect(completeViewRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not replay the same request on a parent re-render", async () => {
+    const { runtime, calls } = fakeRuntime();
+    const completeViewRequest = vi.fn();
+    const request = { view: "pr-review", focus: FOCUS };
+    const View = createPrReviewView({ strings: STRINGS, runtime, detail: TEST_DETAIL });
+    await act(async () => {
+      root.render(createElement(View, { sessionId: "s1", viewRequest: request, completeViewRequest }));
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      root.render(createElement(View, { sessionId: "s1", viewRequest: request, completeViewRequest }));
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(calls.filter(call => call.kind === "pulls")).toHaveLength(1);
+    expect(completeViewRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes a queued focus at mount for a caller without the host capability", async () => {
+    const { runtime, calls } = fakeRuntime();
+    const take = vi.fn(() => FOCUS);
+    await mount(runtime, "s1", undefined, TEST_DETAIL, {
+      focusQueue: { take, subscribe: () => () => undefined },
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(take).toHaveBeenCalledWith("pr-review");
+    expect(calls.filter(call => call.kind === "pulls")).toHaveLength(1);
+    expect(rows()[1]?.getAttribute("data-selected")).toBe("true");
+    expect(container.querySelectorAll('[data-testid="diff-line"][data-focus="true"]')).toHaveLength(1);
+  });
+
+  it("acks a foreign focus without loading anything", async () => {
+    const { runtime, calls } = fakeRuntime();
+    const completeViewRequest = vi.fn();
+    await mount(runtime, "s1", undefined, TEST_DETAIL, {}, {
+      viewRequest: { view: "pr-review", focus: "compare:main:feature" },
+      completeViewRequest,
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(calls.filter(call => call.kind === "pulls")).toHaveLength(0);
+    expect(completeViewRequest).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain(STRINGS.idleTitle);
+  });
+
+  it("drops a focus whose pull is not in the list without breaking the queue", async () => {
+    const { runtime } = fakeRuntime();
+    await mount(runtime, "s1", undefined, TEST_DETAIL, {}, {
+      viewRequest: { view: "pr-review", focus: "pr:gitee:acme/widget:999" },
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(rows()).toHaveLength(2);
+    expect(rows().every(row => row.getAttribute("data-selected") !== "true")).toBe(true);
+    expect(container.querySelector('[data-testid="pr-meta"]')).toBeNull();
+    expect(container.textContent).toContain(STRINGS.detailEmpty);
   });
 });

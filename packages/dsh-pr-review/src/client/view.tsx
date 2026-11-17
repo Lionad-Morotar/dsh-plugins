@@ -44,11 +44,13 @@ import { createDiffHighlighter, type DiffHighlighter } from "./highlight.ts";
 import { createDetailSurface, type DetailModule, type DetailSurface } from "./detail.ts";
 
 export type { DetailModule, DetailSurface } from "./detail.ts";
+import type { PrInputActions, PrReferenceResolver, PrViewFocusFace } from "./interop.ts";
 import {
   branchLabel,
   churnText,
   fileChurn,
   fill,
+  parsePrFocus,
   parseRepoInput,
   pullAuthor,
   sortFiles,
@@ -56,7 +58,10 @@ import {
   splitPath,
   stateKey,
   statusMark,
+  type PrFocusTarget,
 } from "./model.ts";
+import type { DiffLineRange } from "./detail-chunk.tsx";
+import { VIEW_ID } from "../shared.ts";
 import type {
   CompareFile,
   CompareFileStatus,
@@ -118,6 +123,10 @@ export interface PrReviewViewStrings {
   readonly errorUnknown: string;
   readonly commentsGeneral: string;
   readonly detailUnavailable: string;
+  readonly quotePull: string;
+  readonly quoteFile: string;
+  readonly quoteLines: string;
+  readonly referenceFailed: string;
 }
 
 /** What the factory is handed. */
@@ -129,11 +138,29 @@ export interface PrReviewViewOptions {
   readonly highlighter?: DiffHighlighter;
   /** The detail component source; tests inject the chunk, the tab fetches it. */
   readonly detail?: DetailSurface;
+  /** The per-session composer facade; resolved per click, never cached. */
+  readonly resolveReference?: PrReferenceResolver;
+  /** Whether the trigger source is registered; read per write. */
+  readonly referenceSourceAvailable?: () => boolean;
+  /** The workbench focus queue, for arrivals without the host capability. */
+  readonly focusQueue?: PrViewFocusFace;
 }
 
 /** Owner props the host passes to a `conversation.view` entry. */
 export interface ConversationViewProps {
   readonly sessionId?: string;
+  /**
+   * What to open, when the switch was made by a caller holding the host's own
+   * `openView(id, focus)` capability. The core has two delivery paths and they
+   * do not overlap: a caller with the capability lands here, a caller without
+   * it leaves the focus in the queue. A view that read only one would ignore
+   * every jump made from the other side.
+   */
+  readonly viewRequest?: { readonly view: string; readonly focus: string } | null;
+  /** Ack the shell once the request was consumed or refused. */
+  readonly completeViewRequest?: () => void;
+  /** The composer's own capture and text channel. */
+  readonly inputActions?: PrInputActions;
 }
 
 /** The list's phase: one question, one answer at a time. */
@@ -279,7 +306,15 @@ function PullRow({
 }
 
 /** The selected pull's identity: what is being reviewed, by whom, into where. */
-function MetaHeader({ pull, strings }: { readonly pull: PullSummary; readonly strings: PrReviewViewStrings }): ReactElement {
+function MetaHeader({
+  pull,
+  strings,
+  onQuote,
+}: {
+  readonly pull: PullSummary;
+  readonly strings: PrReviewViewStrings;
+  readonly onQuote: () => void;
+}): ReactElement {
   return (
     <div data-rm="pull-meta" data-testid="pr-meta">
       <div data-rm="meta-title">
@@ -289,6 +324,9 @@ function MetaHeader({ pull, strings }: { readonly pull: PullSummary; readonly st
         </h3>
         <span data-rm="meta-state">{stateWord(pull.state, strings)}</span>
         {pull.draft ? <span data-rm="draft">{strings.draft}</span> : null}
+        <button type="button" data-rm="quote" data-testid="quote-pull" onClick={onQuote}>
+          {strings.quotePull}
+        </button>
       </div>
       <div data-rm="meta-sub">
         <span data-rm="meta-author">{pullAuthor(pull)}</span>
@@ -360,10 +398,13 @@ export function createPrReviewView({
   runtime = createHttpRuntime(),
   highlighter = createDiffHighlighter(),
   detail = createDetailSurface(),
+  resolveReference,
+  referenceSourceAvailable,
+  focusQueue,
 }: PrReviewViewOptions): (props: ConversationViewProps) => ReactElement {
   const memoryRegistry = createMemoryRegistry();
 
-  return function PrReviewView({ sessionId }: ConversationViewProps): ReactElement {
+  return function PrReviewView({ sessionId, viewRequest, completeViewRequest, inputActions }: ConversationViewProps): ReactElement {
     const memory = useMemo(() => memoryRegistry.forSession(sessionId), [memoryRegistry, sessionId]);
     const [repoInput, setRepoInput] = useState(memory.repo ?? "");
     const [credential, setCredential] = useState<CredentialStatus | undefined>(undefined);
@@ -375,6 +416,8 @@ export function createPrReviewView({
     const [commentsPhase, setCommentsPhase] = useState<CommentsPhase>({ kind: "idle" });
     const [detailModule, setDetailModule] = useState<DetailModule | undefined>(undefined);
     const [detailFailed, setDetailFailed] = useState(false);
+    const [selection, setSelection] = useState<DiffLineRange | undefined>(undefined);
+    const [focusMark, setFocusMark] = useState<DiffLineRange | undefined>(undefined);
     // The identity of the newest request of each kind. A response whose id is
     // not the current one answers a question the reader has already moved on
     // from.
@@ -384,6 +427,10 @@ export function createPrReviewView({
     const diffRequest = useRef(0);
     const commentsRequest = useRef(0);
     const lastSession = useRef<string | undefined>(sessionId);
+    // A focus arrival in flight: the target survives the list and files hops
+    // until the diff lands, because its lines are only readable then.
+    const pendingFocus = useRef<PrFocusTarget | undefined>(undefined);
+    const handledRequest = useRef<string | undefined>(undefined);
 
     /**
      * Read one repository's open list; only the newest answer may land.
@@ -460,6 +507,10 @@ export function createPrReviewView({
         setFilesPhase({ kind: "idle" });
         setDiffPhase({ kind: "idle" });
         setCommentsPhase({ kind: "idle" });
+        setSelection(undefined);
+        setFocusMark(undefined);
+        pendingFocus.current = undefined;
+        handledRequest.current = undefined;
       }
       const id = ++credentialRequest.current;
       runtime
@@ -505,13 +556,20 @@ export function createPrReviewView({
           }
           const files = sortFiles(result.files);
           setFilesPhase({ kind: "ready", files, truncated: result.truncated });
+          // A focus arrival names the file to open; it wins over the remembered
+          // one because it is the newer statement of where the reader wants to
+          // be. A path the comparison does not contain falls through silently.
+          const focusPath = pendingFocus.current?.path;
           const remembered = memory.file;
           const target =
-            remembered !== undefined && files.some(file => file.filename === remembered)
-              ? remembered
-              : files[0]?.filename;
+            focusPath !== undefined && files.some(file => file.filename === focusPath)
+              ? focusPath
+              : remembered !== undefined && files.some(file => file.filename === remembered)
+                ? remembered
+                : files[0]?.filename;
           memory.file = target;
           setSelectedFile(target);
+          setSelection(undefined);
           if (target !== undefined) openDiff(parsed.owner, parsed.repo, number, target);
         })
         .catch(() => {
@@ -580,6 +638,125 @@ export function createPrReviewView({
     const ThreadList = detailModule?.ThreadList;
     const DiffBodyComponent = detailModule?.DiffBody;
 
+    /**
+     * Open what a focus names: the repository, the pull, and (later hops) the
+     * file and lines. The target stays in flight until the diff lands, because
+     * the lines are only readable then; the list and files effects read it on
+     * their way past.
+     */
+    const applyFocus = useCallback(
+      (target: PrFocusTarget): void => {
+        pendingFocus.current = target;
+        const repo = `${target.owner}/${target.repo}`;
+        memory.repo = repo;
+        memory.selected = target.number;
+        setRepoInput(repo);
+        setSelected(target.number);
+        setSelection(undefined);
+        setFocusMark(undefined);
+        load(repo);
+      },
+      [load, memory],
+    );
+
+    // Delivery path one: a caller holding the host's own openView capability
+    // lands the request on the view's owner props. The same request arrives
+    // again on parent re-renders, so the key is remembered. A focus this view
+    // cannot read is acked all the same: the shell must not wait forever.
+    useEffect(() => {
+      const request = viewRequest;
+      if (request === null || request === undefined || request.view !== VIEW_ID) return;
+      const key = `${request.view}:${request.focus}`;
+      if (handledRequest.current === key) return;
+      handledRequest.current = key;
+      const target = parsePrFocus(request.focus);
+      if (target !== undefined) applyFocus(target);
+      completeViewRequest?.();
+    }, [viewRequest, completeViewRequest, applyFocus]);
+
+    // Delivery path two: a caller the host gave no capability leaves the focus
+    // in the core's queue. Take whatever is waiting at mount and keep listening
+    // while the view stays up, so a lazily mounted tab never loses the target.
+    useEffect(() => {
+      if (focusQueue === undefined) return undefined;
+      const consume = (): void => {
+        const focus = focusQueue.take(VIEW_ID);
+        if (focus === undefined) return;
+        const target = parsePrFocus(focus);
+        if (target !== undefined) applyFocus(target);
+      };
+      consume();
+      return focusQueue.subscribe?.(consume);
+    }, [focusQueue, applyFocus]);
+
+    // A focus whose pull the list does not contain is dropped rather than kept
+    // pointing at a row the reader cannot see; the list load already cleared
+    // the selection, this clears the rest of the flight.
+    useEffect(() => {
+      const target = pendingFocus.current;
+      if (target === undefined || phase.kind !== "ready") return;
+      if (!phase.pulls.some(pull => pull.number === target.number)) pendingFocus.current = undefined;
+    }, [phase]);
+
+    // The diff is where a focus's lines become readable: mark them once the
+    // answer lands, then end the flight. A failed read ends it too, so the
+    // next file the reader opens is not haunted by an old target.
+    useEffect(() => {
+      const target = pendingFocus.current;
+      if (target === undefined) return;
+      if (diffPhase.kind === "ready") {
+        if (target.path === diffPhase.diff.path && target.lines !== undefined) {
+          setFocusMark({ from: target.lines[0], to: target.lines[1] });
+        }
+        pendingFocus.current = undefined;
+      } else if (diffPhase.kind === "error") {
+        pendingFocus.current = undefined;
+      }
+    }, [diffPhase]);
+
+    /**
+     * Write one quote into the composer: the span from the composer's own
+     * capture, the chip from the session facade resolved at click time, plain
+     * text only after the chip path failed twice.
+     */
+    const writeReference = (target: PrFocusTarget): void => {
+      if (sessionId === undefined || detailModule === undefined) return;
+      const facade = resolveReference?.(sessionId);
+      const payload = detailModule.prReferencePayload(target);
+      const result = detailModule.insertReference(
+        {
+          captureSpan: () => {
+            const span = inputActions?.captureInsertion?.();
+            return span === undefined ? undefined : { start: span.start, end: span.end, draftRev: span.draftRev };
+          },
+          insertReference: (insert, span) => facade?.insertReference?.(insert, span) ?? false,
+          insertText: (text, span) => inputActions?.insertText?.(text, span) ?? false,
+          canInsertReference: referenceSourceAvailable?.() === true,
+        },
+        payload,
+      );
+      if (result !== "failed") facade?.focus?.();
+      else facade?.notify?.("error", strings.referenceFailed);
+    };
+
+    /** The repository the quotes name: the loaded one, not the typed draft. */
+    const quoteRepo = parseRepoInput(memory.repo ?? "");
+
+    /** One quote gesture, three scopes: the pull, the open file, the dragged lines. */
+    const quote = (kind: "pull" | "file" | "lines"): void => {
+      if (quoteRepo === undefined || selectedPull === undefined) return;
+      const path = kind === "pull" ? undefined : selectedFile;
+      if (kind !== "pull" && path === undefined) return;
+      if (kind === "lines" && selection === undefined) return;
+      writeReference({
+        owner: quoteRepo.owner,
+        repo: quoteRepo.repo,
+        number: selectedPull.number,
+        ...(path === undefined ? {} : { path }),
+        ...(kind === "lines" && selection !== undefined ? { lines: [selection.from, selection.to] } : {}),
+      });
+    };
+
     /** Select one pull row, remembering it for the next mount. */
     const select = useCallback(
       (number: number): void => {
@@ -594,6 +771,11 @@ export function createPrReviewView({
       (path: string): void => {
         memory.file = path;
         setSelectedFile(path);
+        // A manual move supersedes any focus still in flight, and the quote
+        // gesture starts over on the new file.
+        pendingFocus.current = undefined;
+        setFocusMark(undefined);
+        setSelection(undefined);
         const parsed = parseRepoInput(memory.repo ?? "");
         if (parsed !== undefined && selected !== undefined) openDiff(parsed.owner, parsed.repo, selected, path);
       },
@@ -784,7 +966,7 @@ export function createPrReviewView({
                   <p data-rm="detail-empty">{strings.detailEmpty}</p>
                 ) : (
                   <>
-                    <MetaHeader pull={selectedPull} strings={strings} />
+                    <MetaHeader pull={selectedPull} strings={strings} onQuote={() => quote("pull")} />
                     {commentsPhase.kind === "error" ? (
                       <p data-rm="comments-error" data-testid="comments-error">
                         {errorText(commentsPhase.code, strings)}
@@ -813,6 +995,15 @@ export function createPrReviewView({
                                   {strings.filesTruncated}
                                 </span>
                               ) : null}
+                              <button
+                                type="button"
+                                data-rm="quote"
+                                data-testid="quote-file"
+                                disabled={selectedFile === undefined}
+                                onClick={() => quote("file")}
+                              >
+                                {strings.quoteFile}
+                              </button>
                             </div>
                             {filesReady.files.length === 0 ? (
                               <p data-rm="files-empty">{strings.filesEmpty}</p>
@@ -857,14 +1048,37 @@ export function createPrReviewView({
                           ) : DiffBodyComponent === undefined ? (
                             <p data-rm="loading">{strings.loading}</p>
                           ) : (
-                            <DiffBodyComponent
-                              key={diffPhase.diff.path}
-                              diff={diffPhase.diff}
-                              strings={strings}
-                              highlighter={highlighter}
-                              threadsByLine={commentIndex?.byLine}
-                              ThreadList={ThreadList}
-                            />
+                            <>
+                              <div data-rm="diff-toolbar">
+                                <span data-rm="selection-label" data-testid="selection-label">
+                                  {selection === undefined
+                                    ? ""
+                                    : selection.from === selection.to
+                                      ? `L${String(selection.from)}`
+                                      : `L${String(selection.from)}-L${String(selection.to)}`}
+                                </span>
+                                <button
+                                  type="button"
+                                  data-rm="quote"
+                                  data-testid="quote-lines"
+                                  disabled={selection === undefined}
+                                  onClick={() => quote("lines")}
+                                >
+                                  {strings.quoteLines}
+                                </button>
+                              </div>
+                              <DiffBodyComponent
+                                key={diffPhase.diff.path}
+                                diff={diffPhase.diff}
+                                strings={strings}
+                                highlighter={highlighter}
+                                threadsByLine={commentIndex?.byLine}
+                                ThreadList={ThreadList}
+                                onSelectionChange={setSelection}
+                                selection={selection}
+                                focusRange={focusMark}
+                              />
+                            </>
                           )
                         ) : null}
                       </div>

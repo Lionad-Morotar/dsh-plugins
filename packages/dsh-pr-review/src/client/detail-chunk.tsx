@@ -21,6 +21,7 @@ import {
   useRef,
   useState,
   type ComponentType,
+  type PointerEvent as ReactPointerEvent,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -36,28 +37,57 @@ import {
   formatCommentTime,
   indexCommentThreads,
   lineThreadKey,
+  prChipLabel,
+  prReferenceText,
   type CommentIndex,
   type CommentThread,
   type DiffRow,
+  type PrFocusTarget,
 } from "./model.ts";
 import { NO_HIGHLIGHT, type DiffHighlight, type DiffHighlighter } from "./highlight.ts";
+import {
+  PR_REFERENCE_SOURCE,
+  type PrInsertionDeps,
+  type PrInsertionResult,
+  type PrReferenceInsert,
+  type PrReferencePayload,
+} from "./interop.ts";
 import type { FileDiff, PrComment } from "../shared.ts";
-import type { PrReviewViewStrings } from "./view.tsx";
 
 export { ensureDetailStyles as ensureStyles } from "./detail-styles.ts";
 
 /** The marker the loader checks before mounting this module. */
 export const renderer = "detail" as const;
 
+/** The strings the diff body reads; the view's full table satisfies this. */
+export interface DiffBodyStrings {
+  readonly diffBinary: string;
+  readonly diffUnknownSize: string;
+  readonly diffNoChange: string;
+  readonly diffTruncated: string;
+}
+
+/** A new-side line range, 1-based and inclusive. */
+export interface DiffLineRange {
+  readonly from: number;
+  readonly to: number;
+}
+
 /** What the startup view hands the diff body. */
 export interface DiffBodyProps {
   readonly diff: FileDiff;
-  readonly strings: PrReviewViewStrings;
+  readonly strings: DiffBodyStrings;
   readonly highlighter: DiffHighlighter;
   /** Threads keyed by `lineThreadKey`; absent when comments have not landed. */
   readonly threadsByLine?: ReadonlyMap<string, readonly CommentThread[]>;
   /** The thread renderer; absent until this chunk is the one rendering. */
   readonly ThreadList?: ComponentType<{ readonly threads: readonly CommentThread[] }>;
+  /** The reader's dragged range, reported up so the quote button can read it. */
+  readonly onSelectionChange?: (range: DiffLineRange | undefined) => void;
+  /** The range to mark as selected; owned by the view, reset on file change. */
+  readonly selection?: DiffLineRange;
+  /** The range a focus arrival names; marked and scrolled to. */
+  readonly focusRange?: DiffLineRange;
 }
 
 /**
@@ -107,28 +137,64 @@ function DiffText({ text, spans }: { readonly text: string; readonly spans: read
  * scroll body: the conversation is read where the code is, not in a separate
  * panel the reader must cross-reference by line number.
  */
-export function DiffBody({ diff, strings, highlighter, threadsByLine, ThreadList }: DiffBodyProps): ReactElement {
+export function DiffBody({
+  diff,
+  strings,
+  highlighter,
+  threadsByLine,
+  ThreadList,
+  onSelectionChange,
+  selection,
+  focusRange,
+}: DiffBodyProps): ReactElement {
   const layout = useMemo(() => diffLayout(diff), [diff]);
   const [tokens, setTokens] = useState<DiffHighlight>(NO_HIGHLIGHT);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const dragStart = useRef<number | undefined>(undefined);
 
-  // Opening a file lands on its first change, with a little context above it.
-  // Only a whole-file view needs hunting: a hunk list already starts at the
-  // first change, and a one-sided file starts at its first line.
+  // Opening a file lands on its first change, with a little context above it;
+  // a focus arrival overrides that landing with the lines it names. Only a
+  // whole-file view needs hunting: a hunk list already starts at the first
+  // change, and a one-sided file starts at its first line.
   useLayoutEffect(() => {
     const body = bodyRef.current;
     if (body === null) return;
-    const changed =
-      layout.mode === "full"
-        ? body.querySelector<HTMLElement>('[data-testid="diff-line"][data-kind="add"],[data-testid="diff-line"][data-kind="del"]')
-        : null;
-    if (changed === null) {
+    const target =
+      focusRange !== undefined
+        ? body.querySelector<HTMLElement>(`[data-new-line="${String(focusRange.from)}"]`)
+        : layout.mode === "full"
+          ? body.querySelector<HTMLElement>('[data-testid="diff-line"][data-kind="add"],[data-testid="diff-line"][data-kind="del"]')
+          : null;
+    if (target === null) {
       body.scrollTop = 0;
       return;
     }
-    const offset = changed.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    const offset = target.getBoundingClientRect().top - body.getBoundingClientRect().top;
     body.scrollTop = Math.max(0, body.scrollTop + offset - 60);
-  }, [layout]);
+  }, [layout, focusRange]);
+
+  // A drag across line rows is the quote gesture: down on one new-side line,
+  // up on another, and the range is the two anchors ordered. Native text
+  // selection is left alone on purpose: copying a line's code and quoting a
+  // line range are different gestures that share the same surface, and the
+  // row marks show which one the quote button will write.
+  const lineUnder = (target: EventTarget | null): number | undefined => {
+    const row = target instanceof Element ? target.closest<HTMLElement>('[data-testid="diff-line"]') : null;
+    const raw = row?.getAttribute("data-new-line");
+    if (raw === null || raw === undefined) return undefined;
+    const value = Number(raw);
+    return Number.isInteger(value) && value >= 1 ? value : undefined;
+  };
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    dragStart.current = lineUnder(event.target);
+  };
+  const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const start = dragStart.current;
+    dragStart.current = undefined;
+    if (start === undefined || onSelectionChange === undefined) return;
+    const end = lineUnder(event.target) ?? start;
+    onSelectionChange(start <= end ? { from: start, to: end } : { from: end, to: start });
+  };
 
   useEffect(() => {
     const plan = layout.highlight;
@@ -168,7 +234,16 @@ export function DiffBody({ diff, strings, highlighter, threadsByLine, ThreadList
           {strings.diffTruncated}
         </p>
       ) : null}
-      <div data-rm="diff" data-testid="pr-diff-body" data-mode={layout.mode} ref={bodyRef} data-page-keys="own" tabIndex={-1}>
+      <div
+        data-rm="diff"
+        data-testid="pr-diff-body"
+        data-mode={layout.mode}
+        ref={bodyRef}
+        data-page-keys="own"
+        tabIndex={-1}
+        onPointerDown={onPointerDown}
+        onPointerUp={onPointerUp}
+      >
         {rows.map(row => {
           if (row.kind === "hunk") {
             return (
@@ -190,6 +265,12 @@ export function DiffBody({ diff, strings, highlighter, threadsByLine, ThreadList
                 data-new-line={row.newLine ?? undefined}
                 data-old-line={row.oldLine ?? undefined}
                 {...(row.key === firstChangeKey ? { "data-first-change": "true" } : {})}
+                {...(selection !== undefined && row.newLine !== null && row.newLine >= selection.from && row.newLine <= selection.to
+                  ? { "data-selected": "true" }
+                  : {})}
+                {...(focusRange !== undefined && row.newLine !== null && row.newLine >= focusRange.from && row.newLine <= focusRange.to
+                  ? { "data-focus": "true" }
+                  : {})}
               >
                 {singleGutter ? null : (
                   <span data-rm="diff-old" data-testid="diff-old">
@@ -259,4 +340,66 @@ export function ThreadList({ threads }: { readonly threads: readonly CommentThre
       ))}
     </div>
   );
+}
+/**
+ * Build the three spellings of one PR reference.
+ *
+ * The quote writer rides in this chunk rather than startup: a quote can only
+ * be made from a rendered diff, so the bytes are needed exactly when the
+ * chunk is. The chip's `ref` holds the facts as JSON because it is the only
+ * field that survives to send time.
+ * @param target - the pull, file and lines the quote names.
+ * @returns the payload; the draft and model text are the same string.
+ */
+export function prReferencePayload(target: PrFocusTarget): PrReferencePayload {
+  const record = {
+    owner: target.owner,
+    repo: target.repo,
+    number: target.number,
+    ...(target.path === undefined ? {} : { path: target.path }),
+    ...(target.path !== undefined && target.lines !== undefined ? { lines: target.lines } : {}),
+  };
+  const text = prReferenceText(target);
+  return {
+    kind: "pr.review",
+    label: prChipLabel(target),
+    clipboardText: text,
+    modelText: text,
+    ref: JSON.stringify(record),
+  };
+}
+
+/**
+ * Write one PR reference into the composer.
+ *
+ * The structured chip is what keeps the reference atomic and clickable, so a
+ * plain-text write only happens once the chip path has failed twice. The
+ * second attempt re-captures the span because the first attempt's revision
+ * may have been superseded by an edit that landed in between.
+ * @param deps - the composer capabilities.
+ * @param payload - the reference to write.
+ * @returns which channel accepted it.
+ */
+export function insertReference(deps: PrInsertionDeps, payload: PrReferencePayload): PrInsertionResult {
+  const insert: PrReferenceInsert = {
+    source: PR_REFERENCE_SOURCE,
+    ref: payload.ref,
+    label: payload.label,
+    clipboardText: payload.clipboardText,
+  };
+  // No registered source means no codec at send time, so the chip path is
+  // skipped entirely rather than attempted and refused later.
+  if (deps.canInsertReference) {
+    const first = deps.captureSpan();
+    if (first !== undefined) {
+      if (deps.insertReference(insert, first)) return "reference";
+      const second = deps.captureSpan();
+      if (second !== undefined && deps.insertReference(insert, second)) return "reference";
+    }
+  }
+  // No span at all means the composer has no caret to write at; the text path
+  // asks once more because the editor may have settled in between.
+  const span = deps.captureSpan();
+  if (span === undefined) return "failed";
+  return deps.insertText(payload.clipboardText, span) ? "text" : "failed";
 }

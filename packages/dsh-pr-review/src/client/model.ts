@@ -574,3 +574,106 @@ export function formatCommentTime(createdAt: string): string {
   const pad = (value: number): string => String(value).padStart(2, "0");
   return `${String(instant.getFullYear())}-${pad(instant.getMonth() + 1)}-${pad(instant.getDate())} ${pad(instant.getHours())}:${pad(instant.getMinutes())}`;
 }
+
+/** The prefix this package's focus strings carry; the platform is part of it. */
+const PR_FOCUS_PREFIX = "pr:gitee:";
+
+/** One parsed focus: a pull, optionally a file, optionally a line range. */
+export interface PrFocusTarget {
+  readonly owner: string;
+  readonly repo: string;
+  readonly number: number;
+  readonly path?: string;
+  /** 1-based inclusive new-side lines; a single line repeats it. */
+  readonly lines?: readonly [number, number];
+}
+
+/** The line anchor a target spells, or "" when it names no lines. */
+function anchorOf(lines: readonly [number, number] | undefined): string {
+  if (lines === undefined) return "";
+  return lines[0] === lines[1] ? `#L${String(lines[0])}` : `#L${String(lines[0])}-L${String(lines[1])}`;
+}
+
+/**
+ * The focus string that asks this view for one pull, file or line range.
+ *
+ * Lines without a file are dropped: an anchor names lines in a file, and a
+ * pull-level focus carrying one would point at nothing.
+ * @param target - the parsed facts.
+ * @returns the focus string.
+ */
+export function formatPrFocus(target: PrFocusTarget): string {
+  const file = target.path === undefined ? "" : `:${target.path}`;
+  const anchor = target.path === undefined ? "" : anchorOf(target.lines);
+  return `${PR_FOCUS_PREFIX}${target.owner}/${target.repo}:${String(target.number)}${file}${anchor}`;
+}
+
+/** A repository-relative path a focus may name: no escape, no absolute. */
+function safeFocusPath(path: string): boolean {
+  if (path === "" || path.startsWith("/")) return false;
+  return path.split("/").every(segment => segment !== "" && segment !== "." && segment !== "..");
+}
+
+/**
+ * Parse a `pr:gitee:owner/repo:number[:path][#La-Lb]` focus string.
+ *
+ * Malformed shapes are refused rather than truncated: a focus with a fourth
+ * segment or an anchor without a file would open the wrong thing and say
+ * nothing. A reversed range is ordered, because the anchor names the same
+ * lines either way.
+ * @param focus - the focus handed over with a view request or the queue.
+ * @returns the target, or undefined when this is not a readable pr focus.
+ */
+export function parsePrFocus(focus: string | undefined): PrFocusTarget | undefined {
+  if (focus === undefined || !focus.startsWith(PR_FOCUS_PREFIX)) return undefined;
+  const rest = focus.slice(PR_FOCUS_PREFIX.length);
+  const hash = rest.indexOf("#");
+  const body = hash < 0 ? rest : rest.slice(0, hash);
+  const anchor = hash < 0 ? undefined : rest.slice(hash + 1);
+  const segments = body.split(":");
+  if (segments.length < 2 || segments.length > 3) return undefined;
+  const repoParts = (segments[0] ?? "").split("/");
+  if (repoParts.length !== 2) return undefined;
+  const owner = repoSegment(repoParts[0] ?? "");
+  const repo = repoSegment(repoParts[1] ?? "");
+  if (owner === undefined || repo === undefined) return undefined;
+  if (!/^\d+$/u.test(segments[1] ?? "")) return undefined;
+  const number = Number(segments[1]);
+  if (!Number.isSafeInteger(number) || number < 1) return undefined;
+  const path = segments[2];
+  if (path !== undefined && !safeFocusPath(path)) return undefined;
+  if (anchor !== undefined) {
+    if (path === undefined) return undefined;
+    const match = /^L(\d+)(?:-L(\d+))?$/u.exec(anchor);
+    if (match === null) return undefined;
+    const from = Number(match[1]);
+    const to = match[2] === undefined ? from : Number(match[2]);
+    if (from < 1 || to < 1 || !Number.isSafeInteger(from) || !Number.isSafeInteger(to)) return undefined;
+    return { owner, repo, number, path, lines: from <= to ? [from, to] : [to, from] };
+  }
+  return path === undefined ? { owner, repo, number } : { owner, repo, number, path };
+}
+
+/**
+ * The chip's visible label: the pull, then the file and lines it names.
+ * @param target - the reference facts.
+ * @returns "PR #51 · src/StatCard.ts#L4-L8", or the repository for a pull quote.
+ */
+export function prChipLabel(target: PrFocusTarget): string {
+  const subject = target.path === undefined ? `${target.owner}/${target.repo}` : `${target.path}${anchorOf(target.lines)}`;
+  return `PR #${String(target.number)} · ${subject}`;
+}
+
+/**
+ * The draft and model text of one reference.
+ *
+ * The platform prefix is what tells the model this is a Gitee pull rather
+ * than a local path; the file and anchor ride behind it in the same spelling
+ * the focus grammar reads.
+ * @param target - the reference facts.
+ * @returns "[gitee pr owner/repo#51] path#L4-L8".
+ */
+export function prReferenceText(target: PrFocusTarget): string {
+  const head = `[gitee pr ${target.owner}/${target.repo}#${String(target.number)}]`;
+  return target.path === undefined ? head : `${head} ${target.path}${anchorOf(target.lines)}`;
+}

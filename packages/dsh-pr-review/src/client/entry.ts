@@ -24,6 +24,13 @@ import { LOCALE_NAMESPACE, PACKAGE_NAME, VIEW_ID, VIEW_ORDER, VIEW_SLOT } from "
 import { EN, ZH } from "./copy.ts";
 import { boot as bootHighlight } from "./highlight.ts";
 import { boot as bootDetail } from "./detail.ts";
+import {
+  createPrReferenceResolver,
+  prReviewSeam,
+  prViewFocusFace,
+  registerPrReferenceSource,
+  type PrReferenceContextLike,
+} from "./interop.ts";
 import { ensureStyles } from "./styles.ts";
 import { createPrReviewView, type PrReviewViewStrings } from "./view.tsx";
 
@@ -39,6 +46,12 @@ export interface PrReviewClientContext {
     /** Locale snapshot; absent on hosts that only expose the binder. */
     getSnapshot?(): { readonly active?: string };
   };
+  /** The workbench core, injected; read structurally, never assumed. */
+  readonly workbench?: unknown;
+  /** Cordis's non-throwing resolver, for services not injected. */
+  get?(name: string): unknown;
+  /** Cordis's scoped injection, for the optional trigger service. */
+  inject?<T>(names: string[], apply: (scope: T) => void): unknown;
 }
 
 /** Services this plugin waits for before applying. */
@@ -89,7 +102,17 @@ export function apply(ctx: PrReviewClientContext): () => void {
   const offLocale = ctx.locale.register(LOCALE_NAMESPACE, { zh: ZH, en: EN });
   registeredDictionaries = offLocale;
 
+  // The composer seams are resolved per click, not captured here: apply can
+  // run before the input plane is up, and a facade cached now would be stale
+  // by the first quote. The trigger source follows the same rule through its
+  // own registration handle.
+  const resolveReference = createPrReferenceResolver(ctx);
+  const referenceSource = registerPrReferenceSource(ctx as PrReferenceContextLike, () => prReviewSeam(ctx.workbench));
+
   const View = createPrReviewView({
+    resolveReference,
+    referenceSourceAvailable: () => referenceSource.available,
+    focusQueue: prViewFocusFace(ctx.workbench),
     strings: {
       title: t("pr-review.title"),
       repoLabel: t("pr-review.repoLabel"),
@@ -140,6 +163,10 @@ export function apply(ctx: PrReviewClientContext): () => void {
       errorUnknown: t("pr-review.errorUnknown"),
       commentsGeneral: t("pr-review.commentsGeneral"),
       detailUnavailable: t("pr-review.detailUnavailable"),
+      quotePull: t("pr-review.quotePull"),
+      quoteFile: t("pr-review.quoteFile"),
+      quoteLines: t("pr-review.quoteLines"),
+      referenceFailed: t("pr-review.referenceFailed"),
     } satisfies PrReviewViewStrings,
   });
 
@@ -173,6 +200,7 @@ export function apply(ctx: PrReviewClientContext): () => void {
   // plugin twice; the first disposer must not unregister the second's tab.
   return () => {
     ownSlot?.();
+    referenceSource.dispose();
     if (registeredDictionaries === offLocale) {
       offLocale();
       registeredDictionaries = undefined;

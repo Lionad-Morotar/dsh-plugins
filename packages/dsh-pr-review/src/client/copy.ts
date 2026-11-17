@@ -62,6 +62,10 @@ export const ZH: Readonly<Record<string, string>> = {
   "pr-review.errorUnknown": "读取列表时出错",
   "pr-review.commentsGeneral": "总评",
   "pr-review.detailUnavailable": "详情组件加载失败，重新选择该 PR 重试",
+  "pr-review.quotePull": "引用",
+  "pr-review.quoteFile": "引用文件",
+  "pr-review.quoteLines": "引用行",
+  "pr-review.referenceFailed": "引用写入失败",
 };
 
 /** The English table; the same key set as the Chinese one. */
@@ -116,4 +120,8 @@ export const EN: Readonly<Record<string, string>> = {
   "pr-review.errorUnknown": "Something went wrong reading the list",
   "pr-review.commentsGeneral": "General comments",
   "pr-review.detailUnavailable": "The detail component failed to load; select the pull again to retry",
+  "pr-review.quotePull": "Quote",
+  "pr-review.quoteFile": "Quote file",
+  "pr-review.quoteLines": "Quote lines",
+  "pr-review.referenceFailed": "Could not write the reference",
 };

@@ -234,7 +234,7 @@ function assertClientHalf(clientText) {
  * @throws when a marker is missing.
  */
 function assertDetailChunk(text) {
-  for (const marker of ["line-threads", "comment-thread", "comment-author", "ThreadList", "DiffBody"]) {
+  for (const marker of ["line-threads", "comment-thread", "comment-author", "ThreadList", "DiffBody", "insertReference", "prReferencePayload"]) {
     if (!text.includes(marker)) throw new Error(`${DETAIL_CHUNK} does not carry ${marker}; the detail surface is not inlined`);
   }
   if (!text.includes('"detail"')) {

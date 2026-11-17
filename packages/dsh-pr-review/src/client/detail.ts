@@ -14,8 +14,9 @@
  */
 import type { LoaderRequire } from "dsh-text-highlight/contract.ts";
 
-import type { CommentIndex, CommentThread } from "./model.ts";
+import type { CommentIndex, CommentThread, PrFocusTarget } from "./model.ts";
 import type { DiffBodyProps } from "./detail-chunk.tsx";
+import type { PrInsertionDeps, PrInsertionResult, PrReferencePayload } from "./interop.ts";
 import type { PrComment } from "../shared.ts";
 import { PACKAGE_NAME } from "../shared.ts";
 import type { ComponentType } from "react";
@@ -30,6 +31,10 @@ export interface DetailModule {
   readonly ThreadList: ComponentType<{ readonly threads: readonly CommentThread[] }>;
   /** Aggregate and place a pull's flat comments in one step. */
   indexComments(comments: readonly PrComment[]): CommentIndex;
+  /** Build the three spellings of one quote; rides here to spare startup bytes. */
+  prReferencePayload(target: PrFocusTarget): PrReferencePayload;
+  /** Write one quote into the composer: chip first, text after two refusals. */
+  insertReference(deps: PrInsertionDeps, payload: PrReferencePayload): PrInsertionResult;
   /** Install the chunk's stylesheet once per document. */
   ensureStyles(): void;
 }
@@ -75,6 +80,8 @@ function loadDetailChunk(): Promise<DetailModule> {
       typeof chunk.DiffBody !== "function" ||
       typeof chunk.ThreadList !== "function" ||
       typeof chunk.indexComments !== "function" ||
+      typeof chunk.prReferencePayload !== "function" ||
+      typeof chunk.insertReference !== "function" ||
       typeof chunk.ensureStyles !== "function"
     ) {
       throw new Error(`${PACKAGE_NAME}: chunk ${DETAIL_CHUNK} is not the detail surface`);

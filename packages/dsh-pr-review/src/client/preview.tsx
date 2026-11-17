@@ -113,10 +113,17 @@ const STRINGS: PrReviewViewStrings = {
   errorUnknown: t("errorUnknown"),
   commentsGeneral: t("commentsGeneral"),
   detailUnavailable: t("detailUnavailable"),
+  quotePull: t("quotePull"),
+  quoteFile: t("quoteFile"),
+  quoteLines: t("quoteLines"),
+  referenceFailed: t("referenceFailed"),
 };
 
 /** Which static state the page should show. */
-type PreviewState = "list" | "diff" | "comments" | "empty" | "no-credential" | "error" | "loading" | "idle";
+type PreviewState = "list" | "diff" | "comments" | "focus" | "select" | "empty" | "no-credential" | "error" | "loading" | "idle";
+
+/** The focus the focus state arrives with: the fixture pull's StatCard, lines 4-8. */
+const FOCUS_PREVIEW = "pr:gitee:acme/widget:51:src/dashboard/StatCard.ts#L4-L8";
 
 /**
  * Read the requested state from the query string.
@@ -127,6 +134,8 @@ function requestedState(search: string): PreviewState {
   const value = new URLSearchParams(search).get("state");
   return value === "diff" ||
     value === "comments" ||
+    value === "focus" ||
+    value === "select" ||
     value === "empty" ||
     value === "no-credential" ||
     value === "error" ||
@@ -246,16 +255,57 @@ function selectFixturePull(attempts = 60): void {
 }
 
 /**
+ * Drag across the focus-marked lines the way a reader quotes a range.
+ *
+ * The gesture is pointer down on one line row and up on another; the rows
+ * carry the new-side anchors the view reads. Verified and retried because the
+ * diff commits a frame after the toolbar exists.
+ * @param attempts - how many frames left to try.
+ */
+function dragFocusRange(attempts = 60): void {
+  const from = document.querySelector<HTMLElement>('[data-new-line="2"]');
+  const to = document.querySelector<HTMLElement>('[data-new-line="5"]');
+  const label = document.querySelector<HTMLElement>('[data-testid="selection-label"]');
+  if (from === null || to === null || label === null) {
+    if (attempts > 0) requestAnimationFrame(() => dragFocusRange(attempts - 1));
+    return;
+  }
+  from.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  to.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  if (label.textContent === "" && attempts > 0) requestAnimationFrame(() => dragFocusRange(attempts - 1));
+}
+
+/**
  * Mount the view into the page.
  * @param host - the element the view renders into.
  * @param state - the requested static state.
  */
 function mount(host: HTMLElement, state: PreviewState): void {
   ensureStyles();
-  const View = createPrReviewView({ strings: STRINGS, runtime: runtimeFor(state) });
+  // The focus state exercises the queue delivery path end to end: the view
+  // takes the focus at mount, loads the repository, selects the pull, opens
+  // the named file and marks the named lines, with no scripted click. The
+  // select state adds the quote gesture on top, so a screenshot shows the
+  // dragged range marked and the line quote enabled.
+  const focusQueue =
+    state === "focus" || state === "select"
+      ? {
+          take: (view: string) => (view === "pr-review" ? FOCUS_PREVIEW : undefined),
+          subscribe: () => () => undefined,
+        }
+      : undefined;
+  const View = createPrReviewView({
+    strings: STRINGS,
+    runtime: runtimeFor(state),
+    ...(focusQueue === undefined ? {} : { focusQueue }),
+  });
   createRoot(host).render(<View sessionId="preview" />);
 
-  if (state === "idle") return;
+  if (state === "idle" || state === "focus") return;
+  if (state === "select") {
+    whenPresent('[data-testid="quote-lines"]', () => dragFocusRange());
+    return;
+  }
   // Wait for the commit, then drive the load. The populated states also select
   // a row once the rows exist, so a screenshot shows both panes doing their
   // job; the diff state opens the fixture pull, whose file list auto-opens the
