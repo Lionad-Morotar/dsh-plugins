@@ -1908,6 +1908,11 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
       const snapshot = workspaces.list.getSnapshot();
       parts.push(snapshot.items.map(item => `${item.workspaceId}:${item.title}:${item.sessionIds.length}`).join(","));
       parts.push(String(snapshot.archivedSessionIds.length));
+      // Pinning publishes no summary the lines above would catch: the member
+      // sets and every `updatedAt` stand still while the recent list's order
+      // flips. The pin set rides along as stable content, order-insensitive
+      // because `recentRows` reads it as a set membership, not a sequence.
+      parts.push(snapshot.pinnedSessionIds.join("|"));
     }
     const sessions = services.sessions();
     if (sessions !== undefined) {

@@ -36,6 +36,7 @@ import type {
   ShortcutCatalogEntry,
   ShortcutConfigSnapshot,
   WorkspaceSnapshot,
+  WorkspacesService,
 } from "../src/client/dsh.ts";
 import {
   COMMIT_FOCUS,
@@ -127,6 +128,8 @@ interface HarnessOptions {
   readonly viewIds?: readonly string[];
   /** The workspace registry; the default owns the fixture workspaces. */
   readonly workspaces?: WorkspaceSnapshot;
+  /** Replaces the whole workspaces fake, for cases that need a live one. */
+  readonly workspaceService?: WorkspacesService;
   /** Loader-row config handed straight to the runtime. */
   readonly config?: PanelConfig;
   /** Partial override of the `command-panel.recent` catalogue row. */
@@ -250,7 +253,7 @@ function harness(options: HarnessOptions = {}): Harness {
         subscribe: () => () => undefined,
       },
     },
-    workspaces: fakeWorkspaces(options.workspaces ?? workspaceSnapshot()),
+    workspaces: options.workspaceService ?? fakeWorkspaces(options.workspaces ?? workspaceSnapshot()),
     conversation: { input: { for: () => input } },
     uiWorkspace,
     locale: { getSnapshot: () => ({ active: "zh" }) },
@@ -452,6 +455,30 @@ function liveSessions(initial: ReturnType<typeof sessionList>) {
     sessions,
     settle: (next: ReturnType<typeof sessionList>) => {
       list = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+/** A workspaces fake whose list snapshot can be swapped and announced live. */
+function liveWorkspaces(initial: WorkspaceSnapshot) {
+  let snapshot = initial;
+  const listeners = new Set<() => void>();
+  const service: WorkspacesService = {
+    list: {
+      getSnapshot: () => snapshot,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    },
+  };
+  return {
+    service,
+    settle: (next: WorkspaceSnapshot) => {
+      snapshot = next;
       for (const listener of listeners) listener();
     },
   };
@@ -970,6 +997,30 @@ describe("the recent mode", () => {
       expect(h.store.getSnapshot().rows.map(row => row.label)).toEqual([
         SESSION_B.displayTitle,
         SESSION_A.displayTitle,
+      ]),
+    );
+    h.runtime.dispose();
+  });
+
+  it("reloads when a pin moves without any summary change", async () => {
+    const live = liveWorkspaces(workspaceSnapshot());
+    const h = harness({ workspaceService: live.service });
+    h.verbs.switchMode("recent");
+    await vi.waitFor(() =>
+      expect(h.store.getSnapshot().rows.map(row => row.label)).toEqual([
+        SESSION_B.displayTitle,
+        SESSION_A.displayTitle,
+      ]),
+    );
+
+    // Pinning A touches only the registry's pin set: same titles, same session
+    // counts, same updatedAt readings. The panel must reorder immediately, not
+    // wait for the minute tick.
+    live.settle({ ...workspaceSnapshot(), pinnedSessionIds: [SESSION_A.id] });
+    await vi.waitFor(() =>
+      expect(h.store.getSnapshot().rows.map(row => row.label)).toEqual([
+        SESSION_A.displayTitle,
+        SESSION_B.displayTitle,
       ]),
     );
     h.runtime.dispose();
