@@ -449,6 +449,22 @@ function workspaceTitle(snapshot: WorkspaceSnapshot, sessionId: string): string 
   return undefined;
 }
 
+/**
+ * The root-level row key of the workspace holding one session, or null when the
+ * session is ungrouped.
+ *
+ * The switch mode's opening seat speaks this key instead of an index: an index
+ * moves with ranking and truncation, while the key is the row's identity, so
+ * the seat lands on the same workspace the reader is in whatever the order.
+ */
+export function workspaceRowKey(snapshot: WorkspaceSnapshot, sessionId: string | null): string | null {
+  if (sessionId === null) return null;
+  for (const workspace of snapshot.items) {
+    if (workspace.sessionIds.includes(sessionId)) return `workspace:${workspace.workspaceId}`;
+  }
+  return null;
+}
+
 function countVisible(sessions: SessionListState, workspace: WorkspaceView, archived: ReadonlySet<string>): number {
   let count = 0;
   for (const id of workspace.sessionIds) {

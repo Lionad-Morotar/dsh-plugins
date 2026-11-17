@@ -76,8 +76,8 @@ describe("review map contract", () => {
   });
 
   it("translates the tab label and the empty state in both locales", () => {
-    expect(ZH["review-map.tabTitle"]).toBe("评审");
-    expect(EN["review-map.tabTitle"]).toBe("Review");
+    expect(ZH["review-map.tabTitle"]).toBe("本地评审");
+    expect(EN["review-map.tabTitle"]).toBe("Local Review");
     expect(ZH["review-map.empty"]).toBeTruthy();
     expect(EN["review-map.empty"]).toBeTruthy();
     expect(ZH["review-map.scopeCommit"]).toBe("提交 {hash}");
@@ -117,12 +117,12 @@ describe("review map client entry", () => {
     const zh = createContext({ active: "zh" });
     apply(zh.ctx);
     const zhLabel = zh.slots[0]?.options.label as () => string;
-    expect(zhLabel()).toBe("评审");
+    expect(zhLabel()).toBe("本地评审");
 
     const en = createContext({ active: "en" });
     apply(en.ctx);
     const enLabel = en.slots[0]?.options.label as () => string;
-    expect(enLabel()).toBe("Review");
+    expect(enLabel()).toBe("Local Review");
   });
 
   it("survives the desktop double apply by replacing its own registration", () => {

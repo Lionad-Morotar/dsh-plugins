@@ -17,7 +17,13 @@
  * @module dsh-chat-search/panel
  */
 
-import { HIGHLIGHT_ACTIVE, HIGHLIGHT_ALL, createHighlighter, type HighlightHandle } from "./highlight.ts";
+import {
+  HIGHLIGHT_ACTIVE,
+  HIGHLIGHT_ALL,
+  createHighlighter,
+  type HighlightHandle,
+  type HighlightSpan,
+} from "./highlight.ts";
 import { createJumper, type JumperDeps } from "./jump.ts";
 
 /** The route the host half serves; relative because the GUI port changes per boot. */
@@ -30,6 +36,8 @@ export const QUERY_DEBOUNCE_MS = 150;
 interface HostHit {
   readonly seq: number;
   readonly turn: number | null;
+  /** The matched text, used to find the same occurrence in the rendered row. */
+  readonly text: string;
 }
 
 /** The host route's answer, narrowed to the fields the panel reads. */
@@ -231,6 +239,10 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
   // The last failure worth showing, kept outside the DOM so renderCounts can
   // decide its precedence against the coverage notes.
   let errorText = "";
+  // Why the current match has no visible highlight, when that is the case. Kept
+  // apart from `errorText` because nothing failed: the text is simply not on
+  // screen, and the reader needs to know that rather than see a silent no-op.
+  let stepNote = "";
   // Where focus was when the panel opened, so closing can hand it back.
   let restoreFocusTo: HTMLElement | null = null;
   // Set while the pattern the reader typed does not compile, which is what
@@ -344,6 +356,11 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
 
     if (statusLabel === null) return;
     const notes: string[] = [];
+    if (stepNote !== "") {
+      // The reader just pressed Enter, so this is the sentence they are looking
+      // for; coverage caveats can wait behind it.
+      notes.push(stepNote);
+    }
     if (transcriptMissing) {
       notes.push("Nothing to search here. Open a chat first.");
     }
@@ -419,6 +436,7 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
       return;
     }
     errorText = "";
+    stepNote = "";
     builtPatternIsInvalid = false;
     input?.removeAttribute("aria-invalid");
 
@@ -552,6 +570,33 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     }, QUERY_DEBOUNCE_MS);
   }
 
+
+  /**
+   * Find the rendered match that corresponds to a host hit.
+   *
+   * The host counts hits across every event in the log; this layer only sees
+   * what is rendered. Indexing one list by the other's position is what made
+   * Enter paint a different occurrence than the counter promised, so a hit is
+   * identified by the Turn it points at plus the text it matched, and ties are
+   * broken by how many earlier hits share both.
+   * @param hit - the host hit being stepped to.
+   * @param index - its position in the host list.
+   * @returns the matching span, or null when that text is not rendered.
+   */
+  function spanFor(hit: HostHit, index: number): HighlightSpan | null {
+    const spans = ensureHighlighter().spans();
+    if (spans.length === 0) return null;
+    const sameTurn = spans.filter(span => span.turn === hit.turn && span.text === hit.text);
+    const pool = sameTurn.length > 0 ? sameTurn : spans.filter(span => span.text === hit.text);
+    if (pool.length === 0) return null;
+    let occurrence = 0;
+    for (let prior = 0; prior < index && prior < hostHits.length; prior += 1) {
+      const other = hostHits[prior];
+      if (other !== undefined && other.turn === hit.turn && other.text === hit.text) occurrence += 1;
+    }
+    return pool[occurrence % pool.length] ?? null;
+  }
+
   /**
    * Move to the next or previous hit.
    *
@@ -582,14 +627,22 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     // Move the active layer first so the reader sees the new match immediately,
     // then ask the host to bring its row on screen. The host total is the one
     // already on the counter; only the numerator changes here.
-    ensureHighlighter().setActive(current);
+    const target = spanFor(hit, current);
+    stepNote =
+      target === null
+        ? "This match is inside a collapsed step or an unloaded message"
+        : "";
+    ensureHighlighter().setActiveRange(target?.range ?? null);
     renderCounts();
 
     const outcome = await ensureJumper().jump({ seq: hit.seq, turn: hit.turn });
     // Re-apply after paging: a row that just mounted has no ranges yet, so the
     // active layer would otherwise point at a range that no longer exists.
-    const refreshed = ensureHighlighter().apply(built.pattern, current);
+    const refreshed = ensureHighlighter().apply(built.pattern, -1);
     domTotal = refreshed.total;
+    // Re-resolve after the rescan: paging can mount new rows, and the span list
+    // the panel held before the jump points at a previous scan.
+    ensureHighlighter().setActiveRange(spanFor(hit, current)?.range ?? null);
     if (outcome.status === "landed") {
       // A previous failure belongs to a previous attempt; leaving it under a
       // match that did land would describe the wrong state.
@@ -626,9 +679,10 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     // rather than reading a bare group of buttons.
     element.setAttribute("role", "search");
     element.setAttribute("aria-label", "Find in conversation");
-    // The host's page-key handler must leave PageUp/PageDown to the panel, whose
-    // input owns those keys while it is open.
-    element.setAttribute("data-page-keys", "own");
+    // The global page-key handler leaves the modifier-less PageUp/PageDown to
+    // the panel while it is open; the claim is "bare" so the Shift chord (the
+    // session list) still passes through to the global layer.
+    element.setAttribute("data-page-keys", "bare");
     // Escape belongs to the panel as a whole, not to the input: a reader whose
     // focus is on a toggle or an arrow must still be able to dismiss it.
     element.addEventListener("keydown", event => {
@@ -648,7 +702,7 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     input = doc.createElement("input");
     input.type = "search";
     input.setAttribute("data-chat-search-input", "");
-    input.setAttribute("data-page-keys", "own");
+    input.setAttribute("data-page-keys", "bare");
     input.setAttribute("aria-label", "Search this conversation");
     input.setAttribute("placeholder", "Search this conversation");
     input.addEventListener("input", () => {

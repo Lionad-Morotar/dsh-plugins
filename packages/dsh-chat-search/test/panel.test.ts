@@ -155,17 +155,19 @@ function statusLine(doc: Document, tone: "error" | "note"): Element | null {
 }
 
 describe("opening the panel", () => {
-  it("mounts a panel with a page-key-owning search input", () => {
+  it("mounts a panel whose page keys are claimed bare", () => {
     const { doc, panel } = surface();
     panel.open();
 
     const root = doc.querySelector("[data-chat-search-panel]");
     expect(root).not.toBeNull();
-    expect(root?.getAttribute("data-page-keys")).toBe("own");
+    // "bare", not "own": the modifier-less stroke stays with the panel, while
+    // the Shift chord (the session list) passes through to the global layer.
+    expect(root?.getAttribute("data-page-keys")).toBe("bare");
 
     const input = doc.querySelector("[data-chat-search-input]");
     expect(input).not.toBeNull();
-    expect(input?.getAttribute("data-page-keys")).toBe("own");
+    expect(input?.getAttribute("data-page-keys")).toBe("bare");
     expect((input as HTMLInputElement).type).toBe("search");
   });
 

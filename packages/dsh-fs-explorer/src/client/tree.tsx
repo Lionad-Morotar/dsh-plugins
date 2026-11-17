@@ -575,7 +575,12 @@ export function TreeBody({
 
   const handleTreeKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+      // The host's modifier families are refused as before. Shift is refused
+      // on the page keys only: there it names the session list (the global
+      // layer's chord), while elsewhere it stays the reader's — capitals in
+      // typeahead, the Shift+F10 menu.
       if (event.nativeEvent.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+      if ((event.key === "PageUp" || event.key === "PageDown") && event.shiftKey) return;
       const last = entryIndexes.at(-1);
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -793,7 +798,10 @@ export function TreeBody({
       onContextMenu={handleBlankContextMenu}
       tabIndex={0}
       data-testid="fs-tree-scroll"
-      data-page-keys="own"
+      // The cursor moves on the bare page key only, so the claim on the
+      // global page-key routing is "bare": the Shift chord (the session
+      // list) and Ctrl/Meta page strokes stay with the global layer.
+      data-page-keys="bare"
       role="tree"
       aria-label={t("view.tree")}
     >

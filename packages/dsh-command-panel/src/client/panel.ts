@@ -98,8 +98,10 @@ const INPUT_PROPS = {
   "data-testid": "command-panel-query",
   "data-modal-autofocus": "",
   // PageUp/PageDown move the list cursor here, not the scroll container. The
-  // global page-key plugin respects this claim and leaves the stroke alone.
-  "data-page-keys": "own",
+  // claim is "bare": the global page-key handler leaves the modifier-less
+  // stroke alone while every chord — Shift names the session list — stays
+  // with the global layer.
+  "data-page-keys": "bare",
 } as const;
 
 /** What a confirm key means for the panel, once its modifiers are read. */

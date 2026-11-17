@@ -1,6 +1,6 @@
 // Host half of dsh-better-keybindings. The Loader mounts both halves by
-// package name, so this entry must resolve even though the fix lives entirely
-// in the client half; apply stays empty until a host-side service is needed.
+// package name; navigation and shortcut registration stay in the optional
+// client service scope so the host half remains a no-op.
 export const name = "dsh-better-keybindings";
 export const inject: string[] = [];
 

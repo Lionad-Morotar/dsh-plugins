@@ -903,7 +903,11 @@ export function HistoryPane(props: HistoryPaneProps) {
             ref={scroller}
             tabIndex={0}
             data-testid="git-history-scroll"
-            data-page-keys="own"
+            // The cursor moves on the bare page key only, so the claim on the
+            // global page-key routing is "bare": the Shift chord (the session
+            // list) and Ctrl/Meta page strokes stay with the global layer
+            // instead of dying in a keymap that refuses them.
+            data-page-keys="bare"
             onScroll={handleScroll}
             onKeyDown={handleKeyDown}
           >

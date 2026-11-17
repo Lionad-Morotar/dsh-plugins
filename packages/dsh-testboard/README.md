@@ -50,7 +50,7 @@
 - **运行全部 / 取消**：工具栏右侧一个运行位，运行中变成取消。做成一个位而不是两个按钮，免得读者去找哪个能用。
 - **单文件运行**：行尾的 ghost 字形按钮，hover 或行选中时显现，运行中整列隐藏。它 `stopPropagation`，因为跑一个文件和打开一个文件是两个手势。
 - **键盘导航**（左栏聚焦后）：↑↓ 在当前可见的扁平序列（文件行 + 已展开文件下的用例行）里移动且不循环，→ 展开，← 用例退回其文件、文件收起，Enter/Space 切换展开，Esc 逐级退回，Home/End 到首尾。
-- **PageUp / PageDown**：左栏声明 `data-page-keys="own"`，`dsh-better-keybindings` 据此整条放行。半屏步长由 DOM 实测的 `clientHeight` 与 `scrollHeight` 推导，因为行高不固定（展开的文件带用例，字号跟宿主轴）；零测量退化为一行，上限是 `rowCount-1`，免得与 Home/End 同义。
+- **PageUp / PageDown**：左栏声明 `data-page-keys="bare"`，`dsh-better-keybindings` 据此让出无修饰的那一下；导航意图本就拒绝一切修饰键组合，Shift 和弦（翻会话列表）照旧归全局层。半屏步长由 DOM 实测的 `clientHeight` 与 `scrollHeight` 推导，因为行高不固定（展开的文件带用例，字号跟宿主轴）；零测量退化为一行，上限是 `rowCount-1`，免得与 Home/End 同义。
 - **吞吐图悬停**：指针进图出竖向引导线，提示卡显示该秒的通过/失败真实计数；失败段被放大到 1/10 最小高度时会额外标注。离开图面即收起，不占布局。
 - **分隔条**：拖拽改左栏宽度（clamp 260–760px），双击回到 42% 流式默认；聚焦后左右方向键 ±16px、Home/End 到两端、Backspace/Delete 重置。
 - **右键引用**：文件行与展开后的用例行右键出菜单，三项：引用、运行此文件、复制路径。菜单与底部提示是实色（`--tst-surface` 的 alpha 固定为 1），皮肤把 layer-2 调成半透明时用例行不会透进菜单里。引用走宿主 `inputTriggers`，source 名 `lionad.testboard`：文件引用拼成 `@<path>`（复用宿主文件气泡规则），用例引用带文件和用例名、外观为 session chip。引用通道未就绪时该行灰显并给出原因，不会让点击落空。点引用 chip 回到看板并选中对应行：优先走 workbench 的会话级 `openView`，没有时先排队 focus 再切视图，切换失败撤回 focus。

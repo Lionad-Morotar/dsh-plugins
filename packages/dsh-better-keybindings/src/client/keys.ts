@@ -24,11 +24,70 @@ export interface CaretAction {
 
 export interface CaretKeyEvent {
   key: string;
+  /** Physical key code; lets a chord match the key's position rather than its printed label. */
+  code?: string;
   altKey: boolean;
   ctrlKey: boolean;
   metaKey: boolean;
   shiftKey: boolean;
   isComposing: boolean;
+}
+
+/** The platform whose primary modifier the local fallback recognizes. */
+export type ShortcutPlatform = "macos" | "windows" | "linux";
+
+export interface SessionShortcutAction {
+  readonly direction: "previous" | "next";
+  readonly crossWorkspace: boolean;
+}
+
+/** Match the macOS session switcher; Ctrl adds the cross-workspace behavior. */
+export function matchSessionShortcut(
+  event: CaretKeyEvent,
+  platform: ShortcutPlatform,
+): SessionShortcutAction | null {
+  if (event.isComposing || event.altKey || platform !== "macos" || !event.metaKey || !event.shiftKey) return null;
+  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return null;
+  return {
+    direction: event.key === "ArrowUp" ? "previous" : "next",
+    crossWorkspace: event.ctrlKey,
+  };
+}
+
+export interface SubagentShortcutAction {
+  readonly action: "open" | "parent" | "root";
+}
+
+/** Match the three exact macOS subagent commands. */
+export function matchSubagentShortcut(event: CaretKeyEvent): SubagentShortcutAction | null {
+  if (event.isComposing || event.altKey || !event.metaKey) return null;
+  if (event.key.toLowerCase() !== "u") return null;
+  if (event.ctrlKey && event.shiftKey) return { action: "root" };
+  if (!event.ctrlKey && event.shiftKey) return { action: "parent" };
+  if (!event.ctrlKey && !event.shiftKey) return { action: "open" };
+  return null;
+}
+
+/** One change-request panel toggle, carried out by the panel's own header button. */
+export interface ForgeShortcutAction {
+  readonly action: "toggle";
+}
+
+/**
+ * Match the change-request panel toggle, Control+] exactly.
+ *
+ * Control is deliberate: the plugin's other navigation chords live on Command,
+ * and Meta+] must stay the browser's own next-tab gesture. Shift/Alt are
+ * excluded so the chord cannot collide with a layout's bracket characters.
+ *
+ * macOS only: on Windows and Linux Control+] is CodeMirror's default
+ * "indent more", and stealing it from a file editor would break typing for a
+ * shortcut the reader can still assign in Settings.
+ */
+export function matchForgeShortcut(event: CaretKeyEvent, platform: ShortcutPlatform): ForgeShortcutAction | null {
+  if (platform !== "macos" || event.isComposing || event.altKey || event.metaKey || event.shiftKey || !event.ctrlKey) return null;
+  if (event.key !== "]" && event.code !== "BracketRight") return null;
+  return { action: "toggle" };
 }
 
 /**
@@ -199,19 +258,37 @@ export function routePage(input: PageRouteInput): PageRoute {
 }
 
 /**
+ * The modifier state a page-key ownership claim is decided from.
+ */
+export interface PageKeyModifiers {
+  readonly alt: boolean;
+  readonly ctrl: boolean;
+  readonly meta: boolean;
+  readonly shift: boolean;
+}
+
+/**
  * Whether the owner of the event declared itself the authority on page keys.
  *
- * A list pane moves its own row cursor half a viewport and scrolls after it; a
- * terminal forwards the keys to the program it runs. Neither wants a global
- * scroll written underneath it, and neither can be recognized by shape, so the
- * surface says so: an ancestor carrying `data-page-keys="own"` keeps the stroke.
- * Claiming it would either scroll a pane whose cursor stayed behind, or swallow
- * a keystroke the terminal program was waiting for.
+ * The attribute names one of two contracts. `own` claims the whole family:
+ * the terminal forwards every page stroke, modifiers included, to the program
+ * it runs. `bare` claims only the modifier-less stroke: a list pane moves its
+ * row cursor on the bare key, and every chord stays with the global layer —
+ * Shift names the session list outright, Ctrl/Meta page strokes follow the
+ * pointer — because the pane's own keymap refuses modifiers, so keeping the
+ * chord would only leave it to a native full-page scroll of the pane. Neither
+ * contract can be recognized by shape, so the surface says which one it is: an
+ * ancestor carrying `data-page-keys` with a known value keeps the stroke.
  */
-export function claimsPageKeys(target: EventTarget | null, selector: string): boolean {
+export function claimsPageKeys(target: EventTarget | null, modifiers: PageKeyModifiers): boolean {
   const element = target as Element | null;
   if (element === null || typeof element !== "object" || typeof element.closest !== "function") return false;
-  return element.closest(selector) !== null;
+  const owner = element.closest("[data-page-keys]");
+  if (owner === null || typeof owner.getAttribute !== "function") return false;
+  const claim = owner.getAttribute("data-page-keys");
+  if (claim === "own") return true;
+  if (claim === "bare") return !(modifiers.alt || modifiers.ctrl || modifiers.meta || modifiers.shift);
+  return false;
 }
 
 /**

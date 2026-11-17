@@ -123,12 +123,48 @@ export const FLOAT_POPUP_SELECTOR = [
 ].join(",");
 
 /**
+ * Whether one matched layer is really on screen.
+ *
+ * Presence is not openness: a host may keep a dialog shell or a settings sheet
+ * mounted and merely hidden, and a rule that reads the DOM shape alone hands
+ * every Escape to a layer nobody can see. The hidden attributes answer the
+ * cheap cases; `checkVisibility` covers `display:none`, `visibility:hidden` and
+ * `content-visibility`, which is what a shell between animations looks like.
+ * @param node - one element matched by the popup selector.
+ * @returns true when the layer is visible; unknown shapes count as visible.
+ */
+export function isLayerOnScreen(node: unknown): boolean {
+  const el = node as {
+    hidden?: unknown;
+    getAttribute?(name: string): string | null;
+    checkVisibility?(): boolean;
+    getClientRects?(): { readonly length: number };
+  } | null;
+  if (el === null || typeof el !== "object") return false;
+  if (el.hidden === true) return false;
+  if (typeof el.getAttribute === "function" && el.getAttribute("aria-hidden") === "true") return false;
+  if (typeof el.checkVisibility === "function") return el.checkVisibility();
+  if (typeof el.getClientRects === "function") return el.getClientRects().length > 0;
+  return true;
+}
+
+/** The query surface the popup guard reads; a real document satisfies it. */
+export interface FloatPopupQuery {
+  querySelector(selector: string): unknown;
+  querySelectorAll?(selector: string): ArrayLike<unknown>;
+}
+
+/**
  * Whether another layer is open and therefore owns the next Escape.
  * @param document - the document to look in.
- * @returns true when a popup, menu or modal is on screen.
+ * @returns true only when at least one matched layer is on screen.
  */
-export function hasOpenPopup(document: { querySelector(selector: string): unknown }): boolean {
-  return document.querySelector(FLOAT_POPUP_SELECTOR) !== null;
+export function hasOpenPopup(document: FloatPopupQuery): boolean {
+  if (typeof document.querySelectorAll === "function") {
+    return Array.from(document.querySelectorAll(FLOAT_POPUP_SELECTOR)).some(isLayerOnScreen);
+  }
+  const only = document.querySelector(FLOAT_POPUP_SELECTOR);
+  return only !== null && isLayerOnScreen(only);
 }
 
 /**

@@ -77,6 +77,7 @@ import {
   withQuery,
   type BuiltinPanelMode,
   type PanelMode,
+  type PanelModel,
   type SessionScope,
 } from "./panel-state.ts";
 import { GIT_VIEW_ID, GIT_VIEW_SLOT, gitViewPresent, installCommitLinks } from "./commit-ref.ts";
@@ -85,7 +86,7 @@ import { createCommandPanelRegistry, type CommandPanelCommandContext } from "./s
 import { composeInsertion } from "./paths.ts";
 import { rankRows } from "./ranking.ts";
 import type { PanelDomSlice, PanelPrimitives, ReactSlice } from "./react.ts";
-import { catalogRows, newestSession, shortcutRows, withConfirmLabel, withShortcutHints, type PanelRow } from "./rows.ts";
+import { catalogRows, newestSession, shortcutRows, withConfirmLabel, withShortcutHints, workspaceRowKey, type PanelRow } from "./rows.ts";
 import { matchesShortcut, usableShortcut } from "./shortcut-key.ts";
 import { loadRows, PANEL_SOURCE, type LoadRequest, type SourceServices } from "./sources.ts";
 import { statusStamp } from "./status.ts";
@@ -825,8 +826,10 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
         : withShortcutHints(result.rows, services.shortcuts()?.catalog.getSnapshot() ?? []);
       rawRows = composed;
       cache.set(keyOf(latest), composed);
+      const projected = projectRows(composed, latest.model.confirmQuit, latest.model.query);
       store.set({
-        rows: projectRows(composed, latest.model.confirmQuit, latest.model.query),
+        model: seatOpeningHighlight(latest.model, projected),
+        rows: projected,
         status: result.status,
         message: result.message ?? null,
         // A degraded catalogue still leaves usable rows, so its reason rides the
@@ -898,12 +901,54 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
 
   // ── panel lifecycle ─────────────────────────────────────────────────────
 
+  /**
+   * The workspace row the switch mode's opening frame should seat the highlight
+   * on, armed by `show` and consumed by the first frame that has rows.
+   *
+   * The panel is a question about where to go next, and the reader asks it from
+   * somewhere: seating the highlight on the workspace holding the session on
+   * screen makes plain Enter and the heavier `⌘↵` answer "the place I am",
+   * instead of whichever workspace happens to be first in the host's list.
+   */
+  let openingSeatKey: string | null = null;
+
+  /** Arm the seat for one opening: only the switch mode's unfiltered root list. */
+  function armOpeningSeat(model: PanelModel): void {
+    openingSeatKey = null;
+    if (model.mode !== "switch" || model.level !== "root" || model.query !== "") return;
+    const workspaces = services.workspaces();
+    if (workspaces === undefined) return;
+    openingSeatKey = workspaceRowKey(workspaces.list.getSnapshot(), currentSessionId());
+  }
+
+  /**
+   * Seat the opening highlight on the armed row, then stand down.
+   *
+   * The seat waits for a frame with rows because the panel opens before its
+   * first load lands. It gives up silently once the reader types or drills
+   * away — the query is the ranking authority, not where the panel was opened —
+   * and a target row missing from the frame leaves the highlight on row zero.
+   */
+  function seatOpeningHighlight(model: PanelModel, rows: readonly PanelRow[]): PanelModel {
+    const key = openingSeatKey;
+    if (key === null) return model;
+    if (model.mode !== "switch" || model.level !== "root" || model.query !== "") {
+      openingSeatKey = null;
+      return model;
+    }
+    if (rows.length === 0) return model;
+    openingSeatKey = null;
+    const index = rows.findIndex(row => row.key === key);
+    return index <= 0 ? model : highlightAt(model, index, rows.length);
+  }
+
   function show(mode: PanelMode, initialQuery = ""): void {
     const current = store.getSnapshot();
     // Every entrance starts without the mark's backspace contract; the mark's
     // own path turns it on right after this returns.
     prefixEntry = false;
     const model = withQuery(modelFor(mode), initialQuery);
+    armOpeningSeat(model);
     const sessionId = currentSessionId();
     const cached = cache.get(cacheKey(
       mode,
@@ -920,10 +965,11 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     }
     const seeded = mode === "command" ? composeCommandRows(hostRows) : (cached ?? []);
     rawRows = seeded;
+    const openingRows = projectRows(seeded, model.confirmQuit, initialQuery);
     store.set({
       open: true,
-      model,
-      rows: projectRows(seeded, model.confirmQuit, initialQuery),
+      model: seatOpeningHighlight(model, openingRows),
+      rows: openingRows,
       status: "loading",
       message: null,
       notice: null,
@@ -961,6 +1007,7 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     queued = false;
     lastSignature = "";
     prefixEntry = false;
+    openingSeatKey = null;
     store.set({ open: false, status: "idle", notice: null, noticeTone: undefined });
   }
 

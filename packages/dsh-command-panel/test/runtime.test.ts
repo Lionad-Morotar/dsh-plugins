@@ -1027,6 +1027,81 @@ describe("the recent mode", () => {
   });
 });
 
+describe("the switch mode's opening highlight", () => {
+  /** A list where the session on screen is B, who lives in the second workspace. */
+  function bOnScreen(): Record<string, unknown> {
+    return {
+      ...fakeSessionsWithScope(),
+      list: {
+        getSnapshot: () =>
+          sessionList([
+            { ...SESSION_A, retainedBy: { mainView: 0 } },
+            { ...SESSION_B, retainedBy: { mainView: 1 } },
+          ]),
+        subscribe: () => () => undefined,
+      },
+    };
+  }
+
+  it("seats the highlight on the workspace holding the session on screen", async () => {
+    const h = harness({ sessions: bOnScreen() });
+    runCommand(h, "command-panel.switch");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+
+    const { rows, model } = h.store.getSnapshot();
+    expect(rows[model.highlight]?.key).toBe("workspace:ws-two");
+    h.runtime.dispose();
+  });
+
+  it("re-seats it on a fresh open, not only on the first one", async () => {
+    const h = harness({ sessions: bOnScreen() });
+    runCommand(h, "command-panel.switch");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+    h.verbs.highlight(0);
+
+    // Close, then open again: the second open starts from the cached rows, so
+    // the seating has to survive that path too, not just the first load.
+    runCommand(h, "command-panel.switch");
+    expect(h.store.getSnapshot().open).toBe(false);
+    runCommand(h, "command-panel.switch");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+
+    const { rows, model } = h.store.getSnapshot();
+    expect(rows[model.highlight]?.key).toBe("workspace:ws-two");
+    h.runtime.dispose();
+  });
+
+  it("keeps the first row when the session on screen belongs to no workspace", async () => {
+    const h = harness({
+      sessions: bOnScreen(),
+      workspaces: workspaceSnapshot([{ ...WORKSPACE_ONE, sessionIds: [SESSION_A.id] }], []),
+    });
+    runCommand(h, "command-panel.switch");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+
+    const { rows, model } = h.store.getSnapshot();
+    expect(model.highlight).toBe(0);
+    expect(rows[0]?.key).toBe("workspace:ws-one");
+    h.runtime.dispose();
+  });
+
+  it("lets the typed query keep deciding the highlight", async () => {
+    const h = harness({ sessions: bOnScreen() });
+    runCommand(h, "command-panel.switch");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+
+    h.verbs.setQuery("dsh");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+
+    // The query is the ranking authority again: B's title "dsh 插件市场调研"
+    // out-prefixes the longer workspace label, and the seat must not overrule it.
+    const { rows, model } = h.store.getSnapshot();
+    expect(model.highlight).toBe(0);
+    expect(rows[0]?.key).toBe("session:sess-b");
+    h.runtime.dispose();
+  });
+});
+
 describe("client command contributions", () => {
   it("rebuilds immediately on every opening and executes only the current available action", async () => {
     let current = SESSION_A.id;

@@ -69,16 +69,16 @@ describe("pr explorer contract", () => {
     expect(PACKAGE_NAME).toBe("dsh-pr-explorer");
     expect(VIEW_SLOT).toBe("conversation.view");
     expect(VIEW_ID).toBe("pr-explorer");
-    // Files 100, Git 110, PR 115, arch 120, board 130, review 140: the PR tab
-    // sits between Git and the architecture map.
+    // Files 100, Git 110, Branch Compare 115, arch 120, board 130, review 140:
+    // the branch comparison tab sits between Git and the architecture map.
     expect(VIEW_ORDER).toBe(115);
     expect(LOCALE_NAMESPACE).toBe("pr-explorer");
     expect(ROUTE_PREFIX).toBe("/pr-explorer/api");
   });
 
   it("translates the tab label and the empty state in both locales", () => {
-    expect(ZH["pr-explorer.tabTitle"]).toBe("PR");
-    expect(EN["pr-explorer.tabTitle"]).toBe("PR");
+    expect(ZH["pr-explorer.tabTitle"]).toBe("分支对比");
+    expect(EN["pr-explorer.tabTitle"]).toBe("Branch Compare");
     expect(ZH["pr-explorer.empty"]).toBeTruthy();
     expect(EN["pr-explorer.empty"]).toBeTruthy();
     // A key present in one dictionary and missing from the other renders as a
@@ -130,12 +130,12 @@ describe("pr explorer client entry", () => {
     const zh = createContext({ active: "zh" });
     apply(zh.ctx);
     const zhLabel = zh.slots[0]?.options.label as () => string;
-    expect(zhLabel()).toBe("PR");
+    expect(zhLabel()).toBe("分支对比");
 
     const en = createContext({ active: "en" });
     apply(en.ctx);
     const enLabel = en.slots[0]?.options.label as () => string;
-    expect(enLabel()).toBe("PR");
+    expect(enLabel()).toBe("Branch Compare");
   });
 
   it("survives the desktop double apply by replacing its own registration", () => {

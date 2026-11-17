@@ -1,6 +1,6 @@
 # dsh-pr-explorer
 
-会话顶栏的「PR」标签：工作台家族的 x...y 区间对比视图。把一次 pull request 读成一次评审，两个端点之间的提交、文件与单文件 diff，并与文件面板、Git 面板互相跳转。
+会话顶栏的「分支对比」标签：工作台家族的 x...y 区间对比视图。把一次 pull request 读成一次评审，两个端点之间的提交、文件与单文件 diff，并与文件面板、Git 面板互相跳转。
 
 ## x...y 是三点语义
 
@@ -60,7 +60,7 @@ profile 的 `package.json` 里用 `link:` 指向本包：
       name: 'dsh-pr-explorer'
 ```
 
-宿主按包名同时挂载两半：宿主半 `lib/index.js` 注册 `/pr-explorer/api` 三条只读路由，客户端半 `lib/client.js` 注册 `conversation.view` 的「PR」标签（order 115，在文件 100、Git 110 之后，架构 120 之前）。`dsh.client.inject` 声明 `dsh-workbench-core`，因为跳转要经它。装完要重启宿主，Loader 只在启动时读 patch。
+宿主按包名同时挂载两半：宿主半 `lib/index.js` 注册 `/pr-explorer/api` 三条只读路由，客户端半 `lib/client.js` 注册 `conversation.view` 的「分支对比」标签（order 115，在文件 100、Git 110 之后，架构 120 之前）。`dsh.client.inject` 声明 `dsh-workbench-core`，因为跳转要经它。装完要重启宿主，Loader 只在启动时读 patch。
 
 ## 开发
 

@@ -33,7 +33,7 @@ import type {
 
 /** The strings the entry would resolve, spelled out so a case can read them. */
 const STRINGS: PrExplorerViewStrings = {
-  title: "PR",
+  title: "分支对比",
   repoFallback: "未知仓库",
   baseLabel: "base",
   headLabel: "head",
@@ -961,13 +961,49 @@ describe("the PR view", () => {
     expect([...(listbox()?.children ?? [])].map(child => child.getAttribute("role"))).toEqual(["option"]);
   });
 
-  it("declares the list as the owner of the page keys", async () => {
+  it("declares the list as the bare owner of the page keys", async () => {
     const { runtime } = fakeRuntime({});
     await mount(runtime);
 
-    // better-keybindings releases PageUp/PageDown wholesale to an element
+    // better-keybindings releases the modifier-less page stroke to an element
     // carrying this attribute; without it the global handler would page the
-    // conversation instead of the list.
-    expect(part("list")?.getAttribute("data-page-keys")).toBe("own");
+    // conversation instead of the list. The claim is "bare" — not "own" —
+    // because the list cursor moves on the unmodified key only: the Shift
+    // chord names the session list, and it must pass through untouched.
+    expect(part("list")?.getAttribute("data-page-keys")).toBe("bare");
+  });
+
+  it("gives a chorded page key to the global layer instead of moving the selection", async () => {
+    const { runtime } = fakeRuntime({
+      compare: () => ({
+        ok: true,
+        compare: snapshot({
+          commits: {
+            commits: [commit({ hash: "a".repeat(40), subject: "oldest" }), commit({ hash: "b".repeat(40), subject: "newest" })],
+            truncated: false,
+          },
+        }),
+      }),
+    });
+    await mount(runtime);
+    const rows = [...host.querySelectorAll<HTMLElement>('[data-testid="commit-row"]')];
+    if (rows.length === 0) throw new Error("commit rows missing");
+    const selected = (): string | null =>
+      rows.find(row => row.getAttribute("aria-selected") === "true")?.textContent ?? null;
+    const before = selected();
+
+    const chord = new KeyboardEvent("keydown", {
+      key: "PageDown",
+      bubbles: true,
+      cancelable: true,
+      metaKey: true,
+      shiftKey: true,
+    });
+    await act(async () => {
+      rows[0]?.dispatchEvent(chord);
+    });
+
+    expect(chord.defaultPrevented).toBe(false);
+    expect(selected()).toBe(before);
   });
 });

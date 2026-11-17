@@ -20,11 +20,12 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, typ
 
 import { createTerminalPanel } from "./terminal-panel.tsx";
 import { pickColumn } from "./column.ts";
-import { isOutsideFloats, POPUP_SELECTOR, readDismissOutside } from "./dismiss.ts";
+import { hasOpenPopup, isOutsideFloats, readDismissOutside } from "./dismiss.ts";
 import { clampDockHeight, readDockHeight, writeDockHeight } from "./dock-height.ts";
 import { dockFrame, type DockFrame } from "./frame.ts";
 import { resolvePortal } from "./platform.ts";
 import { createDockController, type DockVisibilitySource } from "./dock-controller.ts";
+import { createDockDismissal } from "./dock-dismiss.ts";
 import { CLOSE_ARM_MS, IDLE_ARM, isArmed, pressClose, reconcileArm, type CloseArm } from "./close-arm.ts";
 import { clearFocus, focusTokenFor, initialFocusState, noteShown, requestFocus, type FocusState } from "./focus-request.ts";
 import { dockAction, detectPlatform } from "./keyboard.ts";
@@ -43,17 +44,6 @@ import { scopeLabel, sessionScope, type ScopeResolution, type ScopeSource } from
 import type { DockHost } from "./host.ts";
 import type { TerminalRack } from "./rack.ts";
 import type { Translate } from "./copy.ts";
-
-/** Popup surfaces that own Escape while they are open. */
-
-/**
- * Whether an open popup inside the dock should keep Escape.
- * @param root - the dock element.
- * @returns true when a menu, listbox or modal is open inside.
- */
-export function hasOpenPopup(root: ParentNode): boolean {
-  return root.querySelector(POPUP_SELECTOR) !== null;
-}
 
 /** What one dock mount closes over. */
 export interface DockWiring {
@@ -882,13 +872,17 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
       // lands outside every float collapses the dock through the core's own
       // switch, which is the same transition the keyboard command publishes, so
       // the processes stay alive exactly as a manual collapse leaves them.
+      const dismissal = createDockDismissal(visibility, host);
       const onPointerDown = (event: PointerEvent): void => {
         if (!readDismissOutside(deviceStorage())) return;
         if (!isOutsideFloats(event.target)) return;
-        visibility.set?.(false);
+        dismissal.hide();
       };
-      document.addEventListener("pointerdown", onPointerDown, true);
-      return () => document.removeEventListener("pointerdown", onPointerDown, true);
+      // Window rather than document: capture order is window first, so a host
+      // that stops the press at its own root still reaches this rule. The
+      // predicate below is what decides "outside", not where the listener sits.
+      window.addEventListener("pointerdown", onPointerDown, true);
+      return () => window.removeEventListener("pointerdown", onPointerDown, true);
     }, [visible, visibility]);
 
     useEffect(() => {
@@ -910,23 +904,16 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
           return;
         }
         if (hasOpenPopup(document)) return;
-        const sink = visibility.set;
-        if (sink === undefined) {
-          // An older core only has the boolean pair: keep the one sanctioned way
-          // back to chat instead of swallowing the key.
-          const current = host.currentSessionId();
-          if (current !== undefined && host.showChat(current)) {
-            event.preventDefault();
-            event.stopPropagation();
-          }
-          return;
-        }
+        // Same dismissal as a press outside, including the compat fallbacks:
+        // an older core must still answer the key instead of swallowing it.
+        if (!createDockDismissal(visibility, host).hide()) return;
         event.preventDefault();
         event.stopPropagation();
-        sink.call(visibility, false);
       };
-      document.addEventListener("keydown", onKeyDown, true);
-      return () => document.removeEventListener("keydown", onKeyDown, true);
+      // Same layer as the press rule: window capture is the first stop, so a
+      // host that swallows Escape at its own root cannot take it from the dock.
+      window.addEventListener("keydown", onKeyDown, true);
+      return () => window.removeEventListener("keydown", onKeyDown, true);
     }, [visible, visibility, host]);
 
     useEffect(() => {

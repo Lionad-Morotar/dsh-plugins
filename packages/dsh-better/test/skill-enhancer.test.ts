@@ -721,6 +721,7 @@ describe("renderParamPanel", () => {
     readonly match?: ParamDraftMatch;
     readonly occurrences?: readonly { readonly offset: number; readonly length: number }[];
     readonly actions?: boolean;
+    readonly selected?: number;
   } = {}): { panel: StubNode; inserted: Recorded[]; prevented: unknown[] } {
     const { doc } = stubDocument();
     const inserted: Recorded[] = [];
@@ -738,6 +739,7 @@ describe("renderParamPanel", () => {
       name: options.match?.name ?? "flow-workflow",
       match: options.match ?? MATCH,
       params: options.params ?? PARAMS,
+      selected: options.selected ?? 0,
       getActions: () => actions,
       getDraft: () => options.draft ?? DRAFT,
       getOccurrences: () => options.occurrences ?? [],
@@ -836,6 +838,27 @@ describe("renderParamPanel", () => {
   it("keeps the title when there is nothing to insert", () => {
     const { panel } = build({ actions: false });
     expect(findByClass(panel, "dsh-better-skill-params-title")?.textContent).toBe("/flow-workflow");
+  });
+
+  /** The panel's candidate rows, in paint order. */
+  function rowsOf(panel: StubNode): StubNode[] {
+    return panel.children.filter(child => namesOf(child).includes("dsh-better-skill-panel-param"));
+  }
+
+  it("marks the row the keyboard highlight sits on", () => {
+    // The arrows move the highlight, so the current row has to be visible
+    // without the pointer: the same deal the catalogue panel's selected class
+    // struck for its own rows.
+    const { panel } = build({ selected: 1 });
+    const rows = rowsOf(panel);
+    expect(namesOf(rows[1]!).includes("dsh-better-skill-panel-param-selected")).toBe(true);
+    expect(namesOf(rows[0]!)).not.toContain("dsh-better-skill-panel-param-selected");
+  });
+
+  it("marks exactly one row even when several could paint", () => {
+    const { panel } = build({ selected: 0 });
+    expect(classesOf(panel).filter(name => name === "dsh-better-skill-panel-param-selected")).toHaveLength(1);
+    expect(namesOf(rowsOf(panel)[0]!).includes("dsh-better-skill-panel-param-selected")).toBe(true);
   });
 
   it("renders at a fixed width that ignores the box", () => {

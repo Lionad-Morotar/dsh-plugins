@@ -143,6 +143,14 @@ export interface SearchHit {
   readonly start: number;
   readonly end: number;
   readonly snippet: string;
+  /**
+   * The exact text this hit matched.
+   *
+   * The client paints only what is rendered, so it cannot rebuild the host's hit
+   * order; sending the matched string lets it find the same occurrence inside the
+   * row the hit points at instead of guessing by position.
+   */
+  readonly text: string;
 }
 
 /** A validated, compiled request. */
@@ -357,6 +365,7 @@ function scanUnit(state: ScanState, unit: ExtractedText): void {
           start,
           end,
           snippet: snippetOf(text, start, end),
+          text: match[0],
         });
         perEvent += 1;
       } else if (perEvent >= MAX_HITS_PER_EVENT) {

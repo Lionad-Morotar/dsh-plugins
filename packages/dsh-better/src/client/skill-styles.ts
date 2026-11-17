@@ -119,6 +119,12 @@ export const SKILL_ENHANCER_SHEET = `
   outline: 2px solid var(--dsw-alias-state-business-primary);
   outline-offset: 1px;
 }
+/* The keyboard moves the highlight, so it has to be visible without the pointer:
+   the same fill as hover, because a row that is current and a row under the
+   pointer mean the same thing here — the same deal the catalogue panel struck. */
+.dsh-better-skill-panel-param-selected {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
 .dsh-better-skill-panel-param-flag {
   flex: none;
   color: var(--dsw-alias-state-business-primary);

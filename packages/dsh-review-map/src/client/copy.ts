@@ -14,7 +14,7 @@
  * view, so a language that puts the value first can say so.
  */
 export const ZH: Record<string, string> = {
-  "review-map.tabTitle": "评审",
+  "review-map.tabTitle": "本地评审",
 
   // Header
   "review-map.repoFallback": "未知仓库",
@@ -91,7 +91,7 @@ export const ZH: Record<string, string> = {
 };
 
 export const EN: Record<string, string> = {
-  "review-map.tabTitle": "Review",
+  "review-map.tabTitle": "Local Review",
 
   // Header
   "review-map.repoFallback": "Unknown repository",
