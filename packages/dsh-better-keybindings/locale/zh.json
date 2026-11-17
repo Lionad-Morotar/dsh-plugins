@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "键盘修正",
-    "description": "输入框里按 Home/End 移动光标而不是滚动会话，PageUp/PageDown 变半屏翻页，按住 Shift 翻左侧会话列表。"
+    "description": "输入框里按 Home/End 移动光标，PageUp/PageDown 按半屏翻页，并用默认组合切换会话、子代理与变更请求。"
   }
 }

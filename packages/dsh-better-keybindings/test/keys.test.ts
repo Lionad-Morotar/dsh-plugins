@@ -10,17 +10,54 @@ import {
   isBody,
   landsInScrollport,
   matchCaretKey,
+  matchForgeShortcut,
   matchScrollKey,
+  matchSessionShortcut,
+  matchSubagentShortcut,
   routePage,
   type PageRouteInput,
   type caretTarget,
 } from "../src/client/keys.ts";
 
-type Mods = Partial<{ altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; isComposing: boolean }>;
+type Mods = Partial<{ code: string; altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; isComposing: boolean }>;
 
 function key(k: string, mods: Mods = {}) {
   return { key: k, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, isComposing: false, ...mods };
 }
+
+describe("new navigation shortcuts", () => {
+  it("matches Shift+Command+Arrow on macOS and the Ctrl variant separately", () => {
+    expect(matchSessionShortcut(key("ArrowDown", { metaKey: true, shiftKey: true }), "macos")).toEqual({ direction: "next", crossWorkspace: false });
+    expect(matchSessionShortcut(key("ArrowUp", { metaKey: true, shiftKey: true, ctrlKey: true }), "macos")).toEqual({ direction: "previous", crossWorkspace: true });
+    expect(matchSessionShortcut(key("ArrowDown", { metaKey: true, shiftKey: true, altKey: true }), "macos")).toBeNull();
+    expect(matchSessionShortcut(key("ArrowDown", { ctrlKey: true, shiftKey: true }), "windows")).toBeNull();
+  });
+
+  it("matches Command+U family only with the exact modifier set", () => {
+    expect(matchSubagentShortcut(key("u", { metaKey: true }))).toEqual({ action: "open" });
+    expect(matchSubagentShortcut(key("U", { metaKey: true, shiftKey: true }))).toEqual({ action: "parent" });
+    expect(matchSubagentShortcut(key("u", { metaKey: true, shiftKey: true, ctrlKey: true }))).toEqual({ action: "root" });
+    expect(matchSubagentShortcut(key("u", { metaKey: true, altKey: true }))).toBeNull();
+  });
+
+  it("leaves both families to the IME", () => {
+    expect(matchSessionShortcut(key("ArrowDown", { metaKey: true, shiftKey: true, isComposing: true }), "macos")).toBeNull();
+    expect(matchSubagentShortcut(key("u", { metaKey: true, isComposing: true }))).toBeNull();
+  });
+
+  it("matches Control+] by key or physical code and nothing wider", () => {
+    expect(matchForgeShortcut(key("]", { ctrlKey: true }), "macos")).toEqual({ action: "toggle" });
+    expect(matchForgeShortcut(key("+", { code: "BracketRight", ctrlKey: true }), "macos")).toEqual({ action: "toggle" });
+    expect(matchForgeShortcut(key("]", { ctrlKey: true, metaKey: true }), "macos")).toBeNull();
+    expect(matchForgeShortcut(key("]", { ctrlKey: true, shiftKey: true }), "macos")).toBeNull();
+    expect(matchForgeShortcut(key("]", { ctrlKey: true, altKey: true }), "macos")).toBeNull();
+    expect(matchForgeShortcut(key("]", { ctrlKey: true, isComposing: true }), "macos")).toBeNull();
+    expect(matchForgeShortcut(key("]"), "macos")).toBeNull();
+    expect(matchForgeShortcut(key("BracketRight", { ctrlKey: true }), "macos")).toBeNull();
+    expect(matchForgeShortcut(key("]", { ctrlKey: true }), "windows")).toBeNull();
+    expect(matchForgeShortcut(key("]", { ctrlKey: true }), "linux")).toBeNull();
+  });
+});
 
 describe("plain Home/End", () => {
   it("Home moves backward to the line boundary", () => {
@@ -184,21 +221,50 @@ describe("page routing", () => {
 });
 
 describe("page key ownership", () => {
-  const whoseAncestorMatches = (found: boolean) => ({
-    closest: () => (found ? {} : null),
+  /** No modifier held: the stroke a row cursor moves on. */
+  const bare = { alt: false, ctrl: false, meta: false, shift: false };
+
+  /** A stand-in element whose closest() reports one owner with that value. */
+  const insideSurface = (value: string | null) => ({
+    closest: (selector: string) => (selector === "[data-page-keys]" ? { getAttribute: () => value } : null),
   });
 
-  it("recognizes a target inside a surface that owns the page keys", () => {
-    expect(claimsPageKeys(whoseAncestorMatches(true) as unknown as EventTarget, '[data-page-keys="own"]')).toBe(true);
+  it("an owner claiming the whole family keeps every stroke, modifiers included", () => {
+    // The terminal is the whole-family surface: it forwards the page keys to
+    // the program it runs, and that program may want them with modifiers.
+    expect(claimsPageKeys(insideSurface("own") as unknown as EventTarget, bare)).toBe(true);
+    expect(claimsPageKeys(insideSurface("own") as unknown as EventTarget, { ...bare, shift: true })).toBe(true);
+    expect(
+      claimsPageKeys(insideSurface("own") as unknown as EventTarget, { ...bare, meta: true, shift: true }),
+    ).toBe(true);
   });
 
-  it("rejects a target outside it", () => {
-    expect(claimsPageKeys(whoseAncestorMatches(false) as unknown as EventTarget, '[data-page-keys="own"]')).toBe(false);
+  it("a bare-claiming list keeps the modifier-less stroke", () => {
+    // The row cursor moves on the bare key; that stroke stays with the pane.
+    expect(claimsPageKeys(insideSurface("bare") as unknown as EventTarget, bare)).toBe(true);
+  });
+
+  it("a bare-claiming list gives up every chord, Shift included", () => {
+    // Shift names the session list outright and ⌘/Ctrl page strokes are the
+    // plugin's to route; the pane's own keymap refuses modifiers, so keeping
+    // the chord would only leave it to a native scroll of the pane.
+    expect(claimsPageKeys(insideSurface("bare") as unknown as EventTarget, { ...bare, shift: true })).toBe(false);
+    expect(claimsPageKeys(insideSurface("bare") as unknown as EventTarget, { ...bare, meta: true })).toBe(false);
+    expect(claimsPageKeys(insideSurface("bare") as unknown as EventTarget, { ...bare, ctrl: true })).toBe(false);
+    expect(claimsPageKeys(insideSurface("bare") as unknown as EventTarget, { ...bare, alt: true })).toBe(false);
+    expect(
+      claimsPageKeys(insideSurface("bare") as unknown as EventTarget, { ...bare, meta: true, shift: true }),
+    ).toBe(false);
+  });
+
+  it("an unknown claim value claims nothing", () => {
+    expect(claimsPageKeys(insideSurface("next") as unknown as EventTarget, bare)).toBe(false);
+    expect(claimsPageKeys(insideSurface(null) as unknown as EventTarget, bare)).toBe(false);
   });
 
   it("tolerates a null or non-element target", () => {
-    expect(claimsPageKeys(null, '[data-page-keys="own"]')).toBe(false);
-    expect(claimsPageKeys({} as EventTarget, '[data-page-keys="own"]')).toBe(false);
+    expect(claimsPageKeys(null, bare)).toBe(false);
+    expect(claimsPageKeys({} as EventTarget, bare)).toBe(false);
   });
 });
 

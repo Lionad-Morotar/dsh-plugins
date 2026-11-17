@@ -10,9 +10,9 @@
  * so the stroke never reaches the machinery that attributes a keydown to "the
  * user wants to read instead of following the stream".
  *
- * The listener is narrow on purpose: only Home/End, only with an editable
- * target, only without Alt. Everything else falls through untouched, so the
- * chat area keeps its own Home/End whenever no text field is focused.
+ * Caret handling is narrow on purpose: Home/End only claim editable targets
+ * without Alt. Navigation chords are separate, explicit modifier families, and
+ * the subagent arrows are scoped to the host's open tree panel.
  */
 import {
   claimsPageKeys,
@@ -20,10 +20,15 @@ import {
   isBody,
   landsInScrollport,
   matchCaretKey,
+  matchForgeShortcut,
   matchScrollKey,
+  matchSessionShortcut,
+  matchSubagentShortcut,
   routePage,
   type CaretKeyEvent,
+  type ShortcutPlatform,
 } from "./keys.ts";
+import { isSubagentHostEvent, type NavigationRuntime } from "./navigation-runtime.ts";
 import { moveRichText, moveTextField, type CaretSelection, type TextFieldLike } from "./caret.ts";
 import {
   isScrollable,
@@ -41,6 +46,8 @@ import {
 /** The window events this plugin wires, keyed like the DOM's own event maps. */
 interface KeysWindowEventMap {
   keydown: KeyboardEvent;
+  keyup: KeyboardEvent;
+  blur: Event;
   mousemove: MouseEvent;
 }
 
@@ -59,6 +66,39 @@ export interface KeysWindow {
   ): void;
   dispatchEvent(event: Event): boolean;
   getComputedStyle?(element: Element): { overflowY: string; overflowX: string };
+  /**
+   * Frame clock. Absent under jsdom and in any engine without it; a page step
+   * then lands at once instead of animating.
+   */
+  requestAnimationFrame?(callback: (time: number) => void): number;
+  cancelAnimationFrame?(handle: number): void;
+  /** Event constructor; absent where the engine has no keyboard events. */
+  KeyboardEvent?: new (type: string, init?: KeyboardEventInit) => KeyboardEvent;
+  /** Motion preference; absent wherever the browser cannot answer. */
+  matchMedia?(query: string): { matches: boolean };
+  performance?: { now(): number };
+}
+
+/**
+ * How long one page step takes. Short enough to stay out of the reader's way,
+ * long enough that the eye can follow the content instead of seeing a cut.
+ */
+export const PAGE_STEP_MS = 200;
+
+/**
+ * How fast a held key keeps travelling after its half page lands.
+ *
+ * Slow enough to aim with: a quarter of a 960px viewport takes about a second,
+ * so releasing lands within a line or two of where the reader meant to stop.
+ */
+export const PAGE_CRUISE_PX_PER_MS = 0.24;
+
+/** Longest frame gap a cruise pays out in one go; beyond it the page was away. */
+const PAGE_CRUISE_MAX_FRAME_MS = 64;
+
+/** Ease-in-out cubic: a page step starts and stops without a jolt. */
+export function easeInOut(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
 }
 
 export interface AppDeps {
@@ -83,6 +123,10 @@ export interface AppDeps {
    * never implemented document.elementFromPoint. Defaults to the real one.
    */
   pointerElementAt?: (x: number, y: number) => Element | null;
+  /** Navigation actions shared by the raw web fallback and host commands. */
+  navigation?: NavigationRuntime;
+  /** Platform used by the local fallback matcher. */
+  platform?: ShortcutPlatform;
 }
 
 const DEFAULT_EXCLUDE_SELECTOR = "[data-conversation-scroll]";
@@ -112,12 +156,21 @@ const SIDEBAR_ROW_SELECTOR = "[data-row-key], [role=tree] > [role=treeitem]";
 /**
  * The attribute a surface sets when its own keymap owns PageUp/PageDown.
  *
- * List panes move a row cursor half a viewport and scroll after it; the terminal
- * forwards the keys to the program it runs. A global page step here would either
- * scroll a pane whose cursor stayed behind or eat a keystroke the program was
- * waiting for, so the surface says which one it is.
+ * The value names the contract: `own` claims the whole family (the terminal
+ * forwards every stroke to the program it runs), `bare` claims only the
+ * modifier-less stroke (a list pane whose row cursor refuses chords — Shift
+ * names the session list, Ctrl/Meta follow the pointer). The vocabulary lives
+ * in {@link claimsPageKeys}; this constant only finds the declaring ancestor.
  */
-const PAGE_KEYS_OWNER_SELECTOR = '[data-page-keys="own"]';
+const PAGE_KEYS_SELECTOR = "[data-page-keys]";
+const SUBAGENT_PANEL_SELECTOR = "[data-subagent-panel]";
+const NAVIGATION_MODAL_SELECTOR = '[data-shortcut-modal], [role="dialog"][aria-modal="true"]';
+
+function hasBlockingNavigationModal(document: Document): boolean {
+  return [...document.querySelectorAll(NAVIGATION_MODAL_SELECTOR)].some(
+    element => !element.matches(SUBAGENT_PANEL_SELECTOR),
+  );
+}
 
 export interface KeysApp {
   /** Mount the window listener. Returns the symmetric teardown. */
@@ -138,12 +191,101 @@ export function createApp(deps: AppDeps = {}): KeysApp {
   const excludeSelector = deps.excludeSelector ?? DEFAULT_EXCLUDE_SELECTOR;
   const scrollportSelector = deps.scrollportSelector ?? DEFAULT_SCROLLPORT_SELECTOR;
   const pointerElementAt = deps.pointerElementAt ?? ((x: number, y: number) => win.document.elementFromPoint(x, y) ?? null);
+  const platform = deps.platform ?? "macos";
+  const navigation = deps.navigation;
 
   // Where the pointer was last seen, viewport coordinates. mousemove only ever
   // writes these two numbers — no layout reads on a hot path — and the initial
   // off-screen value makes the first hit test miss, which falls the key back
   // to the transcript exactly as if the pointer had never entered the window.
   const lastPointer = { x: -1, y: -1 };
+
+  /**
+   * One held page key on one container: its half-page step, then a slow cruise
+   * until the key comes up. A container holds one at a time, and a different
+   * key or a fresh press takes over from wherever the last one reached.
+   */
+  interface PageRun {
+    cancelled: boolean;
+    /** The step has landed; the box now creeps while the key stays down. */
+    phase: "step" | "cruise";
+    /** The key came up before the step landed, so nothing may follow it. */
+    released: boolean;
+    direction: -1 | 1;
+  }
+
+  /** Iterable on purpose: releasing a key has to reach every box it started. */
+  const runs = new Map<HTMLElement, PageRun>();
+
+  /** Set while the plugin is raising its own intent event into the scrollport. */
+  let announcing = false;
+
+  /** Abandon the run on this container, if any. */
+  function stopPageStep(box: HTMLElement): void {
+    const run = runs.get(box);
+    if (run === undefined) return;
+    run.cancelled = true;
+    runs.delete(box);
+  }
+
+  /**
+   * Tell the conversation's scrollport that the reader is paging it.
+   *
+   * The host keeps two mechanisms that hold the scroll position: following the
+   * tail (a native smooth scroll that keeps writing its own target) and
+   * preserving the anchor row while older history commits (it measures a row,
+   * lets the content grow, then writes that row back). Both are switched off by
+   * one thing only — a reading intent on the scrollport itself: the host
+   * listens, in the capture phase, for `wheel`, `touchstart`, `pointerdown`,
+   * `keydown` and `beforematch`.
+   *
+   * A page key reaches neither listener. Strokes are reported at the focused
+   * element, and when nothing focused sits inside the transcript the event
+   * never travels through the scrollport at all; when the composer does sit
+   * inside it, the host skips keys aimed at `[data-composer-seat]` on purpose.
+   * So the host goes on holding the position and writes it back over the step,
+   * which reads as a dead key — or, with the step animated, as a page that
+   * scrolls and then returns. The reader's own observation matches: paging
+   * starts working after clicking the transcript, because that click is the
+   * `pointerdown` the host was waiting for.
+   *
+   * Re-raising the stroke on the scrollport restores exactly that signal, and
+   * nothing else: the event does not bubble, so no global shortcut handler
+   * sees a key the reader did not press twice.
+   */
+  function announceReaderIntent(box: HTMLElement, direction: -1 | 1): void {
+    const Keyboard = win.KeyboardEvent;
+    if (Keyboard === undefined) return;
+    announcing = true;
+    try {
+      box.dispatchEvent(
+        new Keyboard("keydown", { key: direction === -1 ? "PageUp" : "PageDown", bubbles: false, cancelable: true }),
+      );
+    } finally {
+      announcing = false;
+    }
+  }
+
+  /**
+   * Handle a page key coming up.
+   *
+   * A cruise ends on the spot: that is the whole point of it, travel far and
+   * let go where you mean to stop. A step already under way is left to finish,
+   * because that press was meant, but it is marked so nothing follows it —
+   * otherwise a quick tap would finish its half page and then keep creeping
+   * with no key held.
+   */
+  function releaseKey(direction: -1 | 1): void {
+    for (const [box, run] of runs) {
+      if (run.direction !== direction) continue;
+      if (run.phase === "step") {
+        run.released = true;
+        continue;
+      }
+      run.cancelled = true;
+      runs.delete(box);
+    }
+  }
 
   function richCaretRect(): Rect | null {
     if (deps.caretRect !== undefined) return deps.caretRect();
@@ -348,15 +490,112 @@ export function createApp(deps: AppDeps = {}): KeysApp {
    * The destination is computed and clamped here rather than handed to
    * `scrollBy`, so a no-op at either end never emits a scroll event the host
    * would attribute to a reading intent.
+   *
+   * The step animates over {@link PAGE_STEP_MS} with an ease-in-out curve, so
+   * the reader can follow the content instead of seeing a cut.
+   *
+   * Holding the key is one gesture, not a stream of them: the operating system
+   * repeats the keydown while it is down, and treating each repeat as a press
+   * is what made a held PageUp stutter — half a page, a crawl, then another
+   * half page on release. A repeat therefore only confirms the key is down; it
+   * never restarts the step. Once the step lands, a held key cruises at
+   * {@link PAGE_CRUISE_PX_PER_MS} until released, which is what lets the reader
+   * travel far and then stop exactly where they want.
    */
-  function pageContainer(box: HTMLElement, direction: -1 | 1, fraction: number): void {
+  function pageContainer(box: HTMLElement, direction: -1 | 1, fraction: number, repeat = false): void {
+    if (repeat && [...runs.values()].some((run) => !run.cancelled && run.direction === direction)) {
+      // An operating-system repeat, not a new press: a run already owns this
+      // key. Swallowing it is what stops a held key from restarting the step
+      // dozens of times a second — including when the pointer drifted to
+      // another container mid-hold, which must not start a second step there.
+      return;
+    }
+    if (box.matches(scrollportSelector)) announceReaderIntent(box, direction);
+    const start = box.scrollTop;
     const landing = pageTarget(
-      { scrollTop: box.scrollTop, scrollHeight: box.scrollHeight, clientHeight: box.clientHeight },
+      { scrollTop: start, scrollHeight: box.scrollHeight, clientHeight: box.clientHeight },
       direction,
       fraction,
     );
     if (!landing.moved) return;
-    box.scrollTop = landing.top;
+    // Stop any animation already running on this box before writing. Following
+    // the tail is a native smooth scroll, and while one is in flight the host
+    // keeps writing its own target back over anything else, so a step written
+    // here is dragged to the floor and the key reads as dead. An instant scroll
+    // to the current position ends the animation without moving anything.
+    stopPageStep(box);
+    box.scrollTo?.({ top: box.scrollTop, left: box.scrollLeft, behavior: "instant" });
+    const run: PageRun = { cancelled: false, phase: "step", released: false, direction };
+    runs.set(box, run);
+    const target = landing.top;
+    const raf = win.requestAnimationFrame;
+    const reduced = win.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true;
+    if (raf === undefined || reduced) {
+      box.scrollTop = target;
+      // No frames to cruise on, so the run only stands guard: it swallows the
+      // key's own repeats until the key comes up.
+      run.phase = "cruise";
+      return;
+    }
+    // Narrowed once here: the branches below are closures, and an optional
+    // member read does not stay narrowed across them.
+    const schedule = raf;
+    const clock = (): number => win.performance?.now?.() ?? Date.now();
+    const from = box.scrollTop;
+    const began = clock();
+    // Each frame moves by the difference from the last one, never to an
+    // absolute target. Loading older history shifts the whole coordinate space
+    // under the animation; a relative step rides that shift instead of undoing
+    // it, so the reader keeps both the eased motion and the freshly prepended
+    // history.
+    let travelled = 0;
+    const frame = (): void => {
+      if (run.cancelled || !box.isConnected) return;
+      const progress = Math.min(1, (clock() - began) / PAGE_STEP_MS);
+      const wanted = (target - from) * easeInOut(progress);
+      const step = wanted - travelled;
+      travelled = wanted;
+      if (step !== 0) {
+        const floor = box.scrollHeight - box.clientHeight;
+        box.scrollTop = Math.max(0, Math.min(floor, box.scrollTop + step));
+      }
+      if (progress >= 1) {
+        if (run.released) {
+          runs.delete(box);
+          return;
+        }
+        // Still held: creep from the landing instead of stopping dead.
+        run.phase = "cruise";
+        cruise();
+        return;
+      }
+      schedule(frame);
+    };
+    schedule(frame);
+
+    /** Travel slowly while the key stays down, and stop the instant it lifts. */
+    function cruise(): void {
+      let last = clock();
+      const creep = (): void => {
+        if (run.cancelled || !box.isConnected) return;
+        const now = clock();
+        // A frame gap this long means the page was hidden or busy; creep one
+        // normal frame's worth rather than jumping.
+        const elapsed = Math.min(now - last, PAGE_CRUISE_MAX_FRAME_MS);
+        last = now;
+        const floor = Math.max(0, box.scrollHeight - box.clientHeight);
+        const next = Math.max(0, Math.min(floor, box.scrollTop + direction * PAGE_CRUISE_PX_PER_MS * elapsed));
+        if (next !== box.scrollTop) box.scrollTop = next;
+        if (next === 0 || next === floor) {
+          // The end of the content is a natural stop; nothing left to travel.
+          runs.delete(box);
+          return;
+        }
+        schedule(creep);
+      };
+      schedule(creep);
+    }
+
   }
 
   /**
@@ -365,26 +604,90 @@ export function createApp(deps: AppDeps = {}): KeysApp {
    * `target` is an event target, not an element: a stroke reported at
    * `document` (the no-focus reading state) has no `closest` at all.
    */
-  function pageTranscript(target: EventTarget | null, direction: -1 | 1, fraction: number): void {
+  function pageTranscript(target: EventTarget | null, direction: -1 | 1, fraction: number, repeat = false): void {
     const element = target as Element | null;
     const anchor =
       element !== null && typeof element === "object" && typeof element.closest === "function" ? element : null;
     const box = (anchor?.closest(scrollportSelector) ?? win.document.querySelector(scrollportSelector)) as HTMLElement | null;
     if (box === null) return;
-    pageContainer(box, direction, fraction);
+    pageContainer(box, direction, fraction, repeat);
   }
 
   return {
     apply(): () => void {
       const onKeyDown = (event: KeyboardEvent): void => {
+        // Our own reading-intent event, raised on the scrollport and caught by
+        // this same capture listener on its way down.
+        if (announcing || isSubagentHostEvent(event)) return;
         const like: CaretKeyEvent = {
           key: event.key,
+          code: event.code,
           altKey: event.altKey,
           ctrlKey: event.ctrlKey,
           metaKey: event.metaKey,
           shiftKey: event.shiftKey,
           isComposing: event.isComposing,
         };
+
+        // Esc belongs to the host panel. Cancel only our delayed reopen so an
+        // intentional dismissal cannot be undone by a pending session switch.
+        if (event.key === "Escape") navigation?.cancelSubagentReopen();
+
+        // Navigation and the change-request toggle are a small local fallback for
+        // Web and for hosts that do not expose the native shortcut service. On
+        // Desktop the native command runs before this listener and marks the
+        // event handled, so this branch cannot double-open or double-switch.
+        if (!event.defaultPrevented && navigation !== undefined && !hasBlockingNavigationModal(win.document)) {
+          // A held chord must not flap the panel: hosts skip repeats too.
+          if (matchForgeShortcut(like, platform) !== null) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) navigation.toggleForgePanel();
+            return;
+          }
+          const panelOpen = navigation.isSubagentPanelOpen();
+          if (
+            panelOpen
+            && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+            && event.key === "ArrowLeft"
+          ) {
+            const returned = navigation.goParent(false);
+            if (returned) {
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
+          }
+          if (
+            panelOpen
+            && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+            && (event.key === "ArrowUp" || event.key === "ArrowDown")
+          ) {
+            const moved = navigation.moveSubagent(event.key === "ArrowUp" ? "previous" : "next");
+            if (moved) {
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
+          }
+          if (!panelOpen && !event.repeat) {
+            const sessionAction = matchSessionShortcut(like, platform);
+            if (sessionAction !== null) {
+              event.preventDefault();
+              event.stopPropagation();
+              navigation.navigateSession(sessionAction.direction, sessionAction.crossWorkspace);
+              return;
+            }
+          }
+          const subagentAction = matchSubagentShortcut(like);
+          if (subagentAction !== null) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (subagentAction.action === "open") navigation.openSubagentPanel();
+            else navigation.goParent(subagentAction.action === "root");
+            return;
+          }
+        }
 
         // The key match runs before any DOM probe: matchScrollKey is a pure
         // map lookup, and the no-focus reading state sees every keydown
@@ -395,8 +698,19 @@ export function createApp(deps: AppDeps = {}): KeysApp {
         const focusTarget = classifyTarget(event.target);
         // A surface that owns the page keys keeps them untouched. Checked before
         // any routing so neither the pointer chain nor the transcript fallback
-        // can claim a stroke the surface is about to handle.
-        if (scroll !== null && claimsPageKeys(event.target, PAGE_KEYS_OWNER_SELECTOR)) return;
+        // can claim a stroke the surface is about to handle. The claim is read
+        // with the stroke's modifiers: a bare-claiming list keeps only the
+        // modifier-less stroke, so the Shift chord (the session list) and the
+        // Ctrl/Meta page strokes still route globally when focus sits in it.
+        if (
+          scroll !== null
+          && claimsPageKeys(event.target, {
+            alt: like.altKey,
+            ctrl: like.ctrlKey,
+            meta: like.metaKey,
+            shift: like.shiftKey,
+          })
+        ) return;
         if (scroll !== null && scroll.target === "sidebar") {
           // Shift names the session list outright, so none of the three
           // levels below run: a focused composer, the pointer and the
@@ -409,7 +723,7 @@ export function createApp(deps: AppDeps = {}): KeysApp {
           // whatever holds focus.
           if (focusTarget !== "none") event.stopPropagation();
           const box = sidebarScroller();
-          if (box !== null) pageContainer(box, scroll.direction, scroll.fraction);
+          if (box !== null) pageContainer(box, scroll.direction, scroll.fraction, event.repeat);
           return;
         }
         if (scroll !== null && focusTarget === "none" && landsInSidebarRow(event.target)) {
@@ -418,7 +732,7 @@ export function createApp(deps: AppDeps = {}): KeysApp {
           // surface outright; here the focused row names it.
           event.preventDefault();
           const box = sidebarScroller();
-          if (box !== null) pageContainer(box, scroll.direction, scroll.fraction);
+          if (box !== null) pageContainer(box, scroll.direction, scroll.fraction, event.repeat);
           return;
         }
         if (scroll !== null) {
@@ -460,11 +774,11 @@ export function createApp(deps: AppDeps = {}): KeysApp {
           if (editableFocused) event.stopPropagation();
 
           if (route === "pointer" && pointerBox !== null) {
-            pageContainer(pointerBox, scroll.direction, scroll.fraction);
+            pageContainer(pointerBox, scroll.direction, scroll.fraction, event.repeat);
             return;
           }
           if (route === "transcript") {
-            pageTranscript(event.target, scroll.direction, scroll.fraction);
+            pageTranscript(event.target, scroll.direction, scroll.fraction, event.repeat);
             return;
           }
           if (route === "field") {
@@ -472,7 +786,7 @@ export function createApp(deps: AppDeps = {}): KeysApp {
             // when no container answers, because a dead key beats a full
             // native page of some ancestor.
             const box = nearestScrollable(focusElement);
-            if (box !== null) pageContainer(box, scroll.direction, scroll.fraction);
+            if (box !== null) pageContainer(box, scroll.direction, scroll.fraction, event.repeat);
             return;
           }
         }
@@ -496,18 +810,45 @@ export function createApp(deps: AppDeps = {}): KeysApp {
         revealRichText(event.target as Element);
       };
 
+      /**
+       * End a cruise the moment its key lifts, so the reader stops where they
+       * are. A half-page step already under way is left to finish: that press
+       * was meant, and cutting it short would feel like a dropped keystroke.
+       */
+      const onKeyUp = (event: KeyboardEvent): void => {
+        const direction = event.key === "PageUp" ? -1 : event.key === "PageDown" ? 1 : null;
+        if (direction === null) return;
+        releaseKey(direction);
+      };
+
+      /** A window that loses focus will never deliver its keyup. */
+      const onBlur = (): void => {
+        for (const [box, run] of runs) {
+          if (run.phase !== "cruise") continue;
+          run.cancelled = true;
+          runs.delete(box);
+        }
+      };
+
       const onMouseMove = (event: MouseEvent): void => {
         lastPointer.x = event.clientX;
         lastPointer.y = event.clientY;
       };
 
       win.addEventListener("keydown", onKeyDown, { capture: true });
+      win.addEventListener("keyup", onKeyUp, { capture: true });
+      // Losing focus mid-hold never delivers the keyup, so the window's own
+      // blur is the other place a cruise can stop.
+      win.addEventListener("blur", onBlur, { capture: true });
       // Passive: the handler only records coordinates, so there is nothing it
       // would ever need preventDefault for.
       win.addEventListener("mousemove", onMouseMove, { passive: true });
       return () => {
         win.removeEventListener("keydown", onKeyDown, { capture: true });
+        win.removeEventListener("keyup", onKeyUp, { capture: true });
+        win.removeEventListener("blur", onBlur, { capture: true });
         win.removeEventListener("mousemove", onMouseMove);
+        for (const box of [...runs.keys()]) stopPageStep(box);
       };
     },
   };
