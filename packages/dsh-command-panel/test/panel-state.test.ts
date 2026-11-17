@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  PANEL_MODES,
   back,
   clampHighlight,
   dismissOnSessionSwitch,
@@ -14,6 +15,7 @@ import {
   reconciled,
   withQuery,
 } from "../src/client/panel-state.ts";
+import { confirmIntent } from "../src/client/panel.ts";
 
 describe("modelFor", () => {
   it("starts at the top level with no query", () => {
@@ -202,6 +204,33 @@ describe("quit confirmation", () => {
     if (result.kind !== "model") return;
     expect(result.model.confirmQuit).toBe(false);
     expect(modelFor("command").confirmQuit).toBe(false);
+  });
+});
+
+describe("recent mode", () => {
+  it("is a built-in mode beside the original three", () => {
+    expect([...PANEL_MODES]).toEqual(
+      expect.arrayContaining(["navigate", "command", "switch", "recent"]),
+    );
+  });
+
+  it("has no second level: back closes instead of climbing", () => {
+    expect(back(modelFor("recent")).kind).toBe("close");
+  });
+
+  it("reads every confirm chord as the plain accept", () => {
+    // recent 没有文件可 reveal、没有第二级可跳：和弦若分流就成了死键，
+    // 一个键只留一种意思。
+    const chords = [
+      { key: "Enter", metaKey: false, ctrlKey: false, shiftKey: false },
+      { key: "Enter", metaKey: true, ctrlKey: false, shiftKey: false },
+      { key: "Enter", metaKey: false, ctrlKey: true, shiftKey: false },
+      { key: "Tab", metaKey: true, ctrlKey: false, shiftKey: false },
+      { key: "Enter", metaKey: false, ctrlKey: false, shiftKey: true },
+    ];
+    for (const chord of chords) {
+      expect(confirmIntent(chord, "recent"), JSON.stringify(chord)).toBe("accept");
+    }
   });
 });
 

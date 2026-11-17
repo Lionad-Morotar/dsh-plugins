@@ -119,6 +119,10 @@ export type ConfirmIntent = "reveal" | "sidebar" | "first" | "accept";
  * panel answers Tab as a second confirm key, so folding shift in there would
  * silently take a focus gesture.
  *
+ * Recent mode is the exception that takes no accent at all: it has no file to
+ * reveal and no second level to skip, so a chord that detoured would be a dead
+ * key. One key, one meaning.
+ *
  * @param event - the key, read for its `key` and its three modifiers.
  * @param mode - the mode the key is being read in.
  * @returns the destination the runtime should act on.
@@ -132,6 +136,7 @@ export function confirmIntent(
   },
   mode: PanelMode,
 ): ConfirmIntent {
+  if (mode === "recent") return "accept";
   if (event.metaKey || event.ctrlKey) return mode === "switch" ? "first" : "reveal";
   if (event.shiftKey && event.key === "Enter") return "sidebar";
   return "accept";

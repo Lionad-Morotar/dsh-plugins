@@ -1,11 +1,12 @@
 /**
  * One loader per mode.
  *
- * Three different data planes answer the same interaction, so this module is
+ * Four different data planes answer the same interaction, so this module is
  * where the differences are contained: files come from the host's bounded file
  * index over a Remote, commands from the host's own registry, and sessions from
- * two client-side snapshots. Everything downstream — ranking, grouping, the
- * order inside a group — is identical, which is what makes the three modes feel
+ * two client-side snapshots — read two levels deep by switch, flat and
+ * recency-ordered by recent. Everything downstream — ranking, grouping, the
+ * order inside a group — is identical, which is what makes the four modes feel
  * like one panel.
  *
  * Loaders return *unranked* rows: the runtime owns the query and re-ranks on
@@ -31,6 +32,7 @@ import {
   commitRows,
   fileRows,
   filesystemRows,
+  recentRows,
   sessionRows,
   workspaceRows,
   type PanelRow,
@@ -116,6 +118,7 @@ export async function loadRows(
   if (request.mode === "navigate") return loadFiles(services, request);
   if (request.mode === "command") return loadCommands(services, request);
   if (request.mode === "switch") return loadSwitch(services, request);
+  if (request.mode === "recent") return loadRecent(services, request);
   if (contributedMode?.id === request.mode) return contributedMode.load(request);
   return { rows: [], status: "error", message: request.copy.failed };
 }
@@ -152,6 +155,28 @@ function loadSwitch(services: SourceServices, request: LoadRequest): LoadResult 
   if (request.query.trim() === "") return { rows, status: "ready" };
   const sessionPlane = sessionRows(list, snapshot, { kind: "all" }, request.copy, services.now());
   return { rows: [...rows, ...sessionPlane], status: "ready" };
+}
+
+/**
+ * The recent mode's single flat plane: the same two snapshots as switch, read
+ * for one list instead of two levels. A missing service is reported rather
+ * than silenced, exactly as the switch loader reports its own.
+ */
+function loadRecent(services: SourceServices, request: LoadRequest): LoadResult {
+  const sessions = services.sessions();
+  const workspaces = services.workspaces();
+  if (sessions === undefined || workspaces === undefined) {
+    return { rows: [], status: "error", message: request.copy.failed };
+  }
+  return {
+    rows: recentRows(
+      sessions.list.getSnapshot(),
+      workspaces.list.getSnapshot(),
+      request.copy,
+      services.now(),
+    ),
+    status: "ready",
+  };
 }
 
 async function loadFiles(services: SourceServices, request: LoadRequest): Promise<LoadResult> {

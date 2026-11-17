@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { rankRows } from "../src/client/ranking.ts";
 
-import { CATALOG, availableCatalog, type ActionContext, type AvailabilityOptions } from "../src/client/catalog.ts";
+import { CATALOG, PANEL_COMMAND_IDS, availableCatalog, type ActionContext, type AvailabilityOptions } from "../src/client/catalog.ts";
 import { copyFor } from "../src/client/copy.ts";
 import { catalogRows, withConfirmLabel } from "../src/client/rows.ts";
 
@@ -33,6 +33,8 @@ describe("availableCatalog", () => {
       "panel.navigate",
       "panel.commands",
       "panel.switch",
+      "panel.recent",
+      "workspace.add",
       "session.newInWorkspace",
       "navigate.plugins",
       "navigate.settings",
@@ -81,11 +83,11 @@ describe("availableCatalog", () => {
     expect(ids(idle, { hostCommands: undefined })).not.toContain("session.rename");
   });
 
-  it("keeps the editorial order: panel, session, navigation, view", () => {
+  it("keeps the editorial order: panel, workspace, session, navigation, view", () => {
     const listed = ids({ ...idle, sessionRunning: true });
     const categoryOf = new Map(CATALOG.map(entry => [entry.id, entry.category]));
     const order = [...new Set(listed.map(id => categoryOf.get(id)))];
-    expect(order).toEqual(["panel", "session", "navigate", "view"]);
+    expect(order).toEqual(["panel", "workspace", "session", "navigate", "view"]);
   });
 });
 
@@ -98,8 +100,8 @@ describe("app.quit", () => {
   it("shows up with no session on screen once the option is on", () => {
     const listed = ids(noSession, { hostShutdown: true });
     expect(listed).toContain("app.quit");
-    // It rides right after the switch row, still inside the panel category.
-    expect(listed.indexOf("app.quit")).toBe(listed.indexOf("panel.switch") + 1);
+    // It rides right after the recent-mode row, still inside the panel category.
+    expect(listed.indexOf("app.quit")).toBe(listed.indexOf("panel.recent") + 1);
   });
 
   it("speaks the confirmation wording while armed, the plain label otherwise", () => {
@@ -125,6 +127,51 @@ describe("catalogue shortcut declarations", () => {
     const entry = CATALOG.find(item => item.id === "session.newInWorkspace");
     expect(entry?.shortcutId).toBe("session.new");
   });
+
+  it("owns the recent mode's command id", () => {
+    expect(PANEL_COMMAND_IDS.recent).toBe("command-panel.recent");
+  });
+});
+
+describe("panel.recent", () => {
+  it("opens the recent mode from the panel category", () => {
+    const entry = CATALOG.find(item => item.id === "panel.recent");
+    expect(entry).toMatchObject({
+      category: "panel",
+      action: { kind: "open-mode", mode: "recent" },
+      shortcutId: "command-panel.recent",
+    });
+    expect(ids(noSession)).toContain("panel.recent");
+  });
+});
+
+describe("workspace.add", () => {
+  it("lists the host's new-workspace command as a catalogue row", () => {
+    const entry = CATALOG.find(item => item.id === "workspace.add");
+    expect(entry).toMatchObject({
+      category: "workspace",
+      action: { kind: "invoke-shortcut", id: "workspace.add" },
+      shortcutId: "workspace.add",
+      aliases: ["add workspace", "open folder"],
+    });
+    expect(ids(noSession)).toContain("workspace.add");
+  });
+
+  it("puts its shortcut id into the covered set ahead of the generic shortcut group", () => {
+    // shortcutRows 的 covered 集由本目录的 shortcutId 声明喂给 runtime；进集之后
+    // 通用快捷键组不再把同一动作列第二遍。
+    const covered = new Set(CATALOG.flatMap(entry => (entry.shortcutId === undefined ? [] : [entry.shortcutId])));
+    expect(covered.has("workspace.add")).toBe(true);
+    expect(covered.has("command-panel.recent")).toBe(true);
+  });
+
+  it("carries the English aliases behind the Chinese label", () => {
+    const zh = copyFor("zh");
+    const rows = catalogRows(zh, availableCatalog(noSession, { seatSurfaces: true }), new Map());
+    const row = rows.find(item => item.action.kind === "invoke-shortcut" && item.action.id === "workspace.add");
+    expect(row?.label).toBe("工作区：打开新工作区");
+    expect(row?.alias).toBe("add workspace open folder");
+  });
 });
 
 describe("catalogue copy", () => {
@@ -145,6 +192,6 @@ describe("catalogue copy", () => {
   });
 
   it("names every category", () => {
-    expect(Object.values(copy.categoryNames)).toEqual(["面板", "会话", "导航", "视图"]);
+    expect(Object.values(copy.categoryNames)).toEqual(["面板", "工作区", "会话", "导航", "视图"]);
   });
 });

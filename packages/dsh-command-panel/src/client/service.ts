@@ -1,4 +1,8 @@
 import type { LoadRequest, LoadResult } from "./sources.ts";
+import { PANEL_MODES } from "./panel-state.ts";
+
+/** The ids no contributed mode may take; the built-in list is the single source. */
+const RESERVED_MODE_IDS: readonly string[] = PANEL_MODES;
 
 /** A client-side mode contributed by another plugin. */
 export interface CommandPanelMode {
@@ -67,7 +71,7 @@ export function createCommandPanelRegistry(handlers: RegistryHandlers): CommandP
 
   return {
     registerMode(mode) {
-      if (["navigate", "command", "switch"].includes(mode.id)) {
+      if (RESERVED_MODE_IDS.includes(mode.id)) {
         throw new Error(`Command panel mode id is reserved: ${mode.id}`);
       }
       if (registered.has(mode.id)) throw new Error(`Command panel mode is already registered: ${mode.id}`);
@@ -111,7 +115,7 @@ export function createCommandPanelRegistry(handlers: RegistryHandlers): CommandP
       return () => listeners.delete(listener);
     },
     open(mode) {
-      const builtin = ["navigate", "command", "switch"].includes(mode);
+      const builtin = RESERVED_MODE_IDS.includes(mode);
       if (!builtin && !registered.has(mode)) return false;
       handlers.open(mode);
       return true;
