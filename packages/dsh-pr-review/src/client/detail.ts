@@ -15,9 +15,9 @@
 import type { LoaderRequire } from "dsh-text-highlight/contract.ts";
 
 import type { CommentIndex, CommentThread, PrFocusTarget } from "./model.ts";
-import type { DiffBodyProps } from "./detail-chunk.tsx";
+import type { DiffBodyProps, DiffLineRange, MetaHeaderStrings, QuoteDeps } from "./detail-chunk.tsx";
 import type { PrInsertionDeps, PrInsertionResult, PrReferencePayload } from "./interop.ts";
-import type { PrComment } from "../shared.ts";
+import type { PrComment, PullSummary } from "../shared.ts";
 import { PACKAGE_NAME } from "../shared.ts";
 import type { ComponentType } from "react";
 
@@ -29,12 +29,20 @@ export interface DetailModule {
   readonly renderer: "detail";
   readonly DiffBody: ComponentType<DiffBodyProps>;
   readonly ThreadList: ComponentType<{ readonly threads: readonly CommentThread[] }>;
+  /** The selected pull's identity header and its quote gesture. */
+  readonly MetaHeader: ComponentType<{ readonly pull: PullSummary; readonly strings: MetaHeaderStrings; readonly onQuote: () => void }>;
+  /** The diff pane's selection readout and quote-lines gesture. */
+  readonly DiffToolbar: ComponentType<{ readonly selection?: DiffLineRange; readonly onQuote: () => void; readonly strings: { readonly quoteLines: string } }>;
+  /** The focus intake: parse a buffered arrival and hand the target to the view. */
+  readonly FocusIntake: ComponentType<{ readonly rawFocus?: string; readonly onFocusTarget: (target: PrFocusTarget) => void; readonly onConsumed: () => void }>;
   /** Aggregate and place a pull's flat comments in one step. */
   indexComments(comments: readonly PrComment[]): CommentIndex;
   /** Build the three spellings of one quote; rides here to spare startup bytes. */
   prReferencePayload(target: PrFocusTarget): PrReferencePayload;
   /** Write one quote into the composer: chip first, text after two refusals. */
   insertReference(deps: PrInsertionDeps, payload: PrReferencePayload): PrInsertionResult;
+  /** Write one quote gesture; resolves the facade per click and states a failure. */
+  writeQuote(deps: QuoteDeps, target: PrFocusTarget): void;
   /** Install the chunk's stylesheet once per document. */
   ensureStyles(): void;
 }
@@ -79,9 +87,13 @@ function loadDetailChunk(): Promise<DetailModule> {
       chunk.renderer !== "detail" ||
       typeof chunk.DiffBody !== "function" ||
       typeof chunk.ThreadList !== "function" ||
+      typeof chunk.MetaHeader !== "function" ||
+      typeof chunk.DiffToolbar !== "function" ||
+      typeof chunk.FocusIntake !== "function" ||
       typeof chunk.indexComments !== "function" ||
       typeof chunk.prReferencePayload !== "function" ||
       typeof chunk.insertReference !== "function" ||
+      typeof chunk.writeQuote !== "function" ||
       typeof chunk.ensureStyles !== "function"
     ) {
       throw new Error(`${PACKAGE_NAME}: chunk ${DETAIL_CHUNK} is not the detail surface`);

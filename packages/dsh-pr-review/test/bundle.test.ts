@@ -189,6 +189,36 @@ describe("the client bundle", () => {
   });
 });
 
+describe("the startup slimming", () => {
+  // The detail pane's interop weight rides in the lazy chunk: the meta header,
+  // the quote writer and the selection toolbar are only read inside a selected
+  // pull, so a reader who never opens one does not parse them at boot. These
+  // literals are the markup those components own; minification keeps string
+  // literals, so their absence is a stable guard against the weight creeping back.
+  it("keeps the meta header, the quote writer and the selection toolbar out of boot", () => {
+    expect(bundle).not.toContain("meta-branches");
+    expect(bundle).not.toContain("quote-pull");
+    expect(bundle).not.toContain("selection-label");
+    expect(bundle).not.toContain("quote-lines");
+  });
+
+  it("keeps the lists, the codec identity and the detail load entry in boot", () => {
+    // The PR list and the file list render even when the chunk fails to load,
+    // and the chip codec must exist at send time, so these stay at startup.
+    expect(bundle).toContain("pr-list");
+    expect(bundle).toContain("pr-files");
+    expect(bundle).toContain("lionad.pr-review");
+    expect(bundle).toContain("client.detail.js");
+  });
+
+  it("carries the moved interop weight in the detail chunk instead", () => {
+    const detail = readFileSync(join(packageRoot, "lib", "client.detail.js"), "utf8");
+    expect(detail).toContain("meta-branches");
+    expect(detail).toContain("quote-pull");
+    expect(detail).toContain("selection-label");
+  });
+});
+
 describe("the highlight chunk", () => {
   it("loads under the package name with its chunk file, and decides languages", () => {
     const call = evaluateChunk("client.highlight.js");

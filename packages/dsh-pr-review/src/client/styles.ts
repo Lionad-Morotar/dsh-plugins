@@ -262,77 +262,6 @@ const STYLESHEET = `[data-testid="pr-review"] {
   color: var(--dsw-alias-label-secondary, #6b655c);
 }
 
-/* Meta header: the pull's identity, read before any of its files. */
-[data-testid="pr-review"] [data-rm="pull-meta"] {
-  flex: none;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
-}
-
-[data-testid="pr-review"] [data-rm="meta-title"] {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-
-[data-testid="pr-review"] [data-rm="meta-number"] {
-  flex: none;
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-}
-
-[data-testid="pr-review"] [data-rm="meta-name"] {
-  margin: 0;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: calc(var(--dsh-content-font-size, 14px) * 15 / 14);
-  font-weight: 600;
-}
-
-[data-testid="pr-review"] [data-rm="meta-state"] {
-  flex: none;
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  color: var(--rm-accent);
-}
-
-[data-testid="pr-review"] [data-rm="meta-sub"] {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  margin-top: 4px;
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  color: var(--dsw-alias-label-secondary, #6b655c);
-}
-
-[data-testid="pr-review"] [data-rm="meta-branches"] {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-[data-testid="pr-review"] [data-rm="meta-assignees"] {
-  display: inline-flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-}
-
-[data-testid="pr-review"] [data-rm="assignees-label"] {
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-}
-
-[data-testid="pr-review"] [data-rm="assignee"][data-accept="true"] {
-  color: var(--rm-add);
-}
-
 /* General comments: the PR-level conversation, under the meta header and
    above the files. Bounded and scrolling so a long thread cannot push the
    diff out of the pane; the cards themselves are the detail chunk's. */
@@ -419,20 +348,6 @@ const STYLESHEET = `[data-testid="pr-review"] {
   flex: none;
   margin-left: auto;
   padding: 1px 8px;
-  font-size: var(--rm-code);
-  color: var(--dsw-alias-label-secondary, #6b655c);
-}
-
-[data-testid="pr-review"] [data-rm="diff-toolbar"] {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 2px 6px;
-}
-
-[data-testid="pr-review"] [data-rm="selection-label"] {
-  font-family: var(--rm-mono);
   font-size: var(--rm-code);
   color: var(--dsw-alias-label-secondary, #6b655c);
 }

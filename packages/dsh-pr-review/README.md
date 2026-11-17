@@ -85,7 +85,7 @@ node scripts/build.mjs --check            # 不写盘，比对 committed lib/ �
 ../../node_modules/.bin/tsc -p tsconfig.json
 ```
 
-`lib/` 是提交入库的构建产物，profile 安装态不跑构建。宿主半保持未压缩以便阅读，客户端半压缩并受启动预算约束。启动半之外是懒 chunk：`client.detail.js` 带 diff 行渲染、评论卡、语法调色板与引用写入状态机（引用只能从渲染出的 diff 发起，字节随 chunk 按需取），选中 PR 时取；`client.highlight.js` 带语言目录与路由，14 个 `client.lang-*.js` 各带一个语法块（与文件面板、评审地图共用 `dsh-text-highlight` 的源码，按消费包各打一份）。构建断言目录、语法与详情渲染词汇不进启动半、chunk 集合与目录逐块对齐。
+`lib/` 是提交入库的构建产物，profile 安装态不跑构建。宿主半保持未压缩以便阅读，客户端半压缩并受启动预算约束。启动半之外是懒 chunk：`client.detail.js` 带 diff 行渲染、评论卡、语法调色板、PR 身份头、选区工具栏、引用写入状态机与 focus 语法解析（引用只能从渲染出的 diff 发起，字节随 chunk 按需取），选中 PR 时取；focus 入站也先取本 chunk 再由其解析交付，外部焦点不触发取 chunk。`client.highlight.js` 带语言目录与路由，14 个 `client.lang-*.js` 各带一个语法块（与文件面板、评审地图共用 `dsh-text-highlight` 的源码，按消费包各打一份）。启动半保留引用 codec 与 chip 点击的同步交付（发送期与首次点击不依赖 chunk）、PR 与文件列表（chunk 取失败仍渲染）。构建断言目录、语法、详情渲染与 meta/工具栏词汇不进启动半、chunk 集合与目录逐块对齐。
 
 ## 预览
 

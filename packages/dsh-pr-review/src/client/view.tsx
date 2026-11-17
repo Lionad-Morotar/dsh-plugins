@@ -50,13 +50,13 @@ import {
   churnText,
   fileChurn,
   fill,
-  parsePrFocus,
   parseRepoInput,
+  PR_FOCUS_PREFIX,
   pullAuthor,
   sortFiles,
   sortPulls,
   splitPath,
-  stateKey,
+  stateWord,
   statusMark,
   type PrFocusTarget,
 } from "./model.ts";
@@ -245,15 +245,6 @@ function fileErrorText(code: PrReviewErrorCode, strings: PrReviewViewStrings): s
   return code === "bad-request" ? strings.diffBadRequest : errorText(code, strings);
 }
 
-/** The state word for one row. */
-function stateWord(state: string, strings: PrReviewViewStrings): string {
-  const key = stateKey(state);
-  if (key === "open") return strings.stateOpen;
-  if (key === "closed") return strings.stateClosed;
-  if (key === "merged") return strings.stateMerged;
-  return strings.stateUnknown;
-}
-
 /** The status word a file mark's tooltip reads. */
 function statusWord(status: CompareFileStatus, strings: PrReviewViewStrings): string {
   if (status === "added") return strings.fileStatusAdded;
@@ -301,49 +292,6 @@ function PullRow({
         <span data-rm="state">{stateWord(pull.state, strings)}</span>
         {pull.draft ? <span data-rm="draft">{strings.draft}</span> : null}
       </span>
-    </div>
-  );
-}
-
-/** The selected pull's identity: what is being reviewed, by whom, into where. */
-function MetaHeader({
-  pull,
-  strings,
-  onQuote,
-}: {
-  readonly pull: PullSummary;
-  readonly strings: PrReviewViewStrings;
-  readonly onQuote: () => void;
-}): ReactElement {
-  return (
-    <div data-rm="pull-meta" data-testid="pr-meta">
-      <div data-rm="meta-title">
-        <span data-rm="meta-number">#{pull.number}</span>
-        <h3 data-rm="meta-name" title={pull.title}>
-          {pull.title}
-        </h3>
-        <span data-rm="meta-state">{stateWord(pull.state, strings)}</span>
-        {pull.draft ? <span data-rm="draft">{strings.draft}</span> : null}
-        <button type="button" data-rm="quote" data-testid="quote-pull" onClick={onQuote}>
-          {strings.quotePull}
-        </button>
-      </div>
-      <div data-rm="meta-sub">
-        <span data-rm="meta-author">{pullAuthor(pull)}</span>
-        <span data-rm="meta-branches" title={branchLabel(pull)}>
-          {branchLabel(pull)}
-        </span>
-        {pull.assignees.length > 0 ? (
-          <span data-rm="meta-assignees">
-            <span data-rm="assignees-label">{strings.assigneesLabel}</span>
-            {pull.assignees.map(assignee => (
-              <span key={assignee.login} data-rm="assignee" data-accept={assignee.accept ? "true" : "false"}>
-                {assignee.login} · {assignee.accept ? strings.accepted : strings.pendingReview}
-              </span>
-            ))}
-          </span>
-        ) : null}
-      </div>
     </div>
   );
 }
@@ -651,6 +599,9 @@ export function createPrReviewView({
     );
     const ThreadList = detailModule?.ThreadList;
     const DiffBodyComponent = detailModule?.DiffBody;
+    const MetaHeaderComponent = detailModule?.MetaHeader;
+    const DiffToolbarComponent = detailModule?.DiffToolbar;
+    const FocusIntakeComponent = detailModule?.FocusIntake;
 
     /**
      * Open what a focus names: the repository, the pull, and (later hops) the
@@ -673,6 +624,26 @@ export function createPrReviewView({
       [load, memory],
     );
 
+    // A focus arrival is buffered raw and the detail chunk is woken; the chunk's
+    // FocusIntake owns the grammar and hands the parsed target back to applyFocus.
+    // The startup half only tells a PR focus from a foreign one by its prefix, so
+    // the parser rides in the chunk and a foreign focus is acked without a fetch.
+    const [inboundFocus, setInboundFocus] = useState<string | undefined>(undefined);
+    const clearInbound = useCallback((): void => setInboundFocus(undefined), []);
+    const wakeDetail = useCallback((): void => {
+      detail.load().then(
+        module => {
+          setDetailModule(module);
+          setDetailFailed(false);
+          module.ensureStyles();
+        },
+        () => {
+          setDetailModule(undefined);
+          setDetailFailed(true);
+        },
+      );
+    }, [detail]);
+
     // Delivery path one: a caller holding the host's own openView capability
     // lands the request on the view's owner props. The same request arrives
     // again on parent re-renders, so the key is remembered. A focus this view
@@ -683,10 +654,12 @@ export function createPrReviewView({
       const key = `${request.view}:${request.focus}`;
       if (handledRequest.current === key) return;
       handledRequest.current = key;
-      const target = parsePrFocus(request.focus);
-      if (target !== undefined) applyFocus(target);
+      if (request.focus.startsWith(PR_FOCUS_PREFIX)) {
+        setInboundFocus(request.focus);
+        wakeDetail();
+      }
       completeViewRequest?.();
-    }, [viewRequest, completeViewRequest, applyFocus]);
+    }, [viewRequest, completeViewRequest, wakeDetail]);
 
     // Delivery path two: a caller the host gave no capability leaves the focus
     // in the core's queue. Take whatever is waiting at mount and keep listening
@@ -695,13 +668,13 @@ export function createPrReviewView({
       if (focusQueue === undefined) return undefined;
       const consume = (): void => {
         const focus = focusQueue.take(VIEW_ID);
-        if (focus === undefined) return;
-        const target = parsePrFocus(focus);
-        if (target !== undefined) applyFocus(target);
+        if (focus === undefined || !focus.startsWith(PR_FOCUS_PREFIX)) return;
+        setInboundFocus(focus);
+        wakeDetail();
       };
       consume();
       return focusQueue.subscribe?.(consume);
-    }, [focusQueue, applyFocus]);
+    }, [focusQueue, wakeDetail]);
 
     // A focus whose pull the list does not contain is dropped rather than kept
     // pointing at a row the reader cannot see; the list load already cleared
@@ -728,47 +701,25 @@ export function createPrReviewView({
       }
     }, [diffPhase]);
 
-    /**
-     * Write one quote into the composer: the span from the composer's own
-     * capture, the chip from the session facade resolved at click time, plain
-     * text only after the chip path failed twice.
-     */
-    const writeReference = (target: PrFocusTarget): void => {
-      if (sessionId === undefined || detailModule === undefined) return;
-      const facade = resolveReference?.(sessionId);
-      const payload = detailModule.prReferencePayload(target);
-      const result = detailModule.insertReference(
-        {
-          captureSpan: () => {
-            const span = inputActions?.captureInsertion?.();
-            return span === undefined ? undefined : { start: span.start, end: span.end, draftRev: span.draftRev };
-          },
-          insertReference: (insert, span) => facade?.insertReference?.(insert, span) ?? false,
-          insertText: (text, span) => inputActions?.insertText?.(text, span) ?? false,
-          canInsertReference: referenceSourceAvailable?.() === true,
-        },
-        payload,
-      );
-      if (result !== "failed") facade?.focus?.();
-      else facade?.notify?.("error", strings.referenceFailed);
-    };
-
     /** The repository the quotes name: the loaded one, not the typed draft. */
     const quoteRepo = parseRepoInput(memory.repo ?? "");
 
     /** One quote gesture, three scopes: the pull, the open file, the dragged lines. */
     const quote = (kind: "pull" | "file" | "lines"): void => {
-      if (quoteRepo === undefined || selectedPull === undefined) return;
+      if (quoteRepo === undefined || selectedPull === undefined || detailModule === undefined) return;
       const path = kind === "pull" ? undefined : selectedFile;
       if (kind !== "pull" && path === undefined) return;
       if (kind === "lines" && selection === undefined) return;
-      writeReference({
-        owner: quoteRepo.owner,
-        repo: quoteRepo.repo,
-        number: selectedPull.number,
-        ...(path === undefined ? {} : { path }),
-        ...(kind === "lines" && selection !== undefined ? { lines: [selection.from, selection.to] } : {}),
-      });
+      detailModule.writeQuote(
+        { sessionId, resolveReference, referenceSourceAvailable, inputActions, failedText: strings.referenceFailed },
+        {
+          owner: quoteRepo.owner,
+          repo: quoteRepo.repo,
+          number: selectedPull.number,
+          ...(path === undefined ? {} : { path }),
+          ...(kind === "lines" && selection !== undefined ? { lines: [selection.from, selection.to] } : {}),
+        },
+      );
     };
 
     /** Select one pull row, remembering it for the next mount. */
@@ -888,6 +839,9 @@ export function createPrReviewView({
 
     return (
       <div data-testid="pr-review" data-conversation-composer-overlay="">
+        {FocusIntakeComponent !== undefined ? (
+          <FocusIntakeComponent rawFocus={inboundFocus} onFocusTarget={applyFocus} onConsumed={clearInbound} />
+        ) : null}
         <div data-rm="header">
           <h2 data-rm="title">{strings.title}</h2>
           <span
@@ -980,7 +934,9 @@ export function createPrReviewView({
                   <p data-rm="detail-empty">{strings.detailEmpty}</p>
                 ) : (
                   <>
-                    <MetaHeader pull={selectedPull} strings={strings} onQuote={() => quote("pull")} />
+                    {MetaHeaderComponent !== undefined ? (
+                      <MetaHeaderComponent pull={selectedPull} strings={strings} onQuote={() => quote("pull")} />
+                    ) : null}
                     {commentsPhase.kind === "error" ? (
                       <p data-rm="comments-error" data-testid="comments-error">
                         {errorText(commentsPhase.code, strings)}
@@ -1063,24 +1019,9 @@ export function createPrReviewView({
                             <p data-rm="loading">{strings.loading}</p>
                           ) : (
                             <>
-                              <div data-rm="diff-toolbar">
-                                <span data-rm="selection-label" data-testid="selection-label">
-                                  {selection === undefined
-                                    ? ""
-                                    : selection.from === selection.to
-                                      ? `L${String(selection.from)}`
-                                      : `L${String(selection.from)}-L${String(selection.to)}`}
-                                </span>
-                                <button
-                                  type="button"
-                                  data-rm="quote"
-                                  data-testid="quote-lines"
-                                  disabled={selection === undefined}
-                                  onClick={() => quote("lines")}
-                                >
-                                  {strings.quoteLines}
-                                </button>
-                              </div>
+                              {DiffToolbarComponent !== undefined ? (
+                                <DiffToolbarComponent selection={selection} onQuote={() => quote("lines")} strings={strings} />
+                              ) : null}
                               <DiffBodyComponent
                                 key={diffPhase.diff.path}
                                 diff={diffPhase.diff}

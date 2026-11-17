@@ -69,6 +69,18 @@ export function stateKey(state: string): StateKey {
   return state === "open" || state === "closed" || state === "merged" ? state : "unknown";
 }
 
+/** The state word a pull row or the meta header shows; shared by both halves. */
+export function stateWord(
+  state: string,
+  strings: { readonly stateOpen: string; readonly stateClosed: string; readonly stateMerged: string; readonly stateUnknown: string },
+): string {
+  const key = stateKey(state);
+  if (key === "open") return strings.stateOpen;
+  if (key === "closed") return strings.stateClosed;
+  if (key === "merged") return strings.stateMerged;
+  return strings.stateUnknown;
+}
+
 /**
  * Parse the repository input into the two segments the routes address.
  *
@@ -576,7 +588,7 @@ export function formatCommentTime(createdAt: string): string {
 }
 
 /** The prefix this package's focus strings carry; the platform is part of it. */
-const PR_FOCUS_PREFIX = "pr:gitee:";
+export const PR_FOCUS_PREFIX = "pr:gitee:";
 
 /** One parsed focus: a pull, optionally a file, optionally a line range. */
 export interface PrFocusTarget {

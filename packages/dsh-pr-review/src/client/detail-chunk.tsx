@@ -29,6 +29,7 @@ import {
 import type { TokenSpan } from "dsh-text-highlight/contract.ts";
 
 import {
+  branchLabel,
   buildCommentThreads,
   commentAuthor,
   diffLayout,
@@ -37,8 +38,11 @@ import {
   formatCommentTime,
   indexCommentThreads,
   lineThreadKey,
+  parsePrFocus,
   prChipLabel,
   prReferenceText,
+  pullAuthor,
+  stateWord,
   type CommentIndex,
   type CommentThread,
   type DiffRow,
@@ -47,12 +51,14 @@ import {
 import { NO_HIGHLIGHT, type DiffHighlight, type DiffHighlighter } from "./highlight.ts";
 import {
   PR_REFERENCE_SOURCE,
+  type PrInputActions,
   type PrInsertionDeps,
   type PrInsertionResult,
   type PrReferenceInsert,
   type PrReferencePayload,
+  type PrReferenceResolver,
 } from "./interop.ts";
-import type { FileDiff, PrComment } from "../shared.ts";
+import type { FileDiff, PrComment, PullSummary } from "../shared.ts";
 
 export { ensureDetailStyles as ensureStyles } from "./detail-styles.ts";
 
@@ -402,4 +408,161 @@ export function insertReference(deps: PrInsertionDeps, payload: PrReferencePaylo
   const span = deps.captureSpan();
   if (span === undefined) return "failed";
   return deps.insertText(payload.clipboardText, span) ? "text" : "failed";
+}
+
+/** The strings the meta header reads; the view's full table satisfies this. */
+export interface MetaHeaderStrings {
+  readonly draft: string;
+  readonly quotePull: string;
+  readonly assigneesLabel: string;
+  readonly accepted: string;
+  readonly pendingReview: string;
+  readonly stateOpen: string;
+  readonly stateClosed: string;
+  readonly stateMerged: string;
+  readonly stateUnknown: string;
+}
+
+/**
+ * The selected pull's identity header, with its quote gesture.
+ *
+ * It rides in the chunk because it is only read inside a selected pull; the
+ * startup view keeps the file list, which must render even when this chunk
+ * fails to load.
+ */
+export function MetaHeader({
+  pull,
+  strings,
+  onQuote,
+}: {
+  readonly pull: PullSummary;
+  readonly strings: MetaHeaderStrings;
+  readonly onQuote: () => void;
+}): ReactElement {
+  return (
+    <div data-rm="pull-meta" data-testid="pr-meta">
+      <div data-rm="meta-title">
+        <span data-rm="meta-number">#{pull.number}</span>
+        <h3 data-rm="meta-name" title={pull.title}>
+          {pull.title}
+        </h3>
+        <span data-rm="meta-state">{stateWord(pull.state, strings)}</span>
+        {pull.draft ? <span data-rm="draft">{strings.draft}</span> : null}
+        <button type="button" data-rm="quote" data-testid="quote-pull" onClick={onQuote}>
+          {strings.quotePull}
+        </button>
+      </div>
+      <div data-rm="meta-sub">
+        <span data-rm="meta-author">{pullAuthor(pull)}</span>
+        <span data-rm="meta-branches" title={branchLabel(pull)}>
+          {branchLabel(pull)}
+        </span>
+        {pull.assignees.length > 0 ? (
+          <span data-rm="meta-assignees">
+            <span data-rm="assignees-label">{strings.assigneesLabel}</span>
+            {pull.assignees.map(assignee => (
+              <span key={assignee.login} data-rm="assignee" data-accept={assignee.accept ? "true" : "false"}>
+                {assignee.login} · {assignee.accept ? strings.accepted : strings.pendingReview}
+              </span>
+            ))}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The diff pane's toolbar: the selection readout and the quote-lines gesture.
+ * The selection itself is owned by the view (the diff body reports it up), so
+ * this is presentation only and rides in the chunk with the body it sits above.
+ */
+export function DiffToolbar({
+  selection,
+  onQuote,
+  strings,
+}: {
+  readonly selection?: DiffLineRange;
+  readonly onQuote: () => void;
+  readonly strings: { readonly quoteLines: string };
+}): ReactElement {
+  return (
+    <div data-rm="diff-toolbar">
+      <span data-rm="selection-label" data-testid="selection-label">
+        {selection === undefined ? "" : selection.from === selection.to ? `L${String(selection.from)}` : `L${String(selection.from)}-L${String(selection.to)}`}
+      </span>
+      <button
+        type="button"
+        data-rm="quote"
+        data-testid="quote-lines"
+        disabled={selection === undefined}
+        onClick={onQuote}
+      >
+        {strings.quoteLines}
+      </button>
+    </div>
+  );
+}
+
+/** What one quote gesture needs from the composer; the view builds it per click. */
+export interface QuoteDeps {
+  readonly sessionId?: string;
+  readonly resolveReference?: PrReferenceResolver;
+  readonly referenceSourceAvailable?: () => boolean;
+  readonly inputActions?: PrInputActions;
+  /** The state line shown when neither the chip nor the text path landed. */
+  readonly failedText: string;
+}
+
+/**
+ * Write one quote into the composer: chip first, plain text after two refusals.
+ *
+ * The facade is resolved per click, never cached: it throws once the session's
+ * generation is released, and a stale closure would keep throwing at a composer
+ * that no longer exists. A failed write is a stated line, not silence.
+ */
+export function writeQuote(deps: QuoteDeps, target: PrFocusTarget): void {
+  if (deps.sessionId === undefined) return;
+  const facade = deps.resolveReference?.(deps.sessionId);
+  const payload = prReferencePayload(target);
+  const result = insertReference(
+    {
+      captureSpan: () => {
+        const span = deps.inputActions?.captureInsertion?.();
+        return span === undefined ? undefined : { start: span.start, end: span.end, draftRev: span.draftRev };
+      },
+      insertReference: (insert, span) => facade?.insertReference?.(insert, span) ?? false,
+      insertText: (text, span) => deps.inputActions?.insertText?.(text, span) ?? false,
+      canInsertReference: deps.referenceSourceAvailable?.() === true,
+    },
+    payload,
+  );
+  if (result !== "failed") facade?.focus?.();
+  else facade?.notify?.("error", deps.failedText);
+}
+
+/**
+ * The focus intake: parse a buffered arrival and hand the target to the view.
+ *
+ * The startup view buffers the raw focus string and fetches this chunk; the
+ * grammar lives here so the startup bundle does not carry the parser. A focus
+ * the grammar cannot read is consumed all the same, so the view's buffer never
+ * strands a later arrival.
+ */
+export function FocusIntake({
+  rawFocus,
+  onFocusTarget,
+  onConsumed,
+}: {
+  readonly rawFocus?: string;
+  readonly onFocusTarget: (target: PrFocusTarget) => void;
+  readonly onConsumed: () => void;
+}): null {
+  useEffect(() => {
+    if (rawFocus === undefined) return;
+    const target = parsePrFocus(rawFocus);
+    if (target !== undefined) onFocusTarget(target);
+    onConsumed();
+  }, [rawFocus, onFocusTarget, onConsumed]);
+  return null;
 }
