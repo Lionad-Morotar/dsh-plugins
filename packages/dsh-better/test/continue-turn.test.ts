@@ -8,6 +8,10 @@
  * leaves the user retyping "continue" by hand. So the table below is the
  * contract, and the constants are asserted rather than trusted, because the
  * registration slice wires them into a slot without re-checking them.
+ *
+ * A quota failure is a stop the user can wait out, so it belongs here even
+ * though the host's own row will not call it 已停止. The machine code lives on
+ * the end event; the human-readable message is not a stable discriminator.
  */
 import { describe, expect, it } from "vitest";
 
@@ -15,8 +19,11 @@ import {
   CONTINUE_ID,
   CONTINUE_MESSAGE,
   CONTINUE_ORDER,
+  CONTINUE_QUOTA_CODES,
   CONTINUE_SLOT,
+  quotaRetrySeconds,
   shouldOfferContinue,
+  suggestedRetrySeconds,
   type ContinueOfferInput,
 } from "../src/client/continue-turn.ts";
 import { DICTIONARIES } from "../src/client/dictionaries.ts";
@@ -38,6 +45,11 @@ const ABORTED: ContinueOfferInput = {
 /** A turn that reached its own conclusion. */
 function ended(kind: string): ContinueOfferInput {
   return { ...OFFER, end: { reason: { kind } } };
+}
+
+/** A turn that failed with a machine code, or failed without naming one. */
+function failed(code: string | undefined): ContinueOfferInput {
+  return { ...OFFER, end: { reason: { kind: "error", error: { code } } } };
 }
 
 /** One row of the decision table: the input and the answer it must produce. */
@@ -62,6 +74,10 @@ describe("continue identity", () => {
     expect(CONTINUE_ID).toBe("better-continue");
     expect(CONTINUE_ID).not.toBe("cost-meter-turn");
   });
+
+  it("names exactly the retryable quota codes the host can emit", () => {
+    expect([...CONTINUE_QUOTA_CODES].sort()).toEqual(["ACCOUNT_QUOTA", "QUOTA", "RATE_LIMIT"]);
+  });
 });
 
 describe("shouldOfferContinue", () => {
@@ -80,13 +96,22 @@ describe("shouldOfferContinue", () => {
     },
   );
 
+  it.each(["RATE_LIMIT", "QUOTA", "ACCOUNT_QUOTA"])(
+    "offers after a %s failure, because the quota can be waited out",
+    code => {
+      expect(shouldOfferContinue(failed(code))).toBe(true);
+    },
+  );
+
   it.each([
     caseOf("the turn has not ended yet", { ...OFFER, end: undefined }, false),
     caseOf("the end carries no reason", { ...OFFER, end: {} }, false),
     caseOf("the reason carries no kind", { ...OFFER, end: { reason: {} } }, false),
     caseOf("the turn finished on its own", ended("completed"), false),
     caseOf("the turn was blocked", ended("blocked"), false),
-    caseOf("the turn ended in an error", ended("error"), false),
+    caseOf("the turn failed with an auth error", failed("AUTH"), false),
+    caseOf("the turn failed with a server error", failed("SERVER"), false),
+    caseOf("the turn failed without a machine code", failed(undefined), false),
     caseOf("the turn hit the output-token ceiling", ended("max-tokens"), false),
     caseOf("the turn was closed by a fork", ended("forked"), false),
     caseOf("the reason kind is one this host never emits", ended("unknown"), false),
@@ -94,14 +119,16 @@ describe("shouldOfferContinue", () => {
     caseOf("a submission is still in flight", { ...OFFER, pending: true }, false),
     caseOf("a stopped turn is no longer the last one", { ...ABORTED, latest: false }, false),
     caseOf("a stopped turn already has a submission queued", { ...ABORTED, pending: true }, false),
+    caseOf("a quota turn is no longer the last one", { ...failed("RATE_LIMIT"), latest: false }, false),
+    caseOf("a quota turn already has a submission queued", { ...failed("RATE_LIMIT"), pending: true }, false),
   ])("stays silent when $name", ({ input, expected }) => {
     expect(shouldOfferContinue(input)).toBe(expected);
   });
 
   it("matches the host's own stopped test, so the status row and the button agree", () => {
     // The host paints 已停止 for `reason.kind === "aborted" || "interrupted"`
-    // and for nothing else (TurnProcessNodeView's `stopped`). Any other kind
-    // must therefore produce neither.
+    // and for nothing else (TurnProcessNodeView's `stopped`). A bare `error`
+    // here carries no machine code, so the quota path stays out of this list.
     const kinds = ["interrupted", "aborted", "completed", "blocked", "error", "max-tokens", "forked", "unknown"];
     const offered = kinds.filter(kind => shouldOfferContinue({ ...OFFER, end: { reason: { kind } } }));
     expect(offered).toEqual(["interrupted", "aborted"]);
@@ -132,5 +159,101 @@ describe("continue copy", () => {
     expect(DICTIONARIES.en?.["continue.label"]).toBe("Continue");
     expect(DICTIONARIES.zh?.["continue.sending"]).toBe("继续中…");
     expect(DICTIONARIES.en?.["continue.sending"]).toBe("Continuing…");
+  });
+});
+
+describe("quotaRetrySeconds", () => {
+  /** An error end carrying the provider's own hint, or one carrying none. */
+  function quotaEnd(providerRetryAfterMs: number | undefined): ContinueOfferInput["end"] {
+    return { reason: { kind: "error", error: { code: "RATE_LIMIT", providerRetryAfterMs } } };
+  }
+
+  it("rounds the provider hint up to a whole minute", () => {
+    expect(quotaRetrySeconds(quotaEnd(1))).toBe(60);
+    expect(quotaRetrySeconds(quotaEnd(60_000))).toBe(60);
+    expect(quotaRetrySeconds(quotaEnd(60_001))).toBe(120);
+    expect(quotaRetrySeconds(quotaEnd(150_000))).toBe(180);
+  });
+
+  it("floors the suggestion at a minute, even for a stale or negative hint", () => {
+    expect(quotaRetrySeconds(quotaEnd(0))).toBe(60);
+    expect(quotaRetrySeconds(quotaEnd(-5_000))).toBe(60);
+  });
+
+  it("has no suggestion when the provider gives none", () => {
+    expect(quotaRetrySeconds(quotaEnd(undefined))).toBeNull();
+    expect(quotaRetrySeconds({ reason: { kind: "error", error: {} } })).toBeNull();
+    expect(quotaRetrySeconds({ reason: { kind: "interrupted" } })).toBeNull();
+    expect(quotaRetrySeconds(undefined)).toBeNull();
+  });
+
+  it("ignores a hint that is not a finite number", () => {
+    expect(quotaRetrySeconds(quotaEnd(Number.NaN))).toBeNull();
+    expect(quotaRetrySeconds(quotaEnd(Number.POSITIVE_INFINITY))).toBeNull();
+  });
+});
+
+describe("suggestedRetrySeconds", () => {
+  /** One failed model request inside a retry chain, as the host publishes it. */
+  function attempt(
+    code: string,
+    extra: { readonly message?: string; readonly providerRetryAfterMs?: number } = {},
+  ): { readonly failure: { readonly code: string; readonly message?: string; readonly providerRetryAfterMs?: number } } {
+    return { failure: { code, ...extra } };
+  }
+
+  /** One turn's retry chains, each holding the attempts made under one retry id. */
+  function chain(...attempts: readonly ReturnType<typeof attempt>[]): { readonly attempts: readonly ReturnType<typeof attempt>[] } {
+    return { attempts };
+  }
+
+  /** The reset notice this provider writes into the failure message. */
+  const RESET_MESSAGE =
+    "[1308][已达到 5 小时的使用上限。您的限额将在 2026-11-17 15:26:45 重置。][202611171325513786921bbf0d40ca]";
+
+  /** One instant in this machine's zone, which is how the notice is written. */
+  const NOW = new Date(2026, 10, 17, 13, 25, 42).getTime();
+
+  it("prefers the provider's own hint", () => {
+    const chains = [chain(attempt("RATE_LIMIT", { providerRetryAfterMs: 600_000 }))];
+    expect(suggestedRetrySeconds(chains, NOW)).toBe(600);
+  });
+
+  it("reads the reset instant out of the notice when no hint came with it", () => {
+    const chains = [chain(attempt("RATE_LIMIT", { message: RESET_MESSAGE }))];
+    // 13:25:42 to 15:26:45 is 2h1m3s, rounded up to the next whole minute.
+    expect(suggestedRetrySeconds(chains, NOW)).toBe(7_320);
+  });
+
+  it("counts a notice without seconds from the top of that minute", () => {
+    const chains = [chain(attempt("QUOTA", { message: "resets at 2026-11-17 14:00" }))];
+    expect(suggestedRetrySeconds(chains, NOW)).toBe(2_100);
+  });
+
+  it("has nothing to suggest while the chain did not end on an allowance failure", () => {
+    expect(suggestedRetrySeconds([chain(attempt("SERVER", { message: RESET_MESSAGE }))], NOW)).toBeNull();
+    expect(suggestedRetrySeconds([chain(attempt("RATE_LIMIT"), attempt("SERVER"))], NOW)).toBeNull();
+  });
+
+  it("ignores an instant that has already passed, and one beyond a week", () => {
+    expect(suggestedRetrySeconds([chain(attempt("RATE_LIMIT", { message: "2026-11-17 09:00:00" }))], NOW)).toBeNull();
+    expect(suggestedRetrySeconds([chain(attempt("RATE_LIMIT", { message: "2026-11-30 09:00:00" }))], NOW)).toBeNull();
+  });
+
+  it("rejects an impossible calendar stamp instead of letting Date roll it over", () => {
+    expect(suggestedRetrySeconds([chain(attempt("RATE_LIMIT", { message: "2026-13-45 09:00:00" }))], NOW)).toBeNull();
+  });
+
+  it("reads the freshest chain, because an earlier one has been superseded", () => {
+    const chains = [
+      chain(attempt("RATE_LIMIT", { providerRetryAfterMs: 3_600_000 })),
+      chain(attempt("RATE_LIMIT", { providerRetryAfterMs: 300_000 })),
+    ];
+    expect(suggestedRetrySeconds(chains, NOW)).toBe(300);
+  });
+
+  it("has nothing to suggest without a chain", () => {
+    expect(suggestedRetrySeconds([], NOW)).toBeNull();
+    expect(suggestedRetrySeconds([chain()], NOW)).toBeNull();
   });
 });

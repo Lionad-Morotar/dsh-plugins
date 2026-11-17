@@ -16,7 +16,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const bundle = readFileSync(join(here, "..", "lib", "client.js"), "utf8");
@@ -162,6 +162,7 @@ function fakeStorage(): Storage {
 /** Host faces one case may need to observe, shared by mount and its browser wrapper. */
 interface HostOptions {
   fileDrag?: { read: (transfer: unknown) => unknown } | undefined;
+  schedule?: { create(request: unknown): Promise<unknown> } | undefined;
 }
 
 /**
@@ -207,7 +208,7 @@ function mount(options: HostOptions = {}): {
   };
 
   /** A scope handed to `ctx.inject`, carrying the service it asked for. */
-  const scopeFor = (names: readonly string[]) => {
+  const scopeFor = (names: readonly string[], options: HostOptions) => {
     const scope: Record<string, unknown> = {
       effect: (run: () => () => void) => {
         run();
@@ -224,6 +225,7 @@ function mount(options: HostOptions = {}): {
         };
       }
       if (name === "remote.workspaceFiles") scope["remote.workspaceFiles"] = undefined;
+      if (name === "remote") scope.remote = options.schedule === undefined ? {} : { schedule: options.schedule };
       if (name === "contextMenus") {
         scope.contextMenus = { register: () => () => {}, notify: () => {} };
       }
@@ -258,7 +260,7 @@ function mount(options: HostOptions = {}): {
       return () => {};
     },
     inject: (names: readonly string[], callback: (scope: unknown) => void) => {
-      callback(scopeFor(names));
+      callback(scopeFor(names, options));
       return () => {};
     },
   };
@@ -312,6 +314,45 @@ describe("client bundle", () => {
     if (typeof inject !== "function") throw new Error("unreachable");
     const props = (inject as (sessionId: string) => Record<string, unknown>)("session-1");
     expect(typeof props.submitContinue).toBe("function");
+  });
+
+  it("injects a delayed resume through the host schedule remote", async () => {
+    // The arrow is present only when the host can create a task, and the task
+    // request is the only thing that makes a delayed resume durable. The owner
+    // shape below is the turn-tail owner the slot hands to the registration.
+    const create = vi.fn(async (_request: unknown): Promise<unknown> => ({ ok: true }));
+    const { registered } = mountInBrowser({ schedule: { create } });
+    const entry = registered.find(one => one.options.name === TURN_TAIL_SLOT);
+    const inject = entry?.options.inject as ((sessionId: string, ...rest: unknown[]) => Record<string, unknown>) | undefined;
+    expect(typeof inject).toBe("function");
+    const owner = {
+      turn: {
+        end: { data: { reason: { kind: "error", error: { code: "RATE_LIMIT", providerRetryAfterMs: 90_000 } } } },
+      },
+    };
+    const props = inject?.("session-1", owner);
+    expect(props?.retryAfterSeconds).toBe(120);
+    expect(typeof props?.scheduleContinue).toBe("function");
+    await (props?.scheduleContinue as (sessionId: string, delaySeconds: number) => Promise<void>)("session-1", 5400);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0]?.[0]).toBeTruthy();
+  });
+
+  it("keeps only the immediate continue on a host with no schedule remote", () => {
+    const { registered } = mountInBrowser();
+    const entry = registered.find(one => one.options.name === TURN_TAIL_SLOT);
+    const inject = entry?.options.inject as ((sessionId: string, ...rest: unknown[]) => Record<string, unknown>) | undefined;
+    const props = inject?.("session-1", { turn: null });
+    expect(typeof props?.submitContinue).toBe("function");
+    expect(props?.scheduleContinue).toBeUndefined();
+    expect(props?.retryAfterSeconds).toBeNull();
+  });
+
+  it("ships the dropdown strings and markers in the committed bundle", () => {
+    expect(bundle).toContain("continue.taskTitle");
+    expect(bundle).toContain("continue.invalidDelay");
+    expect(bundle).toContain("better-continue-menu");
+    expect(bundle).toContain("better-continue-schedule");
   });
 
   it("hands the attachment rail the application-internal drag reader it now requires", () => {

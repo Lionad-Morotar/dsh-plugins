@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * The continue button's rendered surface, pinned where a wrong render is silent.
  *
@@ -8,40 +9,81 @@
  * seam to send one. A button that appears in those states costs the user a click
  * and a wasted turn, and nothing on screen would explain why.
  *
- * Rendered with `renderToStaticMarkup` rather than a DOM: what is asserted is
- * which markup the decision produces, and a real document would add a layout
- * engine to reason about for nothing. The click path is covered through the pure
- * helpers the component uses, since static markup never dispatches events.
+ * Static markup asserts which decision produces which shape; the dropdown's
+ * gestures use a real DOM because the interesting facts are after a click, not
+ * in the first frame.
  */
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   ContinueButton,
+  ContinueSchedulePanel,
   continueFailureText,
   type ContinueButtonProps,
   type ContinueChatSnapshotLike,
   type ContinueInputSnapshotLike,
+  type ContinueSchedulePanelProps,
   type ContinueSessionSnapshotLike,
 } from "../src/client/continue-button.tsx";
+import { DICTIONARIES } from "../src/client/dictionaries.ts";
+import type { ContinueRetryAttemptLike, ContinueRetryChainLike } from "../src/client/continue-turn.ts";
 import {
   CONTINUE_BUTTON_CLASS,
+  CONTINUE_BUTTON_STANDALONE_CLASS,
+  CONTINUE_CONTAINER_CLASS,
   CONTINUE_CSS,
+  CONTINUE_SCHEDULE_PANEL_CLASS,
   installContinueStyles,
 } from "../src/client/continue-styles.ts";
 
+/** The standalone shape's public class name, pinned independently of the export. */
+const STANDALONE_BUTTON_CLASS = "dshBetter_continueStandalone";
+
 /** Translation keys resolve to readable sentinels, so a missing key is visible. */
+const STRINGS: Readonly<Record<string, string>> = {
+  "continue.label": "继续",
+  "continue.sending": "继续中…",
+  "continue.menuAria": "设定定时继续",
+  "continue.schedule": "定时继续",
+  "continue.hours": "小时",
+  "continue.minutes": "分钟",
+  "continue.set": "设定",
+  "continue.retryAfter": "按建议时间",
+  "continue.scheduled": "已设定",
+  "continue.scheduleFailed": "定时继续设定失败",
+  "continue.invalidDelay": "请填写有效的小时或分钟",
+  "continue.scheduling": "设定中…",
+  "continue.taskTitle": "继续本会话",
+};
+
+/** The product's translator, with every key this surface reads. */
 function translate(key: string): string {
-  if (key === "continue.label") return "继续";
-  if (key === "continue.sending") return "继续中…";
-  return key;
+  return STRINGS[key] ?? key;
 }
 
 /** A chat snapshot whose timeline ends at the given turn. */
 function chatEndingAt(last: number) {
   return (select: (snapshot: ContinueChatSnapshotLike) => unknown): unknown =>
     select({ timeline: { turnOrder: [1, last] } });
+}
+
+/** Format one instant the way this provider writes its quota reset notice. */
+function providerStamp(instant: number): string {
+  const at = new Date(instant);
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`;
+}
+
+/** A chat snapshot whose last turn carries one retry chain of failed attempts. */
+function chatWithRetryChain(last: number, attempts: readonly ContinueRetryAttemptLike[]) {
+  // Identity-stable, as the host guarantees: the same array until its members change.
+  const chains: readonly ContinueRetryChainLike[] = [{ attempts }];
+  const source = { getSnapshot: (): readonly ContinueRetryChainLike[] => chains, subscribe: () => () => {} };
+  return (select: (snapshot: ContinueChatSnapshotLike) => unknown): unknown =>
+    select({ timeline: { turnOrder: [1, last] }, nodes: { turnDataSource: () => source } });
 }
 
 /** A session snapshot with the given number of queued submissions. */
@@ -73,6 +115,75 @@ function render(overrides: Partial<ContinueButtonProps> = {}): string {
   return renderToStaticMarkup(createElement(ContinueButton, props(overrides)));
 }
 
+/** The main button's class tokens in one static render. */
+function mainButtonClasses(overrides: Partial<ContinueButtonProps> = {}): readonly string[] {
+  const tag = /<button\b[^>]*data-testid="better-continue"[^>]*>/u.exec(render(overrides))?.[0] ?? "";
+  return (/class="([^"]*)"/u.exec(tag)?.[1] ?? "").split(/\s+/u);
+}
+
+/** Static markup for the pure panel, with only its required inputs. */
+function renderPanel(overrides: Partial<ContinueSchedulePanelProps> = {}): string {
+  return renderToStaticMarkup(createElement(ContinueSchedulePanel, { t: translate, ...overrides }));
+}
+
+/** React's act flag, shared by every mounted root in this file. */
+const globals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+
+/** Roots to dispose after each gesture case. */
+const roots: Root[] = [];
+
+beforeEach(() => {
+  globals.IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+afterEach(() => {
+  for (const root of roots) act(() => root.unmount());
+  roots.length = 0;
+  document.body.innerHTML = "";
+  globals.IS_REACT_ACT_ENVIRONMENT = false;
+});
+
+/** Mount the real component into a fresh container. */
+function mount(overrides: Partial<ContinueButtonProps> = {}): HTMLElement {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+  act(() => root.render(createElement(ContinueButton, props(overrides))));
+  return container;
+}
+
+/** Find one of the surface's test ids. */
+function byTestId<T extends HTMLElement = HTMLElement>(id: string): T {
+  const found = document.querySelector<T>(`[data-testid="${id}"]`);
+  if (found === null) throw new Error(`missing ${id}`);
+  return found;
+}
+
+/** Click through a real DOM event. */
+function click(element: HTMLElement): void {
+  act(() => {
+    element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+}
+
+/** Set a controlled number field through the native setter React tracks. */
+function setNumber(input: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  if (setter === undefined) throw new Error("jsdom has no input value setter");
+  act(() => {
+    setter.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+/** Let a scheduled callback's promise chain settle inside act. */
+async function settle(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+  });
+}
+
 describe("ContinueButton", () => {
   it("offers to continue an interrupted last turn", () => {
     const html = render();
@@ -89,8 +200,12 @@ describe("ContinueButton", () => {
     expect(html).toContain("继续");
   });
 
-  it("renders a button element, not a link or a span", () => {
-    expect(render()).toMatch(/^<button[^>]*data-testid="better-continue"/u);
+  it("renders the main action as a button inside the split-button container", () => {
+    const html = render();
+    expect(html.startsWith("<div")).toBe(true);
+    expect(html).toContain(CONTINUE_CONTAINER_CLASS);
+    expect(html).toMatch(/<button\b[^>]*data-testid="better-continue"/u);
+    expect(html).not.toMatch(/<(?:a|span)\b[^>]*data-testid="better-continue"/u);
   });
 
   it("is enabled before anything is sent", () => {
@@ -101,7 +216,7 @@ describe("ContinueButton", () => {
     ["the turn is not the last one", { turn: { turn: 1, end: { data: { reason: { kind: "interrupted" } } } } }],
     ["the turn finished on its own", { turn: { turn: 2, end: { data: { reason: { kind: "completed" } } } } }],
     ["the turn was closed by a fork", { turn: { turn: 2, end: { data: { reason: { kind: "forked" } } } } }],
-    ["the turn ended in an error", { turn: { turn: 2, end: { data: { reason: { kind: "error" } } } } }],
+    ["the turn ended in a non-quota error", { turn: { turn: 2, end: { data: { reason: { kind: "error", error: { code: "AUTH" } } } } } }],
     ["the turn has not ended", { turn: { turn: 2 } }],
     ["a submission is still in flight", { useSession: sessionWithPending(1) }],
     // 0.2.2 publishes the echo only after acceptance, so the phase is what
@@ -116,6 +231,19 @@ describe("ContinueButton", () => {
     ["the host handed over no chat selector", { useChat: undefined }],
   ])("renders nothing when %s", (_name, overrides) => {
     expect(render(overrides as Partial<ContinueButtonProps>)).toBe("");
+  });
+
+  it.each(["RATE_LIMIT", "QUOTA", "ACCOUNT_QUOTA"])("offers to continue a %s turn", code => {
+    const html = render({
+      turn: { turn: 2, end: { data: { reason: { kind: "error", error: { code } } } } },
+      scheduleContinue: async () => {},
+      retryAfterSeconds: 120,
+    });
+    expect(html).toContain('data-testid="better-continue"');
+    expect(html).toContain('data-testid="better-continue-menu"');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('aria-haspopup="dialog"');
+    expect(html).toContain('aria-label="设定定时继续"');
   });
 
   it("still offers when the host hands over no session selector", () => {
@@ -164,6 +292,162 @@ describe("ContinueButton", () => {
     });
     expect(calls).toEqual(["chat", "session", "input"]);
   });
+
+  it("hides the dropdown on a host with no schedule action", () => {
+    const html = render();
+    expect(html).not.toContain('data-testid="better-continue-menu"');
+    expect(html).not.toContain('data-testid="better-continue-schedule"');
+  });
+
+  it("rounds the standalone main button when the host has no schedule action", () => {
+    const standalone = mainButtonClasses();
+    const paired = mainButtonClasses({ scheduleContinue: async () => {} });
+    expect(standalone).toContain(STANDALONE_BUTTON_CLASS);
+    expect(paired).not.toContain(STANDALONE_BUTTON_CLASS);
+    expect(CONTINUE_BUTTON_STANDALONE_CLASS).toBe(STANDALONE_BUTTON_CLASS);
+  });
+
+  it("does not paint the panel until the arrow opens it", () => {
+    expect(render({ scheduleContinue: async () => {} })).not.toContain('data-testid="better-continue-schedule"');
+  });
+});
+
+describe("ContinueSchedulePanel", () => {
+  it("renders one hour and zero minutes as its default delay", () => {
+    const html = renderPanel();
+    expect(html).toContain('data-testid="better-continue-schedule"');
+    expect(html).toContain('aria-label="定时继续"');
+    expect(html.match(/type="number"/gu)).toHaveLength(2);
+    expect(html).toContain('value="1"');
+    expect(html).toContain('value="0"');
+    expect(html).toContain("小时");
+    expect(html).toContain("分钟");
+    expect(html).toContain('data-testid="better-continue-schedule-submit"');
+    expect(html).toContain("设定");
+    expect(html).not.toMatch(/continue\.[A-Za-z]/u);
+  });
+
+  it("offers the provider's suggested wait only when one exists", () => {
+    expect(renderPanel({ retryAfterSeconds: 5400 })).toContain('data-testid="better-continue-retry-after"');
+    expect(renderPanel({ retryAfterSeconds: null })).not.toContain('data-testid="better-continue-retry-after"');
+  });
+
+  it("renders a localized alert for an invalid delay", () => {
+    const html = renderPanel({ error: "请填写有效的小时或分钟" });
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("请填写有效的小时或分钟");
+  });
+});
+
+describe("ContinueButton dropdown gestures", () => {
+  /** The owned panel, once the arrow has been opened. */
+  function open(overrides: Partial<ContinueButtonProps> = {}): void {
+    mount({ scheduleContinue: async () => {}, ...overrides });
+    click(byTestId("better-continue-menu"));
+    expect(document.querySelector('[data-testid="better-continue-schedule"]')).not.toBeNull();
+  }
+
+  it("keeps the immediate send on the main button", async () => {
+    const submitContinue = vi.fn(async (_sessionId: string): Promise<void> => {});
+    mount({ submitContinue });
+    click(byTestId("better-continue"));
+    expect(submitContinue).toHaveBeenCalledWith("session-1");
+    await settle();
+  });
+
+  it("still shows the send failure under the container", async () => {
+    mount({ submitContinue: async () => { throw new Error("network unreachable"); } });
+    click(byTestId("better-continue"));
+    await settle();
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("network unreachable");
+  });
+
+  it("fills the fields from the provider's suggested wait", () => {
+    open({ retryAfterSeconds: 5400 });
+    click(byTestId("better-continue-retry-after"));
+    expect(byTestId<HTMLInputElement>("better-continue-hours").value).toBe("1");
+    expect(byTestId<HTMLInputElement>("better-continue-minutes").value).toBe("30");
+  });
+
+  it("fills the fields from the quota notice of a turn the user stopped", () => {
+    const reset = providerStamp(Date.now() + 2 * 3_600_000 + 63_000);
+    open({
+      turn: { turn: 2, end: { data: { reason: { kind: "aborted", reason: { kind: "user" } } } } },
+      useChat: chatWithRetryChain(2, [
+        { failure: { code: "RATE_LIMIT", message: `[1308][已达到 5 小时的使用上限。您的限额将在 ${reset} 重置。]` } },
+      ]),
+    });
+    click(byTestId("better-continue-retry-after"));
+    expect(byTestId<HTMLInputElement>("better-continue-hours").value).toBe("2");
+    expect(byTestId<HTMLInputElement>("better-continue-minutes").value).toBe("2");
+  });
+
+  it("offers no suggested wait when the retry chain did not end on a quota failure", () => {
+    open({
+      turn: { turn: 2, end: { data: { reason: { kind: "aborted", reason: { kind: "user" } } } } },
+      useChat: chatWithRetryChain(2, [{ failure: { code: "SERVER", message: "upstream unavailable" } }]),
+    });
+    expect(document.querySelector('[data-testid="better-continue-retry-after"]')).toBeNull();
+  });
+
+  it("rejects an invalid delay without calling the host", async () => {
+    const scheduleContinue = vi.fn(async (_sessionId: string, _seconds: number): Promise<void> => {});
+    open({ scheduleContinue });
+    setNumber(byTestId<HTMLInputElement>("better-continue-hours"), "-1");
+    click(byTestId("better-continue-schedule-submit"));
+    expect(scheduleContinue).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("请填写有效的小时或分钟");
+    await settle();
+  });
+
+  it("disables submission while the host is creating the task", async () => {
+    let resolve: (() => void) | undefined;
+    const pending = new Promise<void>(done => {
+      resolve = done;
+    });
+    const scheduleContinue = vi.fn(async (_sessionId: string, _seconds: number): Promise<void> => pending);
+    open({ scheduleContinue });
+    click(byTestId("better-continue-schedule-submit"));
+    expect(byTestId<HTMLButtonElement>("better-continue-schedule-submit").disabled).toBe(true);
+    if (resolve === undefined) throw new Error("no resolver");
+    await act(async () => {
+      resolve?.();
+      await pending;
+    });
+  });
+
+  it("shows a localized failure when the host refuses the task", async () => {
+    open({ scheduleContinue: async () => { throw new Error("refused"); } });
+    click(byTestId("better-continue-schedule-submit"));
+    await settle();
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("定时继续设定失败");
+  });
+
+  it("closes the panel and leaves a short status after the task exists", async () => {
+    const scheduleContinue = vi.fn(async (_sessionId: string, _seconds: number): Promise<void> => {});
+    open({ scheduleContinue });
+    click(byTestId("better-continue-schedule-submit"));
+    await settle();
+    expect(scheduleContinue).toHaveBeenCalledWith("session-1", 3600);
+    expect(document.querySelector('[data-testid="better-continue-schedule"]')).toBeNull();
+    expect(document.querySelector('[role="status"]')?.textContent).toBe("已设定");
+  });
+
+  it("closes on Escape", () => {
+    open();
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(document.querySelector('[data-testid="better-continue-schedule"]')).toBeNull();
+  });
+
+  it("closes on a pointer press outside the row", () => {
+    open();
+    act(() => {
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    });
+    expect(document.querySelector('[data-testid="better-continue-schedule"]')).toBeNull();
+  });
 });
 
 describe("continueFailureText", () => {
@@ -174,6 +458,38 @@ describe("continueFailureText", () => {
   it("shows a thrown non-error as its string form", () => {
     expect(continueFailureText("rejected")).toBe("rejected");
     expect(continueFailureText(undefined)).toBe("undefined");
+  });
+});
+
+describe("continue dictionaries", () => {
+  const required = [
+    "continue.menuAria",
+    "continue.schedule",
+    "continue.hours",
+    "continue.minutes",
+    "continue.set",
+    "continue.retryAfter",
+    "continue.scheduled",
+    "continue.scheduleFailed",
+    "continue.taskTitle",
+    "continue.invalidDelay",
+    "continue.scheduling",
+  ];
+
+  it("keeps zh and en in step for every new string", () => {
+    expect(Object.keys(DICTIONARIES.zh ?? {}).sort()).toEqual(Object.keys(DICTIONARIES.en ?? {}).sort());
+    for (const key of required) {
+      expect(DICTIONARIES.zh?.[key]?.trim()).toBeTruthy();
+      expect(DICTIONARIES.en?.[key]?.trim()).toBeTruthy();
+    }
+  });
+
+  it("keeps the task title inside the host's 120-character budget", () => {
+    for (const locale of ["zh", "en"]) {
+      const title = DICTIONARIES[locale]?.["continue.taskTitle"] ?? "";
+      expect(title.trim().length).toBeGreaterThan(0);
+      expect(title.length).toBeLessThanOrEqual(120);
+    }
   });
 });
 
@@ -208,10 +524,18 @@ describe("continue styles", () => {
     return { doc: doc as unknown as Document, nodes };
   }
 
+  /** One rule block, so a token assertion cannot pass on a neighbouring rule. */
+  function block(className: string): string {
+    const start = CONTINUE_CSS.indexOf(`.${className} {`);
+    expect(start).toBeGreaterThanOrEqual(0);
+    return CONTINUE_CSS.slice(start, CONTINUE_CSS.indexOf("}", start));
+  }
+
   it("right-aligns the row inside the turn tail's column", () => {
     // The host's turn-tail root is a flex column, so the container's own
     // alignment is what puts the button on the right edge.
-    expect(CONTINUE_CSS).toContain("align-self: flex-end");
+    expect(block(CONTINUE_CONTAINER_CLASS)).toContain("align-self: flex-end");
+    expect(block(CONTINUE_CONTAINER_CLASS)).toContain("position: relative");
   });
 
   it("draws a small outlined button rather than a filled primary one", () => {
@@ -220,16 +544,32 @@ describe("continue styles", () => {
     expect(CONTINUE_CSS).toContain("cursor: pointer");
   });
 
-  it("marks the disabled state as inert", () => {
-    expect(CONTINUE_CSS).toContain(":disabled");
-    expect(CONTINUE_CSS).toContain("cursor: default");
-    expect(CONTINUE_CSS).toContain("opacity");
+  it("paints the dropdown as an opaque panel made of host tokens", () => {
+    const panel = block(CONTINUE_SCHEDULE_PANEL_CLASS);
+    expect(panel).toContain("position: absolute");
+    expect(panel).toContain("background: var(--dsw-alias-bg-layer-2)");
+    expect(panel).toMatch(/background:\s*rgb\(from var\(--dsw-alias-bg-layer-2\) r g b \/ 1\);/u);
+    expect(panel).toContain("var(--dsw-alias-border-l2");
+    expect(panel).toContain("var(--dsw-alias-label-primary)");
   });
 
   it("takes every colour from a host design token", () => {
     expect(CONTINUE_CSS).toContain("var(--dsw-alias-");
     expect(CONTINUE_CSS).not.toMatch(/#[0-9a-f]{3,8}\b/iu);
-    expect(CONTINUE_CSS).not.toMatch(/\brgba?\(/u);
+    // `rgb(from <token>)` is the solid-alpha restatement, not a literal colour.
+    expect(CONTINUE_CSS).not.toMatch(/\brgba?\((?!from\b)/u);
+  });
+
+  it("does not move the panel under reduced motion", () => {
+    expect(CONTINUE_CSS).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(CONTINUE_CSS).toContain("animation: none");
+    expect(CONTINUE_CSS).not.toContain("transform");
+  });
+
+  it("marks the disabled state as inert", () => {
+    expect(CONTINUE_CSS).toContain(":disabled");
+    expect(CONTINUE_CSS).toContain("cursor: default");
+    expect(CONTINUE_CSS).toContain("opacity");
   });
 
   it("installs once per document and disposes what it added", () => {

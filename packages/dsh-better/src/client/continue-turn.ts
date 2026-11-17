@@ -42,6 +42,21 @@ export const CONTINUE_ORDER = 20;
 const STOPPED_REASON_KINDS: ReadonlySet<string> = new Set(["aborted", "interrupted"]);
 
 /**
+ * Failures caused by an allowance that replenishes on its own.
+ *
+ * The host's LLM failures carry a stable machine code for routing, and its
+ * quota notice and retry policy agree on these three. The human-readable part
+ * of a failure is provider prose that changes without notice, so the code is
+ * the only safe discriminator. A turn ending on one of these is resumable in
+ * the same sense as a stop, except that the user may need to wait first.
+ */
+export const CONTINUE_QUOTA_CODES: ReadonlySet<string> = new Set([
+  "RATE_LIMIT",
+  "QUOTA",
+  "ACCOUNT_QUOTA",
+]);
+
+/**
  * What the decision reads.
  *
  * `end` is the turn's closing event, and its absence is meaningful rather than
@@ -63,6 +78,9 @@ export interface ContinueOfferInput {
           | {
               readonly kind?: string;
               readonly reason?: { readonly kind?: string } | undefined;
+              readonly error?:
+                | { readonly code?: string; readonly providerRetryAfterMs?: number }
+                | undefined;
             }
           | undefined;
       }
@@ -81,24 +99,164 @@ export interface ContinueOfferInput {
 /**
  * Whether the turn tail should offer to continue.
  *
- * Three conditions, all required:
+ * Two endings are resumable, and the same three conditions apply to both:
  *
  * - the turn ended with a reason the host paints as 已停止 (`aborted` or
  *   `interrupted`), which is the same test the host uses for that row, so the
- *   button and the row can never disagree;
+ *   button and the row can never disagree; or it failed on a quota code, an
+ *   ending the host does not label as a stop but whose allowance recovers;
  * - it is the last turn, because continuing an older one would append to a
  *   conversation the user has already moved past;
  * - nothing is pending, because a submission being sent or queued means the user
  *   has already answered the stop themselves.
  *
- * Any other reason (`completed`, `blocked`, `error`, `max-tokens`, `forked`) is
- * a turn that reached its own conclusion. Continuing those is a new request, not
- * a resume, and guessing at it would put a button on every finished turn.
+ * Any other reason (`completed`, `blocked`, `max-tokens`, `forked`, or an error
+ * whose code is not a quota one) is a turn that reached its own conclusion.
+ * Continuing those is a new request, not a resume, and guessing at it would put
+ * a button on every finished turn.
  * @param input - the turn's closing state and the conversation's position.
- * @returns true only when all three conditions hold.
+ * @returns true only when the ending is resumable and all three conditions hold.
  */
 export function shouldOfferContinue(input: ContinueOfferInput): boolean {
-  const kind = input.end?.reason?.kind;
-  if (kind === undefined || !STOPPED_REASON_KINDS.has(kind)) return false;
+  const reason = input.end?.reason;
+  const kind = reason?.kind;
+  const stopped = kind !== undefined && STOPPED_REASON_KINDS.has(kind);
+  const code = reason?.error?.code;
+  const quota = kind === "error" && typeof code === "string" && CONTINUE_QUOTA_CODES.has(code);
+  if (!stopped && !quota) return false;
   return input.latest && !input.pending;
+}
+
+/**
+ * How long the provider suggests waiting before a quota turn can resume.
+ *
+ * The hint arrives in milliseconds, while the schedule UI works in whole
+ * minutes. Rounding up keeps the resume behind the allowance's reset instead
+ * of a moment before it, and a floor of one minute avoids queueing a second
+ * failure into the same exhausted window. A missing or unusable hint means the
+ * caller must ask the user rather than invent a number.
+ * @param end - the turn's closing event.
+ * @returns whole seconds, or null when the provider gave no usable hint.
+ */
+export function quotaRetrySeconds(end: ContinueOfferInput["end"]): number | null {
+  const ms = end?.reason?.error?.providerRetryAfterMs;
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return null;
+  return wholeMinuteSeconds(ms);
+}
+
+/**
+ * How far ahead a reset notice may point and still count as a quota hint.
+ *
+ * Allowance windows are hours long, so a week is far past anything a provider
+ * means by "resets at". The bound is not decoration: a message that happens to
+ * carry an unrelated far-future date would otherwise prefill a delay nobody can
+ * use, and the field the user reads would look authoritative.
+ */
+const MAX_SUGGESTED_HORIZON_MS = 7 * 24 * 60 * 60 * 1_000;
+
+/** Milliseconds rounded up to whole minutes, floored at one minute. */
+function wholeMinuteSeconds(ms: number): number {
+  return Math.max(1, Math.ceil(ms / 60_000)) * 60;
+}
+
+/** A `YYYY-MM-DD HH:mm` (or `T`, with optional seconds) stamp, nothing looser. */
+const RESET_INSTANT = /(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/u;
+
+/**
+ * The instant a failure message names, read as this machine's local time.
+ *
+ * Providers that replenish an allowance on a clock write the reset moment into
+ * the prose, because the structured `providerRetryAfterMs` hint is optional and
+ * several of them leave it out. These numbers are only ever used to prefill a
+ * delay the user can edit, never to decide whether a turn is resumable, so
+ * reading the prose here does not loosen the code-based judgement below.
+ * Impossible calendar values are rejected rather than normalised: `Date` rolls
+ * 2026-13-45 into the next year without complaining, which would fabricate a
+ * delay out of a malformed notice.
+ * @param message - the failure's human-readable text.
+ * @returns epoch milliseconds, or null when the text names no usable instant.
+ */
+function resetInstantOf(message: string | undefined): number | null {
+  if (typeof message !== "string") return null;
+  const match = RESET_INSTANT.exec(message);
+  if (match === null) return null;
+  const [, year, month, day, hour, minute, second] = match;
+  if (
+    year === undefined ||
+    month === undefined ||
+    day === undefined ||
+    hour === undefined ||
+    minute === undefined
+  ) {
+    return null;
+  }
+  const parts = [year, month, day, hour, minute, second ?? "0"].map(Number);
+  const [y, mo, d, h, mi, s] = parts;
+  if (y === undefined || mo === undefined || d === undefined || h === undefined || mi === undefined || s === undefined) {
+    return null;
+  }
+  const instant = new Date(y, mo - 1, d, h, mi, s);
+  const roundTrips =
+    instant.getFullYear() === y &&
+    instant.getMonth() === mo - 1 &&
+    instant.getDate() === d &&
+    instant.getHours() === h &&
+    instant.getMinutes() === mi &&
+    instant.getSeconds() === s;
+  return roundTrips ? instant.getTime() : null;
+}
+
+/** One failed model request, as the host's retry node publishes it. */
+export interface ContinueRetryAttemptLike {
+  readonly failure?:
+    | {
+        readonly code?: string | undefined;
+        readonly message?: string | undefined;
+        readonly providerRetryAfterMs?: number | undefined;
+      }
+    | undefined;
+}
+
+/** One retry chain: the attempts accumulated under a single retry identity. */
+export interface ContinueRetryChainLike {
+  readonly attempts?: readonly ContinueRetryAttemptLike[] | undefined;
+}
+
+/** The last attempt made in the freshest chain, or undefined when there is none. */
+function lastAttemptOf(chains: readonly ContinueRetryChainLike[] | undefined): ContinueRetryAttemptLike | undefined {
+  if (chains === undefined) return undefined;
+  for (let index = chains.length - 1; index >= 0; index -= 1) {
+    const attempts = chains[index]?.attempts;
+    if (attempts === undefined || attempts.length === 0) continue;
+    return attempts[attempts.length - 1];
+  }
+  return undefined;
+}
+
+/**
+ * How long to wait before a stopped turn can resume, read from its retries.
+ *
+ * A turn the user stopped while a quota retry was pending ends as `aborted`,
+ * not as `error`, so its closing event carries no failure at all; the allowance
+ * evidence lives in the retry chain instead. The chain must end on a quota code
+ * for this to answer, because a turn that recovered from an earlier quota
+ * failure and then stopped for another reason has nothing to wait for.
+ * @param chains - one turn's retry chains, in anchor order.
+ * @param now - the instant to measure a reset notice against.
+ * @returns whole seconds, or null when the chain offers no usable wait.
+ */
+export function suggestedRetrySeconds(
+  chains: readonly ContinueRetryChainLike[] | undefined,
+  now: number,
+): number | null {
+  const failure = lastAttemptOf(chains)?.failure;
+  const code = failure?.code;
+  if (typeof code !== "string" || !CONTINUE_QUOTA_CODES.has(code)) return null;
+  const hint = failure?.providerRetryAfterMs;
+  if (typeof hint === "number" && Number.isFinite(hint)) return wholeMinuteSeconds(hint);
+  const reset = resetInstantOf(failure?.message);
+  if (reset === null) return null;
+  const wait = reset - now;
+  if (wait <= 0 || wait > MAX_SUGGESTED_HORIZON_MS) return null;
+  return wholeMinuteSeconds(wait);
 }
