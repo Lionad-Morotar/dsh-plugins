@@ -197,6 +197,7 @@ var TIMEOUT_MS = 15e3;
 var MAX_BYTES = 4 * 1024 * 1024;
 var RETRY_DELAY_MS = 1e3;
 var MAX_RETRIES = 2;
+var DEFAULT_CACHE_MAX_PRS = 8;
 var defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function asRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
@@ -353,6 +354,52 @@ function createGiteeClient(options = {}) {
   const retryDelayMs = options.retryDelayMs ?? RETRY_DELAY_MS;
   const maxRetries = options.maxRetries ?? MAX_RETRIES;
   const sleep = options.sleep ?? defaultSleep;
+  const cacheMaxPrs = options.cacheMaxPrs ?? DEFAULT_CACHE_MAX_PRS;
+  const spines = /* @__PURE__ */ new Map();
+  function spineKey(owner, repo, number) {
+    return `${owner}/${repo}/${String(number)}`;
+  }
+  async function loadSpine(owner, repo, number, token, signal) {
+    const detail = await readPull(owner, repo, number, token, signal);
+    if (!detail.ok) return detail;
+    const path = comparePath(owner, repo, detail.pull.base.sha, detail.pull.head.sha);
+    if (path === void 0) return { ok: false, error: "bad-request" };
+    const outcome = await read(path, token, signal);
+    if (!outcome.ok) return outcome;
+    const compare = projectCompare(outcome.body);
+    if (compare === void 0) return { ok: false, error: "upstream" };
+    const rawFiles = /* @__PURE__ */ new Map();
+    const record = asRecord(outcome.body);
+    if (Array.isArray(record?.files)) {
+      for (const entry of record.files) {
+        const fileRecord = asRecord(entry);
+        const filename = stringOf(fileRecord?.filename);
+        if (fileRecord !== void 0 && filename !== "" && !rawFiles.has(filename)) rawFiles.set(filename, fileRecord);
+      }
+    }
+    return { ok: true, spine: { pull: detail.pull, compare, rawFiles } };
+  }
+  function readSpine(owner, repo, number, token, signal, refresh) {
+    const key = spineKey(owner, repo, number);
+    if (refresh) spines.delete(key);
+    const hit = spines.get(key);
+    if (hit !== void 0) {
+      spines.delete(key);
+      spines.set(key, hit);
+      return hit;
+    }
+    const request = loadSpine(owner, repo, number, token, signal);
+    spines.set(key, request);
+    while (spines.size > cacheMaxPrs) {
+      const oldest = spines.keys().next().value;
+      if (oldest === void 0) break;
+      spines.delete(oldest);
+    }
+    void request.then((outcome) => {
+      if (!outcome.ok && spines.get(key) === request) spines.delete(key);
+    });
+    return request;
+  }
   async function read(path, token, signal) {
     const url = giteeUrl(path, token);
     for (let attempt = 0; ; attempt += 1) {
@@ -445,31 +492,20 @@ function createGiteeClient(options = {}) {
       }
       return { ok: true, comments };
     },
-    async listFiles(owner, repo, number, token, signal) {
-      const detail = await readPull(owner, repo, number, token, signal);
-      if (!detail.ok) return detail;
-      const path = comparePath(owner, repo, detail.pull.base.sha, detail.pull.head.sha);
-      if (path === void 0) return { ok: false, error: "bad-request" };
-      const outcome = await read(path, token, signal);
+    async listFiles(owner, repo, number, token, signal, refresh) {
+      const outcome = await readSpine(owner, repo, number, token, signal, refresh === true);
       if (!outcome.ok) return outcome;
-      const compare = projectCompare(outcome.body);
-      if (compare === void 0) return { ok: false, error: "upstream" };
-      return { ok: true, ...compare };
+      return { ok: true, ...outcome.spine.compare };
     },
-    async fileDiff(owner, repo, number, path, token, signal) {
-      const detail = await readPull(owner, repo, number, token, signal);
-      if (!detail.ok) return detail;
-      const compareUrl = comparePath(owner, repo, detail.pull.base.sha, detail.pull.head.sha);
-      if (compareUrl === void 0) return { ok: false, error: "bad-request" };
-      const outcome = await read(compareUrl, token, signal);
+    async fileDiff(owner, repo, number, path, token, signal, refresh) {
+      const outcome = await readSpine(owner, repo, number, token, signal, refresh === true);
       if (!outcome.ok) return outcome;
-      const record = asRecord(outcome.body);
-      const rawFiles = Array.isArray(record?.files) ? record.files : [];
-      const fileRecord = asRecord(rawFiles.find((entry) => asRecord(entry)?.filename === path));
+      const { pull, rawFiles } = outcome.spine;
+      const fileRecord = rawFiles.get(path);
       const file = projectCompareFile(fileRecord);
       if (file === void 0 || fileRecord === void 0) return { ok: false, error: "bad-request" };
       const patch = typeof fileRecord.patch === "string" ? fileRecord.patch : "";
-      const ref = file.status === "removed" ? detail.pull.base.sha : detail.pull.head.sha;
+      const ref = file.status === "removed" ? pull.base.sha : pull.head.sha;
       if (patch === "") {
         const contents = await readContents(owner, repo, path, ref, token, signal);
         return { ok: true, diff: { kind: "binary", path, bytes: contents.ok ? contents.size : null } };
@@ -491,6 +527,9 @@ function createGiteeClient(options = {}) {
 // src/host/routes.ts
 function badRequest() {
   return { status: 400, body: { ok: false, error: "bad-request" } };
+}
+function refreshFlag(url) {
+  return url.searchParams.get("refresh") === "1" ? { refresh: true } : {};
 }
 async function handlePrReviewRequest(deps, request) {
   const url = new URL(request.url, "http://dsh.local");
@@ -520,7 +559,7 @@ async function handlePrReviewRequest(deps, request) {
       const repo = repoSegment(url.searchParams.get("repo") ?? "");
       const number = pullNumber(url.searchParams.get("number") ?? "");
       if (owner === void 0 || repo === void 0 || number === void 0) return badRequest();
-      return { status: 200, body: await deps.loadFiles({ owner, repo, number }) };
+      return { status: 200, body: await deps.loadFiles({ owner, repo, number, ...refreshFlag(url) }) };
     }
     if (suffix === "diff") {
       const owner = repoSegment(url.searchParams.get("owner") ?? "");
@@ -528,7 +567,7 @@ async function handlePrReviewRequest(deps, request) {
       const number = pullNumber(url.searchParams.get("number") ?? "");
       const path = safeRelativePath(url.searchParams.get("path") ?? "");
       if (owner === void 0 || repo === void 0 || number === void 0 || path === void 0) return badRequest();
-      return { status: 200, body: await deps.loadDiff({ owner, repo, number, path }) };
+      return { status: 200, body: await deps.loadDiff({ owner, repo, number, path, ...refreshFlag(url) }) };
     }
     if (suffix === "comments") {
       const owner = repoSegment(url.searchParams.get("owner") ?? "");
@@ -614,12 +653,12 @@ function apply(ctx) {
     async loadFiles(query, signal) {
       const token = credentials === void 0 ? void 0 : await readGiteeToken(credentials);
       if (token === void 0) return { ok: false, error: "no-credential" };
-      return client.listFiles(query.owner, query.repo, query.number, token, signal);
+      return client.listFiles(query.owner, query.repo, query.number, token, signal, query.refresh);
     },
     async loadDiff(query, signal) {
       const token = credentials === void 0 ? void 0 : await readGiteeToken(credentials);
       if (token === void 0) return { ok: false, error: "no-credential" };
-      return client.fileDiff(query.owner, query.repo, query.number, query.path, token, signal);
+      return client.fileDiff(query.owner, query.repo, query.number, query.path, token, signal, query.refresh);
     },
     async loadComments(query, signal) {
       const token = credentials === void 0 ? void 0 : await readGiteeToken(credentials);

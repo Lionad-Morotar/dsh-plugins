@@ -213,7 +213,7 @@ function fakeRuntime(
     comments?: CommentsResult;
   } = {},
 ) {
-  const calls: { kind: string; owner?: string; repo?: string; number?: number; path?: string }[] = [];
+  const calls: { kind: string; owner?: string; repo?: string; number?: number; path?: string; refresh?: boolean }[] = [];
   const runtime: PrReviewRuntime = {
     async loadCredential() {
       calls.push({ kind: "credential" });
@@ -226,12 +226,12 @@ function fakeRuntime(
     async loadPull() {
       throw new Error("the list summary already carries the meta header's facts");
     },
-    async loadFiles(owner, repo, number) {
-      calls.push({ kind: "files", owner, repo, number });
+    async loadFiles(owner, repo, number, refresh) {
+      calls.push({ kind: "files", owner, repo, number, ...(refresh === true ? { refresh: true } : {}) });
       return answers.files ?? FILES;
     },
-    async loadDiff(owner, repo, number, path) {
-      calls.push({ kind: "diff", owner, repo, number, path });
+    async loadDiff(owner, repo, number, path, refresh) {
+      calls.push({ kind: "diff", owner, repo, number, path, ...(refresh === true ? { refresh: true } : {}) });
       return (answers.diffs ?? DIFFS)[path] ?? { ok: false, error: "bad-request" };
     },
     async loadComments(owner, repo, number) {
@@ -454,6 +454,22 @@ describe("loading a repository", () => {
     });
 
     expect(calls.filter(call => call.kind === "pulls")).toHaveLength(2);
+  });
+
+  it("busts the selected pull's spine on refresh, not the cached file reads", async () => {
+    const { runtime, calls } = fakeRuntime();
+    await openPullA(runtime);
+    // The first open reads the spine and the file without a bust.
+    expect(calls).toContainEqual({ kind: "files", owner: "acme", repo: "widget", number: 51 });
+
+    await act(async () => {
+      button("refresh").click();
+    });
+
+    // Refresh re-reads the list and busts the spine for the selected pull's
+    // files and the file it reopens; ordinary file switches stay cached.
+    expect(calls).toContainEqual({ kind: "files", owner: "acme", repo: "widget", number: 51, refresh: true });
+    expect(calls).toContainEqual({ kind: "diff", owner: "acme", repo: "widget", number: 51, path: "src/dashboard/StatCard.ts", refresh: true });
   });
 });
 

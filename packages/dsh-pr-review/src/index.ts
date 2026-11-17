@@ -119,13 +119,13 @@ export function apply(ctx: Context): void {
     async loadFiles(query, signal) {
       const token = credentials === undefined ? undefined : await readGiteeToken(credentials);
       if (token === undefined) return { ok: false, error: "no-credential" };
-      return client.listFiles(query.owner, query.repo, query.number, token, signal);
+      return client.listFiles(query.owner, query.repo, query.number, token, signal, query.refresh);
     },
 
     async loadDiff(query, signal) {
       const token = credentials === undefined ? undefined : await readGiteeToken(credentials);
       if (token === undefined) return { ok: false, error: "no-credential" };
-      return client.fileDiff(query.owner, query.repo, query.number, query.path, token, signal);
+      return client.fileDiff(query.owner, query.repo, query.number, query.path, token, signal, query.refresh);
     },
 
     async loadComments(query, signal) {

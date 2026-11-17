@@ -67,8 +67,17 @@ export interface PullDetailQuery {
   readonly number: number;
 }
 
+/**
+ * A question answered from the pull's cached read spine (files, diff).
+ * `refresh` re-reads the spine even when cached; it is present only when set,
+ * so the uncached question shape is unchanged.
+ */
+export interface PullSpineQuery extends PullDetailQuery {
+  readonly refresh?: boolean;
+}
+
 /** The single file diff question, after validation. */
-export interface PullDiffQuery extends PullDetailQuery {
+export interface PullDiffQuery extends PullSpineQuery {
   /** The repository-relative path, normalized and refused when it escapes. */
   readonly path: string;
 }
@@ -81,9 +90,9 @@ export interface PrReviewRouteDeps {
   loadPulls(query: PullListQuery, signal?: AbortSignal): Promise<PullListResult>;
   /** One pull's detail. */
   loadPull(query: PullDetailQuery, signal?: AbortSignal): Promise<PullDetailResult>;
-  /** One pull's three-dot file list. */
-  loadFiles(query: PullDetailQuery, signal?: AbortSignal): Promise<CompareFilesResult>;
-  /** One changed file's diff. */
+  /** One pull's three-dot file list, from the cached spine unless refreshed. */
+  loadFiles(query: PullSpineQuery, signal?: AbortSignal): Promise<CompareFilesResult>;
+  /** One changed file's diff, from the cached spine unless refreshed. */
   loadDiff(query: PullDiffQuery, signal?: AbortSignal): Promise<FileDiffResult>;
   /** One pull's review comments, flat; an unconfigured token is a domain failure here. */
   loadComments(query: PullDetailQuery, signal?: AbortSignal): Promise<CommentsResult>;
@@ -104,6 +113,14 @@ export interface PrReviewRouteResponse {
 /** A malformed request, in the wire shape the client maps to its own copy. */
 function badRequest(): PrReviewRouteResponse {
   return { status: 400, body: { ok: false, error: "bad-request" } };
+}
+
+/**
+ * The cache-bust flag, present only when the reader asked for a re-read.
+ * Keeping it absent otherwise leaves the uncached question shape unchanged.
+ */
+function refreshFlag(url: URL): { readonly refresh?: true } {
+  return url.searchParams.get("refresh") === "1" ? { refresh: true } : {};
 }
 
 /**
@@ -149,7 +166,7 @@ export async function handlePrReviewRequest(
       const repo = repoSegment(url.searchParams.get("repo") ?? "");
       const number = pullNumber(url.searchParams.get("number") ?? "");
       if (owner === undefined || repo === undefined || number === undefined) return badRequest();
-      return { status: 200, body: await deps.loadFiles({ owner, repo, number }) };
+      return { status: 200, body: await deps.loadFiles({ owner, repo, number, ...refreshFlag(url) }) };
     }
 
     if (suffix === "diff") {
@@ -160,7 +177,7 @@ export async function handlePrReviewRequest(
       // spend the pull detail request, let alone reach the contents URL.
       const path = safeRelativePath(url.searchParams.get("path") ?? "");
       if (owner === undefined || repo === undefined || number === undefined || path === undefined) return badRequest();
-      return { status: 200, body: await deps.loadDiff({ owner, repo, number, path }) };
+      return { status: 200, body: await deps.loadDiff({ owner, repo, number, path, ...refreshFlag(url) }) };
     }
 
     if (suffix === "comments") {

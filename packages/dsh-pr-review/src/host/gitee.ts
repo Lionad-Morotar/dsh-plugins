@@ -62,7 +62,18 @@ export interface GiteeClientOptions {
   readonly retryDelayMs?: number;
   readonly maxRetries?: number;
   readonly sleep?: (ms: number) => Promise<void>;
+  /** How many pull spines the per-instance cache keeps; least-recently-used evicts. */
+  readonly cacheMaxPrs?: number;
 }
+
+/**
+ * How many pull spines one client caches by default.
+ *
+ * A review is interactive and reads one pull at a time; a handful of spines
+ * covers stepping between a few pulls without re-reading, while the bound keeps
+ * the compare payloads (a few hundred KB each) from accumulating without limit.
+ */
+const DEFAULT_CACHE_MAX_PRS = 8;
 
 /** One contents read: the decoded text when the bytes are UTF-8, and the size. */
 export type ContentsResult =
@@ -75,16 +86,40 @@ export interface GiteeClient {
   getPull(owner: string, repo: string, number: number, token: string, signal?: AbortSignal): Promise<PullDetailResult>;
   /** One file's bytes at a pinned ref, decoded when they are text. */
   contents(owner: string, repo: string, path: string, ref: string, token: string, signal?: AbortSignal): Promise<ContentsResult>;
-  /** The pull's three-dot file list: pull detail for the shas, then compare. */
-  listFiles(owner: string, repo: string, number: number, token: string, signal?: AbortSignal): Promise<CompareFilesResult>;
-  /** One changed file's diff: compare for the patch, contents for the whole file. */
-  fileDiff(owner: string, repo: string, number: number, path: string, token: string, signal?: AbortSignal): Promise<FileDiffResult>;
+  /**
+   * The pull's three-dot file list, from the cached spine (pull detail + compare).
+   * `refresh` re-reads the spine even when cached; the UI's re-read action sets it.
+   */
+  listFiles(owner: string, repo: string, number: number, token: string, signal?: AbortSignal, refresh?: boolean): Promise<CompareFilesResult>;
+  /**
+   * One changed file's diff: the cached compare's patch, contents for the whole
+   * file. The spine is read once per pull and reused across files; `refresh`
+   * re-reads it. The diff a file renders is unchanged by the caching.
+   */
+  fileDiff(owner: string, repo: string, number: number, path: string, token: string, signal?: AbortSignal, refresh?: boolean): Promise<FileDiffResult>;
   /** The pull's review comments, flat; threading is the client's reading. */
   listComments(owner: string, repo: string, number: number, token: string, signal?: AbortSignal): Promise<CommentsResult>;
 }
 
 /** One upstream read's outcome: a parsed body or a wire code. */
 type ReadOutcome = { readonly ok: true; readonly body: unknown } | { readonly ok: false; readonly error: "unauthorized" | "not-found" | "rate-limited" | "too-large" | "timeout" | "upstream" };
+
+/**
+ * One pull's cached read spine: the pinned detail and the compare it names.
+ *
+ * The raw compare file records ride along because the patch string a diff is
+ * assembled from lives there, not in the wire projection (`CompareFile` drops
+ * it). The head sha is the pull's own, so the compare range and every contents
+ * read stay pinned to the commit the review opened.
+ */
+type PrSpine = {
+  readonly pull: PullDetail;
+  readonly compare: CompareResult;
+  readonly rawFiles: ReadonlyMap<string, Record<string, unknown>>;
+};
+
+/** A spine read's outcome; the error codes are the wire's own. */
+type SpineOutcome = { readonly ok: true; readonly spine: PrSpine } | { readonly ok: false; readonly error: PrReviewErrorCode };
 
 const defaultSleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -328,6 +363,70 @@ export function createGiteeClient(options: GiteeClientOptions = {}): GiteeClient
   const retryDelayMs = options.retryDelayMs ?? RETRY_DELAY_MS;
   const maxRetries = options.maxRetries ?? MAX_RETRIES;
   const sleep = options.sleep ?? defaultSleep;
+  const cacheMaxPrs = options.cacheMaxPrs ?? DEFAULT_CACHE_MAX_PRS;
+
+  /**
+   * The per-instance spine cache, keyed by pull (owner/repo/number), never by
+   * token. The assembly creates one client, so this lives across requests: a
+   * review reads the spine once and every file reuses it. A Map in insertion
+   * order is the LRU — a hit re-inserts at the tail, eviction drops the head.
+   * In-flight reads are cached as promises so concurrent files share one read.
+   */
+  const spines = new Map<string, Promise<SpineOutcome>>();
+
+  function spineKey(owner: string, repo: string, number: number): string {
+    return `${owner}/${repo}/${String(number)}`;
+  }
+
+  /** Read the pull detail and the three-dot compare it names; the uncached spine. */
+  async function loadSpine(owner: string, repo: string, number: number, token: string, signal?: AbortSignal): Promise<SpineOutcome> {
+    const detail = await readPull(owner, repo, number, token, signal);
+    if (!detail.ok) return detail;
+    const path = comparePath(owner, repo, detail.pull.base.sha, detail.pull.head.sha);
+    if (path === undefined) return { ok: false, error: "bad-request" };
+    const outcome = await read(path, token, signal);
+    if (!outcome.ok) return outcome;
+    const compare = projectCompare(outcome.body);
+    if (compare === undefined) return { ok: false, error: "upstream" };
+    const rawFiles = new Map<string, Record<string, unknown>>();
+    const record = asRecord(outcome.body);
+    if (Array.isArray(record?.files)) {
+      for (const entry of record.files) {
+        const fileRecord = asRecord(entry);
+        const filename = stringOf(fileRecord?.filename);
+        // First record wins, matching the find() the uncached per-file read used.
+        if (fileRecord !== undefined && filename !== "" && !rawFiles.has(filename)) rawFiles.set(filename, fileRecord);
+      }
+    }
+    return { ok: true, spine: { pull: detail.pull, compare, rawFiles } };
+  }
+
+  /**
+   * The cached spine read. `refresh` drops the entry first, so the re-read
+   * validates the head sha against the platform and re-pins the compare to it.
+   * A failed read is dropped rather than kept, so a retry can succeed.
+   */
+  function readSpine(owner: string, repo: string, number: number, token: string, signal: AbortSignal | undefined, refresh: boolean): Promise<SpineOutcome> {
+    const key = spineKey(owner, repo, number);
+    if (refresh) spines.delete(key);
+    const hit = spines.get(key);
+    if (hit !== undefined) {
+      spines.delete(key);
+      spines.set(key, hit);
+      return hit;
+    }
+    const request = loadSpine(owner, repo, number, token, signal);
+    spines.set(key, request);
+    while (spines.size > cacheMaxPrs) {
+      const oldest = spines.keys().next().value;
+      if (oldest === undefined) break;
+      spines.delete(oldest);
+    }
+    void request.then(outcome => {
+      if (!outcome.ok && spines.get(key) === request) spines.delete(key);
+    });
+    return request;
+  }
 
   /**
    * One GET under the three budgets, with the 429 backoff.
@@ -446,31 +545,20 @@ export function createGiteeClient(options: GiteeClientOptions = {}): GiteeClient
       return { ok: true, comments };
     },
 
-    async listFiles(owner, repo, number, token, signal) {
-      // The shas come from the pull itself, not from branch names: a branch
-      // ref would let the platform re-resolve the range on every read, and
-      // the review would drift under the reader.
-      const detail = await readPull(owner, repo, number, token, signal);
-      if (!detail.ok) return detail;
-      const path = comparePath(owner, repo, detail.pull.base.sha, detail.pull.head.sha);
-      if (path === undefined) return { ok: false, error: "bad-request" };
-      const outcome = await read(path, token, signal);
+    async listFiles(owner, repo, number, token, signal, refresh) {
+      // The spine is cached per pull: the shas come from the pull itself, not
+      // from branch names, so the range stays pinned to the commit the review
+      // opened. The file list and every file's diff share this one read.
+      const outcome = await readSpine(owner, repo, number, token, signal, refresh === true);
       if (!outcome.ok) return outcome;
-      const compare = projectCompare(outcome.body);
-      if (compare === undefined) return { ok: false, error: "upstream" };
-      return { ok: true, ...compare };
+      return { ok: true, ...outcome.spine.compare };
     },
 
-    async fileDiff(owner, repo, number, path, token, signal) {
-      const detail = await readPull(owner, repo, number, token, signal);
-      if (!detail.ok) return detail;
-      const compareUrl = comparePath(owner, repo, detail.pull.base.sha, detail.pull.head.sha);
-      if (compareUrl === undefined) return { ok: false, error: "bad-request" };
-      const outcome = await read(compareUrl, token, signal);
+    async fileDiff(owner, repo, number, path, token, signal, refresh) {
+      const outcome = await readSpine(owner, repo, number, token, signal, refresh === true);
       if (!outcome.ok) return outcome;
-      const record = asRecord(outcome.body);
-      const rawFiles = Array.isArray(record?.files) ? record.files : [];
-      const fileRecord = asRecord(rawFiles.find(entry => asRecord(entry)?.filename === path));
+      const { pull, rawFiles } = outcome.spine;
+      const fileRecord = rawFiles.get(path);
       const file = projectCompareFile(fileRecord);
       // A path this pull does not change is a question the compare cannot
       // answer; the client renders it as a bad request, not an empty diff.
@@ -478,7 +566,7 @@ export function createGiteeClient(options: GiteeClientOptions = {}): GiteeClient
 
       const patch = typeof fileRecord.patch === "string" ? fileRecord.patch : "";
       // A deleted file has no new side: its whole text lives at the base.
-      const ref = file.status === "removed" ? detail.pull.base.sha : detail.pull.head.sha;
+      const ref = file.status === "removed" ? pull.base.sha : pull.head.sha;
 
       if (patch === "") {
         // No patch is the platform's binary signal. The size is the only fact

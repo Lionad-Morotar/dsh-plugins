@@ -30,10 +30,10 @@ export interface PrReviewRuntime {
   loadPulls(owner: string, repo: string, state?: PullState): Promise<PullListResult>;
   /** One pull's detail. */
   loadPull(owner: string, repo: string, number: number): Promise<PullDetailResult>;
-  /** One pull's three-dot file list. */
-  loadFiles(owner: string, repo: string, number: number): Promise<CompareFilesResult>;
-  /** One changed file's whole-file diff. */
-  loadDiff(owner: string, repo: string, number: number, path: string): Promise<FileDiffResult>;
+  /** One pull's three-dot file list; `refresh` re-reads the cached spine. */
+  loadFiles(owner: string, repo: string, number: number, refresh?: boolean): Promise<CompareFilesResult>;
+  /** One changed file's whole-file diff; `refresh` re-reads the cached spine. */
+  loadDiff(owner: string, repo: string, number: number, path: string, refresh?: boolean): Promise<FileDiffResult>;
   /** One pull's review comments, flat; threads are the view's reading. */
   loadComments(owner: string, repo: string, number: number): Promise<CommentsResult>;
 }
@@ -83,16 +83,18 @@ export function createHttpRuntime(fetchImpl: typeof fetch = fetch): PrReviewRunt
       return body as PullDetailResult;
     },
 
-    async loadFiles(owner, repo, number) {
+    async loadFiles(owner, repo, number, refresh) {
       const query = new URLSearchParams({ owner, repo, number: String(number) });
+      if (refresh === true) query.set("refresh", "1");
       const body = await requestJson(fetchImpl, `${ROUTE_PREFIX}/files?${query.toString()}`);
       return body as CompareFilesResult;
     },
 
-    async loadDiff(owner, repo, number, path) {
+    async loadDiff(owner, repo, number, path, refresh) {
       // The path rides the query string, percent-encoded as one value: the
       // repository's slashes are data here, not URL structure.
       const query = new URLSearchParams({ owner, repo, number: String(number), path });
+      if (refresh === true) query.set("refresh", "1");
       const body = await requestJson(fetchImpl, `${ROUTE_PREFIX}/diff?${query.toString()}`);
       return body as FileDiffResult;
     },

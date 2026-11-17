@@ -83,7 +83,7 @@ const COMMENTS: CommentsResult = {
 /** One recorded call into the data layer. */
 interface Call {
   readonly kind: "credential" | "pulls" | "pull" | "files" | "diff" | "comments";
-  readonly query?: Record<string, string | number>;
+  readonly query?: Record<string, string | number | boolean>;
 }
 
 function deps(overrides: Partial<PrReviewRouteDeps> = {}) {
@@ -499,5 +499,41 @@ describe("prefix registration", () => {
     await handler({}, { writeHead: (status: number) => void (written.status = status), end: () => {} });
 
     expect(written.status).toBe(404);
+  });
+});
+
+describe("the refresh flag", () => {
+  it("passes refresh=1 through to the files read as a cache bust", async () => {
+    const { deps: d, calls } = deps();
+
+    const response = await handlePrReviewRequest(d, get(`${ROUTE_PREFIX}/files?owner=acme&repo=widget&number=51&refresh=1`));
+
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([{ kind: "files", query: { owner: "acme", repo: "widget", number: 51, refresh: true } }]);
+  });
+
+  it("passes refresh=1 through to the diff read alongside the path", async () => {
+    const { deps: d, calls } = deps();
+
+    const response = await handlePrReviewRequest(
+      d,
+      get(`${ROUTE_PREFIX}/diff?owner=acme&repo=widget&number=51&path=src%2Fa.ts&refresh=1`),
+    );
+
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([{ kind: "diff", query: { owner: "acme", repo: "widget", number: 51, path: "src/a.ts", refresh: true } }]);
+  });
+
+  it("omits refresh from the query when it is absent or not 1", async () => {
+    const { deps: d, calls } = deps();
+
+    await handlePrReviewRequest(d, get(`${ROUTE_PREFIX}/files?owner=acme&repo=widget&number=51`));
+    await handlePrReviewRequest(d, get(`${ROUTE_PREFIX}/files?owner=acme&repo=widget&number=51&refresh=0`));
+
+    // The uncached question shape is unchanged: no refresh key at all.
+    expect(calls).toEqual([
+      { kind: "files", query: { owner: "acme", repo: "widget", number: 51 } },
+      { kind: "files", query: { owner: "acme", repo: "widget", number: 51 } },
+    ]);
   });
 });

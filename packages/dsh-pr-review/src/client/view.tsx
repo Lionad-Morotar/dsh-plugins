@@ -418,6 +418,9 @@ export function createPrReviewView({
     const [detailFailed, setDetailFailed] = useState(false);
     const [selection, setSelection] = useState<DiffLineRange | undefined>(undefined);
     const [focusMark, setFocusMark] = useState<DiffLineRange | undefined>(undefined);
+    // A refresh re-reads the spine even when the list answers the same pull
+    // objects: the files effect keys on this tick, not on selection identity.
+    const [refreshTick, setRefreshTick] = useState(0);
     // The identity of the newest request of each kind. A response whose id is
     // not the current one answers a question the reader has already moved on
     // from.
@@ -431,18 +434,24 @@ export function createPrReviewView({
     // until the diff lands, because its lines are only readable then.
     const pendingFocus = useRef<PrFocusTarget | undefined>(undefined);
     const handledRequest = useRef<string | undefined>(undefined);
+    // The refresh tick the last files read already spent. A read whose tick is
+    // newer busts the cached spine; the list re-read's loading transient (the
+    // selection briefly absent) cannot lose the bust the way a pending flag would.
+    const appliedRefreshTick = useRef(0);
 
     /**
      * Read one repository's open list; only the newest answer may land.
      * @param text - the repository input as typed.
+     * @param refresh - re-read the selected pull's cached spine, not just the list.
      */
     const load = useCallback(
-      (text: string): void => {
+      (text: string, refresh = false): void => {
         const parsed = parseRepoInput(text);
         if (parsed === undefined) {
           setPhase({ kind: "error", code: "bad-request" });
           return;
         }
+        if (refresh) setRefreshTick(tick => tick + 1);
         memory.repo = `${parsed.owner}/${parsed.repo}`;
         const id = ++listRequest.current;
         setPhase({ kind: "loading" });
@@ -473,11 +482,11 @@ export function createPrReviewView({
 
     /** Read one file's diff; only the newest answer may land. */
     const openDiff = useCallback(
-      (owner: string, repo: string, number: number, path: string): void => {
+      (owner: string, repo: string, number: number, path: string, refresh = false): void => {
         const id = ++diffRequest.current;
         setDiffPhase({ kind: "loading" });
         runtime
-          .loadDiff(owner, repo, number, path)
+          .loadDiff(owner, repo, number, path, refresh)
           .then(result => {
             if (id !== diffRequest.current) return;
             if (!result.ok) {
@@ -511,6 +520,7 @@ export function createPrReviewView({
         setFocusMark(undefined);
         pendingFocus.current = undefined;
         handledRequest.current = undefined;
+        appliedRefreshTick.current = refreshTick;
       }
       const id = ++credentialRequest.current;
       runtime
@@ -543,11 +553,15 @@ export function createPrReviewView({
       const parsed = parseRepoInput(memory.repo ?? "");
       if (parsed === undefined) return;
       const number = selectedPull.number;
+      // A refresh busts the spine once for this read and the file it reopens;
+      // ordinary file switches afterwards reuse the cached spine.
+      const refresh = refreshTick !== appliedRefreshTick.current;
+      appliedRefreshTick.current = refreshTick;
       const id = ++filesRequest.current;
       setFilesPhase({ kind: "loading" });
       setDiffPhase({ kind: "idle" });
       runtime
-        .loadFiles(parsed.owner, parsed.repo, number)
+        .loadFiles(parsed.owner, parsed.repo, number, refresh)
         .then(result => {
           if (id !== filesRequest.current) return;
           if (!result.ok) {
@@ -570,12 +584,12 @@ export function createPrReviewView({
           memory.file = target;
           setSelectedFile(target);
           setSelection(undefined);
-          if (target !== undefined) openDiff(parsed.owner, parsed.repo, number, target);
+          if (target !== undefined) openDiff(parsed.owner, parsed.repo, number, target, refresh);
         })
         .catch(() => {
           if (id === filesRequest.current) setFilesPhase({ kind: "error", code: "unreadable" });
         });
-    }, [selectedPull, runtime, memory, openDiff]);
+    }, [selectedPull, runtime, memory, openDiff, refreshTick]);
 
     // The detail chunk loads when a pull is selected, alongside the files
     // request: it is a local fetch and the files are a remote one, so the
@@ -906,7 +920,7 @@ export function createPrReviewView({
           <button
             type="button"
             data-testid="refresh"
-            onClick={() => load(repoInput)}
+            onClick={() => load(repoInput, true)}
             disabled={parseRepoInput(repoInput) === undefined}
           >
             {strings.refresh}

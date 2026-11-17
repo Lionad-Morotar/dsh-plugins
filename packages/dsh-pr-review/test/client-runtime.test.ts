@@ -78,6 +78,28 @@ describe("the urls", () => {
     // The repository's slashes and a non-ASCII name are data, not URL structure.
     expect(url.searchParams.get("path")).toBe("src/卡片 1.ts");
   });
+
+  it("carries the refresh flag as refresh=1 only when asked", async () => {
+    const { fetchImpl, urls } = answering({ ok: true, files: [], mergeBaseSha: "", truncated: false });
+    const runtime = createHttpRuntime(fetchImpl);
+
+    await runtime.loadFiles("acme", "widget", 51);
+    await runtime.loadFiles("acme", "widget", 51, true);
+
+    expect(urls[0]).toBe(`${ROUTE_PREFIX}/files?owner=acme&repo=widget&number=51`);
+    expect(urls[1]).toBe(`${ROUTE_PREFIX}/files?owner=acme&repo=widget&number=51&refresh=1`);
+  });
+
+  it("carries refresh on the diff read without disturbing the path", async () => {
+    const { fetchImpl, urls } = answering({ ok: true, diff: { kind: "binary", path: "a.png", bytes: null } });
+    const runtime = createHttpRuntime(fetchImpl);
+
+    await runtime.loadDiff("acme", "widget", 51, "src/a.ts", true);
+
+    const url = new URL(urls[0] ?? "", "http://dsh.local");
+    expect(url.searchParams.get("path")).toBe("src/a.ts");
+    expect(url.searchParams.get("refresh")).toBe("1");
+  });
 });
 
 describe("the answers", () => {
