@@ -997,10 +997,11 @@ export const clientPlugin = {
 
     // The IME round. The machine's input source is global, so the round that
     // owes it one `end` per `begin` is a plugin-level object too: any session
-    // may open it and every restore point — here and in the watcher — closes
-    // the same ledger. The restore points are document facts (Escape, the
-    // focus leaving the composer, the page hiding or unloading), not session
-    // facts, so they attach once at plugin scope instead of per composer.
+    // may open it, and the page-level restore points — Escape, the focus
+    // leaving the composer, the page hiding or unloading — are document
+    // facts that close whatever round is open. Those attach once at plugin
+    // scope instead of per composer; the session-owned close signals travel
+    // through the watchers below.
     const imeRound = createImeRound({ notify: notifyInputSource, doc, win: globalThis.window });
     ctx.effect(
       () => imeRound.attach(),
@@ -1011,24 +1012,32 @@ export const clientPlugin = {
     // the page opens a round: the host remembers the user's input source and
     // moves it to a latin layout — the browser sandbox cannot, so the host's
     // `/better/api/ime` route is the only path. One gate per plugin
-    // application: the throttle window is a courtesy budget for the machine,
-    // not per-session behavior. The gate's notify is the round's begin rather
-    // than a bare POST, because a pass must also arm the restore points. The
-    // switch is read per menu-open rather than cached, so a click in settings
-    // takes effect on the very next `/` without a reload or a subscription.
+    // application: it is machine-level courtesy bookkeeping, not per-session
+    // behavior. The gate's notify carries the offering session's id into
+    // `begin`, because the round must know whose later state signals may
+    // close it; the gate's `isOpen` reads the round so the 400ms window only
+    // budgets refreshes of a live round — a closed round's retrigger inside
+    // the window is new user intent and must pass. The switch is read per
+    // menu-open rather than cached, so a click in settings takes effect on
+    // the very next `/` without a reload or a subscription.
     const imeGate = createSwitchGate({
-      notify: () => imeRound.begin(),
+      notify: owner => imeRound.begin(owner),
       enabled: () => readImeSwitch(deviceStorage()).enabled,
+      isOpen: () => imeRound.isOpen(),
     });
     ctx.effect(
       () =>
         ctx.slots.inject(OVERLAY_SLOT, () => {
           const ImeSwitchWatcher = createImeSwitchWatcher({
             gate: imeGate,
-            // Closes are idempotent inside the round, so every channel — the
-            // phase transition and the abandoned trigger below — can call
-            // this without anyone counting.
-            closeRound: () => imeRound.close(),
+            // State-signal closes name their session, so a session B submit
+            // cannot reclaim the layout out from under session A's typing;
+            // idempotence inside the round still lets every channel here
+            // call without anyone counting.
+            closeRound: owner => imeRound.close(owner),
+            // Long parameter typing outlives the host's 120s sweep from one
+            // begin; the round spaces these into one POST per 20s itself.
+            touchRound: owner => imeRound.touch(owner),
             inputStoreFor: sessionId => {
               const actx = ctx.sessions.scope?.(sessionId);
               if (actx === undefined || ctx.conversation === undefined) return undefined;

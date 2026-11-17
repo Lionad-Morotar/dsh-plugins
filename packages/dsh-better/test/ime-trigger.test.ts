@@ -25,6 +25,7 @@ import {
   notifyInputSource,
   shouldCloseOnPhase,
   SWITCH_THROTTLE_MS,
+  TOUCH_INTERVAL_MS,
   type ImeInputState,
   type ImeInputStoreLike,
   type ImeMenuSnapshot,
@@ -78,83 +79,130 @@ describe("notifyInputSource", () => {
 
 describe("createSwitchGate", () => {
   const signal = (draftRev: number, start = 0, trigger = "/") => ({ draftRev, start, trigger });
+  const sessionId = "session-1";
 
   it("passes one token exactly once", () => {
     const notify = vi.fn();
     // A frozen clock isolates token identity from the throttle window, which
     // the next two cases cover.
-    const gate = createSwitchGate({ notify, now: () => 0 });
-    expect(gate.consider(signal(1))).toBe(true);
+    const gate = createSwitchGate({ notify, now: () => 0, isOpen: () => true });
+    expect(gate.consider(signal(1), sessionId)).toBe(true);
     expect(notify).toHaveBeenCalledTimes(1);
-    expect(gate.consider(signal(1))).toBe(false);
-    expect(gate.consider(signal(1, 0, "/"))).toBe(false);
+    expect(notify).toHaveBeenCalledWith(sessionId);
+    expect(gate.consider(signal(1), sessionId)).toBe(false);
+    expect(gate.consider(signal(1, 0, "/"), sessionId)).toBe(false);
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
   it("throttles different tokens inside the window and releases after it", () => {
     let now = 0;
-    const notify = vi.fn();
-    const gate = createSwitchGate({ notify, now: () => now });
-    expect(gate.consider(signal(1))).toBe(true);
+    let open = false;
+    const notify = vi.fn(() => {
+      open = true;
+    });
+    const gate = createSwitchGate({ notify, now: () => now, isOpen: () => open });
+    expect(gate.consider(signal(1), sessionId)).toBe(true);
     now = SWITCH_THROTTLE_MS - 1;
-    expect(gate.consider(signal(2))).toBe(false);
+    expect(gate.consider(signal(2), sessionId)).toBe(false);
     now = SWITCH_THROTTLE_MS;
-    expect(gate.consider(signal(3))).toBe(true);
+    expect(gate.consider(signal(3), sessionId)).toBe(true);
     expect(notify).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a 400ms window by default", () => {
     let now = 0;
-    const gate = createSwitchGate({ notify: () => undefined, now: () => now });
-    expect(gate.consider(signal(1))).toBe(true);
+    let open = false;
+    const gate = createSwitchGate({
+      notify: () => {
+        open = true;
+      },
+      now: () => now,
+      isOpen: () => open,
+    });
+    expect(gate.consider(signal(1), sessionId)).toBe(true);
     now = 399;
-    expect(gate.consider(signal(2))).toBe(false);
+    expect(gate.consider(signal(2), sessionId)).toBe(false);
     now = 400;
-    expect(gate.consider(signal(3))).toBe(true);
+    expect(gate.consider(signal(3), sessionId)).toBe(true);
+  });
+
+  it("passes a fresh token inside the window once the round has closed", () => {
+    let now = 0;
+    let open = false;
+    const notify = vi.fn(() => {
+      open = true;
+    });
+    const gate = createSwitchGate({ notify, now: () => now, isOpen: () => open });
+    expect(gate.consider(signal(1), sessionId)).toBe(true);
+    // The round closed again (Esc, or the send window); the window it opened
+    // dies with it. Retyping another trigger inside the old window is the
+    // user opening a new round on purpose, and the gate must not eat it —
+    // otherwise the menu stands open with no round and the next latin
+    // keystrokes surface Chinese candidates.
+    open = false;
+    now = 100;
+    // Token identity survives the close: the very token the user deleted
+    // stays spent, only a fresh token counts as a new intent.
+    expect(gate.consider(signal(1), sessionId)).toBe(false);
+    expect(gate.consider(signal(2), sessionId)).toBe(true);
+    expect(notify).toHaveBeenCalledTimes(2);
   });
 
   it("does not queue a throttled token", () => {
     let now = 0;
-    const gate = createSwitchGate({ notify: () => undefined, now: () => now });
-    expect(gate.consider(signal(1))).toBe(true);
+    let open = false;
+    const gate = createSwitchGate({
+      notify: () => {
+        open = true;
+      },
+      now: () => now,
+      isOpen: () => open,
+    });
+    expect(gate.consider(signal(1), sessionId)).toBe(true);
     now = 100;
-    expect(gate.consider(signal(2))).toBe(false);
+    expect(gate.consider(signal(2), sessionId)).toBe(false);
     now = 1000;
     // The dropped token was never granted a pass, so it may pass like any
     // fresh one once the window is over.
-    expect(gate.consider(signal(2))).toBe(true);
+    expect(gate.consider(signal(2), sessionId)).toBe(true);
   });
 
   it("drops everything while the switch is off without spending the window", () => {
     let enabled = false;
     const notify = vi.fn();
-    const gate = createSwitchGate({ notify, now: () => 0, enabled: () => enabled });
-    expect(gate.consider(signal(1))).toBe(false);
+    const gate = createSwitchGate({ notify, now: () => 0, enabled: () => enabled, isOpen: () => true });
+    expect(gate.consider(signal(1), sessionId)).toBe(false);
     expect(notify).not.toHaveBeenCalled();
     // Turning the switch on admits the very signal that was just dropped:
     // neither the token identity nor the throttle window was consumed, so
     // re-enabling mid-burst needs no second keystroke.
     enabled = true;
-    expect(gate.consider(signal(1))).toBe(true);
+    expect(gate.consider(signal(1), sessionId)).toBe(true);
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
   it("reads the wall clock when no clock is injected", () => {
-    const gate = createSwitchGate({ notify: () => undefined });
-    expect(gate.consider(signal(1))).toBe(true);
-    expect(gate.consider(signal(2))).toBe(false);
+    const gate = createSwitchGate({ notify: () => undefined, isOpen: () => true });
+    expect(gate.consider(signal(1), sessionId)).toBe(true);
+    expect(gate.consider(signal(2), sessionId)).toBe(false);
   });
 });
 
 describe("createImeRound", () => {
+  const owner = "session-1";
+  const stranger = "session-2";
   /**
    * A round over the real jsdom document, with its restore points attached.
    * Tests detach in each case; a leaked listener would answer other cases'
    * gestures and fail them loudly rather than silently.
    */
-  function makeRound(): { round: ImeRound; notify: ReturnType<typeof vi.fn>; detach: () => void } {
+  function makeRound(now: () => number = Date.now): {
+    round: ImeRound;
+    notify: ReturnType<typeof vi.fn>;
+    detach: () => void;
+  } {
     const notify = vi.fn();
-    const round = createImeRound({ notify, doc: document, win: window });
+    const round = createImeRound({ notify, doc: document, win: window, now });
     const detach = round.attach();
     return { round, notify, detach };
   }
@@ -185,20 +233,71 @@ describe("createImeRound", () => {
 
   it("sends begin once and stays quiet on a repeated begin", () => {
     const { round, notify, detach } = makeRound();
-    round.begin();
+    round.begin(owner);
     expect(round.isOpen()).toBe(true);
+    expect(round.ownerOf()).toBe(owner);
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith("begin");
     // The host's begin is idempotent too; the page simply does not spend a
     // request restating what is already true.
-    round.begin();
+    round.begin(owner);
     expect(notify).toHaveBeenCalledTimes(1);
+    // A second session's begin is equally a restatement, and it must not
+    // steal the ownership: whoever opened the round is whose state signals
+    // may later close it.
+    round.begin(stranger);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(round.ownerOf()).toBe(owner);
+    detach();
+  });
+
+  it("ignores another session's close while the owner is still typing", () => {
+    const { round, notify, detach } = makeRound();
+    round.begin(owner);
+    // The machine's input source is one, but the round belongs to the session
+    // that opened it: session B's phase falling back or its draft clearing
+    // says nothing about session A's typing and must be a no-op here.
+    round.close(stranger);
+    expect(round.isOpen()).toBe(true);
+    expect(round.ownerOf()).toBe(owner);
+    expect(notify).toHaveBeenCalledTimes(1);
+    detach();
+  });
+
+  it("closes from the owner's own state signal", () => {
+    const { round, notify, detach } = makeRound();
+    round.begin(owner);
+    round.close(owner);
+    expect(round.isOpen()).toBe(false);
+    expect(round.ownerOf()).toBeNull();
+    expect(notify).toHaveBeenCalledWith("end");
+    detach();
+  });
+
+  it("still closes from any global restore point whatever the owner", () => {
+    const { round, notify, detach } = makeRound();
+    round.begin(owner);
+    // Escape is a document fact, not a session one: whoever holds the
+    // machine's single input source gives it back when the user gestures at
+    // the page itself.
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(round.isOpen()).toBe(false);
+    expect(round.ownerOf()).toBeNull();
+    expect(notify).toHaveBeenCalledTimes(2);
+    detach();
+  });
+
+  it("reports no owner before a round opens", () => {
+    const { round, detach } = makeRound();
+    expect(round.ownerOf()).toBeNull();
+    round.begin(owner);
+    expect(round.ownerOf()).toBe(owner);
     detach();
   });
 
   it("closes on Escape and never twice", () => {
     const { round, notify, detach } = makeRound();
-    round.begin();
+    round.begin(owner);
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(round.isOpen()).toBe(false);
     expect(notify).toHaveBeenCalledWith("end");
@@ -211,14 +310,14 @@ describe("createImeRound", () => {
 
   it("closes when focus leaves the composer and stays when it moves outside", () => {
     const { round, notify, detach } = makeRound();
-    round.begin();
+    round.begin(owner);
     const field = composerField();
     field.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
     expect(notify).toHaveBeenCalledWith("end");
     expect(notify).toHaveBeenCalledTimes(2);
     // A focus-out over any other subtree (settings, transcript) is not the
     // composer being left; the round keeps the layout for the next keystroke.
-    round.begin();
+    round.begin(owner);
     const stranger = document.createElement("button");
     document.body.append(stranger);
     stranger.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
@@ -230,7 +329,7 @@ describe("createImeRound", () => {
 
   it("closes when the page hides", () => {
     const { round, notify, detach } = makeRound();
-    round.begin();
+    round.begin(owner);
     setHidden("hidden");
     document.dispatchEvent(new Event("visibilitychange"));
     expect(round.isOpen()).toBe(false);
@@ -240,7 +339,7 @@ describe("createImeRound", () => {
 
   it("closes when the page unloads", () => {
     const { round, notify, detach } = makeRound();
-    round.begin();
+    round.begin(owner);
     window.dispatchEvent(new Event("pagehide"));
     expect(round.isOpen()).toBe(false);
     expect(notify).toHaveBeenCalledWith("end");
@@ -263,11 +362,11 @@ describe("createImeRound", () => {
 
   it("publishes exactly one end for one begin however often close runs", () => {
     const { round, notify, detach } = makeRound();
-    round.begin();
-    round.close();
-    round.close();
-    round.begin();
-    round.close();
+    round.begin(owner);
+    round.close(owner);
+    round.close(owner);
+    round.begin(stranger);
+    round.close(stranger);
     expect(notify).toHaveBeenCalledTimes(4);
     expect(notify).toHaveBeenNthCalledWith(1, "begin");
     expect(notify).toHaveBeenNthCalledWith(2, "end");
@@ -276,11 +375,57 @@ describe("createImeRound", () => {
     detach();
   });
 
+  it("renews the host clock no faster than the touch interval", () => {
+    let now = 0;
+    const { round, notify, detach } = makeRound(() => now);
+    round.begin(owner);
+    expect(notify).toHaveBeenCalledTimes(1);
+    // Long parameters over one round: a touch inside the interval from the
+    // begin is silent, the first one past it renews, and the very next touch
+    // is inside the renewed interval again.
+    now = TOUCH_INTERVAL_MS - 1;
+    round.touch(owner);
+    expect(notify).toHaveBeenCalledTimes(1);
+    now = TOUCH_INTERVAL_MS + 1;
+    round.touch(owner);
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenNthCalledWith(2, "begin");
+    now = TOUCH_INTERVAL_MS + 2;
+    round.touch(owner);
+    expect(notify).toHaveBeenCalledTimes(2);
+    detach();
+  });
+
+  it("ignores a foreign owner's touch", () => {
+    let now = 0;
+    const { round, notify, detach } = makeRound(() => now);
+    round.begin(owner);
+    now = TOUCH_INTERVAL_MS * 5;
+    // The renewal is the owner's typing being alive; a foreign session's
+    // publishes say nothing about it and must not spend the budget.
+    round.touch(stranger);
+    expect(notify).toHaveBeenCalledTimes(1);
+    round.touch(owner);
+    expect(notify).toHaveBeenCalledTimes(2);
+    detach();
+  });
+
+  it("stays silent when a touch arrives for a closed round", () => {
+    let now = 0;
+    const { round, notify, detach } = makeRound(() => now);
+    round.begin(owner);
+    round.close(owner);
+    now = TOUCH_INTERVAL_MS * 5;
+    round.touch(owner);
+    expect(notify).toHaveBeenCalledTimes(2);
+    detach();
+  });
+
   it("routes through notifyInputSource with the phase as the op", () => {
     const fetchImpl = vi.fn<CapturedFetch>(async () => ({ ok: true, status: 204 }));
     const round = createImeRound({ notify: phase => notifyInputSource(phase, fetchImpl), doc: document, win: window });
     const detach = round.attach();
-    round.begin();
+    round.begin("session-1");
     round.close();
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(fetchImpl.mock.calls[0]?.[1].body).toBe(JSON.stringify({ op: "begin" }));
@@ -299,20 +444,46 @@ describe("shouldCloseOnPhase", () => {
 
 describe("gate and round together", () => {
   const signal = (draftRev: number) => ({ draftRev, start: 0, trigger: "/" });
+  const sessionId = "session-1";
+
+  /**
+   * The production wiring in miniature: the gate's notify opens the round on
+   * the session that offered the signal, and the gate's isOpen reads the
+   * round, so the throttle window only budgets refreshes of a live round.
+   */
+  function makeWired(now: () => number = Date.now, enabled?: () => boolean): {
+    round: ImeRound;
+    gate: SwitchGate;
+    fetchImpl: ReturnType<typeof vi.fn<CapturedFetch>>;
+    detach: () => void;
+  } {
+    const fetchImpl = vi.fn<CapturedFetch>(async () => ({ ok: true, status: 204 }));
+    const round = createImeRound({
+      notify: phase => notifyInputSource(phase, fetchImpl),
+      doc: document,
+      win: window,
+      now,
+    });
+    const detach = round.attach();
+    const gate = createSwitchGate({
+      notify: owner => round.begin(owner),
+      now,
+      enabled,
+      isOpen: () => round.isOpen(),
+    });
+    return { round, gate, fetchImpl, detach };
+  }
 
   it("keeps begin behind the settings switch but lets close through anyway", () => {
     let enabled = false;
-    const fetchImpl = vi.fn<CapturedFetch>(async () => ({ ok: true, status: 204 }));
-    const round = createImeRound({ notify: phase => notifyInputSource(phase, fetchImpl), doc: document, win: window });
-    const detach = round.attach();
-    const gate = createSwitchGate({ notify: () => round.begin(), now: () => 0, enabled: () => enabled });
-    expect(gate.consider(signal(1))).toBe(false);
+    const { round, gate, fetchImpl, detach } = makeWired(() => 0, () => enabled);
+    expect(gate.consider(signal(1), sessionId)).toBe(false);
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(round.isOpen()).toBe(false);
     // Enabled admits the very token the drop spared, and the pass opens the
     // round with one begin.
     enabled = true;
-    expect(gate.consider(signal(1))).toBe(true);
+    expect(gate.consider(signal(1), sessionId)).toBe(true);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(fetchImpl.mock.calls[0]?.[1].body).toBe(JSON.stringify({ op: "begin" }));
     // The switch only gates begin: a round already open must still be given
@@ -321,6 +492,27 @@ describe("gate and round together", () => {
     round.close();
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(fetchImpl.mock.calls[1]?.[1].body).toBe(JSON.stringify({ op: "end" }));
+    detach();
+  });
+
+  it("lets a retrigger inside the window pass once the round has closed", () => {
+    let now = 0;
+    const { round, gate, fetchImpl, detach } = makeWired(() => now);
+    // "/" opens the round on this session.
+    expect(gate.consider(signal(1), sessionId)).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    // Esc: a global restore point, unnamed close, the layout goes back.
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    // Retyping a new trigger 100ms later, well inside the old 400ms window:
+    // with the round closed the window has nothing to guard, so the pass
+    // must go through and reopen with a fresh begin.
+    now = 100;
+    expect(gate.consider(signal(2), sessionId)).toBe(true);
+    expect(round.isOpen()).toBe(true);
+    expect(round.ownerOf()).toBe(sessionId);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(fetchImpl.mock.calls[2]?.[1].body).toBe(JSON.stringify({ op: "begin" }));
     detach();
   });
 });
@@ -392,13 +584,15 @@ afterEach(() => {
 /** Mount one watcher session over the given stores. */
 function mountWatcher(args: {
   gate: SwitchGate;
-  closeRound: () => void;
+  closeRound: (owner: string) => void;
+  touchRound?: (owner: string) => void;
   input: ImeInputStoreLike;
   controller: ImeTriggerControllerLike;
 }): void {
   const Watcher = createImeSwitchWatcher({
     gate: args.gate,
     closeRound: args.closeRound,
+    touchRound: args.touchRound,
     inputStoreFor: () => args.input,
     controllerFor: () => args.controller,
   });
@@ -519,17 +713,45 @@ describe("createImeSwitchWatcher", () => {
     expect(closeRound).not.toHaveBeenCalled();
 
     // Landing back on plain means the message went out; the typing that the
-    // round was opened for is over.
+    // round was opened for is over. The close names this session: another
+    // session's round (this plugin keeps one round for the machine's single
+    // input source) must not be reclaimed by a send it did not make.
     act(() => {
       input.set({ draft: "", draftRev: 2, phase: "plain" });
     });
     expect(closeRound).toHaveBeenCalledTimes(1);
+    expect(closeRound).toHaveBeenCalledWith("session-1");
 
     // Plain→plain carries no send window, so it closes nothing.
     act(() => {
       input.set({ draft: "y", draftRev: 3, phase: "plain" });
     });
     expect(closeRound).toHaveBeenCalledTimes(1);
+  });
+
+  it("touches the round with its own session id while typing stays plain", () => {
+    const touchRound = vi.fn();
+    const gate = createSwitchGate({ notify: () => undefined });
+    const input = createInputStore({ draft: "", draftRev: 0, phase: "plain" });
+    const menu = createMenuStore({ open: false, hit: null });
+    mountWatcher({ gate, closeRound: () => undefined, touchRound, input, controller: { menu } });
+
+    // Every plain publish is typing activity: the watcher offers a touch and
+    // the round itself throttles and refuses foreign or closed rounds.
+    act(() => {
+      input.set({ draft: "a", draftRev: 1, phase: "plain" });
+    });
+    expect(touchRound).toHaveBeenCalledTimes(1);
+    expect(touchRound).toHaveBeenCalledWith("session-1");
+    act(() => {
+      input.set({ draft: "ab", draftRev: 2, phase: "plain" });
+    });
+    expect(touchRound).toHaveBeenCalledTimes(2);
+    // The send window's own publish is not typing; the round is closing there.
+    act(() => {
+      input.set({ draft: "ab", draftRev: 3, phase: "sending" });
+    });
+    expect(touchRound).toHaveBeenCalledTimes(2);
   });
 
   it("closes the round when the menu closes and the draft is empty again", () => {
@@ -553,6 +775,9 @@ describe("createImeSwitchWatcher", () => {
       input.set({ draft: "", draftRev: 2, phase: "plain" });
     });
     expect(closeRound).toHaveBeenCalledTimes(1);
+    // The abandoned-token close names the session too, like every other
+    // state-signal close.
+    expect(closeRound).toHaveBeenCalledWith("session-1");
   });
 
   it("closes on whitespace-only drafts left by the same close", () => {

@@ -16,6 +16,16 @@
  * leaving the composer, hiding the page, sending the message) restores the
  * layout exactly once, regardless of the settings switch — a round already
  * open must be given back even if the user turned the feature off mid-round.
+ *
+ * The machine's input source is one, but sessions are many: the composer
+ * overlay mounts per session and every session's watcher feeds the same
+ * plugin-level round. The round therefore carries an owner — the session that
+ * opened it — and a close either names that owner (a session's own phase
+ * falling back, its own draft clearing) or names nothing (a document fact
+ * like Escape or the page hiding). Only the owner's own signals close the
+ * round; unnamed ones are page-level facts any holder obeys. Without that
+ * split, session B's submit would reclaim the layout out from under session
+ * A's mid-typing parameters.
  */
 import { useEffect, type ComponentType } from "react";
 
@@ -24,6 +34,16 @@ export const IME_ROUTE = "/better/api/ime";
 
 /** Window (milliseconds) after one pass during which every signal is dropped. */
 export const SWITCH_THROTTLE_MS = 400;
+
+/**
+ * Minimum spacing (milliseconds) between two host clock renewals.
+ *
+ * The host sweeps away any round older than 120s, counting from the last
+ * activity it saw. Long parameter typing outlives that from a single begin,
+ * so an open round re-`begin`s on a slow tick; 20s buys six renewals inside
+ * one 120s budget while costing one cheap POST per interval.
+ */
+export const TOUCH_INTERVAL_MS = 20_000;
 
 /** The two ops the host route understands; the old `switch` is gone. */
 export type ImePhase = "begin" | "end";
@@ -78,30 +98,40 @@ export interface SwitchSignal {
 /** The throttled one-shot gate the watcher consults before a `begin`. */
 export interface SwitchGate {
   /**
-   * Offer one signal.
+   * Offer one signal on behalf of a session; the owner rides to the notify
+   * so the round it opens can later tell that session's own close signals
+   * from everyone else's.
    * @returns true when this signal was actually granted — i.e. `notify` ran.
    */
-  consider(signal: SwitchSignal): boolean;
+  consider(signal: SwitchSignal, owner: string): boolean;
 }
 
 /**
  * Build the gate.
  *
- * Three layers, cheapest first: a switched-off setting drops the signal before
- * any bookkeeping, a token already granted never passes again, and a pass
- * opens a window during which every signal is dropped — dropped, not queued,
- * because a notification for a menu that has since moved on describes a
- * keystroke the user no longer means. The gate's `notify` is expected to open
- * a round (`round.begin()`), never to post directly: the round, not the gate,
- * keeps the begin/end ledger balanced.
- * @param deps - the notify action, the persisted switch, an injectable clock,
- *   and the window length.
+ * Layers, cheapest first: a switched-off setting drops the signal before any
+ * bookkeeping, a token already granted never passes again, and a pass is
+ * budgeted by the throttle window. The gate's `notify` is expected to open a
+ * round (`round.begin(owner)`), never to post directly: the round, not the
+ * gate, keeps the begin/end ledger balanced.
+ *
+ * The window budgets one thing only: restating a begin for a round that is
+ * already open. With the round closed there is nothing to restate — a pass
+ * inside the old window is the user opening a new round on purpose — so the
+ * `isOpen` seam short-circuits the window in that case. The gate cannot read
+ * the round itself (it is built before it), hence the seam rather than an
+ * import. Dropped stays dropped, not queued: a notification for a menu that
+ * has since moved on describes a keystroke the user no longer means.
+ * @param deps - the notify action, the persisted switch, an open probe, an
+ *   injectable clock, and the window length.
  * @returns the gate.
  */
 export function createSwitchGate(deps: {
-  notify: () => void;
+  notify: (owner: string) => void;
   /** Read the persisted switch; false drops the signal before any bookkeeping. */
   enabled?: () => boolean;
+  /** Whether the round the notify opens is currently open; absent means never throttled. */
+  isOpen?: () => boolean;
   now?: () => number;
   throttleMs?: number;
 }): SwitchGate {
@@ -110,7 +140,7 @@ export function createSwitchGate(deps: {
   let grantedToken: string | undefined;
   let grantedAt = -Infinity;
   return {
-    consider(signal) {
+    consider(signal, owner) {
       // Checked before the token identity on purpose: a disabled switch must
       // consume neither the token nor the throttle window, so turning it back
       // on admits the very next open instead of silently eating it.
@@ -118,10 +148,12 @@ export function createSwitchGate(deps: {
       const token = JSON.stringify([signal.draftRev, signal.start, signal.trigger]);
       if (token === grantedToken) return false;
       const at = now();
-      if (at - grantedAt < throttleMs) return false;
+      // Only a live round makes this pass a pointless refresh; a closed one
+      // makes it new intent, which no window may veto.
+      if (deps.isOpen?.() === true && at - grantedAt < throttleMs) return false;
       grantedToken = token;
       grantedAt = at;
-      deps.notify();
+      deps.notify(owner);
       return true;
     },
   };
@@ -133,7 +165,7 @@ export interface ImeRoundWindowLike {
   removeEventListener(type: string, listener: () => void, options?: boolean): void;
 }
 
-/** What the round needs: the notify action and the two DOM roots. */
+/** What the round needs: the notify action, the two DOM roots, and a clock. */
 export interface ImeRoundDeps {
   /** Posts one phase; expected to be `notifyInputSource` in production. */
   notify(phase: ImePhase): void;
@@ -141,9 +173,11 @@ export interface ImeRoundDeps {
   doc?: Document;
   /** The window the unload point listens on. */
   win?: ImeRoundWindowLike;
+  /** Injectable clock for the touch throttle; defaults to the wall clock. */
+  now?: () => number;
 }
 
-/** The round: open/close with one `end` owed per `begin`. */
+/** The round: open/close with one `end` owed per `begin`, owned by a session. */
 export interface ImeRound {
   /**
    * Attach the four restore points.
@@ -152,41 +186,82 @@ export interface ImeRound {
   attach(): () => void;
   /** Whether a round is currently open. */
   isOpen(): boolean;
-  /** Open a round; silent when one is already open. */
-  begin(): void;
-  /** Close the open round; silent when none is. */
-  close(): void;
+  /** The session that opened the live round, or null when none is open. */
+  ownerOf(): string | null;
+  /** Open a round owned by a session; silent while one is already open. */
+  begin(owner: string): void;
+  /**
+   * Close the open round. Unnamed closes are global restore points and any
+   * holder obeys them; a named close is that session's own state signal and
+   * only the round's owner acts on it — everyone else's is a no-op.
+   */
+  close(owner?: string): void;
+  /**
+   * Renew the host's clock on the owner's behalf; throttled and foreign-owner
+   * and closed-round calls are silent.
+   */
+  touch(owner: string): void;
 }
 
 /**
  * Build the round.
  *
- * The round owns one boolean and a single `close`, and every restore point
- * funnels through it: that funnel is the dedup. The gestures overlap by
- * design — Escape often fires next to a focus change, hiding the page can
- * coincide with an unload — and each one carries the same meaning ("the
- * typing is over"), so the first to arrive restores and the rest find the
- * ledger already balanced. `begin` mirrors the guard because the menu
- * republishes one open several times; the host's `begin` is idempotent, but
- * the page has no reason to spend a request restating what is already true.
+ * The round owns one boolean, the session that opened it, and a single
+ * `close`, and every restore point funnels through it: that funnel is the
+ * dedup. The gestures overlap by design — Escape often fires next to a focus
+ * change, hiding the page can coincide with an unload — and each one carries
+ * the same meaning ("the typing is over"), so the first to arrive restores
+ * and the rest find the ledger already balanced. `begin` mirrors the guard
+ * because the menu republishes one open several times; the host's `begin` is
+ * idempotent, but the page has no reason to spend a request restating what is
+ * already true. A second session's begin while the round is open is that same
+ * restatement, and it does not steal the ownership: whoever opened the round
+ * is whose typing the round is keeping the layout for.
  * @param deps - the notify action plus the document and window to listen on;
  *   both optional because the entry mounts in a browser or not at all.
  * @returns the round.
  */
 export function createImeRound(deps: ImeRoundDeps): ImeRound {
+  const now = deps.now ?? Date.now;
   let open = false;
-  const begin = (): void => {
+  let owner: string | null = null;
+  // Seed at -Infinity so the first touch of a fresh round is never swallowed
+  // by a stale interval from a previous round's typing.
+  let lastTouchAt = -Infinity;
+  const begin = (nextOwner: string): void => {
     if (open) return;
     open = true;
+    owner = nextOwner;
+    // The host restarts its 120s budget at this begin, so the touch clock
+    // restarts with it.
+    lastTouchAt = now();
     deps.notify("begin");
   };
   // Flip the flag before posting: re-entrancy during the notify (a focus
   // event fired from inside a listener) then reads a closed round and stays
   // silent instead of queuing a second end.
-  const close = (): void => {
+  const close = (closer?: string): void => {
     if (!open) return;
+    // A named closer speaks for one session's composer (its phase fell back,
+    // its draft emptied); only the owner's own signal means the owner's
+    // typing ended. The unnamed close is a page-level fact — Escape, the
+    // page hiding, the tab going away — and the machine's single input
+    // source must follow it whatever the owner was.
+    if (closer !== undefined && owner !== closer) return;
     open = false;
+    owner = null;
     deps.notify("end");
+  };
+  const touch = (toucher: string): void => {
+    if (!open || owner !== toucher) return;
+    const at = now();
+    if (at - lastTouchAt < TOUCH_INTERVAL_MS) return;
+    lastTouchAt = at;
+    // The host treats a begin over an open round as a clock refresh only:
+    // no source read, no re-switch, no second ledger entry. One cheap POST
+    // per interval keeps the 120s sweep from reclaiming the layout while
+    // the owner is still typing long parameters.
+    deps.notify("begin");
   };
   const attach = (): (() => void) => {
     const { doc, win } = deps;
@@ -226,7 +301,7 @@ export function createImeRound(deps: ImeRoundDeps): ImeRound {
       win.removeEventListener("pagehide", onPagehide);
     };
   };
-  return { attach, isOpen: () => open, begin, close };
+  return { attach, isOpen: () => open, ownerOf: () => owner, begin, close, touch };
 }
 
 /**
@@ -282,11 +357,19 @@ export interface ImeSwitchWatcherDeps {
   /** The shared gate; one per plugin, so the window spans sessions. */
   readonly gate: SwitchGate;
   /**
-   * Close the plugin-level round. Supplied rather than imported because the
-   * round is one object per plugin application and the watcher is one per
-   * session; every close lands in the same idempotent funnel.
+   * Close the plugin-level round on this session's behalf. Supplied rather
+   * than imported because the round is one object per plugin application and
+   * the watcher is one per session; the id rides along so the round can
+   * refuse a close spoken by a session that does not own it.
    */
-  readonly closeRound: () => void;
+  readonly closeRound: (owner: string) => void;
+  /**
+   * Renew the plugin-level round's host clock on this session's behalf.
+   * Optional so bare mounts (tests without a round) skip it; the round
+   * itself throttles and ignores foreign or closed rounds, so the watcher
+   * may offer on every plain publish without bookkeeping of its own.
+   */
+  readonly touchRound?: (owner: string) => void;
   /** Resolve the session's published input store, or undefined while the scope is gone. */
   inputStoreFor(sessionId: string): ImeInputStoreLike | undefined;
   /** Resolve the session's trigger controller, or undefined while the scope is gone. */
@@ -317,7 +400,8 @@ export interface ImeSwitchWatcherProps {
  * subscription for closes: the send window ends as a phase transition there,
  * and the menu-close-with-empty-draft case reads the draft at the moment the
  * menu reports closed.
- * @param deps - the gate, the round close, and the two session resolvers.
+ * @param deps - the gate, the round close and touch, and the two session
+ *   resolvers.
  * @returns the slot component; it renders nothing.
  */
 export function createImeSwitchWatcher(deps: ImeSwitchWatcherDeps): ComponentType<ImeSwitchWatcherProps> {
@@ -350,7 +434,7 @@ export function createImeSwitchWatcher(deps: ImeSwitchWatcherDeps): ComponentTyp
         const token = JSON.stringify([draftRev, hit.span.start, hit.trigger]);
         if (token === fedToken) return;
         fedToken = token;
-        deps.gate.consider({ draftRev, start: hit.span.start, trigger: hit.trigger });
+        deps.gate.consider({ draftRev, start: hit.span.start, trigger: hit.trigger }, sessionId);
       });
       // The send window: the phase transition announces it, and the close
       // rides the same funnel every other restore point uses.
@@ -376,21 +460,26 @@ export function createImeSwitchWatcher(deps: ImeSwitchWatcherDeps): ComponentTyp
           armedForEmptyDraft = false;
         } else if (menuWasOpen) {
           menuWasOpen = false;
-          if (input.getSnapshot().draft.trim() === "") deps.closeRound();
+          if (input.getSnapshot().draft.trim() === "") deps.closeRound(sessionId);
           else armedForEmptyDraft = true;
         }
       });
       const unsubscribeInput = input.subscribe(() => {
         if (disposed) return;
         const snapshot = input.getSnapshot();
-        if (shouldCloseOnPhase(previousPhase, snapshot.phase)) deps.closeRound();
+        if (shouldCloseOnPhase(previousPhase, snapshot.phase)) deps.closeRound(sessionId);
         previousPhase = snapshot.phase;
+        // Plain publishes are the owner's typing being alive: offer a renewal
+        // on each one. The round refuses everything but the owner's own live
+        // round and spaces the POSTs itself, so this stays a no-op check per
+        // keystroke.
+        if (snapshot.phase === "plain") deps.touchRound?.(sessionId);
         // The half-closed case: the menu already went down over a draft that
         // still held the picked trigger, and this publish is the one that
         // finally empties it.
         if (armedForEmptyDraft && snapshot.draft.trim() === "") {
           armedForEmptyDraft = false;
-          deps.closeRound();
+          deps.closeRound(sessionId);
         }
       });
       return () => {
