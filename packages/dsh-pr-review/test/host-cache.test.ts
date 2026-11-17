@@ -7,13 +7,16 @@
  * upstream call counts a reader's session actually spends: N files cost one
  * pull, one compare, N lazy contents and one comments read, not 3N+.
  *
- * The cache is pinned to the pull's head sha so a push under the reader does
- * not silently shift the diff; the refresh flag is the one way to re-read. The
- * token never enters the cache key, and a failed read is never cached.
+ * The cache is pinned to the pull's head sha and updated_at so a push under the
+ * reader does not silently shift the diff; a file-list read validates that pin
+ * against one fresh pull read and re-reads on drift, and the refresh flag busts
+ * outright. The key is isolated per credential generation (a short fingerprint
+ * of the token, never its plaintext), so rotating the token cannot serve one
+ * credential's data to another. A failed read is never cached.
  */
 import { describe, expect, it } from "vitest";
 
-import { createGiteeClient } from "../src/host/gitee.ts";
+import { createGiteeClient, credentialGeneration } from "../src/host/gitee.ts";
 import { GITEE_API_BASE } from "../src/shared.ts";
 import type { FileDiffResult } from "../src/shared.ts";
 import commentsFixture from "./fixtures/gitee-comments.raw.json" with { type: "json" };
@@ -41,6 +44,8 @@ const CONTENTS_BY_PATH: Readonly<Record<string, unknown>> = {
 interface PlatformState {
   headSha: string;
   baseSha: string;
+  /** When set, the pull detail read answers this updated_at instead of the fixture's. */
+  updatedAt?: string;
   /** When set, the pull detail read answers this status instead of the fixture. */
   pullStatus?: number;
 }
@@ -56,7 +61,12 @@ function countingFetch(state: PlatformState) {
     const path = url.pathname;
     if (/\/pulls\/\d+$/u.test(path)) {
       if (state.pullStatus !== undefined) return json({ message: "gone" }, state.pullStatus);
-      return json({ ...pullFixture, head: { ...pullFixture.head, sha: state.headSha }, base: { ...pullFixture.base, sha: state.baseSha } });
+      return json({
+        ...pullFixture,
+        head: { ...pullFixture.head, sha: state.headSha },
+        base: { ...pullFixture.base, sha: state.baseSha },
+        ...(state.updatedAt !== undefined ? { updated_at: state.updatedAt } : {}),
+      });
     }
     if (/\/compare\//u.test(path)) return json(compareFixture);
     if (/\/contents\//u.test(path)) {
@@ -239,16 +249,88 @@ describe("cache invalidation", () => {
 });
 
 describe("cache hygiene", () => {
-  it("keys the cache by pull, not by token", async () => {
+  it("isolates the spine per credential generation: a rotated token re-reads upstream", async () => {
     const platform = countingFetch({ headSha: HEAD_SHA, baseSha: BASE_SHA });
     const client = createGiteeClient({ fetchImpl: platform.fetchImpl });
 
+    // Token A reads the pull; token B (e.g. one that cannot see A's private data)
+    // must not be served A's cached spine, it re-reads with its own credential.
     await client.listFiles("acme", "widget", 51, "token-one");
     await client.fileDiff("acme", "widget", 51, "src/dashboard/StatCard.ts", "token-two");
 
-    // Same pull, different tokens: one spine read, shared.
+    expect(platform.count(PULL_READ)).toBe(2);
+    expect(platform.count(COMPARE_READ)).toBe(2);
+    // The two spine reads rode their own tokens, in order.
+    const pullUrls = platform.urls.filter(url => PULL_READ.test(new URL(url).pathname));
+    expect(pullUrls[0]).toContain("access_token=token-one");
+    expect(pullUrls[1]).toContain("access_token=token-two");
+
+    // Switching back to A reuses A's own spine: isolation caches per generation
+    // rather than busting on every read.
+    await client.fileDiff("acme", "widget", 51, "src/dashboard/NewPanel.ts", "token-one");
+    expect(platform.count(PULL_READ)).toBe(2);
+    expect(platform.count(COMPARE_READ)).toBe(2);
+  });
+
+  it("invalidates the spine when the head sha drifts, on the next file-list read", async () => {
+    const state: PlatformState = { headSha: HEAD_SHA, baseSha: BASE_SHA };
+    const platform = countingFetch(state);
+    const client = createGiteeClient({ fetchImpl: platform.fetchImpl });
+
+    const before = await client.listFiles("acme", "widget", 51, TOKEN);
+    expect(before.ok).toBe(true);
     expect(platform.count(PULL_READ)).toBe(1);
     expect(platform.count(COMPARE_READ)).toBe(1);
+
+    // The author pushes: the head moves but the reader did not press refresh.
+    const drifted = "d61b4c88e05f3a2b9c7d6e5f4a3b2c1d0e9f8a7b";
+    state.headSha = drifted;
+    const after = await client.listFiles("acme", "widget", 51, TOKEN);
+
+    expect(after.ok).toBe(true);
+    // The stale spine is invalidated and re-read against the new head.
+    expect(platform.count(PULL_READ)).toBe(2);
+    expect(platform.count(COMPARE_READ)).toBe(2);
+    const compareUrls = platform.urls.filter(url => COMPARE_READ.test(new URL(url).pathname));
+    expect(compareUrls[1]).toContain(`...${drifted}?`);
+  });
+
+  it("invalidates the spine when updated_at drifts even with an unchanged head", async () => {
+    const state: PlatformState = { headSha: HEAD_SHA, baseSha: BASE_SHA };
+    const platform = countingFetch(state);
+    const client = createGiteeClient({ fetchImpl: platform.fetchImpl });
+
+    await client.listFiles("acme", "widget", 51, TOKEN);
+    expect(platform.count(PULL_READ)).toBe(1);
+
+    // A new comment moves updated_at without moving the head; the pin still busts.
+    state.updatedAt = "2026-11-17T09:00:00+08:00";
+    await client.listFiles("acme", "widget", 51, TOKEN);
+
+    expect(platform.count(PULL_READ)).toBe(2);
+    expect(platform.count(COMPARE_READ)).toBe(2);
+  });
+
+  it("keeps the credential fingerprint short, stable and free of the plaintext", () => {
+    const a = credentialGeneration("token-one");
+    const b = credentialGeneration("token-two");
+    expect(a).not.toBe(b);
+    expect(a).not.toContain("token-one");
+    expect(b).not.toContain("token-two");
+    expect(credentialGeneration("token-one")).toBe(a);
+    expect(a).toMatch(/^[0-9a-f]{8}$/u);
+  });
+
+  it("never lets either credential's token reach a cached result", async () => {
+    const platform = countingFetch({ headSha: HEAD_SHA, baseSha: BASE_SHA });
+    const client = createGiteeClient({ fetchImpl: platform.fetchImpl });
+
+    const a = await client.fileDiff("acme", "widget", 51, "src/dashboard/StatCard.ts", "token-one");
+    const b = await client.fileDiff("acme", "widget", 51, "src/dashboard/NewPanel.ts", "token-two");
+    expect(JSON.stringify(a)).not.toContain("token-one");
+    expect(JSON.stringify(b)).not.toContain("token-two");
+    expect(JSON.stringify(a)).not.toContain("token-two");
+    expect(JSON.stringify(b)).not.toContain("token-one");
   });
 
   it("never lets the token reach a cached result", async () => {

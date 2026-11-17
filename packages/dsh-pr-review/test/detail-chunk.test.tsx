@@ -12,6 +12,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { DiffBody, ThreadList, renderer } from "../src/client/detail-chunk.tsx";
+import { Markdown } from "../src/client/markdown.tsx";
 import { buildCommentThreads } from "../src/client/model.ts";
 import type { FileDiff, PrComment } from "../src/shared.ts";
 
@@ -83,6 +84,32 @@ async function renderThreads(comments: readonly PrComment[]) {
 describe("the chunk marker", () => {
   it("names itself so a stale or foreign module is refused", () => {
     expect(renderer).toBe("detail");
+  });
+});
+
+describe("the description markdown", () => {
+  async function renderMarkdown(text: string) {
+    await act(async () => {
+      root.render(createElement(Markdown, { text }));
+    });
+  }
+
+  it("renders an http link as a link but keeps a javascript destination inert", async () => {
+    await renderMarkdown("See [docs](https://example.com) and [x](javascript:alert(1)).");
+
+    const links = container.querySelectorAll("a");
+    expect(links).toHaveLength(1);
+    expect(links[0]?.getAttribute("href")).toBe("https://example.com");
+    expect(container.textContent).toContain("x");
+    expect(container.querySelector('a[href^="javascript:"]')).toBeNull();
+  });
+
+  it("renders headings, lists and fenced code as structured blocks", async () => {
+    await renderMarkdown("## Why\n\n- one\n- two\n\n```\ncode line\n```");
+
+    expect(container.querySelector('[data-rm="md-heading"]')?.textContent).toBe("Why");
+    expect(container.querySelectorAll('[data-rm="md-list"] li')).toHaveLength(2);
+    expect(container.querySelector('[data-rm="md-code"]')?.textContent).toContain("code line");
   });
 });
 

@@ -69,6 +69,7 @@ import type {
   FileDiff,
   PrComment,
   PrReviewErrorCode,
+  PullDetail,
   PullSummary,
 } from "../shared.ts";
 
@@ -99,6 +100,8 @@ export interface PrReviewViewStrings {
   readonly diffNoChange: string;
   readonly diffBadRequest: string;
   readonly assigneesLabel: string;
+  readonly testersLabel: string;
+  readonly mergeableConflict: string;
   readonly accepted: string;
   readonly pendingReview: string;
   readonly fileStatusAdded: string;
@@ -123,6 +126,7 @@ export interface PrReviewViewStrings {
   readonly errorUnknown: string;
   readonly commentsGeneral: string;
   readonly detailUnavailable: string;
+  readonly detailRetry: string;
   readonly quotePull: string;
   readonly quoteFile: string;
   readonly quoteLines: string;
@@ -364,6 +368,12 @@ export function createPrReviewView({
     const [commentsPhase, setCommentsPhase] = useState<CommentsPhase>({ kind: "idle" });
     const [detailModule, setDetailModule] = useState<DetailModule | undefined>(undefined);
     const [detailFailed, setDetailFailed] = useState(false);
+    // The selected pull's detail (body, labels, testers, mergeable), read from
+    // /pull so the meta header shows more than the list summary carries.
+    const [pullDetail, setPullDetail] = useState<PullDetail | undefined>(undefined);
+    // A retry bumps this tick so the load effect re-runs for the same selected
+    // pull: a failed chunk load must be recoverable without changing selection.
+    const [detailRetry, setDetailRetry] = useState(0);
     const [selection, setSelection] = useState<DiffLineRange | undefined>(undefined);
     const [focusMark, setFocusMark] = useState<DiffLineRange | undefined>(undefined);
     // A refresh re-reads the spine even when the list answers the same pull
@@ -377,6 +387,7 @@ export function createPrReviewView({
     const filesRequest = useRef(0);
     const diffRequest = useRef(0);
     const commentsRequest = useRef(0);
+    const pullDetailRequest = useRef(0);
     const lastSession = useRef<string | undefined>(sessionId);
     // A focus arrival in flight: the target survives the list and files hops
     // until the diff lands, because its lines are only readable then.
@@ -542,7 +553,9 @@ export function createPrReviewView({
     // The detail chunk loads when a pull is selected, alongside the files
     // request: it is a local fetch and the files are a remote one, so the
     // component is ready before there is anything to draw. A failed load is
-    // retryable by reselecting the pull — the loader drops a rejected request.
+    // retryable from the error state's retry button (detailRetry bumps this
+    // effect for the same selection); the loader drops a rejected request so the
+    // retry can succeed.
     useEffect(() => {
       if (selectedPull === undefined) return;
       let live = true;
@@ -562,7 +575,7 @@ export function createPrReviewView({
       return () => {
         live = false;
       };
-    }, [selectedPull, detail]);
+    }, [selectedPull, detail, detailRetry]);
 
     // The selected pull's comments, fetched beside its files. A failure is a
     // state line under the meta header, not a broken diff: the change is still
@@ -591,6 +604,31 @@ export function createPrReviewView({
           if (id === commentsRequest.current) setCommentsPhase({ kind: "error", code: "unreadable" });
         });
     }, [selectedPull, runtime, memory]);
+
+    // The selected pull's detail, read from /pull beside its files and comments.
+    // The meta header draws the list summary immediately and fills the body,
+    // labels, testers and mergeable verdict in place once this answers; a failure
+    // leaves the summary's identity readable rather than blanking the header.
+    useEffect(() => {
+      if (selectedPull === undefined) {
+        pullDetailRequest.current += 1;
+        setPullDetail(undefined);
+        return;
+      }
+      const parsed = parseRepoInput(memory.repo ?? "");
+      if (parsed === undefined) return;
+      const number = selectedPull.number;
+      const id = ++pullDetailRequest.current;
+      runtime
+        .loadPull(parsed.owner, parsed.repo, number)
+        .then(result => {
+          if (id !== pullDetailRequest.current) return;
+          setPullDetail(result.ok && result.pull.number === number ? result.pull : undefined);
+        })
+        .catch(() => {
+          if (id === pullDetailRequest.current) setPullDetail(undefined);
+        });
+    }, [selectedPull, runtime, memory, refreshTick]);
 
     const commentsReady = commentsPhase.kind === "ready" ? commentsPhase.comments : undefined;
     const commentIndex = useMemo(
@@ -934,8 +972,23 @@ export function createPrReviewView({
                   <p data-rm="detail-empty">{strings.detailEmpty}</p>
                 ) : (
                   <>
-                    {MetaHeaderComponent !== undefined ? (
-                      <MetaHeaderComponent pull={selectedPull} strings={strings} onQuote={() => quote("pull")} />
+                    {detailFailed ? (
+                      <div data-rm="detail-failed" data-testid="detail-failed">
+                        <p data-rm="error" data-testid="detail-unavailable">{strings.detailUnavailable}</p>
+                        <button
+                          type="button"
+                          data-testid="detail-retry"
+                          onClick={() => setDetailRetry(tick => tick + 1)}
+                        >
+                          {strings.detailRetry}
+                        </button>
+                      </div>
+                    ) : MetaHeaderComponent !== undefined ? (
+                      <MetaHeaderComponent
+                        pull={pullDetail !== undefined && pullDetail.number === selectedPull.number ? pullDetail : selectedPull}
+                        strings={strings}
+                        onQuote={() => quote("pull")}
+                      />
                     ) : null}
                     {commentsPhase.kind === "error" ? (
                       <p data-rm="comments-error" data-testid="comments-error">
@@ -1011,11 +1064,10 @@ export function createPrReviewView({
                           <p data-rm="error">{fileErrorText(diffPhase.code, strings)}</p>
                         ) : null}
                         {diffPhase.kind === "ready" ? (
-                          detailFailed ? (
-                            <p data-rm="error" data-testid="detail-unavailable">
-                              {strings.detailUnavailable}
-                            </p>
-                          ) : DiffBodyComponent === undefined ? (
+                          // The retry banner above the split already states the
+                          // failed chunk; the diff pane stays quiet rather than
+                          // repeating the sentence without the retry entry.
+                          detailFailed ? null : DiffBodyComponent === undefined ? (
                             <p data-rm="loading">{strings.loading}</p>
                           ) : (
                             <>

@@ -89,6 +89,8 @@ const STRINGS: PrReviewViewStrings = {
   diffNoChange: t("diffNoChange"),
   diffBadRequest: t("diffBadRequest"),
   assigneesLabel: t("assigneesLabel"),
+  testersLabel: t("testersLabel"),
+  mergeableConflict: t("mergeableConflict"),
   accepted: t("accepted"),
   pendingReview: t("pendingReview"),
   fileStatusAdded: t("fileStatusAdded"),
@@ -113,6 +115,7 @@ const STRINGS: PrReviewViewStrings = {
   errorUnknown: t("errorUnknown"),
   commentsGeneral: t("commentsGeneral"),
   detailUnavailable: t("detailUnavailable"),
+  detailRetry: t("detailRetry"),
   quotePull: t("quotePull"),
   quoteFile: t("quoteFile"),
   quoteLines: t("quoteLines"),
@@ -120,7 +123,9 @@ const STRINGS: PrReviewViewStrings = {
 };
 
 /** Which static state the page should show. */
-type PreviewState = "list" | "diff" | "comments" | "focus" | "select" | "empty" | "no-credential" | "error" | "loading" | "idle";
+type PreviewState =
+  | "list" | "diff" | "comments" | "focus" | "select" | "empty" | "no-credential" | "error" | "loading" | "idle"
+  | "detail" | "conflict" | "detail-failed";
 
 /** The focus the focus state arrives with: the fixture pull's StatCard, lines 4-8. */
 const FOCUS_PREVIEW = "pr:gitee:acme/widget:51:src/dashboard/StatCard.ts#L4-L8";
@@ -140,7 +145,10 @@ function requestedState(search: string): PreviewState {
     value === "no-credential" ||
     value === "error" ||
     value === "loading" ||
-    value === "idle"
+    value === "idle" ||
+    value === "detail" ||
+    value === "conflict" ||
+    value === "detail-failed"
     ? value
     : "list";
 }
@@ -175,6 +183,7 @@ function runtimeFor(state: PreviewState): PrReviewRuntime {
     return createFixtureRuntime({ credential: { configured: false, writable: true }, listError: "no-credential" });
   }
   if (state === "error") return createFixtureRuntime({ listError: "rate-limited" });
+  if (state === "conflict") return createFixtureRuntime({ detailPatch: { mergeable: false } });
   if (state === "loading") return createFixtureRuntime({ latencyMs: 600_000 });
   if (state === "empty") {
     return { ...createFixtureRuntime(), loadPulls: async () => ({ ok: true, pulls: [], truncated: false }) };
@@ -294,10 +303,17 @@ function mount(host: HTMLElement, state: PreviewState): void {
           subscribe: () => () => undefined,
         }
       : undefined;
+  // The detail-failed state forces the lazy chunk to reject, so a screenshot
+  // shows the retry entry the reader uses to recover the detail pane.
+  const detailSurface =
+    state === "detail-failed"
+      ? { load: () => Promise.reject(new Error("preview: detail chunk unavailable")) }
+      : undefined;
   const View = createPrReviewView({
     strings: STRINGS,
     runtime: runtimeFor(state),
     ...(focusQueue === undefined ? {} : { focusQueue }),
+    ...(detailSurface === undefined ? {} : { detail: detailSurface }),
   });
   createRoot(host).render(<View sessionId="preview" />);
 
@@ -317,7 +333,12 @@ function mount(host: HTMLElement, state: PreviewState): void {
     // StatCard change carries the fixture threads, one rooted on the added
     // line with two replies, one orphan tolerated as a root, and a general
     // conversation under the meta header.
-    if (state === "diff" || state === "comments") selectFixturePull();
+    if (
+      state === "diff" || state === "comments" ||
+      state === "detail" || state === "conflict" || state === "detail-failed"
+    ) {
+      selectFixturePull();
+    }
   });
 }
 

@@ -32,6 +32,8 @@ import type {
   CredentialStatus,
   FileDiffResult,
   PrComment,
+  PullDetail,
+  PullDetailResult,
   PullListResult,
   PullSummary,
 } from "../src/shared.ts";
@@ -65,6 +67,8 @@ const STRINGS: PrReviewViewStrings = {
   diffNoChange: "该文件没有可显示的差异",
   diffBadRequest: "无法读取该文件",
   assigneesLabel: "评审人",
+  testersLabel: "测试人",
+  mergeableConflict: "存在冲突",
   accepted: "已接受",
   pendingReview: "待评审",
   fileStatusAdded: "新增",
@@ -88,7 +92,8 @@ const STRINGS: PrReviewViewStrings = {
   errorUnreadable: "宿主读取失败",
   errorUnknown: "读取列表时出错",
   commentsGeneral: "总评",
-  detailUnavailable: "详情组件加载失败，重新选择该 PR 重试",
+  detailUnavailable: "详情组件加载失败",
+  detailRetry: "重试",
   quotePull: "引用",
   quoteFile: "引用文件",
   quoteLines: "引用行",
@@ -211,6 +216,7 @@ function fakeRuntime(
     files?: CompareFilesResult;
     diffs?: Record<string, FileDiffResult>;
     comments?: CommentsResult;
+    detailPatch?: Partial<PullDetail>;
   } = {},
 ) {
   const calls: { kind: string; owner?: string; repo?: string; number?: number; path?: string; refresh?: boolean }[] = [];
@@ -223,8 +229,22 @@ function fakeRuntime(
       calls.push({ kind: "pulls", owner, repo });
       return answers.pulls ?? LIST;
     },
-    async loadPull() {
-      throw new Error("the list summary already carries the meta header's facts");
+    async loadPull(owner, repo, number) {
+      calls.push({ kind: "pull", owner, repo, number });
+      const list = answers.pulls ?? LIST;
+      const summary = list.ok ? list.pulls.find(pull => pull.number === number) : undefined;
+      if (summary === undefined) return { ok: false, error: "not-found" };
+      const pull: PullDetail = {
+        ...summary,
+        body: "## Why\n\nUnify the dashboard layout.\n\n- first\n- second\n\nSee [docs](https://example.com).",
+        labels: ["dashboard", "ui"],
+        testers: [
+          { login: "tester-a", accept: true },
+          { login: "tester-b", accept: false },
+        ],
+        ...answers.detailPatch,
+      };
+      return { ok: true, pull };
     },
     async loadFiles(owner, repo, number, refresh) {
       calls.push({ kind: "files", owner, repo, number, ...(refresh === true ? { refresh: true } : {}) });
@@ -1021,6 +1041,98 @@ describe("the detail chunk", () => {
     expect(fileRows()).toHaveLength(3);
     expect(container.querySelector('[data-testid="detail-unavailable"]')?.textContent).toBe(STRINGS.detailUnavailable);
     expect(diffLines()).toHaveLength(0);
+  });
+
+  it("retries the detail load from the error state and recovers the detail", async () => {
+    const { runtime } = fakeRuntime();
+    let attempts = 0;
+    const flaky: DetailSurface = {
+      load: () => {
+        attempts += 1;
+        return attempts === 1 ? Promise.reject(new Error("chunk 404")) : Promise.resolve(detailChunk);
+      },
+    };
+    await mount(runtime, "s1", undefined, flaky);
+    await typeRepo("acme/widget");
+    await act(async () => {
+      button("load").click();
+    });
+    await act(async () => {
+      rows()[1]?.click();
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    // The error state offers a retry entry; the detail body is not drawn yet.
+    expect(container.querySelector('[data-testid="detail-unavailable"]')).not.toBeNull();
+    const retry = container.querySelector<HTMLButtonElement>('[data-testid="detail-retry"]');
+    expect(retry).not.toBeNull();
+    expect(diffLines()).toHaveLength(0);
+
+    // Retrying re-triggers the load and the detail recovers, same pull selected.
+    await act(async () => {
+      retry?.click();
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(attempts).toBe(2);
+    expect(container.querySelector('[data-testid="detail-unavailable"]')).toBeNull();
+    expect(container.querySelector('[data-testid="pr-meta"]')).not.toBeNull();
+    expect(diffLines().length).toBeGreaterThan(0);
+  });
+
+  it("fills the meta header with the detail's body, labels and testers", async () => {
+    const { runtime } = fakeRuntime();
+    await mount(runtime, "s1");
+    await typeRepo("acme/widget");
+    await act(async () => {
+      button("load").click();
+    });
+    await act(async () => {
+      rows()[1]?.click();
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    // The body renders as markdown in the lazy chunk: heading, list, safe link.
+    const body = container.querySelector('[data-testid="pr-body"]');
+    expect(body).not.toBeNull();
+    expect(body?.textContent).toContain("Unify the dashboard layout");
+    expect(body?.querySelector('[data-rm="md-heading"]')?.textContent).toBe("Why");
+    expect(body?.querySelectorAll('[data-rm="md-list"] li')).toHaveLength(2);
+    expect(body?.querySelector<HTMLAnchorElement>('[data-rm="md-link"]')?.getAttribute("href")).toBe("https://example.com");
+    // Labels and testers' accept state come from /pull, not the list summary.
+    const labels = container.querySelector('[data-testid="pr-labels"]');
+    expect(labels?.textContent).toContain("dashboard");
+    expect(labels?.textContent).toContain("ui");
+    const testers = container.querySelector('[data-testid="pr-testers"]');
+    expect(testers?.querySelector('[data-accept="true"]')?.textContent).toContain("tester-a");
+    expect(testers?.querySelector('[data-accept="false"]')?.textContent).toContain("tester-b");
+    // A mergeable pull shows no conflict badge.
+    expect(container.querySelector('[data-testid="merge-conflict"]')).toBeNull();
+  });
+
+  it("shows a conflict state when the platform says the pull is not mergeable", async () => {
+    const { runtime } = fakeRuntime({ detailPatch: { mergeable: false } });
+    await mount(runtime, "s1");
+    await typeRepo("acme/widget");
+    await act(async () => {
+      button("load").click();
+    });
+    await act(async () => {
+      rows()[1]?.click();
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    const badge = container.querySelector('[data-testid="merge-conflict"]');
+    expect(badge).not.toBeNull();
+    expect(badge?.textContent).toBe(STRINGS.mergeableConflict);
   });
 });
 

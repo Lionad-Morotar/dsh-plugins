@@ -169,6 +169,10 @@ describe("the client bundle", () => {
     expect(bundle).not.toContain("node:");
     expect(bundle).not.toContain("react.production.min.js");
     expect(Buffer.byteLength(bundle)).toBeLessThan(48 * 1024);
+    // The detail meta wiring (loadPull effect + three runtime strings) added
+    // ~0.9KB over the 44892B baseline; the markdown parser stays in the chunk.
+    // This tighter ceiling catches significant creep back toward the budget.
+    expect(Buffer.byteLength(bundle)).toBeLessThan(46500);
   });
 
   it("keeps the catalogue and the grammars out of the boot bundle", () => {
@@ -216,6 +220,16 @@ describe("the startup slimming", () => {
     expect(detail).toContain("meta-branches");
     expect(detail).toContain("quote-pull");
     expect(detail).toContain("selection-label");
+  });
+
+  it("keeps the markdown renderer and the richer meta out of boot, in the chunk", () => {
+    // The description's markdown parser and the body/labels/testers/conflict
+    // markup are only read inside a selected pull, so they ride in the chunk.
+    const detail = readFileSync(join(packageRoot, "lib", "client.detail.js"), "utf8");
+    for (const marker of ["md-heading", "md-code", "meta-body", "pr-testers", "pr-labels", "merge-conflict"]) {
+      expect(bundle).not.toContain(marker);
+      expect(detail).toContain(marker);
+    }
   });
 });
 

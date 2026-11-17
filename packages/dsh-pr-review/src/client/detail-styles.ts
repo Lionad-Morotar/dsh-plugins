@@ -275,6 +275,111 @@ const STYLESHEET = `${syntaxStyles('[data-testid="pr-review"]', "prr")}
   font-size: var(--rm-code);
   color: var(--dsw-alias-label-secondary, #6b655c);
 }
+
+/* The platform's mergeable verdict, drawn only when it is false: a conflict the
+   reader must see before trusting the diff. */
+[data-testid="pr-review"] [data-rm="merge-conflict"] {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-family: var(--rm-mono);
+  font-size: var(--rm-code);
+  color: var(--rm-del, #c0392b);
+  background: color-mix(in srgb, var(--rm-del, #c0392b) 14%, transparent);
+}
+
+[data-testid="pr-review"] [data-rm="meta-testers"] {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+[data-testid="pr-review"] [data-rm="testers-label"] {
+  color: var(--dsw-alias-label-tertiary, #a39c91);
+}
+
+[data-testid="pr-review"] [data-rm="tester"][data-accept="true"] {
+  color: var(--rm-add);
+}
+
+/* Labels: the platform's chips, read at a glance below the identity line. */
+[data-testid="pr-review"] [data-rm="meta-labels"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+[data-testid="pr-review"] [data-rm="label"] {
+  padding: 1px 8px;
+  border: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.08));
+  border-radius: 999px;
+  font-family: var(--rm-mono);
+  font-size: var(--rm-code);
+  color: var(--dsw-alias-label-secondary, #6b655c);
+}
+
+/* The description, rendered as markdown in this chunk. It reads as prose, not
+   as a code block: comfortable line height, headings a step above the body. */
+[data-testid="pr-review"] [data-rm="meta-body"] {
+  margin-top: 10px;
+  font-size: var(--dsh-content-font-size, 14px);
+  line-height: 1.6;
+  color: var(--dsw-alias-label-primary, #2b2723);
+  overflow-wrap: anywhere;
+}
+
+[data-testid="pr-review"] [data-rm="meta-body"] [data-rm="md-heading"] {
+  margin: 10px 0 4px;
+  font-size: calc(var(--dsh-content-font-size, 14px) * 15 / 14);
+  font-weight: 600;
+}
+
+[data-testid="pr-review"] [data-rm="meta-body"] [data-rm="md-para"] {
+  margin: 6px 0;
+}
+
+[data-testid="pr-review"] [data-rm="meta-body"] [data-rm="md-list"] {
+  margin: 6px 0;
+  padding-left: 20px;
+}
+
+[data-testid="pr-review"] [data-rm="meta-body"] [data-rm="md-quote"] {
+  margin: 6px 0;
+  padding-left: 10px;
+  border-left: 3px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.12));
+  color: var(--dsw-alias-label-secondary, #6b655c);
+}
+
+[data-testid="pr-review"] [data-rm="meta-body"] [data-rm="md-code"] {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary, #2b2723) 6%, transparent);
+  font-family: var(--rm-mono);
+  font-size: var(--rm-code);
+  overflow-x: auto;
+}
+
+[data-testid="pr-review"] [data-rm="meta-body"] [data-rm="md-code-inline"] {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary, #2b2723) 8%, transparent);
+  font-family: var(--rm-mono);
+  font-size: var(--rm-code);
+}
+
+[data-testid="pr-review"] [data-rm="meta-body"] [data-rm="md-hr"] {
+  margin: 10px 0;
+  border: none;
+  border-top: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.08));
+}
+
+[data-testid="pr-review"] [data-rm="meta-body"] [data-rm="md-link"] {
+  color: var(--rm-accent);
+  text-decoration: underline;
+}
 `;
 
 /**

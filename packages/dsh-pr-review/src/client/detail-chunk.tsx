@@ -58,7 +58,8 @@ import {
   type PrReferencePayload,
   type PrReferenceResolver,
 } from "./interop.ts";
-import type { FileDiff, PrComment, PullSummary } from "../shared.ts";
+import type { FileDiff, PrComment, PullAssignee, PullSummary } from "../shared.ts";
+import { Markdown } from "./markdown.tsx";
 
 export { ensureDetailStyles as ensureStyles } from "./detail-styles.ts";
 
@@ -415,6 +416,8 @@ export interface MetaHeaderStrings {
   readonly draft: string;
   readonly quotePull: string;
   readonly assigneesLabel: string;
+  readonly testersLabel: string;
+  readonly mergeableConflict: string;
   readonly accepted: string;
   readonly pendingReview: string;
   readonly stateOpen: string;
@@ -422,6 +425,18 @@ export interface MetaHeaderStrings {
   readonly stateMerged: string;
   readonly stateUnknown: string;
 }
+
+/**
+ * The pull the meta header renders: the list summary, optionally enriched with
+ * the detail's body, labels and testers once `/pull` has answered. The header
+ * draws the summary's identity immediately and fills the richer meta in place,
+ * so a slow detail read never blanks the header.
+ */
+export type MetaHeaderPull = PullSummary & {
+  readonly body?: string;
+  readonly labels?: readonly string[];
+  readonly testers?: readonly PullAssignee[];
+};
 
 /**
  * The selected pull's identity header, with its quote gesture.
@@ -435,10 +450,13 @@ export function MetaHeader({
   strings,
   onQuote,
 }: {
-  readonly pull: PullSummary;
+  readonly pull: MetaHeaderPull;
   readonly strings: MetaHeaderStrings;
   readonly onQuote: () => void;
 }): ReactElement {
+  const labels = pull.labels ?? [];
+  const testers = pull.testers ?? [];
+  const body = pull.body ?? "";
   return (
     <div data-rm="pull-meta" data-testid="pr-meta">
       <div data-rm="meta-title">
@@ -448,6 +466,9 @@ export function MetaHeader({
         </h3>
         <span data-rm="meta-state">{stateWord(pull.state, strings)}</span>
         {pull.draft ? <span data-rm="draft">{strings.draft}</span> : null}
+        {pull.mergeable === false ? (
+          <span data-rm="merge-conflict" data-testid="merge-conflict">{strings.mergeableConflict}</span>
+        ) : null}
         <button type="button" data-rm="quote" data-testid="quote-pull" onClick={onQuote}>
           {strings.quotePull}
         </button>
@@ -467,7 +488,29 @@ export function MetaHeader({
             ))}
           </span>
         ) : null}
+        {testers.length > 0 ? (
+          <span data-rm="meta-testers" data-testid="pr-testers">
+            <span data-rm="testers-label">{strings.testersLabel}</span>
+            {testers.map(tester => (
+              <span key={tester.login} data-rm="tester" data-accept={tester.accept ? "true" : "false"}>
+                {tester.login} · {tester.accept ? strings.accepted : strings.pendingReview}
+              </span>
+            ))}
+          </span>
+        ) : null}
       </div>
+      {labels.length > 0 ? (
+        <div data-rm="meta-labels" data-testid="pr-labels">
+          {labels.map(label => (
+            <span key={label} data-rm="label">{label}</span>
+          ))}
+        </div>
+      ) : null}
+      {body !== "" ? (
+        <div data-rm="meta-body" data-testid="pr-body">
+          <Markdown text={body} />
+        </div>
+      ) : null}
     </div>
   );
 }

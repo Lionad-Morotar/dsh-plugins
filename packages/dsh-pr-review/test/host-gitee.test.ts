@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { createGiteeClient, contentsText, projectComment, projectCompare } from "../src/host/gitee.ts";
+import { createGiteeClient, contentsText, projectComment, projectCompare, projectPullDetail } from "../src/host/gitee.ts";
 import { GITEE_API_BASE } from "../src/shared.ts";
 import commentsFixture from "./fixtures/gitee-comments.raw.json" with { type: "json" };
 import pullsFixture from "./fixtures/gitee-pulls.raw.json" with { type: "json" };
@@ -136,8 +136,31 @@ describe("the pull detail read", () => {
     expect(result.pull.number).toBe(51);
     expect(result.pull.body).toContain("Unify the dashboard layout");
     expect(result.pull.head.sha).toBe("c50a3b77d94e2f1a8b6c5d4e3f2a1b0c9d8e7f6a");
+    // The detail carries the meta the list summary lacks: labels, testers' accept
+    // state and the platform's mergeable verdict.
+    expect(result.pull.labels).toEqual(["dashboard", "ui"]);
+    expect(result.pull.testers).toEqual([
+      { login: "tester-a", accept: true },
+      { login: "tester-b", accept: false },
+    ]);
+    expect(result.pull.mergeable).toBe(true);
     expect(calls[0]?.url).toBe(`${GITEE_API_BASE}/repos/acme/widget/pulls/51?access_token=${TOKEN}`);
     expect(JSON.stringify(result)).not.toContain(TOKEN);
+  });
+
+  it("projects labels and testers from the raw detail, tolerating absent fields", () => {
+    const detail = projectPullDetail(pullFixture);
+    expect(detail?.labels).toEqual(["dashboard", "ui"]);
+    expect(detail?.testers).toEqual([
+      { login: "tester-a", accept: true },
+      { login: "tester-b", accept: false },
+    ]);
+    // A detail without labels/testers projects empty arrays, never undefined.
+    const bare = projectPullDetail({ number: 7, state: "open", head: { ref: "t", sha: "s" }, base: { ref: "m", sha: "s" } });
+    expect(bare?.labels).toEqual([]);
+    expect(bare?.testers).toEqual([]);
+    expect(bare?.body).toBe("");
+    expect(projectPullDetail({ title: "no number" })).toBeUndefined();
   });
 });
 
@@ -185,6 +208,30 @@ describe("upstream failures", () => {
     });
     const result = await client.listPulls("acme", "widget", "open", TOKEN);
     expect(result).toEqual({ ok: false, error: "timeout" });
+  });
+
+  it("times out a body that stalls after the headers arrive, instead of hanging", async () => {
+    // The headers land (200) but the body stream never enqueues and never closes,
+    // so reader.read() would hang forever if the deadline stopped at the headers.
+    const stalled = () =>
+      new Response(new ReadableStream<Uint8Array>({ start() { /* stall */ } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    const client = createGiteeClient({ fetchImpl: answering(stalled), timeoutMs: 20 });
+    const result = await Promise.race([
+      client.listPulls("acme", "widget", "open", TOKEN),
+      new Promise<never>((_resolve, reject) => {
+        setTimeout(() => reject(new Error("the body read hung past the deadline")), 1000);
+      }),
+    ]);
+    expect(result).toEqual({ ok: false, error: "timeout" });
+  });
+
+  it("still reads a normal body to completion under the deadline", async () => {
+    const client = createGiteeClient({ fetchImpl: answering(() => json(pullsFixture)), timeoutMs: 1000 });
+    const result = await client.listPulls("acme", "widget", "open", TOKEN);
+    expect(result.ok).toBe(true);
   });
 });
 

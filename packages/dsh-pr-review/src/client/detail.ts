@@ -15,9 +15,9 @@
 import type { LoaderRequire } from "dsh-text-highlight/contract.ts";
 
 import type { CommentIndex, CommentThread, PrFocusTarget } from "./model.ts";
-import type { DiffBodyProps, DiffLineRange, MetaHeaderStrings, QuoteDeps } from "./detail-chunk.tsx";
+import type { DiffBodyProps, DiffLineRange, MetaHeaderPull, MetaHeaderStrings, QuoteDeps } from "./detail-chunk.tsx";
 import type { PrInsertionDeps, PrInsertionResult, PrReferencePayload } from "./interop.ts";
-import type { PrComment, PullSummary } from "../shared.ts";
+import type { PrComment } from "../shared.ts";
 import { PACKAGE_NAME } from "../shared.ts";
 import type { ComponentType } from "react";
 
@@ -30,7 +30,7 @@ export interface DetailModule {
   readonly DiffBody: ComponentType<DiffBodyProps>;
   readonly ThreadList: ComponentType<{ readonly threads: readonly CommentThread[] }>;
   /** The selected pull's identity header and its quote gesture. */
-  readonly MetaHeader: ComponentType<{ readonly pull: PullSummary; readonly strings: MetaHeaderStrings; readonly onQuote: () => void }>;
+  readonly MetaHeader: ComponentType<{ readonly pull: MetaHeaderPull; readonly strings: MetaHeaderStrings; readonly onQuote: () => void }>;
   /** The diff pane's selection readout and quote-lines gesture. */
   readonly DiffToolbar: ComponentType<{ readonly selection?: DiffLineRange; readonly onQuote: () => void; readonly strings: { readonly quoteLines: string } }>;
   /** The focus intake: parse a buffered arrival and hand the target to the view. */

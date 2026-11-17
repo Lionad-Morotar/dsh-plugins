@@ -154,6 +154,27 @@ function assigneesOf(value: unknown): PullAssignee[] {
 }
 
 /**
+ * The credential generation fingerprint that isolates the spine cache.
+ *
+ * FNV-1a (32-bit) rendered as eight hex characters: a stable, short identifier
+ * for one token value, so rotating the credential changes the cache key and one
+ * token's data is never served to another. It is a generation marker, not a
+ * security digest: the plaintext token never enters a key, a log or a response,
+ * and this fingerprint is the only thing derived from it that the cache holds.
+ * Pure string math (no Node builtin) so the browser-shared bundle can use it.
+ * @param token - the PAT, host memory only.
+ * @returns eight lowercase hex characters.
+ */
+export function credentialGeneration(token: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < token.length; index += 1) {
+    hash ^= token.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+/**
  * Project one raw pull into the wire shape, or drop it.
  *
  * A row without a positive integer number is not a pull request this panel
@@ -187,6 +208,36 @@ export function projectPull(raw: unknown): PullSummary | undefined {
     createdAt: stringOf(record.created_at),
     updatedAt: stringOf(record.updated_at),
     assignees: assigneesOf(record.assignees),
+  };
+}
+
+/**
+ * Project one raw pull into the detail shape: the list summary plus the
+ * description, the label names and the testers' accept state.
+ *
+ * Exported for the same reason as `projectPull`: the preview's fixture runtime
+ * answers through this projection, so the mock cannot drift from the real read.
+ * Absent labels/testers project empty arrays, never undefined, so the detail
+ * head renders a honest "none" rather than crashing on a missing field.
+ * @param raw - the platform's pull detail answer.
+ * @returns the wire detail, or undefined when it has no usable number.
+ */
+export function projectPullDetail(raw: unknown): PullDetail | undefined {
+  const summary = projectPull(raw);
+  if (summary === undefined) return undefined;
+  const record = asRecord(raw);
+  const labels: string[] = [];
+  if (Array.isArray(record?.labels)) {
+    for (const entry of record.labels) {
+      const name = stringOf(asRecord(entry)?.name);
+      if (name !== "") labels.push(name);
+    }
+  }
+  return {
+    ...summary,
+    body: stringOf(record?.body),
+    labels,
+    testers: assigneesOf(record?.testers),
   };
 }
 
@@ -318,29 +369,66 @@ export function projectComment(raw: unknown): PrComment | undefined {
 }
 
 /**
- * Read one response body under the byte budget.
+ * Settle a read promise no later than the signal aborts.
+ *
+ * A real fetch cancels its body stream on abort, but a stalled reader (or a
+ * transport that ignores the signal) would otherwise hang `reader.read()`
+ * forever. Racing each read against the abort listener guarantees the deadline
+ * is honoured regardless of whether the underlying stream cooperates; the read
+ * promise keeps its handlers attached, so a late rejection is never unhandled.
+ */
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return promise;
+  if (signal.aborted) return Promise.reject(new DOMException("The read was aborted", "AbortError"));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException("The read was aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      value => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      error => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+/**
+ * Read one response body under the byte budget and the caller's deadline.
  *
  * The cap is enforced while reading, not after: a body that declares or grows
  * past the budget is abandoned mid-stream, so a hostile or broken upstream
- * cannot spend the host's memory before the check runs.
+ * cannot spend the host's memory before the check runs. The signal bounds the
+ * read in time as well: a body that stalls mid-stream aborts within the deadline
+ * instead of hanging the route.
  */
-async function readBounded(response: Response, maxBytes: number): Promise<string | undefined> {
+async function readBounded(response: Response, maxBytes: number, signal?: AbortSignal): Promise<string | undefined> {
   const declared = Number(response.headers.get("content-length") ?? "");
   if (Number.isFinite(declared) && declared > maxBytes) return undefined;
   const reader = response.body?.getReader();
   if (reader === undefined) return undefined;
   const chunks: Uint8Array[] = [];
   let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value === undefined) continue;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      return undefined;
+  try {
+    for (;;) {
+      const { done, value } = await raceAbort(reader.read(), signal);
+      if (done) break;
+      if (value === undefined) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        void reader.cancel().catch(() => undefined);
+        return undefined;
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } catch (error) {
+    // The deadline (or the caller) aborted mid-body: release the reader and let
+    // the caller read the abort as a timeout rather than a dropped connection.
+    void reader.cancel().catch(() => undefined);
+    throw error;
   }
   const merged = new Uint8Array(total);
   let offset = 0;
@@ -366,21 +454,30 @@ export function createGiteeClient(options: GiteeClientOptions = {}): GiteeClient
   const cacheMaxPrs = options.cacheMaxPrs ?? DEFAULT_CACHE_MAX_PRS;
 
   /**
-   * The per-instance spine cache, keyed by pull (owner/repo/number), never by
-   * token. The assembly creates one client, so this lives across requests: a
-   * review reads the spine once and every file reuses it. A Map in insertion
-   * order is the LRU — a hit re-inserts at the tail, eviction drops the head.
-   * In-flight reads are cached as promises so concurrent files share one read.
+   * The per-instance spine cache, keyed by (owner/repo/number, credential
+   * generation). The generation is a short fingerprint of the token, never its
+   * plaintext, so rotating the credential cannot serve one token's data to
+   * another (§6.3). The assembly creates one client, so this lives across
+   * requests: a review reads the spine once and every file reuses it. A Map in
+   * insertion order is the LRU (a hit re-inserts at the tail, eviction drops the
+   * head); in-flight reads are cached as promises so concurrent files share one
+   * read. The spine pins the head sha and updated_at; a file-list read validates
+   * that pin against one fresh pull read and re-reads on drift, a file diff
+   * reuses it without spending a read, and `refresh` busts outright.
    */
   const spines = new Map<string, Promise<SpineOutcome>>();
 
-  function spineKey(owner: string, repo: string, number: number): string {
-    return `${owner}/${repo}/${String(number)}`;
+  function spineKey(owner: string, repo: string, number: number, token: string): string {
+    return `${owner}/${repo}/${String(number)}/${credentialGeneration(token)}`;
   }
 
-  /** Read the pull detail and the three-dot compare it names; the uncached spine. */
-  async function loadSpine(owner: string, repo: string, number: number, token: string, signal?: AbortSignal): Promise<SpineOutcome> {
-    const detail = await readPull(owner, repo, number, token, signal);
+  /**
+   * Read the pull detail and the three-dot compare it names; the uncached spine.
+   * `preRead` is a detail the caller already fetched (the drift validation read),
+   * reused so following a push does not spend the pull read twice.
+   */
+  async function loadSpine(owner: string, repo: string, number: number, token: string, signal?: AbortSignal, preRead?: PullDetailResult): Promise<SpineOutcome> {
+    const detail = preRead ?? await readPull(owner, repo, number, token, signal);
     if (!detail.ok) return detail;
     const path = comparePath(owner, repo, detail.pull.base.sha, detail.pull.head.sha);
     if (path === undefined) return { ok: false, error: "bad-request" };
@@ -403,19 +500,43 @@ export function createGiteeClient(options: GiteeClientOptions = {}): GiteeClient
 
   /**
    * The cached spine read. `refresh` drops the entry first, so the re-read
-   * validates the head sha against the platform and re-pins the compare to it.
+   * re-pins the compare to the platform's current head. `validate` (the file-list
+   * read) confirms the cached pin against one fresh pull read and re-reads on
+   * head sha / updated_at drift, so re-opening a pull follows a push without an
+   * explicit refresh; a file diff leaves it false and reuses the pin for free.
    * A failed read is dropped rather than kept, so a retry can succeed.
    */
-  function readSpine(owner: string, repo: string, number: number, token: string, signal: AbortSignal | undefined, refresh: boolean): Promise<SpineOutcome> {
-    const key = spineKey(owner, repo, number);
+  async function readSpine(owner: string, repo: string, number: number, token: string, signal: AbortSignal | undefined, refresh: boolean, validate = false): Promise<SpineOutcome> {
+    const key = spineKey(owner, repo, number, token);
     if (refresh) spines.delete(key);
     const hit = spines.get(key);
+    // On drift the validation read already holds the current detail; reuse it.
+    let preRead: PullDetailResult | undefined;
     if (hit !== undefined) {
-      spines.delete(key);
-      spines.set(key, hit);
-      return hit;
+      if (!validate) {
+        spines.delete(key);
+        spines.set(key, hit);
+        return hit;
+      }
+      const cached = await hit;
+      // Only validate the entry we found if it is still the cached one; a
+      // concurrent refresh or eviction may have replaced it while we awaited.
+      if (cached.ok && spines.get(key) === hit) {
+        const fresh = await readPull(owner, repo, number, token, signal);
+        if (fresh.ok && fresh.pull.head.sha === cached.spine.pull.head.sha && fresh.pull.updatedAt === cached.spine.pull.updatedAt) {
+          // The pin holds: reuse the cached compare, bump it to most-recent.
+          if (spines.get(key) === hit) {
+            spines.delete(key);
+            spines.set(key, hit);
+          }
+          return hit;
+        }
+        // Drift, or the validation read could not confirm the pin: drop it.
+        if (spines.get(key) === hit) spines.delete(key);
+        if (fresh.ok) preRead = fresh;
+      }
     }
-    const request = loadSpine(owner, repo, number, token, signal);
+    const request = loadSpine(owner, repo, number, token, signal, preRead);
     spines.set(key, request);
     while (spines.size > cacheMaxPrs) {
       const oldest = spines.keys().next().value;
@@ -447,29 +568,43 @@ export function createGiteeClient(options: GiteeClientOptions = {}): GiteeClient
       } catch {
         // Our own deadline is a different fact from a network failure, and the
         // caller renders different copy for each.
-        return { ok: false, error: controller.signal.aborted ? "timeout" : "upstream" };
-      } finally {
         clearTimeout(timer);
+        return { ok: false, error: controller.signal.aborted ? "timeout" : "upstream" };
       }
 
       if (response.status === 429) {
+        clearTimeout(timer);
         if (attempt >= maxRetries) return { ok: false, error: "rate-limited" };
         const retryAfter = Number(response.headers.get("retry-after") ?? "");
         const delay = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : retryDelayMs * 2 ** attempt;
         await sleep(delay);
         continue;
       }
-      if (response.status === 401 || response.status === 403) return { ok: false, error: "unauthorized" };
-      if (response.status === 404) return { ok: false, error: "not-found" };
-      if (!response.ok) return { ok: false, error: "upstream" };
+      if (response.status === 401 || response.status === 403) {
+        clearTimeout(timer);
+        return { ok: false, error: "unauthorized" };
+      }
+      if (response.status === 404) {
+        clearTimeout(timer);
+        return { ok: false, error: "not-found" };
+      }
+      if (!response.ok) {
+        clearTimeout(timer);
+        return { ok: false, error: "upstream" };
+      }
 
       let text: string | undefined;
       try {
-        text = await readBounded(response, maxBytes);
+        // The deadline stays armed through the body read: a body that stalls
+        // after the headers arrive must still abort within the budget rather
+        // than hang the route forever.
+        text = await readBounded(response, maxBytes, combined);
       } catch {
         // A connection dropped mid-body is an upstream failure; our own
         // deadline firing mid-body is still a timeout.
         return { ok: false, error: controller.signal.aborted ? "timeout" : "upstream" };
+      } finally {
+        clearTimeout(timer);
       }
       if (text === undefined) return { ok: false, error: "too-large" };
       try {
@@ -486,10 +621,8 @@ export function createGiteeClient(options: GiteeClientOptions = {}): GiteeClient
     if (path === undefined) return { ok: false, error: "bad-request" };
     const outcome = await read(path, token, signal);
     if (!outcome.ok) return outcome;
-    const summary = projectPull(outcome.body);
-    if (summary === undefined) return { ok: false, error: "upstream" };
-    const record = asRecord(outcome.body);
-    const detail: PullDetail = { ...summary, body: stringOf(record?.body) };
+    const detail = projectPullDetail(outcome.body);
+    if (detail === undefined) return { ok: false, error: "upstream" };
     return { ok: true, pull: detail };
   }
 
@@ -546,10 +679,12 @@ export function createGiteeClient(options: GiteeClientOptions = {}): GiteeClient
     },
 
     async listFiles(owner, repo, number, token, signal, refresh) {
-      // The spine is cached per pull: the shas come from the pull itself, not
-      // from branch names, so the range stays pinned to the commit the review
-      // opened. The file list and every file's diff share this one read.
-      const outcome = await readSpine(owner, repo, number, token, signal, refresh === true);
+      // The spine is cached per pull and credential generation: the shas come
+      // from the pull itself, not from branch names, so the range stays pinned
+      // to the commit the review opened. The file list validates that pin (one
+      // fresh pull read) so re-opening follows a push; every file's diff reuses
+      // the validated spine without spending another read.
+      const outcome = await readSpine(owner, repo, number, token, signal, refresh === true, true);
       if (!outcome.ok) return outcome;
       return { ok: true, ...outcome.spine.compare };
     },

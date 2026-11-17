@@ -24,7 +24,7 @@ import contentsNewpanel from "../../test/fixtures/gitee-contents-newpanel.raw.js
 import contentsLegacy from "../../test/fixtures/gitee-contents-legacy.raw.json" with { type: "json" };
 import contentsRenamed from "../../test/fixtures/gitee-contents-renamed.raw.json" with { type: "json" };
 import contentsLogo from "../../test/fixtures/gitee-contents-logo.raw.json" with { type: "json" };
-import { createGiteeClient, projectPull } from "../host/gitee.ts";
+import { createGiteeClient, projectPull, projectPullDetail } from "../host/gitee.ts";
 import type { PrReviewRuntime } from "./runtime.ts";
 import type { CredentialStatus, PrReviewErrorCode, PullDetail, PullSummary } from "../shared.ts";
 
@@ -82,6 +82,8 @@ export interface FixtureOptions {
   readonly listError?: PrReviewErrorCode;
   /** A domain failure the detail read should answer with. */
   readonly detailError?: PrReviewErrorCode;
+  /** Fields to override on the projected detail (e.g. mergeable:false for a conflict state). */
+  readonly detailPatch?: Partial<PullDetail>;
   /** Whether the list should read as a truncated full page. */
   readonly truncated?: boolean;
   /** An artificial delay, so the loading state can be looked at. */
@@ -98,12 +100,11 @@ function fixturePulls(): PullSummary[] {
   return pulls;
 }
 
-/** The wire detail, projected from the raw detail fixture. */
-function fixtureDetail(): PullDetail | undefined {
-  const summary = projectPull(pullRaw);
-  if (summary === undefined) return undefined;
-  const body = (pullRaw as { body?: unknown }).body;
-  return { ...summary, body: typeof body === "string" ? body : "" };
+/** The wire detail, projected from the raw detail fixture through the host's own code. */
+function fixtureDetail(patch?: Partial<PullDetail>): PullDetail | undefined {
+  const detail = projectPullDetail(pullRaw);
+  if (detail === undefined) return undefined;
+  return patch === undefined ? detail : { ...detail, ...patch };
 }
 
 /**
@@ -134,7 +135,7 @@ export function createFixtureRuntime(options: FixtureOptions = {}): PrReviewRunt
     async loadPull() {
       await wait();
       if (options.detailError !== undefined) return { ok: false, error: options.detailError };
-      const pull = fixtureDetail();
+      const pull = fixtureDetail(options.detailPatch);
       if (pull === undefined) return { ok: false, error: "upstream" };
       return { ok: true, pull };
     },

@@ -22,5 +22,13 @@
   "assignees": [
     { "login": "reviewer-a", "accept": true, "code_owner": false },
     { "login": "reviewer-b", "accept": false, "code_owner": true }
+  ],
+  "labels": [
+    { "id": 1, "name": "dashboard", "color": "0e8a16" },
+    { "id": 2, "name": "ui", "color": "1d76db" }
+  ],
+  "testers": [
+    { "login": "tester-a", "accept": true },
+    { "login": "tester-b", "accept": false }
   ]
 }

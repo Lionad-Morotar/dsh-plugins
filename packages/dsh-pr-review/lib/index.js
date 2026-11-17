@@ -220,6 +220,14 @@ function assigneesOf(value) {
   }
   return assignees;
 }
+function credentialGeneration(token) {
+  let hash = 2166136261;
+  for (let index = 0; index < token.length; index += 1) {
+    hash ^= token.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
 function projectPull(raw) {
   const record = asRecord(raw);
   if (record === void 0) return void 0;
@@ -240,6 +248,24 @@ function projectPull(raw) {
     createdAt: stringOf(record.created_at),
     updatedAt: stringOf(record.updated_at),
     assignees: assigneesOf(record.assignees)
+  };
+}
+function projectPullDetail(raw) {
+  const summary = projectPull(raw);
+  if (summary === void 0) return void 0;
+  const record = asRecord(raw);
+  const labels = [];
+  if (Array.isArray(record?.labels)) {
+    for (const entry of record.labels) {
+      const name2 = stringOf(asRecord(entry)?.name);
+      if (name2 !== "") labels.push(name2);
+    }
+  }
+  return {
+    ...summary,
+    body: stringOf(record?.body),
+    labels,
+    testers: assigneesOf(record?.testers)
   };
 }
 var COMPARE_STATUSES = ["added", "modified", "removed", "renamed"];
@@ -321,23 +347,46 @@ function projectComment(raw) {
     inReplyToId
   };
 }
-async function readBounded(response, maxBytes) {
+function raceAbort(promise, signal) {
+  if (signal === void 0) return promise;
+  if (signal.aborted) return Promise.reject(new DOMException("The read was aborted", "AbortError"));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new DOMException("The read was aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+async function readBounded(response, maxBytes, signal) {
   const declared = Number(response.headers.get("content-length") ?? "");
   if (Number.isFinite(declared) && declared > maxBytes) return void 0;
   const reader = response.body?.getReader();
   if (reader === void 0) return void 0;
   const chunks = [];
   let total = 0;
-  for (; ; ) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value === void 0) continue;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => void 0);
-      return void 0;
+  try {
+    for (; ; ) {
+      const { done, value } = await raceAbort(reader.read(), signal);
+      if (done) break;
+      if (value === void 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        void reader.cancel().catch(() => void 0);
+        return void 0;
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } catch (error) {
+    void reader.cancel().catch(() => void 0);
+    throw error;
   }
   const merged = new Uint8Array(total);
   let offset = 0;
@@ -356,11 +405,11 @@ function createGiteeClient(options = {}) {
   const sleep = options.sleep ?? defaultSleep;
   const cacheMaxPrs = options.cacheMaxPrs ?? DEFAULT_CACHE_MAX_PRS;
   const spines = /* @__PURE__ */ new Map();
-  function spineKey(owner, repo, number) {
-    return `${owner}/${repo}/${String(number)}`;
+  function spineKey(owner, repo, number, token) {
+    return `${owner}/${repo}/${String(number)}/${credentialGeneration(token)}`;
   }
-  async function loadSpine(owner, repo, number, token, signal) {
-    const detail = await readPull(owner, repo, number, token, signal);
+  async function loadSpine(owner, repo, number, token, signal, preRead) {
+    const detail = preRead ?? await readPull(owner, repo, number, token, signal);
     if (!detail.ok) return detail;
     const path = comparePath(owner, repo, detail.pull.base.sha, detail.pull.head.sha);
     if (path === void 0) return { ok: false, error: "bad-request" };
@@ -379,16 +428,32 @@ function createGiteeClient(options = {}) {
     }
     return { ok: true, spine: { pull: detail.pull, compare, rawFiles } };
   }
-  function readSpine(owner, repo, number, token, signal, refresh) {
-    const key = spineKey(owner, repo, number);
+  async function readSpine(owner, repo, number, token, signal, refresh, validate = false) {
+    const key = spineKey(owner, repo, number, token);
     if (refresh) spines.delete(key);
     const hit = spines.get(key);
+    let preRead;
     if (hit !== void 0) {
-      spines.delete(key);
-      spines.set(key, hit);
-      return hit;
+      if (!validate) {
+        spines.delete(key);
+        spines.set(key, hit);
+        return hit;
+      }
+      const cached = await hit;
+      if (cached.ok && spines.get(key) === hit) {
+        const fresh = await readPull(owner, repo, number, token, signal);
+        if (fresh.ok && fresh.pull.head.sha === cached.spine.pull.head.sha && fresh.pull.updatedAt === cached.spine.pull.updatedAt) {
+          if (spines.get(key) === hit) {
+            spines.delete(key);
+            spines.set(key, hit);
+          }
+          return hit;
+        }
+        if (spines.get(key) === hit) spines.delete(key);
+        if (fresh.ok) preRead = fresh;
+      }
     }
-    const request = loadSpine(owner, repo, number, token, signal);
+    const request = loadSpine(owner, repo, number, token, signal, preRead);
     spines.set(key, request);
     while (spines.size > cacheMaxPrs) {
       const oldest = spines.keys().next().value;
@@ -410,25 +475,36 @@ function createGiteeClient(options = {}) {
       try {
         response = await fetchImpl(url, { method: "GET", signal: combined, headers: { accept: "application/json" } });
       } catch {
-        return { ok: false, error: controller.signal.aborted ? "timeout" : "upstream" };
-      } finally {
         clearTimeout(timer);
+        return { ok: false, error: controller.signal.aborted ? "timeout" : "upstream" };
       }
       if (response.status === 429) {
+        clearTimeout(timer);
         if (attempt >= maxRetries) return { ok: false, error: "rate-limited" };
         const retryAfter = Number(response.headers.get("retry-after") ?? "");
         const delay = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1e3 : retryDelayMs * 2 ** attempt;
         await sleep(delay);
         continue;
       }
-      if (response.status === 401 || response.status === 403) return { ok: false, error: "unauthorized" };
-      if (response.status === 404) return { ok: false, error: "not-found" };
-      if (!response.ok) return { ok: false, error: "upstream" };
+      if (response.status === 401 || response.status === 403) {
+        clearTimeout(timer);
+        return { ok: false, error: "unauthorized" };
+      }
+      if (response.status === 404) {
+        clearTimeout(timer);
+        return { ok: false, error: "not-found" };
+      }
+      if (!response.ok) {
+        clearTimeout(timer);
+        return { ok: false, error: "upstream" };
+      }
       let text;
       try {
-        text = await readBounded(response, maxBytes);
+        text = await readBounded(response, maxBytes, combined);
       } catch {
         return { ok: false, error: controller.signal.aborted ? "timeout" : "upstream" };
+      } finally {
+        clearTimeout(timer);
       }
       if (text === void 0) return { ok: false, error: "too-large" };
       try {
@@ -443,10 +519,8 @@ function createGiteeClient(options = {}) {
     if (path === void 0) return { ok: false, error: "bad-request" };
     const outcome = await read(path, token, signal);
     if (!outcome.ok) return outcome;
-    const summary = projectPull(outcome.body);
-    if (summary === void 0) return { ok: false, error: "upstream" };
-    const record = asRecord(outcome.body);
-    const detail = { ...summary, body: stringOf(record?.body) };
+    const detail = projectPullDetail(outcome.body);
+    if (detail === void 0) return { ok: false, error: "upstream" };
     return { ok: true, pull: detail };
   }
   async function readContents(owner, repo, path, ref, token, signal) {
@@ -493,7 +567,7 @@ function createGiteeClient(options = {}) {
       return { ok: true, comments };
     },
     async listFiles(owner, repo, number, token, signal, refresh) {
-      const outcome = await readSpine(owner, repo, number, token, signal, refresh === true);
+      const outcome = await readSpine(owner, repo, number, token, signal, refresh === true, true);
       if (!outcome.ok) return outcome;
       return { ok: true, ...outcome.spine.compare };
     },

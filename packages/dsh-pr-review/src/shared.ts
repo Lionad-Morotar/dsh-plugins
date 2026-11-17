@@ -116,9 +116,16 @@ export interface PullSummary {
   readonly assignees: readonly PullAssignee[];
 }
 
-/** One pull request with its description; the detail pane's reading. */
+/**
+ * One pull request with the meta the list summary lacks; the detail pane's
+ * reading. `labels` are the platform's label names, `testers` carry the same
+ * per-person accept state as assignees, and `mergeable` (inherited) is the
+ * platform's verdict the detail head renders as a conflict state when false.
+ */
 export interface PullDetail extends PullSummary {
   readonly body: string;
+  readonly labels: readonly string[];
+  readonly testers: readonly PullAssignee[];
 }
 
 /** The list's answer. `truncated` is inferred from a full page; Gitee sends no total. */

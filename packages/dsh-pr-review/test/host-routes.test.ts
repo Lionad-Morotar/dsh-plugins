@@ -50,7 +50,7 @@ const PULL: PullSummary = {
 
 const LIST: PullListResult = { ok: true, pulls: [PULL], truncated: false };
 
-const DETAIL: PullDetailResult = { ok: true, pull: { ...PULL, body: "## What\n\nThe description." } };
+const DETAIL: PullDetailResult = { ok: true, pull: { ...PULL, body: "## What\n\nThe description.", labels: ["dashboard"], testers: [{ login: "tester-a", accept: true }] } };
 
 const FILES: CompareFilesResult = {
   ok: true,
