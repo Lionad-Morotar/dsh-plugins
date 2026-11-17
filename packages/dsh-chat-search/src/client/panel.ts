@@ -679,9 +679,10 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     // rather than reading a bare group of buttons.
     element.setAttribute("role", "search");
     element.setAttribute("aria-label", "Find in conversation");
-    // The host's page-key handler must leave PageUp/PageDown to the panel, whose
-    // input owns those keys while it is open.
-    element.setAttribute("data-page-keys", "own");
+    // The global page-key handler leaves the modifier-less PageUp/PageDown to
+    // the panel while it is open; the claim is "bare" so the Shift chord (the
+    // session list) still passes through to the global layer.
+    element.setAttribute("data-page-keys", "bare");
     // Escape belongs to the panel as a whole, not to the input: a reader whose
     // focus is on a toggle or an arrow must still be able to dismiss it.
     element.addEventListener("keydown", event => {
@@ -701,7 +702,7 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     input = doc.createElement("input");
     input.type = "search";
     input.setAttribute("data-chat-search-input", "");
-    input.setAttribute("data-page-keys", "own");
+    input.setAttribute("data-page-keys", "bare");
     input.setAttribute("aria-label", "Search this conversation");
     input.setAttribute("placeholder", "Search this conversation");
     input.addEventListener("input", () => {

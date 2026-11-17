@@ -91,6 +91,31 @@ describe("ChangesPane row cursor", () => {
     expect(cursorRow(host)).toBeUndefined();
   });
 
+  it("claims only the bare page keys, giving the chords to the global layer", async () => {
+    // The row cursor moves on the modifier-less stroke only, so the pane's
+    // claim on the global page-key routing is "bare": Shift names the session
+    // list, and an `own` claim would strand that chord in a pane whose keymap
+    // refuses it, leaving the browser to natively page the pane.
+    await mount();
+    const scroller = host.querySelector<HTMLElement>('[data-testid="git-changes-scroll"]');
+    if (scroller === null) throw new Error("scroll container missing");
+    expect(scroller.getAttribute("data-page-keys")).toBe("bare");
+
+    const before = cursorRow(host)?.textContent;
+    const chord = new KeyboardEvent("keydown", {
+      key: "PageDown",
+      bubbles: true,
+      cancelable: true,
+      metaKey: true,
+      shiftKey: true,
+    });
+    await act(async () => {
+      scroller.dispatchEvent(chord);
+    });
+    expect(chord.defaultPrevented).toBe(false);
+    expect(cursorRow(host)?.textContent).toBe(before);
+  });
+
   it("walks the file rows with the arrows and stops at both ends", async () => {
     await mount();
     const scroller = host.querySelector<HTMLElement>('[data-testid="git-changes-scroll"]');

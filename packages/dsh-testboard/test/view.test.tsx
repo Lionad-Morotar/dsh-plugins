@@ -810,12 +810,14 @@ describe("testboard view", () => {
       expect(board?.hasAttribute("data-conversation-composer-overlay")).toBe(true);
     });
 
-    it("declares the list as the owner of the page keys", async () => {
+    it("declares the list as the bare owner of the page keys", async () => {
       await mount();
-      // better-keybindings releases PageUp/PageDown wholesale to an element
-      // carrying this attribute; without it the global handler would page the
-      // conversation instead of the list.
-      expect(list(host).getAttribute("data-page-keys")).toBe("own");
+      // better-keybindings releases the modifier-less page stroke to an
+      // element carrying this attribute; without it the global handler would
+      // page the conversation instead of the list. The claim is "bare" — not
+      // "own" — because the list cursor moves on the unmodified key only: the
+      // Shift chord names the session list and passes through untouched.
+      expect(list(host).getAttribute("data-page-keys")).toBe("bare");
     });
 
     it("puts the list, a separator and the detail pane in one split region", async () => {

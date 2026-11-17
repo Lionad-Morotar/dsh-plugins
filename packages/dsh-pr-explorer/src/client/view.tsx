@@ -1181,12 +1181,16 @@ export function createPrExplorerView({
         move(-1);
         return;
       }
-      if (event.key === "PageDown") {
+      // The page keys are taken bare only: the Shift chord names the session
+      // list and Ctrl/Meta page strokes follow the pointer, both routed by the
+      // global layer — cancelling or moving here would strand the chord.
+      const chorded = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
+      if (event.key === "PageDown" && !chorded) {
         event.preventDefault();
         move(10);
         return;
       }
-      if (event.key === "PageUp") {
+      if (event.key === "PageUp" && !chorded) {
         event.preventDefault();
         move(-10);
       }
@@ -1311,8 +1315,10 @@ export function createPrExplorerView({
               ) : (
                 /* The scroller and the listbox are separate elements: a listbox may
                     only own options, so the tablist sitting above the rows has to live
-                    outside it or assistive tech drops the tabs. */
-                <div data-rm="list" data-page-keys="own">
+                    outside it or assistive tech drops the tabs. The page-key claim is
+                    "bare": the list cursor moves on the unmodified key only, and every
+                    chord stays with the global layer. */
+                <div data-rm="list" data-page-keys="bare">
                   <div data-rm="tabs" role="tablist">
                     <button
                       type="button"

@@ -312,7 +312,11 @@ export function ChangesPane({ groups, stats, t, onOpen, claimFocus, onFocusClaim
         ref={scroller}
         tabIndex={0}
         data-testid="git-changes-scroll"
-        data-page-keys="own"
+        // The cursor moves on the bare page key only, so the claim on the
+        // global page-key routing is "bare": the Shift chord (the session
+        // list) and Ctrl/Meta page strokes stay with the global layer
+        // instead of dying in a keymap that refuses them.
+        data-page-keys="bare"
         onKeyDown={handleKeyDown}
         onScroll={event => {
           if (memory !== undefined) memory.scrollTop = event.currentTarget.scrollTop;

@@ -125,6 +125,29 @@ describe("HistoryPane row cursor", () => {
     expect(onSelect).toHaveBeenLastCalledWith("hash01");
   });
 
+  it("claims only the bare page keys, giving the chords to the global layer", async () => {
+    // The cursor moves on the modifier-less stroke only, so the pane claims
+    // "bare": Shift names the session list, and an `own` claim would strand
+    // that chord in a pane whose keymap refuses it, leaving the browser to
+    // natively page the pane.
+    const { scroll } = await mount({ selectedHash: "hash00" });
+    expect(scroll.getAttribute("data-page-keys")).toBe("bare");
+
+    const before = cursorRow(host)?.textContent;
+    const chord = new KeyboardEvent("keydown", {
+      key: "PageDown",
+      bubbles: true,
+      cancelable: true,
+      metaKey: true,
+      shiftKey: true,
+    });
+    await act(async () => {
+      scroll.dispatchEvent(chord);
+    });
+    expect(chord.defaultPrevented).toBe(false);
+    expect(cursorRow(host)?.textContent).toBe(before);
+  });
+
   it("starts from the selected commit when the arrow keys arrive", async () => {
     const { scroll } = await mount({ selectedHash: "hash04" });
     await act(async () => press(scroll, "ArrowDown"));

@@ -146,6 +146,16 @@ describe("panel status line", () => {
 });
 
 describe("panel combobox semantics", () => {
+  it("claims the query field's page keys bare, chords included out", () => {
+    // The cursor moves on the unmodified page key only, so the claim on the
+    // global page-key routing is "bare": the Shift chord (the session list)
+    // and Ctrl/Meta page strokes stay with the global layer instead of dying
+    // in this field.
+    const tree = render({ status: "ready", rows: ROWS });
+    const input = byTestId(tree, "command-panel-query");
+    expect(input?.props["data-page-keys"]).toBe("bare");
+  });
+
   it("points the field at the highlighted row so a screen reader follows the cursor", () => {
     const model = { ...modelFor("navigate"), highlight: 1 };
     const tree = render({ status: "ready", rows: ROWS, model });
