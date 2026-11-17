@@ -29,7 +29,12 @@ import { createAliasStore } from "./alias-store.ts";
 import { insertAliasPageStyles } from "./alias-styles.ts";
 import { createAliasWatcher, type AliasTriggerController } from "./alias-watcher.tsx";
 import { readImeSwitch, writeImeSwitch } from "./ime-switch-store.ts";
-import { createImeSwitchWatcher, createSwitchGate, notifySwitch } from "./ime-switch.ts";
+import {
+  createImeRound,
+  createImeSwitchWatcher,
+  createSwitchGate,
+  notifyInputSource,
+} from "./ime-switch.ts";
 import { type ComposerPhase, type ComposerPhaseStoreLike } from "./composer-phase.ts";
 import {
   createSkillEnhancer,
@@ -990,15 +995,29 @@ export const clientPlugin = {
       "dsh-better: alias selector watcher",
     );
 
-    // The IME switch watcher. When the shipped trigger menu genuinely opens, the
-    // page asks the host to move the system input source to a latin layout —
-    // the browser sandbox cannot, so the host's `/better/api/ime` route is the
-    // only path. One gate per plugin application: the throttle window is a
-    // courtesy budget for the machine, not per-session behavior. The switch
-    // is read per menu-open rather than cached, so a click in settings takes
-    // effect on the very next `/` without a reload or a subscription.
+    // The IME round. The machine's input source is global, so the round that
+    // owes it one `end` per `begin` is a plugin-level object too: any session
+    // may open it and every restore point — here and in the watcher — closes
+    // the same ledger. The restore points are document facts (Escape, the
+    // focus leaving the composer, the page hiding or unloading), not session
+    // facts, so they attach once at plugin scope instead of per composer.
+    const imeRound = createImeRound({ notify: notifyInputSource, doc, win: globalThis.window });
+    ctx.effect(
+      () => imeRound.attach(),
+      "dsh-better: ime round restore points",
+    );
+
+    // The IME switch watcher. When the shipped trigger menu genuinely opens,
+    // the page opens a round: the host remembers the user's input source and
+    // moves it to a latin layout — the browser sandbox cannot, so the host's
+    // `/better/api/ime` route is the only path. One gate per plugin
+    // application: the throttle window is a courtesy budget for the machine,
+    // not per-session behavior. The gate's notify is the round's begin rather
+    // than a bare POST, because a pass must also arm the restore points. The
+    // switch is read per menu-open rather than cached, so a click in settings
+    // takes effect on the very next `/` without a reload or a subscription.
     const imeGate = createSwitchGate({
-      notify: () => notifySwitch(),
+      notify: () => imeRound.begin(),
       enabled: () => readImeSwitch(deviceStorage()).enabled,
     });
     ctx.effect(
@@ -1006,6 +1025,10 @@ export const clientPlugin = {
         ctx.slots.inject(OVERLAY_SLOT, () => {
           const ImeSwitchWatcher = createImeSwitchWatcher({
             gate: imeGate,
+            // Closes are idempotent inside the round, so every channel — the
+            // phase transition and the abandoned trigger below — can call
+            // this without anyone counting.
+            closeRound: () => imeRound.close(),
             inputStoreFor: sessionId => {
               const actx = ctx.sessions.scope?.(sessionId);
               if (actx === undefined || ctx.conversation === undefined) return undefined;
