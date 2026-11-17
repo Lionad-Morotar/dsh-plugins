@@ -1,6 +1,8 @@
 /**
  * The client half of the IME switch: the one-shot POST, the gate that keeps it
- * sparse, and the menu-transition predicate the watcher applies.
+ * sparse (token identity, the throttle window, and the settings switch that can
+ * silence the whole thing), and the menu-transition predicate the watcher
+ * applies.
  *
  * No DOM and no React rendering: the network face runs against a stubbed
  * fetch, the gate against an injected clock, and the watcher's judgment as the
@@ -91,6 +93,20 @@ describe("createSwitchGate", () => {
     // The dropped token was never granted a pass, so it may pass like any
     // fresh one once the window is over.
     expect(gate.consider(signal(2))).toBe(true);
+  });
+
+  it("drops everything while the switch is off without spending the window", () => {
+    let enabled = false;
+    const notify = vi.fn();
+    const gate = createSwitchGate({ notify, now: () => 0, enabled: () => enabled });
+    expect(gate.consider(signal(1))).toBe(false);
+    expect(notify).not.toHaveBeenCalled();
+    // Turning the switch on admits the very signal that was just dropped:
+    // neither the token identity nor the throttle window was consumed, so
+    // re-enabling mid-burst needs no second keystroke.
+    enabled = true;
+    expect(gate.consider(signal(1))).toBe(true);
+    expect(notify).toHaveBeenCalledTimes(1);
   });
 
   it("reads the wall clock when no clock is injected", () => {

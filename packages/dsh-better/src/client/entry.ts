@@ -28,6 +28,7 @@ import {
 import { createAliasStore } from "./alias-store.ts";
 import { insertAliasPageStyles } from "./alias-styles.ts";
 import { createAliasWatcher, type AliasTriggerController } from "./alias-watcher.tsx";
+import { readImeSwitch, writeImeSwitch } from "./ime-switch-store.ts";
 import { createImeSwitchWatcher, createSwitchGate, notifySwitch } from "./ime-switch.ts";
 import { type ComposerPhase, type ComposerPhaseStoreLike } from "./composer-phase.ts";
 import {
@@ -59,6 +60,7 @@ import { createWidthWatcher, restoreLayoutWidths, type LayoutScopeLike } from ".
 import { readLayoutWidths } from "./layout-widths.ts";
 import { readPanelGrow, writePanelGrow } from "./panel-grow.ts";
 import { insertLayoutPageStyles, LayoutSettingsPage } from "./layout-page.tsx";
+import { InputSettingsPage, insertInputPageStyles } from "./input-page.tsx";
 import { installPanelGrow, type PanelGrowLayoutFace } from "./panel-grow-runtime.ts";
 import { readFloatDismiss, writeFloatDismiss } from "./float-dismiss.ts";
 import { readSidebarFloat, writeSidebarFloat } from "./sidebar-float.ts";
@@ -108,6 +110,12 @@ const PANEL_GROW_SECTION_ID = "layout";
 
 /** Sits between the alias page (56) and the workbench page (60). */
 const PANEL_GROW_SECTION_ORDER = 57;
+
+/** A fresh section id for the input page, so it is its own nav entry. */
+const INPUT_SECTION_ID = "input";
+
+/** Sits between the layout page (57) and the workbench page (60). */
+const INPUT_SECTION_ORDER = 58;
 
 /** The invisible overlay entry that opens the alias menu for bare keywords. */
 const ALIAS_WATCHER_ID = "alias-watcher";
@@ -939,8 +947,13 @@ export const clientPlugin = {
     // page asks the host to move the system input source to a latin layout —
     // the browser sandbox cannot, so the host's `/better/api/ime` route is the
     // only path. One gate per plugin application: the throttle window is a
-    // courtesy budget for the machine, not per-session behavior.
-    const imeGate = createSwitchGate({ notify: () => notifySwitch() });
+    // courtesy budget for the machine, not per-session behavior. The switch
+    // is read per menu-open rather than cached, so a click in settings takes
+    // effect on the very next `/` without a reload or a subscription.
+    const imeGate = createSwitchGate({
+      notify: () => notifySwitch(),
+      enabled: () => readImeSwitch(deviceStorage()).enabled,
+    });
     ctx.effect(
       () =>
         ctx.slots.inject(OVERLAY_SLOT, () => {
@@ -1141,6 +1154,41 @@ export const clientPlugin = {
           };
         }),
       "dsh-better: layout settings page",
+    );
+
+    // The input page: the one switch over the IME watcher registered above.
+    // It is a page rather than a row in General because the effect it controls
+    // happens to the system input source, outside any conversation, and the
+    // hint is where the macOS-only precondition is spelled out. The write goes
+    // through the same document the gate re-reads on every menu-open, so a
+    // click lands on the next `/` without a reload.
+    ctx.effect(
+      () =>
+        ctx.slots.inject("settings.section", () => {
+          const storage = deviceStorage();
+          const removeStyles = doc === undefined ? undefined : insertInputPageStyles(doc);
+          const removeSection = registerPlain(
+            ctx.slots,
+            {
+              name: "settings.section",
+              id: INPUT_SECTION_ID,
+              order: INPUT_SECTION_ORDER,
+              label: () => ctx.locale.bind?.(NS)?.("input.nav") ?? "Input",
+              locale: NS,
+            },
+            () =>
+              InputSettingsPage({
+                enabled: readImeSwitch(storage).enabled,
+                saveEnabled: next => writeImeSwitch(storage, { enabled: next }),
+                translate: aliasText,
+              }),
+          );
+          return () => {
+            removeSection();
+            removeStyles?.();
+          };
+        }),
+      "dsh-better: input settings page",
     );
 
     // The focus chord: one host-registered command, so it appears in 设置 →

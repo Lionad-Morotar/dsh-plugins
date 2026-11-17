@@ -79,15 +79,19 @@ export interface SwitchGate {
 /**
  * Build the gate.
  *
- * Two layers, cheapest first: a token already granted never passes again, and
- * a pass opens a window during which every signal is dropped — dropped, not
- * queued, because a notification for a menu that has since moved on describes
- * a keystroke the user no longer means.
- * @param deps - the notify action, an injectable clock, and the window length.
+ * Three layers, cheapest first: a switched-off setting drops the signal before
+ * any bookkeeping, a token already granted never passes again, and a pass
+ * opens a window during which every signal is dropped — dropped, not queued,
+ * because a notification for a menu that has since moved on describes a
+ * keystroke the user no longer means.
+ * @param deps - the notify action, the persisted switch, an injectable clock,
+ *   and the window length.
  * @returns the gate.
  */
 export function createSwitchGate(deps: {
   notify: () => void;
+  /** Read the persisted switch; false drops the signal before any bookkeeping. */
+  enabled?: () => boolean;
   now?: () => number;
   throttleMs?: number;
 }): SwitchGate {
@@ -97,6 +101,10 @@ export function createSwitchGate(deps: {
   let grantedAt = -Infinity;
   return {
     consider(signal) {
+      // Checked before the token identity on purpose: a disabled switch must
+      // consume neither the token nor the throttle window, so turning it back
+      // on admits the very next open instead of silently eating it.
+      if (deps.enabled?.() === false) return false;
       const token = JSON.stringify([signal.draftRev, signal.start, signal.trigger]);
       if (token === grantedToken) return false;
       const at = now();
