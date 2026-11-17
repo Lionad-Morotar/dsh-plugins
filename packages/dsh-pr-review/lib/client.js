@@ -36,7 +36,7 @@ window.__ModuleLoader__.load({
 /* The unread badge on the host tab strip: positioned by the injector, painted
    here. It lives outside the view root, so its rule is not scoped under it.
    The transform straddles the tab's top-right corner (50%, -50%) and then
-   applies the reader's offset: half an em left and down, em riding the badge's
+   applies the reader's offset: one em left and down, em riding the badge's
    own font-size. The injector keeps only position/top/right inline, so this
    paint is never overridden by an inline transform. */
 [data-testid="pr-unread-badge"] {
@@ -56,7 +56,7 @@ window.__ModuleLoader__.load({
   line-height: 1;
   pointer-events: none;
   user-select: none;
-  transform: translate(calc(50% - 0.5em), calc(-50% + 0.5em));
+  transform: translate(calc(50% - 1em), calc(-50% + 1em));
 }
 
 /* The count inside the badge: a block so the lift moves only the number,

@@ -13,7 +13,7 @@
  *
  * jsdom implements no layout, so the corner is asserted as the positioning
  * styles on the badge itself and the offset as the startup sheet's rules; the
- * painted geometry (0.5em box shift, 1.5px number lift) is verified in the
+ * painted geometry (1em box shift, 1.5px number lift) is verified in the
  * headless Chrome measurements of the preview page.
  */
 import { afterEach, describe, expect, it } from "vitest";
@@ -116,13 +116,13 @@ describe("the unread badge", () => {
     control.dispose();
   });
 
-  it("paints the reader's offset in the startup sheet: box left-down 0.5em, number up 1.5px", () => {
+  it("paints the reader's offset in the startup sheet: box left-down 1em, number up 1.5px", () => {
     // jsdom has no layout, so the geometry contract is guarded at the sheet
     // that paints it; the headless Chrome measurement verifies the pixels.
     const style = ensureStyles(document);
     const sheet = style?.textContent ?? "";
     const badgeRule = /\[data-testid="pr-unread-badge"\]\s*\{[^}]*\}/u.exec(sheet)?.[0] ?? "";
-    expect(badgeRule).toContain("transform: translate(calc(50% - 0.5em), calc(-50% + 0.5em))");
+    expect(badgeRule).toContain("transform: translate(calc(50% - 1em), calc(-50% + 1em))");
     const numRule = /\[data-testid="pr-unread-badge-num"\]\s*\{[^}]*\}/u.exec(sheet)?.[0] ?? "";
     expect(numRule).toContain("display: block");
     expect(numRule).toContain("transform: translateY(-1.5px)");
