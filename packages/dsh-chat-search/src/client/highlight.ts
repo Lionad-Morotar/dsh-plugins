@@ -561,6 +561,10 @@ export function createHighlighter(root?: HTMLElement): HighlightHandle {
       }
       spans = built;
       ranges = built.map(span => span.range);
+      // A range picked from the previous scan belongs to nodes that may have been
+      // replaced by the paging that triggered this rescan; keeping it would paint
+      // an active layer over a detached node.
+      activeRange = null;
       activeIndex = index >= 0 && index < ranges.length ? index : -1;
       paintAll();
       paintActive();
