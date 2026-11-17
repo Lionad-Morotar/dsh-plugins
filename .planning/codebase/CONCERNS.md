@@ -4,6 +4,11 @@
 
 ## 技术债
 
+**`pnpm -r build` 重生成 `dsh-command-panel/lib/client.js` 的 minified 标识符漂移：**
+- 现状：本机工具链下 root build 会把 `packages/dsh-command-panel/lib/client.js` 重写成与已提交产物 minified 标识符不同（实测仅 `Sr`→`br` 一类重命名、文件长度不变），与是否改动该包源码无关；`git checkout` 还原即可，但任何「root build 后顺手提交」的动作都会把这条漂移带进无关提交（2026-11-16 md-table-col-width run 两次实证）
+- 影响：低——纯标识符重命名不改变行为；风险在流程：root build 后 `git status` 必见该文件脏，需人工甄别还原
+- 修复路径：用与提交产物同版本的 esbuild 重建该包 lib 并入库，或给该包 build 加确定性输出配置
+
 **~~市场索引把安装钉在一个旧提交上，而那个提交还没推到远端~~（已修复，pin 形态已废弃）：**
 - 原状：`market/index.json` 三个 plugin 的 `source` 全是 `{"type":"git","commit":"6b3e04d88a…","path":"packages/<name>"}`，而仓库 HEAD 是 `2aea6ad`（实测 `git rev-parse HEAD`）。`git diff 6b3e04d..HEAD` 只动了 `market/`、`.planning/`、根 `README.md` 与 `packages/dsh-jump/README.md`，所以按旧 pin 装到的代码与 HEAD 功能等价，但索引的承诺已经落后一位
 - 更硬的一条：`6b3e04d` 根本不在远端。`git merge-base --is-ancestor 6b3e04d origin/main` 为假，`origin/main` 停在 `e4598a1`（2026-10-20），本地领先 55 个提交；索引一旦被托管，陌生人拿到的是一个拉不到的 commit。`market/awesome/*.yml` 同病：三条条目的 `icon` 指向 `raw.githubusercontent.com/.../main/packages/*/assets/icon-180.png`，而 `git cat-file -e origin/main:packages/dsh-jump/assets/icon-180.png` 失败——这些 URL 今天返回 404
@@ -77,6 +82,12 @@
 - 文件：仓库根
 - 影响：低——tsc strict 兜底了大部分问题；多人协作时格式噪音会进 diff
 - 修复路径：若加，优先零配置工具（如 Biome），并与「只改 src 再 build」流程兼容
+
+**dsh-pr-explorer 提交预算用例的负载边界：**
+- 问题：`test/host-compare.test.ts` 的「truncates past the commit budget and says so」在默认 5000ms testTimeout 内 spawn 405 次 git commit-tree；全量套件持续负载下超时（261116 单进程全量连续两次红），隔离跑与前置包顺序探针绿
+- 文件：`packages/dsh-pr-explorer/test/host-compare.test.ts:158`
+- 影响：低——用例覆盖本身有效，但全量门会出现环境性红，掩盖真实失败的信号
+- 修复路径：给该用例单独提 testTimeout（如 20000ms），或改用 git fast-import 一次建 405 提交历史；261116 fs-explorer-quote-and-annotate run 发现，base 等价、该 run 零触及，逐包覆盖口径下其余 30 包单进程绿
 
 ## 已知缺陷
 

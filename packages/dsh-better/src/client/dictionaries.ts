@@ -123,6 +123,15 @@ export const DICTIONARIES: Readonly<Record<string, Readonly<Record<string, strin
     "layout.expandWindow": "打开右侧栏时窗口向右扩展",
     "layout.expandWindowHint":
       "只在浮窗关闭时生效；需要桌面端、右侧栏以普通方式打开，且屏幕右侧有空间。",
+    // The input section. The switch governs the IME watcher; the hint is where
+    // the trigger, the no-switch-back policy and the macOS / im-select
+    // requirement are written down, because none of it is visible in the
+    // conversation itself.
+    "input.nav": "输入",
+    "input.heading": "输入",
+    "input.triggerSwitch": "输入触发时切英文",
+    "input.triggerSwitchHint":
+      "打出 / 或 @ 让菜单开出时，把系统输入法切到英文，之后不自动切回。需要 macOS 与 im-select。",
   },
   en: {
     "overlay.aria": "Select a model",
@@ -208,5 +217,10 @@ export const DICTIONARIES: Readonly<Record<string, Readonly<Record<string, strin
     "layout.expandWindow": "Expand the window when the right panel opens",
     "layout.expandWindowHint":
       "Applies only while the floating card is off: desktop, normal panel presentation, and room on the right of the screen.",
+    "input.nav": "Input",
+    "input.heading": "Input",
+    "input.triggerSwitch": "Switch to English when a trigger opens",
+    "input.triggerSwitchHint":
+      "When typing / or @ opens the trigger menu, the system input method moves to English and is not switched back afterwards. Needs macOS and im-select.",
   },
 });

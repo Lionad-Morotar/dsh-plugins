@@ -1,0 +1,9 @@
+# PR review Loader row. The host half carries the Gitee data layer and the
+# credential read; the client half registers the conversation tab. The Loader
+# mounts both halves by package name, so this row keeps the pair resolvable.
+#
+# The client half waits on the workbench service (declared in
+# `dsh.client.inject`), the same bargain the other workbench features make.
+- insert:
+    - id: pr-review
+      name: 'dsh-pr-review'

@@ -30,6 +30,8 @@
  */
 import { createElement, useEffect, useRef } from "react";
 
+import { registerOpenResourceSeam } from "./open-resource.ts";
+
 import { baseName, parseSessionFileAddress } from "dsh-preview-viewers/address.ts";
 import { claimedExtensions } from "dsh-preview-viewers/formats.ts";
 
@@ -238,6 +240,25 @@ export function decideBridge(
   return { action: "open", focus };
 }
 
+/**
+ * The focus this view would take for one host address, if any.
+ *
+ * This is the `openResource` seam's whole policy: the address has to be a file
+ * address, name a file this view renders, and belong to the session on screen,
+ * because the view reads through one session's workspace root. Anything else
+ * answers undefined and the host keeps the call.
+ * @param address - a `dsh-resource://file/...` address.
+ * @param currentSessionId - the session on screen.
+ * @returns the focus string, or undefined when the host should keep it.
+ */
+export function decideSeamClaim(address: string, currentSessionId: string | undefined): string | undefined {
+  if (currentSessionId === undefined) return undefined;
+  const parsed = parseSessionFileAddress(address);
+  if (parsed === null || parsed.sessionId !== currentSessionId) return undefined;
+  if (!canBridgeFile(parsed.path)) return undefined;
+  return focusForFileAddress(address);
+}
+
 /** The tab-type registry face this bridge registers into. */
 export interface SidebarRightTabsFace {
   register(definition: SidebarRightTabType): () => void;
@@ -258,6 +279,8 @@ export interface SidebarRightTabType {
 /** The navigation controller face this bridge closes its own tab through. */
 export interface SidebarRightFace {
   close(tabId: string): void;
+  /** The host's own file open; absent on hosts that predate the address registry. */
+  openResource?: (address: string) => void;
 }
 
 /** The slice of the client context this bridge probes. */
@@ -561,6 +584,11 @@ export function registerAddressBridge(ctx: BridgeContextLike, workbench: BridgeW
   ): (() => void) | undefined => {
     if (tabs === undefined || navigation === undefined) return undefined;
     warnOnRivalClaim(tabs);
+    // Claim the host's own open call first: the tab type below only ever sees
+    // the opens that do not go through this service.
+    const offSeam = registerOpenResourceSeam(navigation, workbench, address =>
+      decideSeamClaim(address, workbench.currentSessionId()),
+    );
     let offType: () => void;
     try {
       offType = tabs.register({
@@ -603,6 +631,7 @@ export function registerAddressBridge(ctx: BridgeContextLike, workbench: BridgeW
     return () => {
       offBody();
       offType();
+      offSeam();
     };
   };
 

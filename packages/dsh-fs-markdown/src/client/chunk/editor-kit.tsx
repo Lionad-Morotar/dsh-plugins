@@ -21,6 +21,7 @@ import { EditorView, drawSelection, keymap, type KeyBinding } from "@codemirror/
 import { tags } from "@lezer/highlight";
 
 import type { EditableHandle, EditableMountOptions } from "../contracts.ts";
+import type { QuoteEditorFace } from "../quote.ts";
 
 // Re-exported so a block (and its test) can name the handle without reaching
 // into the contracts module for a type it only ever receives from here.
@@ -172,6 +173,42 @@ export function editorBaseExtensions(options: EditableMountOptions, text: string
 }
 
 /**
+ * The quote face of one editor view.
+ *
+ * Exported because the shell builds its own view and must adapt it the same
+ * way a block's handle is adapted: two adapters would drift on what a paste
+ * does to the selection, and the quote menu would behave two ways.
+ * @param view - the mounted editor.
+ * @returns the capabilities the quote sink drives.
+ */
+export function quoteFaceOf(view: EditorView): QuoteEditorFace {
+  return {
+    getText: () => view.state.doc.toString(),
+    getSelection: () => {
+      const main = view.state.selection.main;
+      return { from: main.from, to: main.to };
+    },
+    revealRange: (from, to) => {
+      const length = view.state.doc.length;
+      const start = Math.max(0, Math.min(from, length));
+      const end = Math.max(start, Math.min(to, length));
+      view.dispatch({ selection: { anchor: start, head: end }, scrollIntoView: true });
+    },
+    insert: text => {
+      const main = view.state.selection.main;
+      // No ExternalChange annotation: a paste is the reader's edit, so the
+      // change sink must hear it and the draft must grow dirty.
+      view.dispatch({
+        changes: { from: main.from, to: main.to, insert: text },
+        selection: { anchor: main.from + text.length },
+        scrollIntoView: true,
+        userEvent: "input.paste",
+      });
+    },
+  };
+}
+
+/**
  * Mount one editable editor with its grammar already in place.
  *
  * The grammar goes straight into the extension array rather than into a
@@ -225,6 +262,13 @@ export function mountEditable(host: HTMLElement, options: EditableMountOptions, 
       // Collapsing in place keeps the reader where they were reading.
       const head = view.state.selection.main.head;
       view.dispatch({ selection: { anchor: head } });
+    },
+    selection() {
+      const main = view.state.selection.main;
+      return { from: main.from, to: main.to };
+    },
+    insert(text) {
+      quoteFaceOf(view).insert(text);
     },
     focus() {
       view.focus();

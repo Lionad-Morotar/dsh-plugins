@@ -58,6 +58,14 @@ export interface BranchStoreFace {
   /** Read the inventory; a snapshot already at this revision is a no-op. */
   load(sessionId: string): Promise<void>;
   /**
+   * Read the inventory again even when the snapshot is already current.
+   *
+   * Opening the popover and returning to the window use this: the upstream can
+   * move under the session (a fetch in a terminal), and the revision only
+   * advances on writes this plugin saw.
+   */
+  refresh(sessionId: string): Promise<void>;
+  /**
    * Switch and, on success, adopt the host's branch as current.
    *
    * The reply is adopted only while the snapshot still belongs to `sessionId`;
@@ -101,8 +109,8 @@ function buildBranchStore(remote: RemoteResolver): BranchStoreFace {
     state.list !== undefined &&
     loadedRevision === state.revision;
 
-  const load = async (sessionId: string): Promise<void> => {
-    if (isFresh(sessionId)) return;
+  const read = async (sessionId: string, force: boolean): Promise<void> => {
+    if (!force && isFresh(sessionId)) return;
     const face = remote();
     const ticket = ++requestTicket;
     const revision = state.revision;
@@ -115,10 +123,14 @@ function buildBranchStore(remote: RemoteResolver): BranchStoreFace {
     });
     /** A newer load or a switch that landed first outranks this response. */
     const stale = (): boolean => ticket !== requestTicket || state.revision !== revision;
+    // A failed refresh keeps the last good inventory on screen: the error row
+    // explains the failure, while dropping the list would replace a known branch
+    // name with a loading label on a control that is only decoration.
+    const retained = sameSession && state.list !== undefined ? { list: state.list } : {};
 
     if (typeof face?.branches !== "function") {
       if (stale()) return;
-      publish({ status: "error", error: SERVICE_UNAVAILABLE, revision, sessionId });
+      publish({ status: "error", error: SERVICE_UNAVAILABLE, revision, sessionId, ...retained });
       return;
     }
 
@@ -127,18 +139,18 @@ function buildBranchStore(remote: RemoteResolver): BranchStoreFace {
       if (stale()) return;
       const unwrapped = unwrapTransport<GitBranchListResult>(transport);
       if (!unwrapped.ok) {
-        publish({ status: "error", error: unwrapped.message, revision, sessionId });
+        publish({ status: "error", error: unwrapped.message, revision, sessionId, ...retained });
         return;
       }
       if (unwrapped.result.ok === false) {
-        publish({ status: "error", error: unwrapped.result.error.message, revision, sessionId });
+        publish({ status: "error", error: unwrapped.result.error.message, revision, sessionId, ...retained });
         return;
       }
       loadedRevision = revision;
       publish({ status: "ready", list: unwrapped.result.list, revision, sessionId });
     } catch (error) {
       if (stale()) return;
-      publish({ status: "error", error: describeFailure(error), revision, sessionId });
+      publish({ status: "error", error: describeFailure(error), revision, sessionId, ...retained });
     }
   };
 
@@ -201,7 +213,8 @@ function buildBranchStore(remote: RemoteResolver): BranchStoreFace {
       };
     },
     getSnapshot: () => state,
-    load,
+    load: sessionId => read(sessionId, false),
+    refresh: sessionId => read(sessionId, true),
     switchTo,
     bump() {
       publish({ ...state, revision: state.revision + 1 });

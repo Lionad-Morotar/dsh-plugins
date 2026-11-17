@@ -1,0 +1,4 @@
+# Repo tasks Loader row: registers the host half that owns task processes and the API routes.
+- insert:
+    - id: repo-tasks
+      name: 'dsh-repo-tasks'

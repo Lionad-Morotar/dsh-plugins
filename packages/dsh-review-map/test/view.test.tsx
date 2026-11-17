@@ -34,7 +34,7 @@ import type {
 
 /** The strings the entry would resolve, spelled out so a case can read them. */
 const STRINGS: ReviewMapViewStrings = {
-  title: "评审",
+  title: "本地评审",
   repoFallback: "未知仓库",
   scopeWorktree: "未提交",
   scopeBranch: "分支对比",

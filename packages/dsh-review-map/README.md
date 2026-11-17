@@ -1,6 +1,6 @@
 # dsh-review-map
 
-会话顶栏的「评审」标签：面向大型 monorepo 的本地代码评审视图。把一次会话的变更集读成三样东西：变更清单、四项读数、就地 diff。面向大型 monorepo 的本地评审。不联网、不写仓库、不执行仓库里的任何配置。
+会话顶栏的「本地评审」标签：面向大型 monorepo 的本地代码评审视图。把一次会话的变更集读成三样东西：变更清单、四项读数、就地 diff。面向大型 monorepo 的本地评审。不联网、不写仓库、不执行仓库里的任何配置。
 
 ## 当前交付范围
 
@@ -49,7 +49,7 @@ profile 的 `package.json` 里用 `link:` 指向本包：
       name: 'dsh-review-map'
 ```
 
-宿主按包名同时挂载两半：宿主半 `lib/index.js` 注册 `/review-map/api` 三条只读路由（`state`、`diff`、`index`），客户端半 `lib/client.js` 注册 `conversation.view` 的「评审」标签（order 140，在文件 100、Git 110、架构 120、测试 130 之后）。客户端清单以 `dsh.client.inject: ["dsh-workbench-core"]` 声明跨包依赖，Cordis 入口再注入服务名 `workbench`；工作台核心包必须先装。装完要重启宿主，Loader 只在启动时读 patch。
+宿主按包名同时挂载两半：宿主半 `lib/index.js` 注册 `/review-map/api` 三条只读路由（`state`、`diff`、`index`），客户端半 `lib/client.js` 注册 `conversation.view` 的「本地评审」标签（order 140，在文件 100、Git 110、架构 120、测试 130 之后）。客户端清单以 `dsh.client.inject: ["dsh-workbench-core"]` 声明跨包依赖，Cordis 入口再注入服务名 `workbench`；工作台核心包必须先装。装完要重启宿主，Loader 只在启动时读 patch。
 
 ## 开发
 

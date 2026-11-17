@@ -60,6 +60,69 @@ const DEMO_FILE_COUNT = 10;
 const DEMO_CASE_TARGET = 170;
 
 /**
+ * The failure log a demo case reports, at a real vitest stack-trace length.
+ *
+ * A one-line synthetic failure never exercises the detail pane's scroll: the
+ * reader who selects a red case in the real board is handed dozens of frames,
+ * and the pane has to keep that log scrollable while the source stays beside
+ * it. The demo carries the same shape so the preview page can show — and be
+ * verified against — that state. The cached-state preview shares it: the host
+ * persists failure messages into its result cache, so its cached board shows
+ * the same long logs and the preview should too.
+ */
+export const DEMO_FAILURE_LOG = [
+  "Error: STACK_TRACE_ERROR at task",
+  "    at Object.<anonymous> (test/host-compare.test.ts:158:3)",
+  "    at chunk-hooks.js:638:27",
+  "    at chunk-hooks.js:662:16",
+  "    at chunk-hooks.js:458:28",
+  "    at chain (chunk-hooks.js:369:14)",
+  "    at chunk-hooks.js:734:40",
+  "    at runWithSuite (chunk-hooks.js:1849:8)",
+  "    at Object.collect (chunk-hooks.js:734:10)",
+  "    at Object.collect (chunk-hooks.js:738:54)",
+  "    at processTicksAndRejections (node:internal/process/task_queues:95:5)",
+  "",
+  "AssertionError: expected the commit budget to truncate",
+  "",
+  "Expected: \"3 commits\"",
+  "Received: \"11 commits, and 4 more past the budget\"",
+  "",
+  " ❯ test/host-compare.test.ts:158:3",
+  " ❯ packages/dsh-pr-explorer/src/host-compare.ts:214:9",
+  " ❯ packages/dsh-pr-explorer/src/host-compare.ts:180:22",
+  " ❯ packages/dsh-pr-explorer/src/refs.ts:96:12",
+  " ❯ packages/dsh-pr-explorer/src/refs.ts:51:7",
+  " ❯ node_modules/.pnpm/vitest@3.2.7/node_modules/vitest/dist/chunk-hooks.js:638:27",
+  " ❯ node_modules/.pnpm/vitest@3.2.7/node_modules/vitest/dist/chunk-hooks.js:662:16",
+  " ❯ node_modules/.pnpm/vitest@3.2.7/node_modules/vitest/dist/chunk-hooks.js:458:28",
+  " ❯ node_modules/.pnpm/vitest@3.2.7/node_modules/vitest/dist/chunk-hooks.js:369:14",
+  " ❯ node_modules/.pnpm/vitest@3.2.7/node_modules/vitest/dist/chunk-hooks.js:734:40",
+  " ❯ node_modules/.pnpm/vitest@3.2.7/node_modules/vitest/dist/chunk-hooks.js:1849:8",
+  " ❯ node_modules/.pnpm/vitest@3.2.7/node_modules/vitest/dist/chunk-hooks.js:734:10",
+  " ❯ node_modules/.pnpm/vitest@3.2.7/node_modules/vitest/dist/chunk-hooks.js:738:54",
+  "",
+  "The repository configured an external diff command; the compare path",
+  "collects commits one by one and never reaches the budget check. See the",
+  "case above this one for the same assertion against a plain history.",
+  "",
+  "❌ test/host-compare.test.ts > truncates past the commit budget and says so",
+  "   → the budget check runs after collection instead of inside it",
+  "",
+  "    158 |   const result = compareRange(base, head, { budget: 3 })",
+  "        |                          ^",
+  "    159 |   expect(result.truncated).toBe(true)",
+  "    160 |   expect(result.summary).toMatch(/^3 commits/)",
+  "",
+  "    at /Users/lionad/Github/Lionad-Morotar/dsh-plugins/packages/dsh-pr-explorer/test/host-compare.test.ts:158:3",
+  "    at /Users/lionad/Github/Lionad-Morotar/dsh-plugins/packages/dsh-pr-explorer/test/host-compare.test.ts:52:5",
+  "    at /Users/lionad/Github/Lionad-Morotar/dsh-plugins/packages/dsh-pr-explorer/test/host-compare.test.ts:31:11",
+  "",
+  "Re-run vitest with --reporter=verbose to see the full diff of the",
+  "commits each side produced; this message carries only the tail.",
+].join("\n");
+
+/**
  * The per-second completion counts of the first pass.
  *
  * Hand-written rather than generated: the chart's whole job is showing that a
@@ -308,6 +371,7 @@ export function createFixtureRuntime(options: FixtureRuntimeOptions): TestboardR
       status: fails ? "failed" : "passed",
       durationMs: 1 + (entry.second % 5),
       atMs: Math.round(atMs),
+      ...(fails ? { message: DEMO_FAILURE_LOG } : {}),
     };
   }
 

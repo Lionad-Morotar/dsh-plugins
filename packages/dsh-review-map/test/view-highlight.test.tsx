@@ -20,7 +20,7 @@ import type { FileDiffResult, ReviewSnapshot } from "../src/shared.ts";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const STRINGS: ReviewMapViewStrings = {
-  title: "评审",
+  title: "本地评审",
   repoFallback: "未知仓库",
   scopeWorktree: "未提交",
   scopeBranch: "分支对比",

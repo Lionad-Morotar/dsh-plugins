@@ -30,10 +30,12 @@ import { release as osRelease } from "node:os";
 
 import {
   DEFAULT_DOCUMENTS_CONFIG,
+  annotationDirectory,
   fail,
   locatePath,
   normalizeConfig,
   openDocument,
+  saveAnnotation as writeAnnotation,
   saveDocument,
   type DocumentsConfig,
 } from "./host/documents.ts";
@@ -61,6 +63,8 @@ import type {
   LocateResult,
   OpenDocumentRequest,
   OpenDocumentResult,
+  SaveAnnotationRequest,
+  SaveAnnotationResult,
   SaveDocumentRequest,
   SaveDocumentResult,
   SessionPersistenceFace,
@@ -100,6 +104,8 @@ export type {
   OpenDocumentRequest,
   OpenDocumentResult,
   SavedDocument,
+  SaveAnnotationRequest,
+  SaveAnnotationResult,
   SaveDocumentRequest,
   SaveDocumentResult,
   SessionPersistenceFace,
@@ -256,6 +262,18 @@ export class FsExplorerDocumentsService extends TypertRemoteService {
     const cwd = await this.baseDirectory(request.sessionId);
     if (cwd === undefined) return fail("no-workspace", `session ${request.sessionId} has no workspace directory`);
     return locatePath({ fs: this.fs, cwd, maxBytes: this.config.maxBytes }, request, signal);
+  }
+
+  /**
+   * Land one exported annotation PNG in the plugin's global tmp directory.
+   *
+   * No workspace is resolved: the directory is the plugin's own, so a session
+   * without a cwd can still save. `sessionId` is carried for identity only,
+   * and the text document budget does not apply to the binary payload.
+   */
+  @Remote("saveAnnotation")
+  async saveAnnotation(request: SaveAnnotationRequest, signal?: AbortSignal): Promise<SaveAnnotationResult> {
+    return writeAnnotation({ directory: annotationDirectory() }, request, signal);
   }
 }
 

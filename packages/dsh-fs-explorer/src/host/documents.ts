@@ -1,11 +1,19 @@
 /**
- * The two document endpoints, minus the Cordis wiring.
+ * The document endpoints, minus the Cordis wiring.
  *
- * Everything here is a plain function over an injected filesystem face, so the
+ * Everything here is a plain function over injected dependencies, so the
  * error mapping and the size budget are testable without a host: the service
  * class in `../index.ts` only resolves the session's working directory and
- * hands the rest over.
+ * hands the rest over. The text endpoints read an injected filesystem face;
+ * the annotation endpoint writes the plugin's own global directory through
+ * `node:fs/promises` with the directory injected, because a global tmp file
+ * is not a workspace path and needs no boundary arbitration.
  */
+import { randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 import type {
   DocumentFailure,
   DocumentFailureCode,
@@ -16,6 +24,8 @@ import type {
   LocateResult,
   OpenDocumentRequest,
   OpenDocumentResult,
+  SaveAnnotationRequest,
+  SaveAnnotationResult,
   SaveDocumentRequest,
   SaveDocumentResult,
 } from "./types.ts";
@@ -216,6 +226,122 @@ export async function locatePath(
       ok: true,
       located: { absolutePath: absolutePathOf(deps.fs, target), symlink: entry?.type === "symlink" },
     };
+  } catch (error) {
+    return failureOf(error);
+  }
+}
+
+/** The annotation budget: decoded PNG bytes, not the base64 text that carries them. */
+export const ANNOTATION_MAX_BYTES = 32 * 1024 * 1024;
+
+/** Longest sanitized basename that may name a tmp file. */
+const ANNOTATION_NAME_MAX = 60;
+
+/**
+ * How many names one save may try before reporting the collision.
+ *
+ * The suffix is random, so a collision is already unlikely; a name that keeps
+ * colliding is a directory something else is flooding, and looping forever
+ * would turn that into a hung endpoint instead of an error the reader can act on.
+ */
+const ANNOTATION_WRITE_ATTEMPTS = 5;
+
+/** What one annotation save needs beyond the request. */
+export interface AnnotationDeps {
+  /** The global tmp directory; tests inject a mkdtemp so the real one is untouched. */
+  readonly directory: string;
+  /** Decoded-byte budget; defaults to {@link ANNOTATION_MAX_BYTES}. */
+  readonly maxBytes?: number;
+  /** The filename's clock; injectable so a test pins the timestamp. */
+  readonly now?: () => Date;
+  /** The filename's four-character suffix; injectable so a test forces collisions. */
+  readonly random?: () => string;
+}
+
+/**
+ * The plugin's own global tmp directory.
+ *
+ * Deliberately not `os.tmpdir()`: macOS cleans that directory after a few days
+ * of disuse, which would break the absolute path references older sessions
+ * still carry in their drafts.
+ */
+export function annotationDirectory(): string {
+  return join(homedir(), ".data", "dsh-fs-explorer", "tmp");
+}
+
+/**
+ * The basename half of a tmp filename, safe to join onto a directory.
+ *
+ * Only the last segment of the source name survives, so a path-shaped name
+ * cannot address another directory; control characters go, the rest is cut to
+ * length, and a name that sanitizes away falls back to a generic one.
+ */
+function annotationBaseName(sourceName: string): string {
+  const base = sourceName.split(/[\\/]/u).pop() ?? "";
+  const clean = [...base]
+    .filter(char => {
+      const code = char.codePointAt(0) ?? 0;
+      return code > 31 && code !== 127;
+    })
+    .join("")
+    .slice(0, ANNOTATION_NAME_MAX);
+  return clean === "" ? "image" : clean;
+}
+
+/** The `YYMMDD-HHmmss` half of a tmp filename, in the host's local time. */
+function annotationStamp(now: Date): string {
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return (
+    `${pad(now.getFullYear() % 100)}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
+    `-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+  );
+}
+
+/** Canonical padded base64; `Buffer.from` alone would silently drop bad characters. */
+function isBase64(value: string): boolean {
+  return value.length > 0 && value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/u.test(value);
+}
+
+/**
+ * Land one exported annotation PNG in the global tmp directory.
+ *
+ * The write flag is `wx`: the file is created only if absent, so two saves
+ * racing on the same name cannot overwrite each other. A collision retries
+ * with a fresh suffix, bounded; every other write failure is reported with
+ * the backend's own message.
+ */
+export async function saveAnnotation(
+  deps: AnnotationDeps,
+  request: SaveAnnotationRequest,
+  signal?: AbortSignal,
+): Promise<SaveAnnotationResult> {
+  if (typeof request?.dataBase64 !== "string" || !isBase64(request.dataBase64)) {
+    return fail("io-error", "dataBase64 must be a non-empty canonical base64 string");
+  }
+  const data = Buffer.from(request.dataBase64, "base64");
+  const maxBytes = deps.maxBytes ?? ANNOTATION_MAX_BYTES;
+  if (data.length > maxBytes) {
+    return fail("too-large", `${String(data.length)} bytes exceeds the ${String(maxBytes)}-byte annotation limit`);
+  }
+  const base = annotationBaseName(typeof request.sourceName === "string" ? request.sourceName : "");
+  const stamp = annotationStamp((deps.now ?? (() => new Date()))());
+  const random = deps.random ?? ((): string => randomUUID().slice(0, 4));
+  try {
+    await mkdir(deps.directory, { recursive: true });
+    let lastError: unknown;
+    for (let attempt = 0; attempt < ANNOTATION_WRITE_ATTEMPTS; attempt += 1) {
+      const absolutePath = join(deps.directory, `${base}-${stamp}-${random()}.png`);
+      try {
+        await writeFile(absolutePath, data, { flag: "wx", signal });
+        return { ok: true, absolutePath, bytes: data.length };
+      } catch (error) {
+        // Only an occupied name is worth another suffix; anything else (a full
+        // disk, a permission refusal) would fail the same way on every retry.
+        if (codeOf(error) !== "EEXIST") return failureOf(error);
+        lastError = error;
+      }
+    }
+    return failureOf(lastError);
   } catch (error) {
     return failureOf(error);
   }

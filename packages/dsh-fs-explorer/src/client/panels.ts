@@ -17,6 +17,13 @@ export interface PanelEntry {
   readonly path: string;
   /** The 1-based line the opener asked for; the tab keeps it for later jumps. */
   readonly line: number;
+  /**
+   * Last line of the quoted range the opener asked for, when there is one.
+   *
+   * Absent for a single line. The pane restores it as a selection once its
+   * body's quote source is ready; the tab keeps it so a remount can ask again.
+   */
+  readonly lineEnd?: number;
   /** Whether {@link path} is a filesystem path outside the workspace root. */
   readonly absolute: boolean;
   /** Commit object id when this panel shows a commit version. */
@@ -37,8 +44,9 @@ export interface PanelStack {
    * @param line - the 1-based line to show.
    * @param absolute - keep the leading `/` and hand the path to the file service unchanged.
    * @param revision - commit object id when the panel shows that commit's version.
+   * @param lineEnd - last line of a quoted range; ignored when it does not run past `line`.
    */
-  open(path: string, line?: number, absolute?: boolean, revision?: string): void;
+  open(path: string, line?: number, absolute?: boolean, revision?: string, lineEnd?: number): void;
   /** Close one panel by its key or path; the neighbour takes over. */
   close(path?: string): void;
   /** Make an open panel active by its key or path; unknown targets are ignored. */
@@ -96,6 +104,24 @@ export function panelKey(path: string, revision?: string): string {
 
 /** Caller spelling `git:<revision>:<path>` for a commit version. The stored key uses NULs. */
 const GIT_KEY = /^git:([0-9a-f]{4,64}):(.+)$/iu;
+
+/**
+ * The key one opener's path will be stored under.
+ *
+ * The view needs the same key the stack computes to address a quote request at
+ * the right pane, and the normalization is the stack's own: a second copy in
+ * the view would drift the day this one learns a new spelling.
+ * @param path - the raw path from a focus string.
+ * @param absolute - whether the path is a filesystem path.
+ * @param revision - commit object id when the request names a commit version.
+ * @returns the stored key, or undefined for an empty path.
+ */
+export function panelKeyFor(path: string, absolute: boolean, revision?: string): string | undefined {
+  const clean = normalizePath(path, absolute);
+  if (clean === undefined) return undefined;
+  const cleanRevision = typeof revision === "string" && revision.trim() !== "" ? revision.trim().toLowerCase() : undefined;
+  return panelKey(clean, cleanRevision);
+}
 
 /** Which side of a tab a batch close takes, or every tab but it. */
 export type CloseScope = "others" | "right";
@@ -178,18 +204,31 @@ export function createPanelStack(): PanelStack {
   };
 
   return {
-    open(path, line = 1, absolute = false, revision) {
+    open(path, line = 1, absolute = false, revision, lineEnd) {
       const clean = normalizePath(path, absolute);
       if (clean === undefined) return;
       const cleanRevision = typeof revision === "string" && revision.trim() !== "" ? revision.trim().toLowerCase() : undefined;
       const key = panelKey(clean, cleanRevision);
       const nextLine = Number.isFinite(line) && line > 0 ? Math.trunc(line) : 1;
+      // A range only exists when it runs past the first line; anything else is
+      // a single-line jump, and storing an end equal to the start would make
+      // the two spellings of one line look different to the pane.
+      const nextEnd =
+        lineEnd !== undefined && Number.isFinite(lineEnd) && Math.trunc(lineEnd) > nextLine
+          ? Math.trunc(lineEnd)
+          : undefined;
       const index = indexOf(key);
       if (index >= 0) {
         const current = rows[index];
-        const changed = current !== undefined && (current.line !== nextLine || current.absolute !== absolute);
+        const changed =
+          current !== undefined &&
+          (current.line !== nextLine || current.lineEnd !== nextEnd || current.absolute !== absolute);
         if (changed) {
-          rows = rows.map((row, at) => (at === index ? { ...row, line: nextLine, absolute } : row));
+          rows = rows.map((row, at) =>
+            at === index
+              ? { ...row, line: nextLine, absolute, ...(nextEnd === undefined ? { lineEnd: undefined } : { lineEnd: nextEnd }) }
+              : row,
+          );
         }
         if (active === key) {
           if (changed) publish();
@@ -207,6 +246,7 @@ export function createPanelStack(): PanelStack {
         path: clean,
         line: nextLine,
         absolute,
+        ...(nextEnd === undefined ? {} : { lineEnd: nextEnd }),
         ...(cleanRevision === undefined ? {} : { revision: cleanRevision }),
       };
       rows = [...rows.slice(0, insertAt), entry, ...rows.slice(insertAt)];
@@ -268,8 +308,9 @@ export interface ViewRequestSink {
    * @param line - the 1-based line to show.
    * @param absolute - whether the path is a filesystem path outside the workspace.
    * @param revision - commit object id when the request names a commit version.
+   * @param lineEnd - last line of a quoted range, when the request carried one.
    */
-  open(path: string, line: number, absolute: boolean, revision?: string): void;
+  open(path: string, line: number, absolute: boolean, revision?: string, lineEnd?: number): void;
   /**
    * Select one requested row without opening a panel.
    *
@@ -347,6 +388,6 @@ export function consumeViewRequest(focus: string | undefined, sink: ViewRequestS
     sink.enter(target.path, target.absolute);
     return true;
   }
-  sink.open(target.path, target.line, target.absolute, target.revision);
+  sink.open(target.path, target.line, target.absolute, target.revision, target.lineEnd);
   return true;
 }

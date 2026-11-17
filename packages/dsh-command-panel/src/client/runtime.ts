@@ -77,6 +77,7 @@ import {
   withQuery,
   type BuiltinPanelMode,
   type PanelMode,
+  type PanelModel,
   type SessionScope,
 } from "./panel-state.ts";
 import { GIT_VIEW_ID, GIT_VIEW_SLOT, gitViewPresent, installCommitLinks } from "./commit-ref.ts";
@@ -85,7 +86,7 @@ import { createCommandPanelRegistry, type CommandPanelCommandContext } from "./s
 import { composeInsertion } from "./paths.ts";
 import { rankRows } from "./ranking.ts";
 import type { PanelDomSlice, PanelPrimitives, ReactSlice } from "./react.ts";
-import { catalogRows, newestSession, shortcutRows, withConfirmLabel, withShortcutHints, type PanelRow } from "./rows.ts";
+import { catalogRows, newestSession, shortcutRows, withConfirmLabel, withShortcutHints, workspaceRowKey, type PanelRow } from "./rows.ts";
 import { matchesShortcut, usableShortcut } from "./shortcut-key.ts";
 import { loadRows, PANEL_SOURCE, type LoadRequest, type SourceServices } from "./sources.ts";
 import { statusStamp } from "./status.ts";
@@ -153,7 +154,16 @@ const MODE_BY_ID: ReadonlyMap<string, PanelMode> = new Map([
   [COMMAND_IDS.navigate, "navigate"],
   [COMMAND_IDS.commands, "command"],
   [COMMAND_IDS.switch, "switch"],
+  [COMMAND_IDS.recent, "recent"],
 ] as const);
+
+/** Search vocabulary per mode; the settings search reads these aliases. */
+const ALIASES_BY_MODE: Readonly<Record<BuiltinPanelMode, readonly string[]>> = {
+  navigate: ["command panel", "quick open", "files", "navigate"],
+  command: ["command panel", "palette", "commands"],
+  switch: ["command panel", "switch", "workspaces", "sessions"],
+  recent: ["command panel", "recent", "sessions", "recents"],
+};
 
 /** Cordis can apply the desktop bundle twice; the newest provider replaces ours. */
 let providedCommandPanel: Unsubscribe | undefined;
@@ -163,6 +173,7 @@ const ID_BY_MODE: Readonly<Record<BuiltinPanelMode, string>> = {
   navigate: COMMAND_IDS.navigate,
   command: COMMAND_IDS.commands,
   switch: COMMAND_IDS.switch,
+  recent: COMMAND_IDS.recent,
 };
 
 /** Device platform; the host's `primary` expands by it. */
@@ -180,6 +191,12 @@ export interface PanelConfig {
    * would do by hand.
    */
   readonly takeoverSwitch?: boolean;
+  /**
+   * Whether `⌘⇧O` may displace an existing binding, mirroring
+   * `takeoverSwitch`. Off by default for the same reason: the host names
+   * `workspace.add` on that chord, and clearing it is the reader's call.
+   */
+  readonly takeoverRecent?: boolean;
   /**
    * Whether the settings page and shortcut reference rows are offered.
    *
@@ -809,8 +826,10 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
         : withShortcutHints(result.rows, services.shortcuts()?.catalog.getSnapshot() ?? []);
       rawRows = composed;
       cache.set(keyOf(latest), composed);
+      const projected = projectRows(composed, latest.model.confirmQuit, latest.model.query);
       store.set({
-        rows: projectRows(composed, latest.model.confirmQuit, latest.model.query),
+        model: seatOpeningHighlight(latest.model, projected),
+        rows: projected,
         status: result.status,
         message: result.message ?? null,
         // A degraded catalogue still leaves usable rows, so its reason rides the
@@ -882,12 +901,54 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
 
   // ── panel lifecycle ─────────────────────────────────────────────────────
 
+  /**
+   * The workspace row the switch mode's opening frame should seat the highlight
+   * on, armed by `show` and consumed by the first frame that has rows.
+   *
+   * The panel is a question about where to go next, and the reader asks it from
+   * somewhere: seating the highlight on the workspace holding the session on
+   * screen makes plain Enter and the heavier `⌘↵` answer "the place I am",
+   * instead of whichever workspace happens to be first in the host's list.
+   */
+  let openingSeatKey: string | null = null;
+
+  /** Arm the seat for one opening: only the switch mode's unfiltered root list. */
+  function armOpeningSeat(model: PanelModel): void {
+    openingSeatKey = null;
+    if (model.mode !== "switch" || model.level !== "root" || model.query !== "") return;
+    const workspaces = services.workspaces();
+    if (workspaces === undefined) return;
+    openingSeatKey = workspaceRowKey(workspaces.list.getSnapshot(), currentSessionId());
+  }
+
+  /**
+   * Seat the opening highlight on the armed row, then stand down.
+   *
+   * The seat waits for a frame with rows because the panel opens before its
+   * first load lands. It gives up silently once the reader types or drills
+   * away — the query is the ranking authority, not where the panel was opened —
+   * and a target row missing from the frame leaves the highlight on row zero.
+   */
+  function seatOpeningHighlight(model: PanelModel, rows: readonly PanelRow[]): PanelModel {
+    const key = openingSeatKey;
+    if (key === null) return model;
+    if (model.mode !== "switch" || model.level !== "root" || model.query !== "") {
+      openingSeatKey = null;
+      return model;
+    }
+    if (rows.length === 0) return model;
+    openingSeatKey = null;
+    const index = rows.findIndex(row => row.key === key);
+    return index <= 0 ? model : highlightAt(model, index, rows.length);
+  }
+
   function show(mode: PanelMode, initialQuery = ""): void {
     const current = store.getSnapshot();
     // Every entrance starts without the mark's backspace contract; the mark's
     // own path turns it on right after this returns.
     prefixEntry = false;
     const model = withQuery(modelFor(mode), initialQuery);
+    armOpeningSeat(model);
     const sessionId = currentSessionId();
     const cached = cache.get(cacheKey(
       mode,
@@ -904,10 +965,11 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     }
     const seeded = mode === "command" ? composeCommandRows(hostRows) : (cached ?? []);
     rawRows = seeded;
+    const openingRows = projectRows(seeded, model.confirmQuit, initialQuery);
     store.set({
       open: true,
-      model,
-      rows: projectRows(seeded, model.confirmQuit, initialQuery),
+      model: seatOpeningHighlight(model, openingRows),
+      rows: openingRows,
       status: "loading",
       message: null,
       notice: null,
@@ -945,6 +1007,7 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     queued = false;
     lastSignature = "";
     prefixEntry = false;
+    openingSeatKey = null;
     store.set({ open: false, status: "idle", notice: null, noticeTone: undefined });
   }
 
@@ -1215,12 +1278,14 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
    * row starts one, the archive row drills), so the chord means the same thing
    * there as Enter: one key, one intention, no row where it silently dies.
    *
-   * Mode-gated because the same chord owns the file workbench in navigate mode;
-   * command mode has no scope to resolve and stays a no-op.
+   * The recent mode is every row already a destination, so the chord reads as
+   * plain Enter there. Mode-gated because the same chord owns the file
+   * workbench in navigate mode; command mode has no scope to resolve and stays
+   * a no-op.
    */
   function acceptFirst(): void {
     const snapshot = store.getSnapshot();
-    if (snapshot.model.mode !== "switch") return;
+    if (snapshot.model.mode !== "switch" && snapshot.model.mode !== "recent") return;
     const row = snapshot.rows[clampHighlight(snapshot.model.highlight, snapshot.rows.length)];
     if (row === undefined) return;
     if (row.action.kind !== "drill") {
@@ -1748,12 +1813,7 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
         shortcuts.register({
           id,
           label: () => `${copy().title}：${copy().modeNames[mode]}`,
-          aliases:
-            mode === "navigate"
-              ? ["command panel", "quick open", "files", "navigate"]
-              : mode === "command"
-                ? ["command panel", "palette", "commands"]
-                : ["command panel", "switch", "workspaces", "sessions"],
+          aliases: ALIASES_BY_MODE[mode],
           defaults: mode === "command" ? COMMAND_MODE_DEFAULTS : {},
           // The panel is a dialog: its own keys must keep working while it is
           // open, and `editable` is the region the focused query box reports.
@@ -1787,6 +1847,7 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     const targets: readonly ClaimTarget[] = [
       { id: COMMAND_IDS.navigate, binding: { code: "KeyP", modifiers: ["primary"] } },
       { id: COMMAND_IDS.switch, binding: { code: "KeyO", modifiers: ["primary"] } },
+      { id: COMMAND_IDS.recent, binding: { code: "KeyO", modifiers: ["primary", "shift"] } },
     ];
 
     for (const target of targets) {
@@ -1797,7 +1858,12 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
       };
 
       let plan = planClaim(target, probe, deps.platform);
-      if (plan.kind === "blocked" && target.id === COMMAND_IDS.switch && deps.config?.takeoverSwitch === true) {
+      const takeover = target.id === COMMAND_IDS.switch
+        ? deps.config?.takeoverSwitch === true
+        : target.id === COMMAND_IDS.recent
+          ? deps.config?.takeoverRecent === true
+          : false;
+      if (plan.kind === "blocked" && takeover) {
         const holder = shortcuts.describeBinding(target.binding).conflicts[0];
         if (holder !== undefined) {
           await shortcuts.edit({ type: "set", id: holder, binding: null }, shortcuts.config.getSnapshot().revision);
@@ -1889,6 +1955,11 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
       const snapshot = workspaces.list.getSnapshot();
       parts.push(snapshot.items.map(item => `${item.workspaceId}:${item.title}:${item.sessionIds.length}`).join(","));
       parts.push(String(snapshot.archivedSessionIds.length));
+      // Pinning publishes no summary the lines above would catch: the member
+      // sets and every `updatedAt` stand still while the recent list's order
+      // flips. The pin set rides along as stable content, order-insensitive
+      // because `recentRows` reads it as a set membership, not a sequence.
+      parts.push(snapshot.pinnedSessionIds.join("|"));
     }
     const sessions = services.sessions();
     if (sessions !== undefined) {
@@ -1910,9 +1981,10 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
   function onCatalogChange(): void {
     const snapshot = store.getSnapshot();
     if (!snapshot.open) return;
-    // Only the switch mode renders catalogue data. File and command results come
-    // from the host's index and registry, which a catalogue publish cannot change.
-    if (snapshot.model.mode !== "switch") return;
+    // Only the session-catalogue modes render this data: switch two levels
+    // deep, recent as one flat list. File and command results come from the
+    // host's index and registry, which a catalogue publish cannot change.
+    if (snapshot.model.mode !== "switch" && snapshot.model.mode !== "recent") return;
     const signature = catalogSignature();
     if (signature === lastSignature) return;
     lastSignature = signature;
@@ -1939,13 +2011,14 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
    *
    * Ages and tier rungs are functions of `now`, but no host notification fires
    * when the clock alone moves a row across a boundary; the tick reloads the
-   * switch mode directly, bypassing the signature gate for the same reason.
+   * session-catalogue modes (switch and recent) directly, bypassing the
+   * signature gate for the same reason.
    */
   function startStatusTick(): () => void {
     const timer = setInterval(() => {
       const snapshot = store.getSnapshot();
       if (!snapshot.open || disposed) return;
-      if (snapshot.model.mode !== "switch") return;
+      if (snapshot.model.mode !== "switch" && snapshot.model.mode !== "recent") return;
       if (loading) {
         queued = true;
         return;

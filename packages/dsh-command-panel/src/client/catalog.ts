@@ -26,13 +26,14 @@ export const PANEL_COMMAND_IDS = {
   navigate: "command-panel.navigate",
   commands: "command-panel.commands",
   switch: "command-panel.switch",
+  recent: "command-panel.recent",
 } as const;
 
 /** Domains the catalogue is grouped and searched by. */
-export type ActionCategory = "panel" | "session" | "navigate" | "view";
+export type ActionCategory = "panel" | "workspace" | "session" | "navigate" | "view";
 
 /** The rendered order of the categories. */
-export const CATEGORY_ORDER: readonly ActionCategory[] = ["panel", "session", "navigate", "view"];
+export const CATEGORY_ORDER: readonly ActionCategory[] = ["panel", "workspace", "session", "navigate", "view"];
 
 /** Preconditions an entry declares; all of them must hold to be listed. */
 export type Requirement =
@@ -113,11 +114,27 @@ export const CATALOG: readonly CatalogEntry[] = [
     shortcutId: PANEL_COMMAND_IDS.switch,
   },
   {
+    id: "panel.recent",
+    category: "panel",
+    action: { kind: "open-mode", mode: "recent" },
+    shortcutId: PANEL_COMMAND_IDS.recent,
+  },
+  {
     id: "app.quit",
     category: "panel",
     action: { kind: "request-shutdown" },
     hostShutdown: true,
     aliases: ["close", "quit", "exit"],
+  },
+
+  // 工作区：宿主动作的收编行
+  // workspace.add 的键被 recent 认领后，动作本身以目录行常驻，键位改绑不再让它失踪。
+  {
+    id: "workspace.add",
+    category: "workspace",
+    action: { kind: "invoke-shortcut", id: "workspace.add" },
+    shortcutId: "workspace.add",
+    aliases: ["add workspace", "open folder"],
   },
 
   // 会话：生命周期

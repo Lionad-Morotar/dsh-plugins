@@ -27,6 +27,8 @@ export interface RepoHandle {
   git(args: readonly string[]): string;
   /** Run git and return its exit code and streams instead of throwing. */
   tryGit(args: readonly string[]): { readonly code: number; readonly stdout: string; readonly stderr: string };
+  /** Feed a fast-import stream to git in one process; throws on a non-zero exit. */
+  fastImport(stream: string): void;
   /** Write a file, creating parent directories. */
   write(path: string, content: string): Promise<void>;
   /** Write raw bytes, for a binary fixture. */
@@ -47,9 +49,10 @@ interface CommandOutcome {
  * @param cwd - the directory to run in.
  * @param args - the argv entries after `git`.
  * @param env - extra environment for this call.
+ * @param input - text piped to the command's stdin, for stream commands like fast-import.
  * @returns the exit code and both streams.
  */
-function runGit(cwd: string, args: readonly string[], env: Record<string, string> = {}): CommandOutcome {
+function runGit(cwd: string, args: readonly string[], env: Record<string, string> = {}, input?: string): CommandOutcome {
   try {
     const stdout = execFileSync("git", args, {
       cwd,
@@ -57,8 +60,11 @@ function runGit(cwd: string, args: readonly string[], env: Record<string, string
       maxBuffer: 64 * 1024 * 1024,
       // Both streams are captured, not inherited: git writes expected failures
       // (a missing ref, a merge conflict) to stderr, and letting those through
-      // would put noise in a passing run.
-      stdio: ["ignore", "pipe", "pipe"],
+      // would put noise in a passing run. An input turns stdin into a pipe
+      // (execFileSync writes the text itself); without one stdin stays closed,
+      // which is what commands that read nothing want anyway.
+      stdio: input === undefined ? ["ignore", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
+      input,
       env: {
         ...process.env,
         GIT_TERMINAL_PROMPT: "0",
@@ -104,6 +110,10 @@ export async function createRepo(prefix = "pr-explorer"): Promise<RepoHandle> {
     tryGit: args => {
       const outcome = runGit(root, args);
       return { code: outcome.exitCode, stdout: outcome.stdout, stderr: outcome.stderr };
+    },
+    fastImport(stream) {
+      const result = runGit(root, ["fast-import", "--quiet"], {}, stream);
+      if (result.exitCode !== 0) throw new Error(`git fast-import failed: ${result.stderr}`);
     },
     async write(path, content) {
       const target = join(root, path);

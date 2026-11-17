@@ -449,6 +449,22 @@ function workspaceTitle(snapshot: WorkspaceSnapshot, sessionId: string): string 
   return undefined;
 }
 
+/**
+ * The root-level row key of the workspace holding one session, or null when the
+ * session is ungrouped.
+ *
+ * The switch mode's opening seat speaks this key instead of an index: an index
+ * moves with ranking and truncation, while the key is the row's identity, so
+ * the seat lands on the same workspace the reader is in whatever the order.
+ */
+export function workspaceRowKey(snapshot: WorkspaceSnapshot, sessionId: string | null): string | null {
+  if (sessionId === null) return null;
+  for (const workspace of snapshot.items) {
+    if (workspace.sessionIds.includes(sessionId)) return `workspace:${workspace.workspaceId}`;
+  }
+  return null;
+}
+
 function countVisible(sessions: SessionListState, workspace: WorkspaceView, archived: ReadonlySet<string>): number {
   let count = 0;
   for (const id of workspace.sessionIds) {
@@ -603,4 +619,38 @@ export function sessionRows(
     });
   }
   return rows;
+}
+
+/**
+ * The recent mode's single flat list: every live session, pinned leading.
+ *
+ * It is the sidebar's flat view transposed into the palette — recency order
+ * with the pinned rows carried to the front — so the two surfaces answer "what
+ * was I just in" the same way. The rows themselves are the switch mode's
+ * all-scope session rows unchanged: the visibility rules (no archived, blank
+ * or subagent rows) and the owner·age detail belong to one builder, not one
+ * per surface.
+ *
+ * @param sessions - the host's session catalogue.
+ * @param snapshot - the workspace registry, for ownership and the pin set.
+ * @param copy - active locale.
+ * @param now - the clock the row ages read.
+ * @returns pinned rows first, each side in `updatedAt` descending order.
+ */
+export function recentRows(
+  sessions: SessionListState,
+  snapshot: WorkspaceSnapshot,
+  copy: Copy,
+  now: number,
+): PanelRow[] {
+  const rows = sessionRows(sessions, snapshot, { kind: "all" }, copy, now);
+  const pinned = new Set(snapshot.pinnedSessionIds);
+  if (pinned.size === 0) return rows;
+  const lead: PanelRow[] = [];
+  const rest: PanelRow[] = [];
+  for (const row of rows) {
+    if (row.action.kind === "open-session" && pinned.has(row.action.sessionId)) lead.push(row);
+    else rest.push(row);
+  }
+  return [...lead, ...rest];
 }

@@ -14,6 +14,7 @@ import { fail, runFailure } from "./failure.ts";
 import type { GitRunner, GitRunResult } from "./git.ts";
 import type {
   GitBranch,
+  GitBranchDivergence,
   GitBranchList,
   GitBranchListRequest,
   GitBranchListResult,
@@ -57,6 +58,33 @@ export const WORKTREE_STATUS_ARGS = ["status", "--porcelain=v2", "-z", "--untrac
  * the working tree and would miss a staged change entirely.
  */
 const WORKTREE_NUMSTAT_ARGS = ["diff", "HEAD", "--numstat"] as const;
+
+/**
+ * Drift probes for the checked-out branch.
+ *
+ * They run even when the branch has no upstream: the command then fails fast
+ * and the reader simply gets no drift line. `--left-right --count` prints the
+ * upstream-only count first, so its two fields read behind then ahead. The diff
+ * runs from the upstream tip to HEAD, which makes the pair the net difference
+ * between the two endpoints instead of only the local side's commits;
+ * `--no-ext-diff` keeps a repository-configured external driver out of a
+ * read-only header probe.
+ */
+const DIVERGE_COUNT_ARGS = ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"] as const;
+const DIVERGE_NUMSTAT_ARGS = [
+  "diff",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--numstat",
+  "@{upstream}",
+  "HEAD",
+] as const;
+
+/**
+ * A decorative probe gives up sooner than the panel's own reads: a header chip
+ * must not hold the branch inventory for the runner's full deadline.
+ */
+const DIVERGE_TIMEOUT_MS = 5_000;
 
 /**
  * A worktree whose HEAD has no commit yet is spelled with the all-zero object
@@ -240,6 +268,42 @@ export function sumNumStat(text: string): { readonly additions: number; readonly
   return { additions, deletions };
 }
 
+/**
+ * Parse `git rev-list --left-right --count` output.
+ *
+ * The two counts are whitespace separated and ordered upstream-first, which is
+ * why the first number is `behind`. Anything other than two non-negative
+ * integers (a fatal message, an empty read) is not a reading.
+ */
+export function parseDivergeCount(text: string): { readonly behind: number; readonly ahead: number } | undefined {
+  const fields = text.trim().split(/\s+/u);
+  if (fields.length !== 2) return undefined;
+  const behind = Number(fields[0]);
+  const ahead = Number(fields[1]);
+  if (!Number.isInteger(behind) || !Number.isInteger(ahead) || behind < 0 || ahead < 0) return undefined;
+  return { behind, ahead };
+}
+
+/**
+ * Combine the two drift probes into the header's reading.
+ *
+ * A missing count probe means there is no reading at all: without an upstream
+ * the chip stays quiet instead of claiming the branch is in sync. The line
+ * delta is optional, because the diff can time out or overflow the output
+ * budget on a large divergence while the counts remain valid.
+ */
+function readDiverge(
+  upstream: string,
+  count: GitRunResult,
+  numstat: GitRunResult,
+): GitBranchDivergence | undefined {
+  if (runFailure(count) !== null || count.stdoutLossy) return undefined;
+  const counts = parseDivergeCount(count.stdout);
+  if (counts === undefined) return undefined;
+  const changes = runFailure(numstat) === null && !numstat.stdoutLossy ? sumNumStat(numstat.stdout) : undefined;
+  return { upstream, ...counts, ...(changes === undefined ? {} : { changes }) };
+}
+
 /** Combine the two probes into the value the branch header displays. */
 export function summarizeWorktreeDirty(statusText: string, numstatText: string): GitWorktreeDirty {
   const counts = countStatusEntries(statusText);
@@ -281,11 +345,13 @@ export async function collectBranches(
   const root = probe.stdout.trim();
   if (root === "") return { ok: true, list: emptyList(cwd) };
 
-  const [refsRun, worktreesRun, statusRun, numstatRun] = await Promise.all([
+  const [refsRun, worktreesRun, statusRun, numstatRun, divergeCountRun, divergeNumstatRun] = await Promise.all([
     options.runner.run(["for-each-ref", BRANCH_FORMAT, "refs/heads"], { cwd: root, signal }),
     options.runner.run(["worktree", "list", "--porcelain"], { cwd: root, signal }),
     options.runner.run([...WORKTREE_STATUS_ARGS], { cwd: root, signal }),
     options.runner.run([...WORKTREE_NUMSTAT_ARGS], { cwd: root, signal }),
+    options.runner.run([...DIVERGE_COUNT_ARGS], { cwd: root, signal, timeoutMs: DIVERGE_TIMEOUT_MS }),
+    options.runner.run([...DIVERGE_NUMSTAT_ARGS], { cwd: root, signal, timeoutMs: DIVERGE_TIMEOUT_MS }),
   ]);
   for (const result of [refsRun, worktreesRun, statusRun]) {
     const failure = runFailure(result);
@@ -315,9 +381,14 @@ export async function collectBranches(
     const worktreePath = occupied.get(branch.name);
     return worktreePath === undefined ? branch : { ...branch, worktreePath };
   });
+  const currentBranch = branches.find(branch => branch.current);
+  const diverge = currentBranch?.upstream === undefined
+    ? undefined
+    : readDiverge(currentBranch.upstream, divergeCountRun, divergeNumstatRun);
+  const drift = diverge === undefined ? {} : { diverge };
 
-  if (branches.some(branch => branch.current)) {
-    return { ok: true, list: { root, isRepository: true, detached: false, headHash: null, branches, worktree } };
+  if (currentBranch !== undefined) {
+    return { ok: true, list: { root, isRepository: true, detached: false, headHash: null, branches, worktree, ...drift } };
   }
 
   // `%(HEAD)` marks only the branch HEAD points at, so no mark means either a
@@ -341,6 +412,7 @@ export async function collectBranches(
       headHash: headHash === "" ? null : headHash,
       branches,
       worktree,
+      ...drift,
     },
   };
 }

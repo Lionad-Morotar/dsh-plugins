@@ -11,6 +11,7 @@ import { JSDOM } from "jsdom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createApp, type KeysWindow } from "../src/client/app.ts";
+import type { NavigationRuntime } from "../src/client/navigation-runtime.ts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://127.0.0.1/" });
 const win = dom.window as unknown as KeysWindow;
@@ -110,7 +111,18 @@ function editable(): { el: HTMLDivElement; calls: Array<[string, string, string]
 
 beforeEach(() => {
   doc.body.replaceChildren();
+  // Cases share one jsdom window, and injected clocks leak between them. Each
+  // case starts from jsdom's own shape again: no frame clock, no motion
+  // preference, the real performance object.
+  delete (win as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+  delete (win as { matchMedia?: unknown }).matchMedia;
+  delete (win as { performance?: unknown }).performance;
 });
+
+/** Ask for reduced motion, the path every compensation case runs on. */
+function reducedMotion(): void {
+  win.matchMedia = () => ({ matches: true });
+}
 
 describe("target gating", () => {
   it("Home in an unfocused body is untouched: the chat scroller keeps its own keys", () => {
@@ -356,6 +368,39 @@ describe("lifecycle", () => {
   });
 });
 
+/**
+ * A window that animates, with the frame clock under the test's thumb: every
+ * queued frame is collected so a case can decide when the next one happens and
+ * what time it reads.
+ */
+function animatedWindow(): {
+  frames: Array<(time: number) => void>;
+  advance(ms: number): void;
+  run(ms: number): void;
+} {
+  const frames: Array<(time: number) => void> = [];
+  let now = 0;
+  win.matchMedia = () => ({ matches: false });
+  Object.defineProperty(win, "performance", { value: { now: () => now }, configurable: true });
+  win.requestAnimationFrame = (callback) => {
+    frames.push(callback);
+    return frames.length;
+  };
+  const advance = (ms: number): void => {
+    now += ms;
+    const queued = frames.splice(0);
+    for (const callback of queued) callback(now);
+  };
+  return {
+    frames,
+    advance,
+    /** Play time out the way a browser would: one frame every 16ms. */
+    run(ms: number) {
+      for (let left = ms; left > 0; left -= 16) advance(Math.min(16, left));
+    },
+  };
+}
+
 describe("page scrolling", () => {
   it("a focused text field pages the transcript by half a viewport", () => {
     const scroller = scrollport(1000);
@@ -367,6 +412,249 @@ describe("page scrolling", () => {
 
     expect(e.defaultPrevented).toBe(true);
     expect(scroller.scrollTop).toBe(1380);
+  });
+
+  it("a page step on the transcript raises the reader's intent on the scrollport first", () => {
+    // The host holds the scroll position two ways — following the tail, and
+    // rewriting the anchor row while older history commits. Only a reading
+    // intent on the scrollport switches either one off, and a page key never
+    // reaches that listener: a stroke reported at the body never travels
+    // through the scrollport, and one aimed at the composer is skipped on
+    // purpose. So the plugin re-raises the stroke there itself, before it
+    // touches scrollTop.
+    const scroller = scrollport(1000);
+    reducedMotion();
+    mount();
+    const el = composer("hello", 0, 0, scroller);
+
+    const seen: Array<{ key: string; bubbles: boolean; atWrite: number }> = [];
+    scroller.addEventListener("keydown", (event) => {
+      const stroke = event as KeyboardEvent;
+      seen.push({ key: stroke.key, bubbles: stroke.bubbles, atWrite: scroller.scrollTop });
+    });
+
+    el.dispatchEvent(keydown({ key: "PageUp" }));
+
+    expect(seen).toEqual([{ key: "PageUp", bubbles: false, atWrite: 1000 }]);
+    expect(scroller.scrollTop).toBe(620);
+  });
+
+  it("the intent it raises is not mistaken for a second stroke", () => {
+    // The event is raised on the scrollport, which is also on the path this
+    // plugin listens to. Without the guard it would page twice per press.
+    const scroller = scrollport(1000);
+    reducedMotion();
+    mount();
+    const el = composer("hello", 0, 0, scroller);
+
+    el.dispatchEvent(keydown({ key: "PageUp" }));
+
+    expect(scroller.scrollTop).toBe(620);
+  });
+
+  it("a container that is not the transcript gets no intent event", () => {
+    // Only the conversation scrollport has this contract; other scrollers must
+    // not receive a keyboard event they never asked for.
+    const panel = doc.createElement("div");
+    panel.style.overflowY = "auto";
+    Object.defineProperties(panel, {
+      scrollTop: { value: 500, writable: true, configurable: true },
+      scrollHeight: { value: 2000, configurable: true },
+      clientHeight: { value: 400, configurable: true },
+      scrollLeft: { value: 0, writable: true, configurable: true },
+      scrollWidth: { value: 400, configurable: true },
+      clientWidth: { value: 400, configurable: true },
+    });
+    doc.body.append(panel);
+    const hit = doc.createElement("p");
+    panel.append(hit);
+    reducedMotion();
+    mount({ pointerElementAt: () => hit });
+    win.dispatchEvent(mousemoveAt(20, 40));
+
+    let strokes = 0;
+    panel.addEventListener("keydown", () => { strokes += 1; });
+
+    doc.body.dispatchEvent(keydown({ key: "PageDown" }));
+
+    expect(panel.scrollTop).toBe(700);
+    expect(strokes).toBe(0);
+  });
+
+  it("a page step animates on an ease-in-out curve over 200ms", () => {
+    // 380px of travel sampled every quarter of the step. A cubic ease-in-out
+    // spends the first quarter covering a sixteenth of the distance and the
+    // middle quarter covering most of it; a linear step would report 95/190/
+    // 285 and a plain ease-out would start fast. The four numbers below are
+    // what the curve means, so any other curve fails here.
+    const scroller = scrollport(1000);
+    const clock = animatedWindow();
+    mount();
+    const el = composer("hello", 0, 0, scroller);
+
+    el.dispatchEvent(keydown({ key: "PageDown" }));
+
+    clock.advance(50);
+    expect(scroller.scrollTop).toBeCloseTo(1024, 0);
+    clock.advance(50);
+    expect(scroller.scrollTop).toBeCloseTo(1190, 0);
+    clock.advance(50);
+    expect(scroller.scrollTop).toBeCloseTo(1356, 0);
+    clock.advance(50);
+    expect(scroller.scrollTop).toBe(1380);
+  });
+
+  it("holding the key cruises slowly after the half page instead of stopping", () => {
+    // One press is one gesture. The step lands at 200ms and the box keeps
+    // creeping while the key stays down, so a held PageUp travels as far as the
+    // reader wants instead of asking for dozens of taps.
+    const scroller = scrollport(1000);
+    const clock = animatedWindow();
+    mount();
+    const el = composer("hello", 0, 0, scroller);
+
+    el.dispatchEvent(keydown({ key: "PageDown" }));
+    clock.advance(50);
+    clock.advance(50);
+    clock.advance(50);
+    clock.advance(50);
+    expect(scroller.scrollTop).toBe(1380);
+
+    // A quarter of a second of creeping covers a quarter of a second's worth,
+    // far less than another half page.
+    clock.run(250);
+    const cruised = scroller.scrollTop - 1380;
+    expect(cruised).toBeGreaterThan(50);
+    expect(cruised).toBeLessThan(120);
+  });
+
+  it("releasing the key stops the cruise where it is", () => {
+    const scroller = scrollport(1000);
+    const clock = animatedWindow();
+    mount();
+    const el = composer("hello", 0, 0, scroller);
+
+    el.dispatchEvent(keydown({ key: "PageDown" }));
+    clock.advance(50);
+    clock.advance(50);
+    clock.advance(50);
+    clock.advance(50);
+    clock.run(300);
+    const landed = scroller.scrollTop;
+
+    win.dispatchEvent(new dom.window.KeyboardEvent("keyup", { key: "PageDown", bubbles: true }));
+    clock.run(500);
+
+    expect(scroller.scrollTop).toBe(landed);
+  });
+
+  it("the key's own repeats never restart the step", () => {
+    // The operating system repeats keydown while the key is held — about 30 a
+    // second after the initial delay. Treating those as presses is what made a
+    // held page key stutter and then lurch again on release.
+    const scroller = scrollport(1000);
+    const clock = animatedWindow();
+    mount();
+    const el = composer("hello", 0, 0, scroller);
+
+    el.dispatchEvent(keydown({ key: "PageDown" }));
+    for (let i = 0; i < 8; i += 1) {
+      clock.advance(30);
+      el.dispatchEvent(keydown({ key: "PageDown", repeat: true }));
+    }
+    // 240ms in: one step plus at most a sliver of cruise, never two steps.
+    expect(scroller.scrollTop).toBeGreaterThan(1380);
+    expect(scroller.scrollTop).toBeLessThan(1400);
+  });
+
+  it("a tap released before the step lands stops at the half page", () => {
+    const scroller = scrollport(1000);
+    const clock = animatedWindow();
+    mount();
+    const el = composer("hello", 0, 0, scroller);
+
+    el.dispatchEvent(keydown({ key: "PageDown" }));
+    clock.advance(50);
+    win.dispatchEvent(new dom.window.KeyboardEvent("keyup", { key: "PageDown", bubbles: true }));
+    clock.run(400);
+
+    // Summed from per-frame deltas, so the total is exact to a rounding error.
+    expect(scroller.scrollTop).toBeCloseTo(1380, 1);
+  });
+
+  it("a second stroke during the animation takes over from where it got to", () => {
+    const scroller = scrollport(1000);
+    const clock = animatedWindow();
+    mount();
+    const el = composer("hello", 0, 0, scroller);
+
+    el.dispatchEvent(keydown({ key: "PageDown" }));
+    clock.advance(16);
+    const midway = scroller.scrollTop;
+    expect(midway).toBeLessThan(1380);
+
+    // A fresh stroke elsewhere: the first animation must not finish afterwards.
+    el.dispatchEvent(keydown({ key: "PageUp" }));
+    clock.advance(400);
+
+    expect(scroller.scrollTop).toBeLessThan(midway);
+  });
+
+  it("asked for reduced motion, the step lands at once with no animation", () => {
+    const scroller = scrollport(1000);
+    reducedMotion();
+    let frames = 0;
+    win.requestAnimationFrame = () => {
+      frames += 1;
+      return frames;
+    };
+    mount();
+    const el = composer("hello", 0, 0, scroller);
+
+    el.dispatchEvent(keydown({ key: "PageDown" }));
+
+    expect(scroller.scrollTop).toBe(1380);
+    // No animation means no frame at all.
+    expect(frames).toBe(0);
+  });
+
+  it("a running smooth scroll is cancelled before the page step moves the box", async () => {
+    // Following the tail is a native smooth animation. While one is in flight
+    // the host ignores the reader and keeps writing its own target, so a page
+    // step written here is dragged straight back. Stopping the animation first
+    // is what makes the step stick.
+    const scroller = scrollport(1000);
+    let target: number | null = 2000;
+    let running = true;
+    Object.defineProperty(scroller, "scrollTo", {
+      configurable: true,
+      value: (options: ScrollToOptions) => {
+        if (options.behavior === "instant") {
+          running = false;
+          target = null;
+        }
+      },
+    });
+    reducedMotion();
+    mount();
+    const el = composer("hello", 0, 0, scroller);
+    let current = 1000;
+    Object.defineProperty(scroller, "scrollTop", {
+      configurable: true,
+      get: () => current,
+      set: (next: number) => {
+        current = next;
+        if (running) queueMicrotask(() => {
+          if (target !== null) current = target;
+        });
+      },
+    });
+
+    el.dispatchEvent(keydown({ key: "PageUp" }));
+    await Promise.resolve();
+
+    expect(running).toBe(false);
+    expect(scroller.scrollTop).toBe(620);
   });
 
   it("PageUp walks the same half viewport backward", () => {
@@ -781,10 +1069,11 @@ describe("pointer paging", () => {
     expect(second.scrollTop).toBe(2380);
   });
 
-  it("a surface that declares page-key ownership keeps the stroke untouched", () => {
-    // List panes and the terminal handle these keys through their own keymap
-    // (row cursor, program input). A global scroll here would either leave the
-    // cursor behind or swallow a keystroke the program was waiting for.
+  it("an own-claiming surface keeps every stroke, chords included", () => {
+    // The terminal is the whole-family surface: it forwards the page keys to
+    // the program it runs, and that program may want them with modifiers. A
+    // global scroll here would either leave the cursor behind or swallow a
+    // keystroke the program was waiting for.
     const owned = doc.createElement("div");
     owned.setAttribute("data-page-keys", "own");
     owned.style.overflowY = "auto";
@@ -802,11 +1091,39 @@ describe("pointer paging", () => {
     mount({ pointerElementAt: () => owned });
     win.dispatchEvent(mousemoveAt(20, 40));
 
+    for (const modifiers of [{}, { shiftKey: true }, { metaKey: true, shiftKey: true }]) {
+      const e = keydown({ key: "PageDown", ...modifiers });
+      row.dispatchEvent(e);
+      expect(e.defaultPrevented).toBe(false);
+      expect(owned.scrollTop).toBe(1000);
+    }
+  });
+
+  it("a bare-claiming list keeps the modifier-less stroke only", () => {
+    // A list pane moves its row cursor on the bare key, and that stroke stays
+    // with the pane exactly as the terminal's does.
+    const pane = doc.createElement("div");
+    pane.setAttribute("data-page-keys", "bare");
+    pane.style.overflowY = "auto";
+    Object.defineProperties(pane, {
+      scrollTop: { value: 1000, writable: true, configurable: true },
+      scrollHeight: { value: 3760, configurable: true },
+      clientHeight: { value: 760, configurable: true },
+      scrollWidth: { value: 400, configurable: true },
+      clientWidth: { value: 400, configurable: true },
+    });
+    const row = doc.createElement("div");
+    row.tabIndex = 0;
+    pane.append(row);
+    doc.body.append(pane);
+    mount({ pointerElementAt: () => pane });
+    win.dispatchEvent(mousemoveAt(20, 40));
+
     const e = keydown({ key: "PageDown" });
     row.dispatchEvent(e);
 
     expect(e.defaultPrevented).toBe(false);
-    expect(owned.scrollTop).toBe(1000);
+    expect(pane.scrollTop).toBe(1000);
   });
 
   it("the mousemove listener is removed by the symmetric teardown", () => {
@@ -866,6 +1183,38 @@ describe("sidebar paging", () => {
     doc.body.dispatchEvent(keydown({ key: "PageUp", shiftKey: true }));
 
     expect(list.scrollTop).toBe(620);
+  });
+
+  it("the Shift chord reaches the session list out of a bare-claiming list pane", () => {
+    // Focus sits in a list pane (the Git view's panes are the shape here),
+    // whose row cursor moves on the bare page key only. The Shift chord names
+    // the session list outright, so it must not die in the pane: the pane's
+    // own keymap refuses modifiers, and surrendering the stroke to it leaves
+    // the session list still while the browser natively pages the pane.
+    const pane = doc.createElement("div");
+    pane.setAttribute("data-page-keys", "bare");
+    pane.style.overflowY = "auto";
+    Object.defineProperties(pane, {
+      scrollTop: { value: 1000, writable: true, configurable: true },
+      scrollHeight: { value: 3760, configurable: true },
+      clientHeight: { value: 760, configurable: true },
+      scrollWidth: { value: 400, configurable: true },
+      clientWidth: { value: 400, configurable: true },
+    });
+    const row = doc.createElement("div");
+    row.tabIndex = 0;
+    pane.append(row);
+    doc.body.append(pane);
+    const list = sessionList(1000);
+    mount({ pointerElementAt: () => pane });
+    win.dispatchEvent(mousemoveAt(20, 40));
+
+    const e = keydown({ key: "PageDown", metaKey: true, shiftKey: true });
+    row.dispatchEvent(e);
+
+    expect(e.defaultPrevented).toBe(true);
+    expect(list.scrollTop).toBe(1380);
+    expect(pane.scrollTop).toBe(1000);
   });
 
   it("a focused session row pages its own list, wherever the pointer is", () => {
@@ -999,5 +1348,109 @@ describe("sidebar paging", () => {
 
     expect(e.defaultPrevented).toBe(true);
     expect(scroller.scrollTop).toBe(1000);
+  });
+});
+
+describe("navigation shortcut fallback", () => {
+  function navigation(overrides: Partial<NavigationRuntime> = {}): NavigationRuntime {
+    return {
+      navigateSession: vi.fn(() => true),
+      openSubagentPanel: vi.fn(() => true),
+      moveSubagent: vi.fn(() => true),
+      goParent: vi.fn(() => true),
+      isSubagentPanelOpen: vi.fn(() => false),
+      cancelSubagentReopen: vi.fn(),
+      toggleForgePanel: vi.fn(() => true),
+      dispose: vi.fn(),
+      ...overrides,
+    };
+  }
+
+  it("switches to the next session with Shift+Command+ArrowDown", () => {
+    const actions = navigation();
+    mount({ navigation: actions, platform: "macos" });
+
+    const e = keydown({ key: "ArrowDown", metaKey: true, shiftKey: true });
+    doc.body.dispatchEvent(e);
+
+    expect(e.defaultPrevented).toBe(true);
+    expect(actions.navigateSession).toHaveBeenCalledWith("next", false);
+  });
+
+  it("uses Ctrl+Shift+Command as the adjacent-workspace variant", () => {
+    const actions = navigation();
+    mount({ navigation: actions, platform: "macos" });
+
+    const e = keydown({ key: "ArrowUp", metaKey: true, ctrlKey: true, shiftKey: true });
+    doc.body.dispatchEvent(e);
+
+    expect(e.defaultPrevented).toBe(true);
+    expect(actions.navigateSession).toHaveBeenCalledWith("previous", true);
+  });
+
+  it("toggles the change-request panel with Control+]", () => {
+    const actions = navigation();
+    mount({ navigation: actions, platform: "macos" });
+
+    const e = keydown({ key: "]", code: "BracketRight", ctrlKey: true });
+    doc.body.dispatchEvent(e);
+
+    expect(e.defaultPrevented).toBe(true);
+    expect(actions.toggleForgePanel).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a held Control+] from flapping the panel", () => {
+    const actions = navigation();
+    mount({ navigation: actions, platform: "macos" });
+
+    const e = keydown({ key: "]", code: "BracketRight", ctrlKey: true, repeat: true });
+    doc.body.dispatchEvent(e);
+
+    expect(e.defaultPrevented).toBe(true);
+    expect(actions.toggleForgePanel).not.toHaveBeenCalled();
+  });
+
+  it("does not toggle twice when the host already ran the command", () => {
+    const actions = navigation();
+    mount({ navigation: actions, platform: "macos" });
+
+    const e = keydown({ key: "]", code: "BracketRight", ctrlKey: true });
+    e.preventDefault();
+    doc.body.dispatchEvent(e);
+
+    expect(actions.toggleForgePanel).not.toHaveBeenCalled();
+  });
+
+  it("opens the host subagent panel with Command+U", () => {
+    const actions = navigation();
+    mount({ navigation: actions, platform: "macos" });
+
+    const e = keydown({ key: "u", metaKey: true });
+    doc.body.dispatchEvent(e);
+
+    expect(e.defaultPrevented).toBe(true);
+    expect(actions.openSubagentPanel).toHaveBeenCalledOnce();
+  });
+
+  it("returns to the parent on Left and lets the host collapse root branches", () => {
+    const actions = navigation({ isSubagentPanelOpen: vi.fn(() => true), goParent: vi.fn(() => true) });
+    mount({ navigation: actions, platform: "macos" });
+
+    const e = keydown({ key: "ArrowLeft" });
+    doc.body.dispatchEvent(e);
+
+    expect(e.defaultPrevented).toBe(true);
+    expect(actions.goParent).toHaveBeenCalledWith(false);
+  });
+
+  it("lets the host panel keep native arrows when no child target exists", () => {
+    const actions = navigation({ moveSubagent: vi.fn(() => false), isSubagentPanelOpen: vi.fn(() => true) });
+    mount({ navigation: actions, platform: "macos" });
+
+    const e = keydown({ key: "ArrowDown" });
+    doc.body.dispatchEvent(e);
+
+    expect(e.defaultPrevented).toBe(false);
+    expect(actions.moveSubagent).toHaveBeenCalledWith("next");
   });
 });

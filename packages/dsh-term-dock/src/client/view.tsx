@@ -16,13 +16,16 @@
  * chat through the core's view seam. Everything else, including the workbench's
  * `Cmd/Ctrl+Shift+*` family, belongs to the core and is deliberately not read here.
  */
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 
 import { createTerminalPanel } from "./terminal-panel.tsx";
 import { pickColumn } from "./column.ts";
-import { isOutsideFloats, readDismissOutside } from "./dismiss.ts";
+import { hasOpenPopup, isOutsideFloats, readDismissOutside } from "./dismiss.ts";
+import { clampDockHeight, readDockHeight, writeDockHeight } from "./dock-height.ts";
 import { dockFrame, type DockFrame } from "./frame.ts";
+import { resolvePortal } from "./platform.ts";
 import { createDockController, type DockVisibilitySource } from "./dock-controller.ts";
+import { createDockDismissal } from "./dock-dismiss.ts";
 import { CLOSE_ARM_MS, IDLE_ARM, isArmed, pressClose, reconcileArm, type CloseArm } from "./close-arm.ts";
 import { clearFocus, focusTokenFor, initialFocusState, noteShown, requestFocus, type FocusState } from "./focus-request.ts";
 import { dockAction, detectPlatform } from "./keyboard.ts";
@@ -41,18 +44,6 @@ import { scopeLabel, sessionScope, type ScopeResolution, type ScopeSource } from
 import type { DockHost } from "./host.ts";
 import type { TerminalRack } from "./rack.ts";
 import type { Translate } from "./copy.ts";
-
-/** Popup surfaces that own Escape while they are open. */
-const POPUP_SELECTOR = '[role="menu"],[role="listbox"],[aria-modal="true"],[data-popup-open="true"]';
-
-/**
- * Whether an open popup inside the dock should keep Escape.
- * @param root - the dock element.
- * @returns true when a menu, listbox or modal is open inside.
- */
-export function hasOpenPopup(root: Element): boolean {
-  return root.querySelector(POPUP_SELECTOR) !== null;
-}
 
 /** What one dock mount closes over. */
 export interface DockWiring {
@@ -109,12 +100,77 @@ const DOCK_TOP_INSET = 24;
 const DOCK_MIN_WIDTH = 420;
 
 /**
- * The window-local document the dismissal preference lives in.
+ * The card's entrance and exit, in the frame's own terms.
  *
- * Read when a press arrives rather than captured at mount, so a settings switch
- * applies to the next click without reloading the card.
+ * The host slides the right panel with `transform var(--ds-transition-duration-slow)`
+ * and `--ds-ease-in-out` (0.3s, cubic-bezier(.4, 0, .2, 1)); the dock leaves and
+ * enters the same way so the two floating surfaces read as one behaviour. The
+ * card is not covered by a frame edge the way a side panel is, so it also fades:
+ * a card that only slid would look like a jump cut.
  */
-function deviceStorage(): { getItem(key: string): string | null } | undefined {
+const DOCK_SLIDE_MS = 300;
+const DOCK_SLIDE_EASE = "cubic-bezier(0.4, 0, 0.2, 1)";
+const DOCK_SLIDE_OFFSET = 12;
+
+/** Where the card is in its entrance/exit, derived from the dock's own visibility. */
+type DockPresence = "closed" | "entering" | "open" | "leaving";
+
+/** Whether this reader asked the system to skip motion. */
+function prefersReducedMotion(): boolean {
+  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/**
+ * Turn the dock's on/off fact into a four-phase entrance and exit.
+ *
+ * `closed` is the only phase without a box; the others exist so the exit can
+ * finish before `display: none` takes the card away, and so the entrance starts
+ * from an offset in one frame and moves in the next. The timings are deliberately
+ * the frame's own, not a second animation language for the same gesture.
+ * @param visible - the core's dock visibility.
+ * @param durationMs - 0 when the reader asked for reduced motion.
+ * @returns the phase to render.
+ */
+function useDockPresence(visible: boolean, durationMs: number): DockPresence {
+  // Every mount starts closed, including one that arrives already visible: the
+  // card's first paint is the same entrance a later open gets, instead of the
+  // first open being the one time it snaps.
+  const [phase, setPhase] = useState<DockPresence>("closed");
+  useEffect(() => {
+    if (visible) {
+      setPhase(current => (current === "open" ? "open" : "entering"));
+      let inner = 0;
+      const outer = requestAnimationFrame(() => {
+        inner = requestAnimationFrame(() => setPhase("open"));
+      });
+      return () => {
+        cancelAnimationFrame(outer);
+        cancelAnimationFrame(inner);
+      };
+    }
+    setPhase(current => (current === "closed" ? "closed" : "leaving"));
+    const timer = setTimeout(() => setPhase("closed"), durationMs);
+    return () => clearTimeout(timer);
+  }, [visible, durationMs]);
+  return phase;
+}
+
+/** The grab band along the card's top edge, and the pill that shows it is there. */
+/** How many times one panel may be rebuilt before its error is shown for good. */
+const DOCK_RESTART_BUDGET = 2;
+
+const DOCK_GRIP_HEIGHT = 8;
+const DOCK_GRIP_PILL = { width: 40, height: 3 } as const;
+
+/**
+ * The window-local storage both preferences live in: the dismissal rule and the
+ * height this reader dragged the card to.
+ *
+ * The dismissal preference is read when a press arrives rather than captured at
+ * mount, so a settings switch applies to the next click without a reload. The
+ * height is read once at mount, because a drag is the only writer.
+ */
+function deviceStorage(): { getItem(key: string): string | null; setItem(key: string, value: string): void } | undefined {
   try {
     return typeof localStorage === "undefined" ? undefined : localStorage;
   } catch {
@@ -141,16 +197,49 @@ const SURFACE_PANEL = "--dsh-dock-surface";
  * frames are re-read because the dock mounts while the session view is still
  * settling, and a single early reading can catch a column that has not finished
  * sizing.
- * @param ref - the card root, used to find the composer row it was placed in.
+ * @param anchor - the zero-size marker left in the composer row.
  * @param visible - whether the card is on screen; a hidden card has no box.
  * @returns the frame to render, or undefined before the first measurement.
  */
-function useDockFrame(ref: RefObject<HTMLDivElement | null>, visible: boolean): DockFrame | undefined {
+/**
+ * The top of the composer the card has to clear.
+ *
+ * `[data-composer-dock]` is only the slot row inside the composer. The usage
+ * strip and the input panel sit above it, inside one bottom-anchored stack whose
+ * own box starts higher: anchoring on the slot row put the card's bottom edge
+ * inside that stack, so the composer's opaque panel painted over the terminal.
+ * The stack has no stable class or attribute, so it is found by shape: climb
+ * while the ancestor still ends with the slot row at (about) the same bottom and
+ * stays too short to be the page's scroll body. The first box that fails is the
+ * page, and the last accepted top is the composer's.
+ * @param wrap - the dock slot row inside the composer.
+ * @returns the viewport y the card must end above.
+ */
+function composerTop(wrap: HTMLElement): number {
+  const slot = wrap.getBoundingClientRect();
+  const limit = window.innerHeight * 0.8;
+  let top = slot.top;
+  let node: Element | null = wrap.parentElement;
+  for (let hop = 0; hop < 6 && node !== null && node !== document.body; hop += 1) {
+    const box = node.getBoundingClientRect();
+    if (box.height === 0) {
+      node = node.parentElement;
+      continue;
+    }
+    if (Math.abs(box.bottom - slot.bottom) > 8 || box.height > limit) break;
+    top = box.top;
+    node = node.parentElement;
+  }
+  return top;
+}
+
+function useDockFrame(anchor: RefObject<HTMLElement | null>, visible: boolean): DockFrame | undefined {
   const [frame, setFrame] = useState<DockFrame | undefined>(undefined);
   useLayoutEffect(() => {
     if (!visible) return;
-    const element = ref.current;
-    const wrap = element?.closest("[data-composer-dock]");
+    // The card itself is portalled to `body`, so the row it belongs to is found
+    // through the marker that stays behind in the slot.
+    const wrap = anchor.current?.closest("[data-composer-dock]") ?? null;
     if (!(wrap instanceof HTMLElement)) return;
 
     const ancestors: Element[] = [];
@@ -168,7 +257,7 @@ function useDockFrame(ref: RefObject<HTMLDivElement | null>, visible: boolean): 
       if (column === undefined) return;
       const next = dockFrame({
         column: { left: column.left, width: column.right - column.left },
-        anchorTop: wrap.getBoundingClientRect().top,
+        anchorTop: composerTop(wrap),
         viewportHeight: window.innerHeight,
         inset: DOCK_INSET,
         gap: DOCK_GAP,
@@ -199,7 +288,7 @@ function useDockFrame(ref: RefObject<HTMLDivElement | null>, visible: boolean): 
       observer?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [ref, visible]);
+  }, [anchor, visible]);
   return frame;
 }
 
@@ -259,6 +348,35 @@ const rootStyle: CSSProperties = {
   // conversation scroller this panel is nested in.
   overscrollBehavior: "contain",
 };
+// The top edge is the height grip. It sits above the header in paint order (a
+// two-pixel band would otherwise lose to the tab strip's hover state) and is
+// invisible except for the pill, so the card reads as one surface until the
+// pointer arrives.
+const gripStyle: CSSProperties = {
+  position: "absolute",
+  top: 0,
+  left: 0,
+  right: 0,
+  height: DOCK_GRIP_HEIGHT,
+  zIndex: 2,
+  cursor: "ns-resize",
+  touchAction: "none",
+  display: "flex",
+  alignItems: "flex-start",
+  justifyContent: "center",
+  // The band is a hit target, not a surface: it must not swallow the header's
+  // own clicks outside those few pixels.
+  background: "transparent",
+};
+const gripPillStyle: CSSProperties = {
+  width: DOCK_GRIP_PILL.width,
+  height: DOCK_GRIP_PILL.height,
+  marginTop: 2,
+  borderRadius: 2,
+  background: "color-mix(in srgb, currentColor 18%, transparent)",
+  pointerEvents: "none",
+};
+
 // No rule under the header and no border around the panes: the dock is one
 // surface, and every nested edge made it look like cards stacked in a card.
 const headerStyle: CSSProperties = {
@@ -499,10 +617,11 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
   }
 
   /** One panel body; owns the first `rack.open` for a terminal panel. */
-  function DockBody({ panel, label, focusToken }: {
+  function DockBody({ panel, label, focusToken, onRestart }: {
     panel: DockPanel;
     label: string;
     focusToken: number;
+    onRestart: () => void;
   }) {
     const plan = planPanelBody(panel.kind, host.panelKinds());
     if (plan.plan === "unknown") {
@@ -522,12 +641,24 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
         <div style={emptyStyle}>{t("dock.serviceMissing")}</div>
       );
     }
-    return <TerminalPanel binding={binding} label={label} focusToken={focusToken} />;
+    return <TerminalPanel binding={binding} label={label} focusToken={focusToken} onRestart={onRestart} />;
   }
 
   function TermDock() {
     const visible = useDockVisible(visibility);
     const snapshot = useSyncExternalStore(dock.subscribe, dock.snapshot);
+    // A restart replaces the panel's view, and a view is bound at mount, so the
+    // cell is keyed by attempt: bumping it is what mounts the new process. The
+    // count is capped because a shell that cannot spawn would otherwise be
+    // restarted by every fresh mount and never let its reason reach the reader.
+    const [attempts, setAttempts] = useState<Record<string, number>>({});
+    const restartPanel = (scopeKey: string, panelId: string, anchor: string | undefined): void => {
+      if (anchor === undefined) return;
+      const key = `${scopeKey}:${panelId}`;
+      if ((attempts[key] ?? 0) >= DOCK_RESTART_BUDGET) return;
+      if (rack.restart(scopeKey, panelId, anchor) === undefined) return;
+      setAttempts(current => ({ ...current, [key]: (current[key] ?? 0) + 1 }));
+    };
     const shown = visible && snapshot.mode !== "minimized";
     const [focusState, setFocusState] = useState<FocusState>(() => initialFocusState(shown));
     if (focusState.shown !== shown) setFocusState(noteShown(focusState, shown));
@@ -659,18 +790,9 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
     const reconciled = reconcileArm(armRef.current, panels.map(panel => panel.id));
     if (reconciled !== armRef.current) setArm(reconciled);
 
+    // Escape is handled on the document, where it also works while the reader's
+    // focus is in the composer. What is left here is the dock's own keymap.
     const handleKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
-      if (event.key === "Escape") {
-        if (armRef.current.panelId !== null) setArm(IDLE_ARM);
-        if (hasOpenPopup(event.currentTarget)) return;
-        const current = host.currentSessionId();
-        if (current === undefined) return;
-        if (host.showChat(current)) {
-          event.preventDefault();
-          event.stopPropagation();
-        }
-        return;
-      }
       const action = dockAction(event.nativeEvent, detectPlatform());
       if (action === undefined) return;
       event.preventDefault();
@@ -687,8 +809,50 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
     };
 
     const rootRef = useRef<HTMLDivElement | null>(null);
-    const frame = useDockFrame(rootRef, visible);
+    // The marker stays in the composer row; the card itself is portalled out of
+    // the conversation subtree so its fixed box keeps meaning the viewport.
+    const anchorRef = useRef<HTMLSpanElement | null>(null);
+    const frame = useDockFrame(anchorRef, visible);
     useDockSurface(rootRef, visible);
+    const motion = prefersReducedMotion() ? 0 : DOCK_SLIDE_MS;
+    const presence = useDockPresence(visible, motion);
+
+    // The remembered height is the reader's, the live one is the drag's. Both are
+    // bounded on use rather than on write: a short window clamps what is drawn
+    // without discarding what a tall window was told.
+    const [rememberedHeight, setRememberedHeight] = useState<number | null>(() => readDockHeight(deviceStorage()));
+    const [dragHeight, setDragHeight] = useState<number | null>(null);
+
+    const gripRef = useRef<HTMLDivElement | null>(null);
+    const onGripPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+      const root = rootRef.current;
+      if (root === null) return;
+      event.preventDefault();
+      const grip = gripRef.current;
+      grip?.setPointerCapture?.(event.pointerId);
+      const startY = event.clientY;
+      const startHeight = root.getBoundingClientRect().height;
+      const ceiling = frame?.maxHeight;
+
+      const move = (moveEvent: PointerEvent): void => {
+        setDragHeight(clampDockHeight(startHeight + (startY - moveEvent.clientY), ceiling));
+      };
+      const finish = (): void => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", finish);
+        window.removeEventListener("pointercancel", finish);
+        setDragHeight(current => {
+          if (current !== null) {
+            setRememberedHeight(current);
+            writeDockHeight(deviceStorage(), current);
+          }
+          return null;
+        });
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", finish);
+      window.addEventListener("pointercancel", finish);
+    };
     useEffect(() => {
       const root = rootRef.current;
       if (root === null) return undefined;
@@ -708,14 +872,49 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
       // lands outside every float collapses the dock through the core's own
       // switch, which is the same transition the keyboard command publishes, so
       // the processes stay alive exactly as a manual collapse leaves them.
+      const dismissal = createDockDismissal(visibility, host);
       const onPointerDown = (event: PointerEvent): void => {
         if (!readDismissOutside(deviceStorage())) return;
         if (!isOutsideFloats(event.target)) return;
-        visibility.set?.(false);
+        dismissal.hide();
       };
-      document.addEventListener("pointerdown", onPointerDown, true);
-      return () => document.removeEventListener("pointerdown", onPointerDown, true);
+      // Window rather than document: capture order is window first, so a host
+      // that stops the press at its own root still reaches this rule. The
+      // predicate below is what decides "outside", not where the listener sits.
+      window.addEventListener("pointerdown", onPointerDown, true);
+      return () => window.removeEventListener("pointerdown", onPointerDown, true);
     }, [visible, visibility]);
+
+    useEffect(() => {
+      if (!visible) return undefined;
+      /**
+       * Escape hides the dock, on the same terms as a press outside it.
+       *
+       * The listener sits on the document rather than the card because the
+       * reader's focus is usually in the composer when they reach for Escape.
+       * It runs in the capture phase so the terminal's own keymap does not get
+       * a second say: the emulator never received Escape while the dock owned
+       * it anyway, and the armed close-confirmation keeps the first press for
+       * itself the way it always has.
+       */
+      const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+        if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+        if (armRef.current.panelId !== null) {
+          setArm(IDLE_ARM);
+          return;
+        }
+        if (hasOpenPopup(document)) return;
+        // Same dismissal as a press outside, including the compat fallbacks:
+        // an older core must still answer the key instead of swallowing it.
+        if (!createDockDismissal(visibility, host).hide()) return;
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      // Same layer as the press rule: window capture is the first stop, so a
+      // host that swallows Escape at its own root cannot take it from the dock.
+      window.addEventListener("keydown", onKeyDown, true);
+      return () => window.removeEventListener("keydown", onKeyDown, true);
+    }, [visible, visibility, host]);
 
     useEffect(() => {
       const root = rootRef.current;
@@ -734,7 +933,17 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
       return () => root.removeEventListener("wheel", isolate);
     }, []);
 
-    const height = snapshot.mode === "minimized" ? "auto" : snapshot.mode === "fullscreen" ? "min(72vh, 900px)" : DOCK_REST_HEIGHT;
+    // Rest height: the reader's drag, then their remembered height, then the
+    // clamp the module ships with. Fullscreen keeps its own fraction of the
+    // viewport: it is a mode, not a size the reader dialled.
+    const dialled = dragHeight ?? rememberedHeight;
+    const height = snapshot.mode === "minimized"
+      ? "auto"
+      : snapshot.mode === "fullscreen"
+        ? "min(72vh, 900px)"
+        : dialled === null
+          ? DOCK_REST_HEIGHT
+          : clampDockHeight(dialled, frame?.maxHeight);
     const minimized = snapshot.mode === "minimized";
     const branch = scope === undefined ? undefined : scopeLabel(scope);
     const scopeTitle = scope === undefined
@@ -744,7 +953,7 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
     // Hiding keeps the subtree mounted: display:none releases the height
     // without detaching a terminal or replaying its scrollback, which is what
     // "收起 dock" means for the processes living behind these panels.
-    return (
+    const card = (
       <section
         aria-label={t("dock.title")}
         data-workbench-dock="term-dock"
@@ -766,13 +975,33 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
           // effect lands before paint, so this only covers a host that never
           // renders the composer row.
           visibility: frame === undefined ? "hidden" : undefined,
-          // Before the first measurement there is no box to draw in; the layout
-          // effect lands before paint, so this only covers a host that never
-          // renders the composer row.
-          display: visible ? "flex" : "none",
+          display: presence === "closed" ? "none" : "flex",
+          // The entrance and exit mirror the frame's own slide: same duration,
+          // same easing, plus a fade because nothing masks this card's edge.
+          transform: presence === "open" ? "none" : `translateY(${DOCK_SLIDE_OFFSET}px)`,
+          opacity: presence === "open" ? 1 : 0,
+          transition: motion === 0
+            ? undefined
+            : `transform ${motion}ms ${DOCK_SLIDE_EASE}, opacity ${motion}ms ${DOCK_SLIDE_EASE}`,
+          pointerEvents: presence === "open" ? undefined : "none",
         }}
         onKeyDownCapture={handleKeyDown}
       >
+        {/* The grip resizes the docked card. Minimized has no height and
+            fullscreen is a mode with its own fraction, so neither gets one. */}
+        {snapshot.mode === "docked" ? (
+          <div
+            ref={gripRef}
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label={t("dock.resize")}
+            data-dock-resize="top"
+            onPointerDown={onGripPointerDown}
+            style={gripStyle}
+          >
+            <span aria-hidden="true" style={gripPillStyle} />
+          </div>
+        ) : null}
         <header style={headerStyle}>
           <div style={tabStripStyle}>
             {branch === undefined ? null : (
@@ -871,7 +1100,7 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
           >
             {panels.map((panel: DockPanel, index: number) => (
               <div
-                key={`${panel.scopeKey}:${panel.id}`}
+                key={`${panel.scopeKey}:${panel.id}:${attempts[`${panel.scopeKey}:${panel.id}`] ?? 0}`}
                 data-dock-cell={panel.id}
                 style={index === 0
                   ? paneCellStyle
@@ -881,12 +1110,20 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
                   panel={panel}
                   label={panelLabel(panel, index)}
                   focusToken={focusTokenFor(focusState, panel.id)}
+                  onRestart={() => restartPanel(panel.scopeKey, panel.id, panel.sessionId)}
                 />
               </div>
             ))}
           </div>
         )}
       </section>
+    );
+    const portal = resolvePortal();
+    return (
+      <>
+        <span ref={anchorRef} data-dock-anchor="" hidden />
+        {portal === undefined ? card : portal(card, document.body)}
+      </>
     );
   }
 

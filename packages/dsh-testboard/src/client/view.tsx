@@ -1437,7 +1437,10 @@ export function createTestboardView(options: TestboardViewOptions): (props: Conv
               ref={listRef}
               data-testid="lanes"
               data-tst="lanes"
-              data-page-keys="own"
+              // The cursor moves on the unmodified page key only (nav refuses
+              // every chord), so the claim on the global page-key routing is
+              // "bare": the Shift chord (the session list) passes through.
+              data-page-keys="bare"
               role="listbox"
               aria-label={strings.listLabel}
               aria-activedescendant={activeOption}

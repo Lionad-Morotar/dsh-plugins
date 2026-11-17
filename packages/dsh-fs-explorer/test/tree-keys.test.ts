@@ -130,4 +130,25 @@ describe("tree keyboard cursor", () => {
     await show(props(workspaceRows(true), { selectedPath: "README.md" }));
     expect(cursorPath(host)).toBe("README.md");
   });
+
+  it("gives a chorded page key to the global layer instead of moving the cursor", async () => {
+    await show(props(workspaceRows(true)));
+    const scroller = host.querySelector("[data-testid='fs-tree-scroll']");
+    if (!(scroller instanceof HTMLElement)) throw new Error("tree scroller missing");
+    // Only the modifier-less stroke belongs to the tree ("bare"): Shift names
+    // the session list, so the tree must neither walk its cursor on the chord
+    // nor cancel the stroke the global layer is about to route.
+    expect(scroller.getAttribute("data-page-keys")).toBe("bare");
+    press("ArrowUp");
+    press("ArrowUp");
+    expect(cursorPath(host)).toBe("assets/share-7x5.jpg");
+
+    const chord = new KeyboardEvent("keydown", { key: "PageDown", bubbles: true, cancelable: true, shiftKey: true });
+    act(() => {
+      scroller.dispatchEvent(chord);
+    });
+
+    expect(chord.defaultPrevented).toBe(false);
+    expect(cursorPath(host)).toBe("assets/share-7x5.jpg");
+  });
 });

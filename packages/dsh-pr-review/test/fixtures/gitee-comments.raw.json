@@ -1,0 +1,89 @@
+[
+  {
+    "id": 901,
+    "path": "src/dashboard/StatCard.ts",
+    "position": 4,
+    "original_position": null,
+    "new_line": 4,
+    "commit_id": "c50a3b77d94e2f1a8b6c5d4e3f2a1b0c9d8e7f6a",
+    "original_commit_id": "c50a3b77d94e2f1a8b6c5d4e3f2a1b0c9d8e7f6a",
+    "user": { "login": "reviewer-a", "name": "Reviewer A" },
+    "body": "trend 的取值建议收窄成字面量联合，formatTrend 就不用兜底了。",
+    "comment_type": "pr_comment",
+    "in_reply_to_id": null,
+    "created_at": "2026-11-16T10:20:00+08:00",
+    "updated_at": "2026-11-16T10:20:00+08:00"
+  },
+  {
+    "id": 902,
+    "path": "src/dashboard/StatCard.ts",
+    "position": 4,
+    "new_line": 4,
+    "commit_id": "c50a3b77d94e2f1a8b6c5d4e3f2a1b0c9d8e7f6a",
+    "user": { "login": "teammate-a", "name": "Teammate A" },
+    "body": "收到，下一版改成字面量联合。",
+    "comment_type": "pr_comment",
+    "in_reply_to_id": 901,
+    "created_at": "2026-11-16T10:32:00+08:00"
+  },
+  {
+    "id": 903,
+    "path": "src/dashboard/StatCard.ts",
+    "position": 4,
+    "new_line": 4,
+    "commit_id": "c50a3b77d94e2f1a8b6c5d4e3f2a1b0c9d8e7f6a",
+    "user": { "login": "reviewer-a", "name": "Reviewer A" },
+    "body": "顺带把 DEFAULT_TREND 也钉住。",
+    "comment_type": "pr_comment",
+    "in_reply_to_id": 901,
+    "created_at": "2026-11-16T10:40:00+08:00"
+  },
+  {
+    "id": 904,
+    "path": "src/dashboard/StatCard.ts",
+    "position": 8,
+    "new_line": 8,
+    "commit_id": "c50a3b77d94e2f1a8b6c5d4e3f2a1b0c9d8e7f6a",
+    "user": { "login": "reviewer-b", "name": "" },
+    "body": "这里 +1/-1 的字符串建议提成常量。",
+    "comment_type": "pr_comment",
+    "in_reply_to_id": null,
+    "created_at": "2026-11-16T11:05:00+08:00"
+  },
+  {
+    "id": 905,
+    "path": "src/dashboard/StatCard.ts",
+    "position": 4,
+    "new_line": 4,
+    "commit_id": "c50a3b77d94e2f1a8b6c5d4e3f2a1b0c9d8e7f6a",
+    "user": { "login": "reviewer-b", "name": "" },
+    "body": "这行的缩进也看一下。",
+    "comment_type": "pr_comment",
+    "in_reply_to_id": 99999,
+    "created_at": "2026-11-16T11:10:00+08:00"
+  },
+  {
+    "id": 906,
+    "path": null,
+    "position": null,
+    "new_line": null,
+    "commit_id": null,
+    "user": { "login": "reviewer-a", "name": "Reviewer A" },
+    "body": "整体方向没问题，补两个测试就可以合。",
+    "comment_type": "pr_comment",
+    "in_reply_to_id": null,
+    "created_at": "2026-11-16T11:30:00+08:00"
+  },
+  {
+    "id": 907,
+    "path": null,
+    "position": null,
+    "new_line": null,
+    "commit_id": null,
+    "user": { "login": "teammate-a", "name": "Teammate A" },
+    "body": "测试今天补上。",
+    "comment_type": "pr_comment",
+    "in_reply_to_id": 906,
+    "created_at": "2026-11-16T11:42:00+08:00"
+  }
+]

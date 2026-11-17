@@ -106,11 +106,17 @@ export function parseRefs(decoration: string): GitRef[] {
 }
 
 /**
- * Parse `git for-each-ref --format=%(refname)%00%(objectname)%00%(HEAD)` lines.
+ * Parse `git for-each-ref --format=%(refname)%00%(objectname)%00%(HEAD)%00%(*objectname)` lines.
  *
  * A ref name cannot contain NUL or newline, so a record is one line and the
- * three fields are unambiguous even when the branch name holds spaces (git
+ * four fields are unambiguous even when the branch name holds spaces (git
  * itself forbids those, but the parser should not be the thing that decides).
+ *
+ * The last field is the peeled id. An annotated tag's `%(objectname)` is the
+ * tag object, which no commit row can ever match; `%(*objectname)` is the
+ * commit it points at, and that is the id the history list groups by. A
+ * lightweight tag has no peeled id, so git prints an empty field and the ref's
+ * own object id is already the commit.
  */
 export function parseRefListing(text: string): GitRefEntry[] {
   const entries: GitRefEntry[] = [];
@@ -118,7 +124,11 @@ export function parseRefListing(text: string): GitRefEntry[] {
     if (line === "") continue;
     const parts = line.split("\0");
     const refname = parts[0] ?? "";
-    const hash = parts[1] ?? "";
+    const objectName = parts[1] ?? "";
+    // Read by position: `%(*objectname)` empty for a lightweight tag leaves two
+    // NUL separators in a row, which a filter would collapse into a shifted row.
+    const peeled = parts[3] ?? "";
+    const hash = peeled === "" ? objectName : peeled;
     if (refname === "" || hash === "") continue;
     const head = (parts[2] ?? "") === "*";
     if (refname.startsWith("refs/heads/")) {

@@ -16,7 +16,7 @@ import { createRoot } from "react-dom/client";
 
 import snapshotData from "./data/snapshot.json" with { type: "json" };
 import sourcesData from "./data/sources.json" with { type: "json" };
-import { createFixtureRuntime } from "./fixture-runtime.ts";
+import { createFixtureRuntime, DEMO_FAILURE_LOG } from "./fixture-runtime.ts";
 import { summarize, throughputSeries } from "./model.ts";
 import type { TestboardRuntime } from "./runtime.ts";
 import type { RunProgress, RunSummary } from "../shared.ts";
@@ -396,6 +396,21 @@ function cachedRuntime(base: TestboardRuntime, snapshot: TestSnapshot): Testboar
     passed = finished - failed;
     return { tMs: bucket.second * 1000, finished, passed, failed };
   });
+  // The host's cache keeps each failed case's message — that is the only place
+  // a reopened tab can read the failure from — so the cached preview carries a
+  // real-length log too, instead of reducing every failure to one line.
+  const withMessages: TestSnapshot = {
+    ...snapshot,
+    packages: snapshot.packages.map(pkg => ({
+      ...pkg,
+      files: pkg.files.map(file => ({
+        ...file,
+        cases: file.cases.map(entry =>
+          entry.status === "failed" ? { ...entry, message: DEMO_FAILURE_LOG } : entry,
+        ),
+      })),
+    })),
+  };
   const run: RunProgress = {
     runId: "cached-run",
     scope: { kind: "all" },
@@ -417,7 +432,7 @@ function cachedRuntime(base: TestboardRuntime, snapshot: TestSnapshot): Testboar
     failures: [],
     cases: [],
   };
-  return { ...base, loadState: async () => ({ snapshot, run, cached: true }) };
+  return { ...base, loadState: async () => ({ snapshot: withMessages, run, cached: true }) };
 }
 
 /**

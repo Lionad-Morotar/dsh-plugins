@@ -105,13 +105,80 @@ export function closestFrom(target: EventTarget | null, selector: string): boole
 }
 
 /**
+ * Everything that owns Escape while it is open.
+ *
+ * A press of Escape belongs to the topmost layer: the menu the reader just
+ * opened, the settings dialog, the command palette. Closing a floating window
+ * underneath one of those would take the reading away twice. Tooltips are left
+ * out on purpose: they have no dismiss gesture of their own, so Escape should
+ * still reach the window.
+ */
+export const FLOAT_POPUP_SELECTOR = [
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[role="dialog"]',
+  '[aria-modal="true"]',
+  '[data-shortcut-modal]',
+  '[data-popup-open="true"]',
+].join(",");
+
+/**
+ * Whether one matched layer is really on screen.
+ *
+ * Presence is not openness: a host may keep a dialog shell or a settings sheet
+ * mounted and merely hidden, and a rule that reads the DOM shape alone hands
+ * every Escape to a layer nobody can see. The hidden attributes answer the
+ * cheap cases; `checkVisibility` covers `display:none`, `visibility:hidden` and
+ * `content-visibility`, which is what a shell between animations looks like.
+ * @param node - one element matched by the popup selector.
+ * @returns true when the layer is visible; unknown shapes count as visible.
+ */
+export function isLayerOnScreen(node: unknown): boolean {
+  const el = node as {
+    hidden?: unknown;
+    getAttribute?(name: string): string | null;
+    checkVisibility?(): boolean;
+    getClientRects?(): { readonly length: number };
+  } | null;
+  if (el === null || typeof el !== "object") return false;
+  if (el.hidden === true) return false;
+  if (typeof el.getAttribute === "function" && el.getAttribute("aria-hidden") === "true") return false;
+  if (typeof el.checkVisibility === "function") return el.checkVisibility();
+  if (typeof el.getClientRects === "function") return el.getClientRects().length > 0;
+  return true;
+}
+
+/** The query surface the popup guard reads; a real document satisfies it. */
+export interface FloatPopupQuery {
+  querySelector(selector: string): unknown;
+  querySelectorAll?(selector: string): ArrayLike<unknown>;
+}
+
+/**
+ * Whether another layer is open and therefore owns the next Escape.
+ * @param document - the document to look in.
+ * @returns true only when at least one matched layer is on screen.
+ */
+export function hasOpenPopup(document: FloatPopupQuery): boolean {
+  if (typeof document.querySelectorAll === "function") {
+    return Array.from(document.querySelectorAll(FLOAT_POPUP_SELECTOR)).some(isLayerOnScreen);
+  }
+  const only = document.querySelector(FLOAT_POPUP_SELECTOR);
+  return only !== null && isLayerOnScreen(only);
+}
+
+/**
  * Everything that counts as "inside" for the dismissal rule.
  *
  * `[data-dsh-float-surface]` is the marker both packages put on their card roots;
- * the rest are the host's and this package's own popup layers.
+ * the rest are the host's popup layers, and `[data-side]` is the frame's own
+ * resize handle. The handle is a sibling of the panel, not a child, so without
+ * it a drag on the edge would read as a press in the conversation and collapse
+ * the very panel the reader was about to resize.
  */
 export const FLOAT_SURFACE_SELECTOR = [
   "[data-dsh-float-surface]",
+  "[data-side]",
   '[role="menu"]',
   '[role="listbox"]',
   '[role="dialog"]',

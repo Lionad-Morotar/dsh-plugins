@@ -4,16 +4,24 @@ import type { WebTerminalsFace } from "../src/client/host.ts";
 import { createTerminalRack } from "../src/client/rack.ts";
 import { createFakeTerminalView } from "./support/fake-terminal-view.ts";
 
-function createHost() {
+function createHost(options: { closable?: boolean } = {}) {
   const views: Array<{ args: unknown[]; view: ReturnType<typeof createFakeTerminalView> }> = [];
+  const closes: unknown[][] = [];
   const terminals: WebTerminalsFace = {
     view(...args: unknown[]) {
       const view = createFakeTerminalView();
       views.push({ args, view });
       return view;
     },
+    ...(options.closable === false
+      ? {}
+      : {
+          close(...args: unknown[]) {
+            closes.push(args);
+          },
+        }),
   };
-  return { host: { terminals: () => terminals }, views };
+  return { host: { terminals: () => terminals }, views, closes };
 }
 
 describe("terminal rack", () => {
@@ -91,5 +99,30 @@ describe("terminal rack", () => {
       },
     });
     expect(rack.open("ws::main", "terminal-1", "s1")).toBeUndefined();
+  });
+});
+
+describe("terminal rack restart", () => {
+  it("drops the stale association and asks the host for a new process", () => {
+    const { host, views, closes } = createHost();
+    const rack = createTerminalRack({ host });
+    const first = rack.open("ws::main", "terminal-1", "s1");
+
+    const restarted = rack.restart("ws::main", "terminal-1", "s1");
+
+    expect(restarted).not.toBe(first);
+    expect(closes).toEqual([["s1", "terminal-1", "dsh-term-dock:ws::main:terminal-1"]]);
+    expect(views).toHaveLength(2);
+    expect(rack.open("ws::main", "terminal-1", "s1")).toBe(restarted);
+  });
+
+  it("cannot restart on a host that offers no way to drop a binding", () => {
+    const { host, views } = createHost({ closable: false });
+    const rack = createTerminalRack({ host });
+    const first = rack.open("ws::main", "terminal-1", "s1");
+
+    expect(rack.restart("ws::main", "terminal-1", "s1")).toBeUndefined();
+    expect(views).toHaveLength(1);
+    expect(rack.open("ws::main", "terminal-1", "s1")).toBe(first);
   });
 });

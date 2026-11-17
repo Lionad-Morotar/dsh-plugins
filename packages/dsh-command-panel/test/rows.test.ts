@@ -12,6 +12,7 @@ import {
   fileRows,
   filesystemRows,
   newestSession,
+  recentRows,
   sessionRows,
   shortcutRows,
   visibleSessions,
@@ -489,6 +490,43 @@ describe("sessionRows", () => {
     const rows = sessionRows(list, snapshot, { kind: "workspace", workspaceId: "ws-two" }, copy, now);
     expect(rows.at(-1)?.key).toBe("scope:archived");
     expect(rows.at(-1)?.hint).toBe(copy.sessionsCount(0));
+  });
+});
+
+describe("recentRows", () => {
+  const list = sessionList([SESSION_A, SESSION_B, SESSION_C, SESSION_BLANK, SESSION_SUBAGENT, SESSION_ARCHIVED]);
+
+  it("leads with the pinned rows, each side keeping its recency order", () => {
+    // 置顶 sess-a 与 sess-c：置顶行按原相对顺序（updatedAt 倒序）领先，其余随后。
+    const snapshot = { ...workspaceSnapshot(), pinnedSessionIds: [SESSION_A.id, SESSION_C.id] };
+    const rows = recentRows(list, snapshot, copy, now);
+    expect(labels(rows)).toEqual(["历史对话", "重构命令面板", "dsh 插件市场调研"]);
+    expect(rows[0]?.action).toEqual({ kind: "open-session", sessionId: "sess-c" });
+  });
+
+  it("matches the all-scope session rows when nothing is pinned", () => {
+    const snapshot = workspaceSnapshot();
+    expect(recentRows(list, snapshot, copy, now)).toEqual(
+      sessionRows(list, snapshot, { kind: "all" }, copy, now),
+    );
+  });
+
+  it("never lists archived, blank or subagent sessions, even when pinned", () => {
+    const snapshot = {
+      ...workspaceSnapshot(),
+      pinnedSessionIds: [SESSION_ARCHIVED.id, SESSION_BLANK.id, SESSION_SUBAGENT.id],
+    };
+    expect(labels(recentRows(list, snapshot, copy, now))).toEqual([
+      "dsh 插件市场调研",
+      "历史对话",
+      "重构命令面板",
+    ]);
+  });
+
+  it("keeps the owner and age detail from the session rows", () => {
+    const rows = recentRows(list, workspaceSnapshot(), copy, now);
+    expect(rows.find(row => row.key === "session:sess-b")?.detail).toContain("other");
+    expect(rows.find(row => row.key === "session:sess-c")?.detail).toBe(copy.age(now - SESSION_C.updatedAt));
   });
 });
 

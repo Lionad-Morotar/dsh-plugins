@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_FLOAT_DISMISS,
   FLOAT_DISMISS_STORAGE_KEY,
+  hasOpenPopup,
   isOutsideFloats,
   readFloatDismiss,
   writeFloatDismiss,
@@ -62,8 +63,35 @@ describe("float dismiss preference", () => {
     const selector = "[data-dsh-float-surface]";
     expect(isOutsideFloats(target([selector]))).toBe(false);
     expect(isOutsideFloats(target(["[role=\"menu\"]"]))).toBe(false);
+    expect(isOutsideFloats(target(["[data-side]"]))).toBe(false);
     expect(isOutsideFloats(target([]))).toBe(true);
     expect(isOutsideFloats(null)).toBe(false);
     expect(isOutsideFloats({} as EventTarget)).toBe(false);
+  });
+});
+
+describe("escape ownership", () => {
+  /** A document stub whose matches answer the three visibility signals. */
+  function doc(layers: readonly { hidden?: boolean; ariaHidden?: string; clientRects?: number }[]) {
+    const nodes = layers.map(layer => ({
+      hidden: layer.hidden === true,
+      getAttribute: (name: string) => (name === "aria-hidden" ? (layer.ariaHidden ?? null) : null),
+      getClientRects: () => ({ length: layer.clientRects ?? (layer.hidden === true ? 0 : 1) }),
+    }));
+    return {
+      querySelector: () => nodes[0] ?? null,
+      querySelectorAll: () => nodes,
+    };
+  }
+
+  it("does not hand Escape to a mounted-but-hidden layer", () => {
+    expect(hasOpenPopup(doc([{ hidden: true }]))).toBe(false);
+    expect(hasOpenPopup(doc([{ ariaHidden: "true" }]))).toBe(false);
+    expect(hasOpenPopup(doc([{ clientRects: 0 }]))).toBe(false);
+  });
+
+  it("keeps Escape for a layer that is on screen", () => {
+    expect(hasOpenPopup(doc([{ clientRects: 1 }]))).toBe(true);
+    expect(hasOpenPopup(doc([{ hidden: true }, { clientRects: 1 }]))).toBe(true);
   });
 });

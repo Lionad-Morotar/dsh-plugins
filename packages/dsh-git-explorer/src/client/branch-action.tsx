@@ -33,7 +33,7 @@ import {
   type BranchKit,
   type IconLike,
 } from "./platform.ts";
-import type { GitBranch, GitSwitchStashOutcome, GitWorktreeDirty } from "../host/types.ts";
+import type { GitBranch, GitBranchDivergence, GitSwitchStashOutcome, GitWorktreeDirty } from "../host/types.ts";
 
 /** Popover width, matching the host's own header dropdowns. */
 const PANEL_WIDTH = 320;
@@ -198,6 +198,18 @@ function splitRoot(root: string): { readonly parent: string; readonly name: stri
   return { parent: root.slice(0, index + 1), name: root.slice(index + 1) };
 }
 
+/** The upstream drift the trigger repeats after the branch name. */
+interface DivergeReading {
+  /** Commits the upstream has that HEAD does not (`↓`). */
+  readonly behind: number;
+  /** Commits HEAD has that the upstream does not (`↑`). */
+  readonly ahead: number;
+  /** Net line delta between the two tips; absent when the probe failed. */
+  readonly changes?: { readonly additions: number; readonly deletions: number };
+  /** Full description for the trigger title and its accessible name. */
+  readonly description: string;
+}
+
 /** What the trigger shows between the branch name and the chevron. */
 interface WorktreeReading {
   readonly additions: number;
@@ -243,6 +255,42 @@ function readWorktree(worktree: GitWorktreeDirty, t: Translate): WorktreeReading
     deletions: worktree.deletions,
     dot: numbers.length === 0,
     description: [lead, ...facts].join(t("branch.worktreeSep")),
+  };
+}
+
+/**
+ * Turn the upstream drift into the trigger's reading.
+ *
+ * Both directions are named, not just the count that happens to be non-zero:
+ * `↓5 ↑10` reads as five commits missing and ten not yet pushed, which is the
+ * pair a reader needs before deciding to pull or push. Zero sides are dropped so
+ * a branch that is only ahead reads `↑10`. The line pair describes the net
+ * difference between the two tips, so it stays useful when the branch is only
+ * behind as well.
+ * @param diverge - the drift the host reported with the inventory.
+ * @param t - locale-bound translator.
+ * @returns the visible counts and the sentence used by title and aria.
+ */
+function readDiverge(diverge: GitBranchDivergence, t: Translate): DivergeReading {
+  const facts: string[] = [];
+  if (diverge.behind > 0) facts.push(`${t("branch.divergeBehind")} ${diverge.behind} ${t("branch.divergeCommit")}`);
+  if (diverge.ahead > 0) facts.push(`${t("branch.divergeAhead")} ${diverge.ahead} ${t("branch.divergeCommit")}`);
+  const changes = diverge.changes;
+  if (changes !== undefined && (changes.additions > 0 || changes.deletions > 0)) {
+    const numbers: string[] = [];
+    if (changes.additions > 0) numbers.push(`+${changes.additions}`);
+    if (changes.deletions > 0) numbers.push(`−${changes.deletions}`);
+    facts.push(`${t("branch.divergeChanges")} ${numbers.join(" ")} ${t("branch.divergeLine")}`);
+  }
+  const lead = `${t("branch.divergePrefix")} ${diverge.upstream}`;
+  return {
+    behind: diverge.behind,
+    ahead: diverge.ahead,
+    ...(changes === undefined ? {} : { changes }),
+    description:
+      facts.length === 0
+        ? `${lead} ${t("branch.divergeSync")}`
+        : `${lead} ${facts.join(t("branch.worktreeSep"))}`,
   };
 }
 
@@ -309,6 +357,25 @@ export function createBranchAction({ store, t }: BranchActionWiring): (props: Br
       if (sessionId !== undefined) void store.load(sessionId);
     }, [store, sessionId, close]);
 
+    // The upstream moves without this plugin hearing about it: a fetch in a
+    // terminal, a push from another checkout. Re-read when the window regains
+    // focus so the drift line is not a badge that only ever describes the past.
+    // Rapid app switching must not spawn a git round trip per focus.
+    useEffect(() => {
+      if (sessionId === undefined) return;
+      let lastRead = 0;
+      const onFocus = (): void => {
+        const now = Date.now();
+        if (now - lastRead < 10_000) return;
+        lastRead = now;
+        void store.refresh(sessionId);
+      };
+      window.addEventListener("focus", onFocus);
+      return () => {
+        window.removeEventListener("focus", onFocus);
+      };
+    }, [store, sessionId]);
+
     // The popover opens as a search field: typing works without a second click.
     // A layout effect beats the browser's click default, which would otherwise
     // leave focus on the trigger (and on BODY after a keyboard-only open).
@@ -367,7 +434,7 @@ export function createBranchAction({ store, t }: BranchActionWiring): (props: Br
         return;
       }
       setOpen(true);
-      if (sessionId !== undefined) void store.load(sessionId);
+      if (sessionId !== undefined) void store.refresh(sessionId);
     };
 
     const retry = (): void => {
@@ -442,16 +509,27 @@ export function createBranchAction({ store, t }: BranchActionWiring): (props: Br
     const shownLabel = list?.detached === true ? detachedTitle : label;
     const worktree = list?.isRepository === true ? list.worktree : undefined;
     const reading = worktree === undefined ? undefined : readWorktree(worktree, t);
+    const drift = list?.diverge === undefined ? undefined : readDiverge(list.diverge, t);
     const sep = t("branch.worktreeSep");
     // Each part explains itself: the name span keeps the full branch name (it is
-    // the part that ellipsizes), the trigger title is the worktree sentence.
-    const triggerTitle = reading === undefined ? shownLabel : reading.description;
-    // Only dirtiness enters the accessible name: repeating "working tree clean"
-    // on every pass would make the counter row noisier for screen readers.
+    // the part that ellipsizes), the trigger title carries the drift and the
+    // worktree sentence so hovering the compact chip still narrates both.
+    const triggerTitle =
+      reading === undefined && drift === undefined
+        ? shownLabel
+        : [drift?.description, reading?.description].filter(part => part !== undefined).join(sep);
+    // Drift always enters the accessible name because it changes over time; the
+    // worktree sentence still only enters while the tree is dirty, so a clean
+    // tree does not repeat "working tree clean" on every pass.
+    const ariaDrift = drift === undefined ? undefined : drift.description;
+    const ariaWorktree = worktree?.dirty === true ? reading?.description : undefined;
+    const ariaParts = [ariaDrift, ariaWorktree].filter(part => part !== undefined);
     const triggerAriaLabel =
-      reading === undefined || worktree?.dirty !== true
+      ariaParts.length === 0
         ? `${t("branch.title")}: ${shownLabel}`
-        : `${t("branch.title")}: ${shownLabel}${sep}${reading.description}`;
+        : `${t("branch.title")}: ${shownLabel}${sep}${ariaParts.join(sep)}`;
+    const showDirty = reading !== undefined && worktree?.dirty === true;
+    const showDelta = drift?.changes !== undefined && (drift.changes.additions > 0 || drift.changes.deletions > 0);
     const message = state.error === SERVICE_UNAVAILABLE ? t("state.noService.title") : state.error;
 
     const panel = (
@@ -581,7 +659,28 @@ export function createBranchAction({ store, t }: BranchActionWiring): (props: Br
           <span className="gx-branch-name" title={shownLabel}>
             {label}
           </span>
-          {reading === undefined || worktree?.dirty !== true ? null : (
+          {drift === undefined || (drift.behind === 0 && drift.ahead === 0) ? null : (
+            <span
+              className="gx-branch-diverge"
+              data-testid="gx-branch-diverge"
+              aria-hidden="true"
+              title={drift.description}
+            >
+              <span className="gx-branch-paren">（</span>
+              {drift.behind > 0 ? <span className="gx-branch-behind">↓{drift.behind}</span> : null}
+              {drift.behind > 0 && drift.ahead > 0 ? " " : null}
+              {drift.ahead > 0 ? <span className="gx-branch-ahead">↑{drift.ahead}</span> : null}
+              <span className="gx-branch-paren">）</span>
+            </span>
+          )}
+          {showDelta && drift?.changes !== undefined ? (
+            <span className="gx-branch-delta" data-testid="gx-branch-delta" aria-hidden="true" title={drift.description}>
+              {drift.changes.additions > 0 ? <span className="gx-branch-add">+{drift.changes.additions}</span> : null}
+              {drift.changes.deletions > 0 ? <span className="gx-branch-del">−{drift.changes.deletions}</span> : null}
+            </span>
+          ) : null}
+          {showDelta && showDirty ? <span className="gx-branch-sep" aria-hidden="true">·</span> : null}
+          {showDirty && reading !== undefined ? (
             <span
               className="gx-branch-dirty"
               data-testid="gx-branch-dirty"
@@ -592,7 +691,7 @@ export function createBranchAction({ store, t }: BranchActionWiring): (props: Br
               {reading.deletions > 0 ? <span className="gx-branch-del">−{reading.deletions}</span> : null}
               {reading.dot ? <span className="gx-branch-dot">•</span> : null}
             </span>
-          )}
+          ) : null}
           <IconChevron className="gx-branch-chevron" />
         </button>
         {open ? (kit.createPortal === undefined ? panel : kit.createPortal(panel, document.body)) : null}

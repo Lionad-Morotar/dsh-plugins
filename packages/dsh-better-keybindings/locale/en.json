@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Better keybindings",
-    "description": "Home and End move the caret inside text fields instead of scrolling the conversation; PageUp and PageDown page by half a screen, and Shift pages the session list."
+    "description": "Home and End move the caret in text fields; PageUp and PageDown page by half a screen, with default shortcuts for sessions, subagents and the change-request panel."
   }
 }

@@ -1,0 +1,10 @@
+{
+  "name": "StatCard.ts",
+  "path": "src/dashboard/StatCard.ts",
+  "sha": "ffffffffffffffffffffffffffffffffffffffff",
+  "size": 231,
+  "type": "file",
+  "encoding": "base64",
+  "content": "ZXhwb3J0IGludGVyZmFjZSBTdGF0Q2FyZFByb3BzIHsKICB0aXRsZTogc3RyaW5nOwogIHZhbHVlOiBudW1iZXI7CiAgdHJlbmQ6ICJ1cCIgfCAiZG93biI7Cn0KCmV4cG9ydCBmdW5jdGlvbiBmb3JtYXRUcmVuZCh0cmVuZDogInVwIiB8ICJkb3duIik6IHN0cmluZyB7CiAgcmV0dXJuIHRyZW5kID09PSAidXAiID8gIisxIiA6ICItMSI7Cn0KCmV4cG9ydCBjb25zdCBERUZBVUxUX1RSRU5EID0gInVwIjsK",
+  "ref": "c50a3b77d94e2f1a8b6c5d4e3f2a1b0c9d8e7f6a"
+}

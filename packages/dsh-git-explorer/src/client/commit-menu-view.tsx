@@ -34,9 +34,16 @@ export interface CommitMenuProps {
   readonly returnFocus: () => HTMLElement | null;
 }
 
-/** One entry in the host primitive's own data shape. */
+/**
+ * One entry in the host primitive's own data shape.
+ *
+ * A disabled row is still handed over: the row exists to keep the copy row in
+ * its place across slices, and the host draws it as present but unusable.
+ * @param entry - one menu row.
+ * @returns the host's entry shape.
+ */
 function toHostEntry(entry: CommitMenuEntry): HostMenuEntry {
-  return { id: entry.id, label: entry.label };
+  return { id: entry.id, label: entry.label, ...(entry.disabled === true ? { disabled: true } : {}) };
 }
 
 /**
@@ -152,6 +159,26 @@ const ITEM: CSSProperties = {
   cursor: "pointer",
 };
 
+/** A row parked for a later slice: present, legible, and plainly not runnable. */
+const DISABLED_ITEM: CSSProperties = { ...ITEM, opacity: 0.45, cursor: "default" };
+
+/**
+ * Why a row cannot run, painted after its label.
+ *
+ * A disabled row without its reason is a grey mystery, and the reason is the
+ * one thing that tells the reader the row is coming rather than broken. The
+ * fallback card is the only surface that can paint it: the host primitive takes
+ * a label and a disabled flag, nothing else.
+ */
+const REASON: CSSProperties = {
+  marginLeft: "auto",
+  paddingLeft: 12,
+  color: "inherit",
+  opacity: 0.9,
+  fontSize: "0.92em",
+  whiteSpace: "nowrap",
+};
+
 /** Props for the no-primitives card. */
 interface FallbackCommitMenuProps {
   readonly entries: readonly CommitMenuEntry[];
@@ -213,12 +240,14 @@ function FallbackCommitMenu({ entries, anchor, onSelect, onClose }: FallbackComm
     };
   }, [onClose]);
 
+  // Disabled rows are skipped: a browser refuses focus on a disabled button, so
+  // walking onto one would leave the arrow keys stuck at that index.
   useEffect(() => {
-    card.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+    card.current?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus({ preventScroll: true });
   }, []);
 
   const move = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    const items = Array.from(card.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+    const items = Array.from(card.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? []);
     if (items.length === 0) return;
     const current = items.findIndex(item => item === document.activeElement);
     let next: number | undefined;
@@ -250,12 +279,16 @@ function FallbackCommitMenu({ entries, anchor, onSelect, onClose }: FallbackComm
           className="gx-commit-menu-item"
           data-testid="gx-commit-menu-item"
           data-action={entry.id}
-          style={hovered === entry.id ? { ...ITEM, background: "var(--gx-hover)" } : ITEM}
+          disabled={entry.disabled === true}
+          title={entry.reason}
+          aria-description={entry.reason}
+          style={entry.disabled === true ? DISABLED_ITEM : hovered === entry.id ? { ...ITEM, background: "var(--gx-hover)" } : ITEM}
           onMouseEnter={() => setHovered(entry.id)}
           onMouseLeave={() => setHovered(current => (current === entry.id ? null : current))}
           onClick={() => onSelect(entry.id)}
         >
           {entry.label}
+          {entry.disabled === true && entry.reason !== undefined ? <span style={REASON}>{entry.reason}</span> : null}
         </button>
       ))}
     </div>

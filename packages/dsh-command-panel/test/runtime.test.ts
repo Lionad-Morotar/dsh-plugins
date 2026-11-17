@@ -15,7 +15,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { PANEL_MODAL, type PanelVerbs } from "../src/client/panel.ts";
 import type { ReactSlice } from "../src/client/react.ts";
-import { createRuntime, type PanelPlatform } from "../src/client/runtime.ts";
+import { createRuntime, type PanelConfig, type PanelPlatform } from "../src/client/runtime.ts";
 import type { CommandPanelCommandContext, CommandPanelService } from "../src/client/service.ts";
 import type { LoadRequest, LoadResult } from "../src/client/sources.ts";
 import { copyFor } from "../src/client/copy.ts";
@@ -36,6 +36,7 @@ import type {
   ShortcutCatalogEntry,
   ShortcutConfigSnapshot,
   WorkspaceSnapshot,
+  WorkspacesService,
 } from "../src/client/dsh.ts";
 import {
   COMMIT_FOCUS,
@@ -127,6 +128,18 @@ interface HarnessOptions {
   readonly viewIds?: readonly string[];
   /** The workspace registry; the default owns the fixture workspaces. */
   readonly workspaces?: WorkspaceSnapshot;
+  /** Replaces the whole workspaces fake, for cases that need a live one. */
+  readonly workspaceService?: WorkspacesService;
+  /** Loader-row config handed straight to the runtime. */
+  readonly config?: PanelConfig;
+  /** Partial override of the `command-panel.recent` catalogue row. */
+  readonly recentShortcut?: Partial<ShortcutCatalogEntry>;
+  /**
+   * How many `describeBinding` reads answer that `⌘⇧O` is held by
+   * `workspace.add`; `Infinity` keeps it held, so a takeover case can watch
+   * the key let go once the holder's override is cleared.
+   */
+  readonly recentHolds?: number;
 }
 
 interface Harness {
@@ -164,16 +177,30 @@ function harness(options: HarnessOptions = {}): Harness {
   const commands: ShortcutCommand[] = [];
   const provided = new Map<string, unknown>();
   const inserted: string[] = [];
-  const edit = vi.fn(async () => ({ status: "saved" }));
+  const edit = vi.fn(
+    async (_call: { readonly type: string; readonly id: string; readonly binding: unknown }, _revision: number) =>
+      ({ status: "saved" as const }),
+  );
   const invoke = vi.fn();
   const sidebarOpenResource = vi.fn();
   const sidebarOpenTab = vi.fn();
-  const describeBinding = vi.fn(() => ({
-    binding: { code: "KeyP", modifiers: ["primary"] as const },
-    keys: ["⌘", "P"] as const,
-    issue: null,
-    conflicts: options.claimBlocked === true ? ["workspace.files"] : [],
-  }));
+  let recentHoldsLeft = options.recentHolds ?? 0;
+  const describeBinding = vi.fn((binding: { readonly code: string; readonly modifiers: readonly string[] }) => {
+    // `⌘⇧O` answers "held by workspace.add" a bounded number of reads, so a
+    // takeover case can watch the key let go once the holder is cleared.
+    let conflicts: readonly string[] = [];
+    if (options.claimBlocked === true) conflicts = ["workspace.files"];
+    else if (binding.code === "KeyO" && binding.modifiers.includes("shift") && recentHoldsLeft > 0) {
+      recentHoldsLeft -= 1;
+      conflicts = ["workspace.add"];
+    }
+    return {
+      binding: { code: binding.code, modifiers: [...binding.modifiers] },
+      keys: ["⌘", binding.code.replace(/^Key/u, "")],
+      issue: null,
+      conflicts,
+    };
+  });
 
   const input: SessionInput = {
     setDraft: vi.fn(),
@@ -226,7 +253,7 @@ function harness(options: HarnessOptions = {}): Harness {
         subscribe: () => () => undefined,
       },
     },
-    workspaces: fakeWorkspaces(options.workspaces ?? workspaceSnapshot()),
+    workspaces: options.workspaceService ?? fakeWorkspaces(options.workspaces ?? workspaceSnapshot()),
     conversation: { input: { for: () => input } },
     uiWorkspace,
     locale: { getSnapshot: () => ({ active: "zh" }) },
@@ -242,6 +269,12 @@ function harness(options: HarnessOptions = {}): Harness {
           keys: ["⇧", "⌘", "P"],
         },
         { id: "command-panel.switch", binding: null, keys: [] },
+        {
+          id: "command-panel.recent",
+          binding: null,
+          keys: [],
+          ...options.recentShortcut,
+        },
         {
           id: "session.new",
           label: "新建会话",
@@ -318,6 +351,9 @@ function harness(options: HarnessOptions = {}): Harness {
     },
   } as unknown as ClientContext;
 
+  const config = options.config
+    ?? (options.seatSurfaces !== undefined ? { seatSurfaces: options.seatSurfaces } : undefined);
+
   const runtime = createRuntime({
     ctx,
     React: {
@@ -339,7 +375,7 @@ function harness(options: HarnessOptions = {}): Harness {
     },
     platform: options.platform ?? "macos",
     document,
-    ...(options.seatSurfaces === undefined ? {} : { config: { seatSurfaces: options.seatSurfaces } }),
+    ...(config === undefined ? {} : { config }),
   });
 
   return {
@@ -399,6 +435,55 @@ function commandPanel(h: Harness): CommandPanelService {
   return service;
 }
 
+/** A sessions fake whose list snapshot can be swapped and announced live. */
+function liveSessions(initial: ReturnType<typeof sessionList>) {
+  let list = initial;
+  const listeners = new Set<() => void>();
+  const sessions = {
+    ...fakeSessionsWithScope(),
+    list: {
+      getSnapshot: () => list,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    },
+  };
+  return {
+    sessions,
+    settle: (next: ReturnType<typeof sessionList>) => {
+      list = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+/** A workspaces fake whose list snapshot can be swapped and announced live. */
+function liveWorkspaces(initial: WorkspaceSnapshot) {
+  let snapshot = initial;
+  const listeners = new Set<() => void>();
+  const service: WorkspacesService = {
+    list: {
+      getSnapshot: () => snapshot,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    },
+  };
+  return {
+    service,
+    settle: (next: WorkspaceSnapshot) => {
+      snapshot = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 /** Resolve one registered command the way the host would. */
 function runCommand(h: Harness, id: string): void {
   const command = h.commands.find(entry => entry.id === id);
@@ -409,14 +494,16 @@ function runCommand(h: Harness, id: string): void {
 }
 
 describe("runtime assembly", () => {
-  it("registers the three mode commands with their ids and modal scope", () => {
+  it("registers the four mode commands with their ids and modal scope", () => {
     const h = harness();
     expect(h.commands.map(command => command.id)).toEqual([
       "command-panel.navigate",
       "command-panel.commands",
       "command-panel.switch",
+      "command-panel.recent",
     ]);
     for (const command of h.commands) expect(command.modals).toContain(PANEL_MODAL);
+    expect(h.commands.find(command => command.id === "command-panel.recent")?.aliases).toContain("recents");
   });
 
   it("provides one commandPanel service across repeated apply and unloads only its own registration", () => {
@@ -459,6 +546,56 @@ describe("runtime assembly", () => {
     expect(info).toHaveBeenCalled();
     info.mockRestore();
   });
+
+  it("claims ⌘⇧O once the shortcut config is ready and the key is free", async () => {
+    const h = harness();
+    await vi.waitFor(() =>
+      expect(h.shortcuts.edit).toHaveBeenCalledWith(
+        { type: "set", id: "command-panel.recent", binding: { code: "KeyO", modifiers: ["primary", "shift"] } },
+        4,
+      ),
+    );
+  });
+
+  it("clears the holder before claiming ⌘⇧O when takeoverRecent is on", async () => {
+    // The first two ⌘⇧O reads answer "workspace.add holds it" — the claim's
+    // own probe and the holder lookup; the third, after the clear, is free.
+    const h = harness({ config: { takeoverRecent: true }, recentHolds: 2 });
+    await vi.waitFor(() =>
+      expect(h.shortcuts.edit).toHaveBeenCalledWith(
+        { type: "set", id: "command-panel.recent", binding: { code: "KeyO", modifiers: ["primary", "shift"] } },
+        4,
+      ),
+    );
+    const calls = h.shortcuts.edit.mock.calls.map(([call]) => call);
+    expect(calls.filter(call => call.binding === null)).toEqual([
+      { type: "set", id: "workspace.add", binding: null },
+    ]);
+    expect(calls.findIndex(call => call.binding === null)).toBeLessThan(
+      calls.findIndex(call => call.id === "command-panel.recent"),
+    );
+  });
+
+  it("leaves ⌘⇧O unbound and says so when no takeover flag is set", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const h = harness({ recentHolds: Infinity });
+    await vi.waitFor(() => expect(info).toHaveBeenCalled());
+    expect(h.shortcuts.edit.mock.calls.filter(([call]) => call.id === "command-panel.recent")).toEqual([]);
+    expect(h.shortcuts.edit.mock.calls.filter(([call]) => call.binding === null)).toEqual([]);
+    info.mockRestore();
+  });
+
+  it("does not rewrite ⌘⇧O when it is already the panel's own binding", async () => {
+    const h = harness({
+      recentShortcut: { binding: { code: "KeyO", modifiers: ["meta", "shift"] as const }, keys: ["⇧", "⌘", "O"] },
+    });
+    await vi.waitFor(() => expect(h.shortcuts.edit).toHaveBeenCalledTimes(2));
+    // The claim pass is a promise chain; a macrotask boundary lets its tail
+    // (the recent target's skip) settle before the count is read.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(h.shortcuts.edit).toHaveBeenCalledTimes(2);
+    expect(h.shortcuts.edit.mock.calls.filter(([call]) => call.id === "command-panel.recent")).toEqual([]);
+  });
 });
 
 describe("panel lifecycle", () => {
@@ -491,6 +628,18 @@ describe("panel lifecycle", () => {
     runCommand(h, "command-panel.navigate");
     runCommand(h, "command-panel.navigate");
     expect(h.store.getSnapshot().open).toBe(false);
+  });
+
+  it("opens the recent mode with the session list already on screen", async () => {
+    const h = harness();
+    runCommand(h, "command-panel.recent");
+
+    expect(h.store.getSnapshot().model.mode).toBe("recent");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+    expect(h.store.getSnapshot().rows.map(row => row.label)).toEqual([
+      SESSION_B.displayTitle,
+      SESSION_A.displayTitle,
+    ]);
   });
 
   it("puts the catalogue ahead of the host commands in the command mode", async () => {
@@ -804,6 +953,151 @@ describe("the heavier confirm in switch mode", () => {
     expect(h.inserted).toEqual([]);
     expect(h.workbench.openViewOrSwitch).not.toHaveBeenCalled();
     expect(h.store.getSnapshot().open).toBe(true);
+    h.runtime.dispose();
+  });
+});
+
+describe("the recent mode", () => {
+  it("opens the highlighted session on Enter", async () => {
+    const h = harness();
+    h.verbs.switchMode("recent");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+
+    const index = h.store.getSnapshot().rows.findIndex(row => row.key === `session:${SESSION_B.id}`);
+    expect(index).toBeGreaterThan(-1);
+    h.verbs.highlight(index);
+    h.verbs.acceptActive();
+
+    expect(h.uiWorkspace.openSession).toHaveBeenCalledWith(SESSION_B.id);
+    expect(h.store.getSnapshot().open).toBe(false);
+    h.runtime.dispose();
+  });
+
+  it("answers ⌘↵ with the same action: every row is already a destination", async () => {
+    const h = harness();
+    h.verbs.switchMode("recent");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+
+    h.verbs.acceptFirst();
+
+    expect(h.uiWorkspace.openSession).toHaveBeenCalledWith(SESSION_B.id);
+    h.runtime.dispose();
+  });
+
+  it("reloads when the session catalogue settles", async () => {
+    const live = liveSessions(sessionList([SESSION_A]));
+    const h = harness({ sessions: live.sessions });
+    h.verbs.switchMode("recent");
+    await vi.waitFor(() =>
+      expect(h.store.getSnapshot().rows.map(row => row.label)).toEqual([SESSION_A.displayTitle]),
+    );
+
+    live.settle(sessionList([SESSION_A, SESSION_B]));
+    await vi.waitFor(() =>
+      expect(h.store.getSnapshot().rows.map(row => row.label)).toEqual([
+        SESSION_B.displayTitle,
+        SESSION_A.displayTitle,
+      ]),
+    );
+    h.runtime.dispose();
+  });
+
+  it("reloads when a pin moves without any summary change", async () => {
+    const live = liveWorkspaces(workspaceSnapshot());
+    const h = harness({ workspaceService: live.service });
+    h.verbs.switchMode("recent");
+    await vi.waitFor(() =>
+      expect(h.store.getSnapshot().rows.map(row => row.label)).toEqual([
+        SESSION_B.displayTitle,
+        SESSION_A.displayTitle,
+      ]),
+    );
+
+    // Pinning A touches only the registry's pin set: same titles, same session
+    // counts, same updatedAt readings. The panel must reorder immediately, not
+    // wait for the minute tick.
+    live.settle({ ...workspaceSnapshot(), pinnedSessionIds: [SESSION_A.id] });
+    await vi.waitFor(() =>
+      expect(h.store.getSnapshot().rows.map(row => row.label)).toEqual([
+        SESSION_A.displayTitle,
+        SESSION_B.displayTitle,
+      ]),
+    );
+    h.runtime.dispose();
+  });
+});
+
+describe("the switch mode's opening highlight", () => {
+  /** A list where the session on screen is B, who lives in the second workspace. */
+  function bOnScreen(): Record<string, unknown> {
+    return {
+      ...fakeSessionsWithScope(),
+      list: {
+        getSnapshot: () =>
+          sessionList([
+            { ...SESSION_A, retainedBy: { mainView: 0 } },
+            { ...SESSION_B, retainedBy: { mainView: 1 } },
+          ]),
+        subscribe: () => () => undefined,
+      },
+    };
+  }
+
+  it("seats the highlight on the workspace holding the session on screen", async () => {
+    const h = harness({ sessions: bOnScreen() });
+    runCommand(h, "command-panel.switch");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+
+    const { rows, model } = h.store.getSnapshot();
+    expect(rows[model.highlight]?.key).toBe("workspace:ws-two");
+    h.runtime.dispose();
+  });
+
+  it("re-seats it on a fresh open, not only on the first one", async () => {
+    const h = harness({ sessions: bOnScreen() });
+    runCommand(h, "command-panel.switch");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+    h.verbs.highlight(0);
+
+    // Close, then open again: the second open starts from the cached rows, so
+    // the seating has to survive that path too, not just the first load.
+    runCommand(h, "command-panel.switch");
+    expect(h.store.getSnapshot().open).toBe(false);
+    runCommand(h, "command-panel.switch");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+
+    const { rows, model } = h.store.getSnapshot();
+    expect(rows[model.highlight]?.key).toBe("workspace:ws-two");
+    h.runtime.dispose();
+  });
+
+  it("keeps the first row when the session on screen belongs to no workspace", async () => {
+    const h = harness({
+      sessions: bOnScreen(),
+      workspaces: workspaceSnapshot([{ ...WORKSPACE_ONE, sessionIds: [SESSION_A.id] }], []),
+    });
+    runCommand(h, "command-panel.switch");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+
+    const { rows, model } = h.store.getSnapshot();
+    expect(model.highlight).toBe(0);
+    expect(rows[0]?.key).toBe("workspace:ws-one");
+    h.runtime.dispose();
+  });
+
+  it("lets the typed query keep deciding the highlight", async () => {
+    const h = harness({ sessions: bOnScreen() });
+    runCommand(h, "command-panel.switch");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+
+    h.verbs.setQuery("dsh");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+
+    // The query is the ranking authority again: B's title "dsh 插件市场调研"
+    // out-prefixes the longer workspace label, and the seat must not overrule it.
+    const { rows, model } = h.store.getSnapshot();
+    expect(model.highlight).toBe(0);
+    expect(rows[0]?.key).toBe("session:sess-b");
     h.runtime.dispose();
   });
 });
@@ -1902,30 +2196,6 @@ describe("archive view", () => {
 });
 
 describe("switch-mode status freshness", () => {
-  function liveSessions(initial: ReturnType<typeof sessionList>) {
-    let list = initial;
-    const listeners = new Set<() => void>();
-    const sessions = {
-      ...fakeSessionsWithScope(),
-      list: {
-        getSnapshot: () => list,
-        subscribe: (listener: () => void) => {
-          listeners.add(listener);
-          return () => {
-            listeners.delete(listener);
-          };
-        },
-      },
-    };
-    return {
-      sessions,
-      settle: (next: ReturnType<typeof sessionList>) => {
-        list = next;
-        for (const listener of listeners) listener();
-      },
-    };
-  }
-
   function workspaceRow(h: Harness) {
     return h.store.getSnapshot().rows.find(row => row.label === "dsh-plugins");
   }

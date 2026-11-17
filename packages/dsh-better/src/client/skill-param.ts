@@ -15,6 +15,10 @@
  * characters to the right the moment anything is attached before the parameter,
  * so the span is translated here rather than guessed at the call site.
  *
+ * The panel's keys are decided here too: which arrow claims a row and which
+ * backtracks the token is one decision, and splitting it between a keymap and a
+ * DOM listener would let the two drift.
+ *
  * @module dsh-better/skill-param
  */
 
@@ -157,4 +161,69 @@ export function paramCompletionSpan(
  */
 export function paramCompletionText(flag: string): string {
   return `${flag} `;
+}
+
+/**
+ * What the parameter panel does with a key.
+ *
+ * `pass` means the host keeps the key. A panel with no matching row has nothing
+ * to choose and nothing to unwind, so it must not claim a key: the arrows would
+ * then stop moving the composer's caret even though the list on screen says
+ * nothing can be selected.
+ *
+ * The choice gesture is Right alone. Enter keeps submitting the draft and Tab
+ * keeps moving focus: a flag left half-typed must stay a draft the user can
+ * leave by sending, and the click and Right both already take a row.
+ *
+ * A composing key belongs to the input method, which may be using it to walk
+ * its own candidate window.
+ * @param key - the key that was pressed.
+ * @param params - the skill's parameters, unfiltered.
+ * @param query - the token being typed.
+ * @param composing - whether an input method is composing.
+ * @returns `insert` for Right with a row to take, `move` for an arrow with a
+ *   row to move to, `delete` for the Left backtrack, `pass` for everything the
+ *   host should keep.
+ */
+export function paramKeyAction(
+  key: string,
+  params: readonly SkillParam[],
+  query: string,
+  composing: boolean,
+): "insert" | "move" | "delete" | "pass" {
+  if (composing) return "pass";
+  if (key !== "ArrowUp" && key !== "ArrowDown" && key !== "ArrowLeft" && key !== "ArrowRight") return "pass";
+  if (filterParams(params, query).length === 0) return "pass";
+  if (key === "ArrowRight") return "insert";
+  if (key === "ArrowLeft") return "delete";
+  return "move";
+}
+
+/**
+ * The span that deletes the draft's last character, in detect coordinates.
+ *
+ * Left means "undo one character of what I typed", and the panel only opens on
+ * a token at the end of the draft, so that character is always the draft's own
+ * last one. The span goes through the same chip translation as a completion: a
+ * chip before the token is one character in the editor and several in the
+ * draft, so deleting at a draft offset would land one short. An empty draft, or
+ * an offset that falls inside a chip, has no honest answer and deletes nothing.
+ * @param draft - the composer's current text, in clipboard coordinates.
+ * @param occurrences - the attachment chips, in draft order.
+ * @param draftRev - the revision the draft belongs to, so the editor can
+ *   reject a span computed against a stale draft.
+ * @returns the range to replace with nothing, or undefined when it cannot be
+ *   mapped.
+ */
+export function paramBackspaceSpan(
+  draft: string,
+  occurrences: readonly OccurrenceLike[],
+  draftRev: number,
+): ParamCompletionSpan | undefined {
+  if (draft === "") return undefined;
+  const start = detectOffset(draft.length - 1, occurrences);
+  if (start === undefined) return undefined;
+  const end = detectOffset(draft.length, occurrences);
+  if (end === undefined || start >= end) return undefined;
+  return { start, end, draftRev };
 }

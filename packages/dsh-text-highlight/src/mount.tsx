@@ -21,7 +21,7 @@ import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, lineNumbers } from "@codemirror/view";
 import { syntaxHighlighting } from "@codemirror/language";
 
-import type { LanguageHandle, LanguageMountOptions } from "./contract.ts";
+import type { LanguageHandle, LanguageMountOptions, QuoteSelection } from "./contract.ts";
 import { SYNTAX_HIGHLIGHT } from "./style.ts";
 
 /** What one mount needs: the page text, its path, and its first line number. */
@@ -74,6 +74,10 @@ const editorTheme = EditorView.theme(
  */
 export function mountReadOnly(host: HTMLElement, options: ReadOnlyOptions, grammar: Extension): ReadOnlyHandle {
   const gutter = new Compartment();
+  // The page's first line, kept current across updates: the selection facts
+  // are whole-document, and the gutter's offset is the only place that knows
+  // which page the editor holds right now.
+  let currentOffset = options.offset;
   const view = new EditorView({
     parent: host,
     state: EditorState.create({
@@ -88,8 +92,35 @@ export function mountReadOnly(host: HTMLElement, options: ReadOnlyOptions, gramm
       ],
     }),
   });
+  const selection = (): QuoteSelection => {
+    const main = view.state.selection.main;
+    const doc = view.state.doc;
+    const fromLine = doc.lineAt(main.from).number;
+    let toLine = doc.lineAt(main.to).number;
+    // A selection ending exactly at a line's start covers through the previous
+    // line: quoting the line it merely reached would name text never selected.
+    if (main.to > main.from && doc.lineAt(main.to).from === main.to) toLine -= 1;
+    return {
+      fromLine: currentOffset + fromLine - 1,
+      toLine: currentOffset + toLine - 1,
+      empty: main.empty,
+    };
+  };
+  // The channel is opt-in per mount: a consumer that hands no quote option
+  // keeps the native menu, so sharing this mount cannot leak a menu into a
+  // surface that never asked for one.
+  const quoteMenu = options.quote?.menu;
+  const onContextMenu =
+    quoteMenu === undefined
+      ? undefined
+      : (event: MouseEvent): void => {
+          event.preventDefault();
+          quoteMenu({ x: event.clientX, y: event.clientY }, selection());
+        };
+  if (onContextMenu !== undefined) host.addEventListener("contextmenu", onContextMenu);
   return {
     update(text, offset) {
+      currentOffset = offset;
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: text },
         effects: gutter.reconfigure(lineNumbers({ formatNumber: line => String(line + offset - 1) })),
@@ -114,7 +145,9 @@ export function mountReadOnly(host: HTMLElement, options: ReadOnlyOptions, gramm
       const head = view.state.selection.main.head;
       view.dispatch({ selection: { anchor: head } });
     },
+    selection,
     destroy() {
+      if (onContextMenu !== undefined) host.removeEventListener("contextmenu", onContextMenu);
       view.destroy();
     },
   };

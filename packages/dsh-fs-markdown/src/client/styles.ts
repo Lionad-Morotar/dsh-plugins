@@ -248,6 +248,7 @@ export const MARKDOWN_STYLES = `
   overflow-wrap: normal;
 }
 .fmd-table th {
+  position: relative;
   background: var(--fmd-panel);
   font-weight: 600;
 }
@@ -255,6 +256,34 @@ export const MARKDOWN_STYLES = `
    slash and hyphen; the wide table scrolls instead of shredding identifiers. */
 .fmd-table .fmd-code {
   white-space: nowrap;
+}
+/* A column edge: the hit strip lives inside the header cell's box, so the
+   cell is the position context and the strip straddles the column boundary.
+   The strip paints nothing until pointed at, because the header is dense with
+   text and a permanent rule would read as a border. */
+.fmd-table-col-handle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 4px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.fmd-table-col-handle:hover,
+.fmd-table-col-handle:focus {
+  border-right: 2px solid var(--fmd-border);
+}
+.fmd-table-col-handle:focus-visible {
+  outline: 2px solid var(--fmd-accent, currentColor);
+  outline-offset: -2px;
+}
+/* While a drag is live the pointer is a width gesture everywhere it crosses:
+   text under it must not select, and every cursor says what is happening.
+   Same semantics as the git pane's gx-col-resizing. */
+body.fmd-col-resizing {
+  user-select: none;
+  cursor: col-resize;
 }
 
 /* The read-only degradation: the note sits above the text rather than over it,
