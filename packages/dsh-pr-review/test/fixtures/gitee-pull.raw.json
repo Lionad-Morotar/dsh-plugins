@@ -1,0 +1,26 @@
+{
+  "number": 51,
+  "title": "feat(apps): unify dashboard layout and tab styles",
+  "body": "## What\n\nUnify the dashboard layout and the tab styles across apps.\n\n## Why\n\nThe two surfaces drifted after the layout refactor.\n",
+  "state": "open",
+  "draft": false,
+  "mergeable": true,
+  "created_at": "2026-11-12T14:00:00+08:00",
+  "updated_at": "2026-11-16T10:00:00+08:00",
+  "user": { "login": "teammate-a", "name": "Teammate A" },
+  "head": {
+    "label": "teammate-a:feature/dashboard-style",
+    "ref": "feature/dashboard-style",
+    "sha": "c50a3b77d94e2f1a8b6c5d4e3f2a1b0c9d8e7f6a",
+    "repo": { "full_name": "acme/widget" }
+  },
+  "base": {
+    "label": "acme:develop",
+    "ref": "develop",
+    "sha": "89eb5416a1b2c3d4e5f60718293a4b5c6d7e8f90"
+  },
+  "assignees": [
+    { "login": "reviewer-a", "accept": true, "code_owner": false },
+    { "login": "reviewer-b", "accept": false, "code_owner": true }
+  ]
+}
