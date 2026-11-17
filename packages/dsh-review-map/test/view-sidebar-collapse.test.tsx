@@ -19,7 +19,7 @@ import type { ChangedFile, ReviewSnapshot, ReviewSnapshotResult } from "../src/s
 
 /** The strings the entry would resolve, with the collapse copy included. */
 const STRINGS: ReviewMapViewStrings = {
-  title: "评审",
+  title: "本地评审",
   repoFallback: "未知仓库",
   scopeWorktree: "未提交",
   scopeBranch: "分支对比",
