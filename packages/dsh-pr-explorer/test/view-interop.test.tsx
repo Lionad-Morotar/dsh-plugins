@@ -29,7 +29,7 @@ import type {
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const STRINGS: PrExplorerViewStrings = {
-  title: "PR",
+  title: "分支对比",
   repoFallback: "未知仓库",
   baseLabel: "base",
   headLabel: "head",

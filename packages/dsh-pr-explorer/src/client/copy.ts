@@ -14,7 +14,7 @@
  * view, so a language that puts the value first can say so.
  */
 export const ZH: Record<string, string> = {
-  "pr-explorer.tabTitle": "PR",
+  "pr-explorer.tabTitle": "分支对比",
 
   // Header
   "pr-explorer.repoFallback": "未知仓库",
@@ -82,7 +82,7 @@ export const ZH: Record<string, string> = {
 };
 
 export const EN: Record<string, string> = {
-  "pr-explorer.tabTitle": "PR",
+  "pr-explorer.tabTitle": "Branch Compare",
 
   // Header
   "pr-explorer.repoFallback": "Unknown repository",

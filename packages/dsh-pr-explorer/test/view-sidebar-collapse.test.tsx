@@ -19,7 +19,7 @@ import type { CompareSnapshot, CompareSnapshotResult, PrFileDiffResult, RefListi
 
 /** The strings the entry would resolve, with the collapse copy included. */
 const STRINGS: PrExplorerViewStrings = {
-  title: "PR",
+  title: "分支对比",
   repoFallback: "未知仓库",
   baseLabel: "base",
   headLabel: "head",

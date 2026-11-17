@@ -33,7 +33,7 @@ import type {
 
 /** The strings the entry would resolve, spelled out so a case can read them. */
 const STRINGS: PrExplorerViewStrings = {
-  title: "PR",
+  title: "分支对比",
   repoFallback: "未知仓库",
   baseLabel: "base",
   headLabel: "head",
