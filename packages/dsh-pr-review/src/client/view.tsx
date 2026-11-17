@@ -32,26 +32,23 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type ReactElement,
-  type ReactNode,
 } from "react";
 
-import type { TokenSpan } from "dsh-text-highlight/contract.ts";
-
 import { createHttpRuntime, type PrReviewRuntime } from "./runtime.ts";
-import { createDiffHighlighter, NO_HIGHLIGHT, type DiffHighlight, type DiffHighlighter } from "./highlight.ts";
+import { createDiffHighlighter, type DiffHighlighter } from "./highlight.ts";
+import { createDetailSurface, type DetailModule, type DetailSurface } from "./detail.ts";
+
+export type { DetailModule, DetailSurface } from "./detail.ts";
 import {
   branchLabel,
   churnText,
-  diffLayout,
   fileChurn,
   fill,
-  formatBytes,
   parseRepoInput,
   pullAuthor,
   sortFiles,
@@ -59,13 +56,13 @@ import {
   splitPath,
   stateKey,
   statusMark,
-  type DiffRow,
 } from "./model.ts";
 import type {
   CompareFile,
   CompareFileStatus,
   CredentialStatus,
   FileDiff,
+  PrComment,
   PrReviewErrorCode,
   PullSummary,
 } from "../shared.ts";
@@ -119,6 +116,8 @@ export interface PrReviewViewStrings {
   readonly errorBadRequest: string;
   readonly errorUnreadable: string;
   readonly errorUnknown: string;
+  readonly commentsGeneral: string;
+  readonly detailUnavailable: string;
 }
 
 /** What the factory is handed. */
@@ -128,6 +127,8 @@ export interface PrReviewViewOptions {
   readonly runtime?: PrReviewRuntime;
   /** The token source; tests inject a fake, the tab uses the lazy chunk. */
   readonly highlighter?: DiffHighlighter;
+  /** The detail component source; tests inject the chunk, the tab fetches it. */
+  readonly detail?: DetailSurface;
 }
 
 /** Owner props the host passes to a `conversation.view` entry. */
@@ -154,6 +155,13 @@ type DiffPhase =
   | { readonly kind: "idle" }
   | { readonly kind: "loading" }
   | { readonly kind: "ready"; readonly diff: FileDiff }
+  | { readonly kind: "error"; readonly code: PrReviewErrorCode };
+
+/** The selected pull's comments phase; threads are the chunk's reading. */
+type CommentsPhase =
+  | { readonly kind: "idle" }
+  | { readonly kind: "loading" }
+  | { readonly kind: "ready"; readonly comments: readonly PrComment[] }
   | { readonly kind: "error"; readonly code: PrReviewErrorCode };
 
 /** What one conversation remembers across tab switches. */
@@ -343,147 +351,6 @@ function FileRow({
 }
 
 /**
- * One line's text with its token spans painted in.
- *
- * The text stays one selectable whole: spans are children of the row's text
- * node, never a replacement of it, so a reader's copy carries the line even
- * while the colours are still loading.
- */
-function DiffText({ text, spans }: { readonly text: string; readonly spans: readonly TokenSpan[] | undefined }): ReactElement {
-  if (spans === undefined || spans.length === 0) return <>{text}</>;
-  const nodes: ReactNode[] = [];
-  let cursor = 0;
-  spans.forEach((span, index) => {
-    if (span.from > cursor) nodes.push(text.slice(cursor, span.from));
-    nodes.push(
-      <span key={index} className={span.className}>
-        {text.slice(span.from, span.to)}
-      </span>,
-    );
-    cursor = span.to;
-  });
-  if (cursor < text.length) nodes.push(text.slice(cursor));
-  return <>{nodes}</>;
-}
-
-/**
- * One file's diff, in whichever shape the host answered with.
- *
- * The rows and the highlight plan come from one walk (`diffLayout`), so a row
- * cannot be coloured from another row's tokens. A whole-file view keeps both
- * line-number gutters: a reviewer cross-references the old number against the
- * base branch, and hiding it would force them to count. An added file is the
- * exception — one side, one gutter, no sign, no tint, because every line being
- * new is the header's `+N` said once already.
- */
-function DiffBody({
-  diff,
-  strings,
-  highlighter,
-}: {
-  readonly diff: FileDiff;
-  readonly strings: PrReviewViewStrings;
-  readonly highlighter: DiffHighlighter;
-}): ReactElement {
-  const layout = useMemo(() => diffLayout(diff), [diff]);
-  const [tokens, setTokens] = useState<DiffHighlight>(NO_HIGHLIGHT);
-  const bodyRef = useRef<HTMLDivElement>(null);
-
-  // Opening a file lands on its first change, with a little context above it.
-  // Only a whole-file view needs hunting: a hunk list already starts at the
-  // first change, and a one-sided file starts at its first line.
-  useLayoutEffect(() => {
-    const body = bodyRef.current;
-    if (body === null) return;
-    const changed =
-      layout.mode === "full"
-        ? body.querySelector<HTMLElement>('[data-testid="diff-line"][data-kind="add"],[data-testid="diff-line"][data-kind="del"]')
-        : null;
-    if (changed === null) {
-      body.scrollTop = 0;
-      return;
-    }
-    const offset = changed.getBoundingClientRect().top - body.getBoundingClientRect().top;
-    body.scrollTop = Math.max(0, body.scrollTop + offset - 60);
-  }, [layout]);
-
-  useEffect(() => {
-    const plan = layout.highlight;
-    if (plan === null) return;
-    let live = true;
-    setTokens(NO_HIGHLIGHT);
-    highlighter.highlight(diff.path, plan).then(
-      next => {
-        if (live) setTokens(next);
-      },
-      () => {
-        if (live) setTokens(NO_HIGHLIGHT);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [layout, diff.path, highlighter]);
-
-  if (diff.kind === "binary") {
-    const size = diff.bytes === null ? strings.diffUnknownSize : formatBytes(diff.bytes);
-    return <p data-rm="diff-binary">{fill(strings.diffBinary, { size })}</p>;
-  }
-
-  const rows = layout.rows;
-  if (rows.length === 0) return <p data-rm="diff-nochange">{strings.diffNoChange}</p>;
-  const singleGutter = layout.mode === "file";
-  const firstChangeKey =
-    layout.mode === "full"
-      ? rows.find((row): row is Extract<DiffRow, { kind: "line" }> => row.kind === "line" && row.lineKind !== "context")?.key
-      : undefined;
-
-  return (
-    <>
-      {diff.kind === "text" && diff.truncated ? (
-        <p data-rm="diff-truncated" data-testid="diff-truncated">
-          {strings.diffTruncated}
-        </p>
-      ) : null}
-      <div data-rm="diff" data-testid="pr-diff-body" data-mode={layout.mode} ref={bodyRef} data-page-keys="own" tabIndex={-1}>
-        {rows.map(row =>
-          row.kind === "hunk" ? (
-            <div key={`hunk:${row.header}`} data-rm="diff-hunk" data-testid="diff-hunk">
-              {row.header}
-            </div>
-          ) : (
-            <div
-              key={row.key}
-              data-rm="diff-line"
-              data-testid="diff-line"
-              data-kind={row.lineKind}
-              {...(row.key === firstChangeKey ? { "data-first-change": "true" } : {})}
-            >
-              {singleGutter ? null : (
-                <span data-rm="diff-old" data-testid="diff-old">
-                  {row.oldLine ?? ""}
-                </span>
-              )}
-              <span data-rm="diff-new" data-testid="diff-new">
-                {singleGutter ? row.newLine ?? row.oldLine : row.newLine ?? ""}
-              </span>
-              {singleGutter ? null : (
-                <span data-rm="diff-sign" data-testid="diff-sign">
-                  {row.sign}
-                </span>
-              )}
-              <span data-rm="diff-text" data-testid="diff-text">
-                <DiffText text={row.text} spans={tokens.get(row.key)} />
-              </span>
-            </div>
-          ),
-        )}
-      </div>
-    </>
-  );
-}
-
-/**
  * Build the conversation view component.
  * @param options - the strings the entry resolved, and the host seam.
  * @returns a component the slot registry can mount.
@@ -492,6 +359,7 @@ export function createPrReviewView({
   strings,
   runtime = createHttpRuntime(),
   highlighter = createDiffHighlighter(),
+  detail = createDetailSurface(),
 }: PrReviewViewOptions): (props: ConversationViewProps) => ReactElement {
   const memoryRegistry = createMemoryRegistry();
 
@@ -504,6 +372,9 @@ export function createPrReviewView({
     const [filesPhase, setFilesPhase] = useState<FilesPhase>({ kind: "idle" });
     const [selectedFile, setSelectedFile] = useState<string | undefined>(memory.file);
     const [diffPhase, setDiffPhase] = useState<DiffPhase>({ kind: "idle" });
+    const [commentsPhase, setCommentsPhase] = useState<CommentsPhase>({ kind: "idle" });
+    const [detailModule, setDetailModule] = useState<DetailModule | undefined>(undefined);
+    const [detailFailed, setDetailFailed] = useState(false);
     // The identity of the newest request of each kind. A response whose id is
     // not the current one answers a question the reader has already moved on
     // from.
@@ -511,6 +382,7 @@ export function createPrReviewView({
     const credentialRequest = useRef(0);
     const filesRequest = useRef(0);
     const diffRequest = useRef(0);
+    const commentsRequest = useRef(0);
     const lastSession = useRef<string | undefined>(sessionId);
 
     /**
@@ -587,6 +459,7 @@ export function createPrReviewView({
         setPhase({ kind: "idle" });
         setFilesPhase({ kind: "idle" });
         setDiffPhase({ kind: "idle" });
+        setCommentsPhase({ kind: "idle" });
       }
       const id = ++credentialRequest.current;
       runtime
@@ -645,6 +518,67 @@ export function createPrReviewView({
           if (id === filesRequest.current) setFilesPhase({ kind: "error", code: "unreadable" });
         });
     }, [selectedPull, runtime, memory, openDiff]);
+
+    // The detail chunk loads when a pull is selected, alongside the files
+    // request: it is a local fetch and the files are a remote one, so the
+    // component is ready before there is anything to draw. A failed load is
+    // retryable by reselecting the pull — the loader drops a rejected request.
+    useEffect(() => {
+      if (selectedPull === undefined) return;
+      let live = true;
+      setDetailFailed(false);
+      detail.load().then(
+        module => {
+          if (!live) return;
+          module.ensureStyles();
+          setDetailModule(module);
+        },
+        () => {
+          if (!live) return;
+          setDetailModule(undefined);
+          setDetailFailed(true);
+        },
+      );
+      return () => {
+        live = false;
+      };
+    }, [selectedPull, detail]);
+
+    // The selected pull's comments, fetched beside its files. A failure is a
+    // state line under the meta header, not a broken diff: the change is still
+    // readable without its conversation.
+    useEffect(() => {
+      if (selectedPull === undefined) {
+        commentsRequest.current += 1;
+        setCommentsPhase({ kind: "idle" });
+        return;
+      }
+      const parsed = parseRepoInput(memory.repo ?? "");
+      if (parsed === undefined) return;
+      const id = ++commentsRequest.current;
+      setCommentsPhase({ kind: "loading" });
+      runtime
+        .loadComments(parsed.owner, parsed.repo, selectedPull.number)
+        .then(result => {
+          if (id !== commentsRequest.current) return;
+          if (!result.ok) {
+            setCommentsPhase({ kind: "error", code: result.error });
+            return;
+          }
+          setCommentsPhase({ kind: "ready", comments: result.comments });
+        })
+        .catch(() => {
+          if (id === commentsRequest.current) setCommentsPhase({ kind: "error", code: "unreadable" });
+        });
+    }, [selectedPull, runtime, memory]);
+
+    const commentsReady = commentsPhase.kind === "ready" ? commentsPhase.comments : undefined;
+    const commentIndex = useMemo(
+      () => (detailModule !== undefined && commentsReady !== undefined ? detailModule.indexComments(commentsReady) : undefined),
+      [detailModule, commentsReady],
+    );
+    const ThreadList = detailModule?.ThreadList;
+    const DiffBodyComponent = detailModule?.DiffBody;
 
     /** Select one pull row, remembering it for the next mount. */
     const select = useCallback(
@@ -851,6 +785,17 @@ export function createPrReviewView({
                 ) : (
                   <>
                     <MetaHeader pull={selectedPull} strings={strings} />
+                    {commentsPhase.kind === "error" ? (
+                      <p data-rm="comments-error" data-testid="comments-error">
+                        {errorText(commentsPhase.code, strings)}
+                      </p>
+                    ) : null}
+                    {commentIndex !== undefined && commentIndex.general.length > 0 && ThreadList !== undefined ? (
+                      <div data-rm="general-comments" data-testid="general-comments">
+                        <h3 data-rm="general-title">{strings.commentsGeneral}</h3>
+                        <ThreadList threads={commentIndex.general} />
+                      </div>
+                    ) : null}
                     <div data-rm="review-split">
                       <div data-rm="files-pane">
                         {filesPhase.kind === "loading" ? <p data-rm="loading">{strings.loading}</p> : null}
@@ -905,12 +850,22 @@ export function createPrReviewView({
                           <p data-rm="error">{fileErrorText(diffPhase.code, strings)}</p>
                         ) : null}
                         {diffPhase.kind === "ready" ? (
-                          <DiffBody
-                            key={diffPhase.diff.path}
-                            diff={diffPhase.diff}
-                            strings={strings}
-                            highlighter={highlighter}
-                          />
+                          detailFailed ? (
+                            <p data-rm="error" data-testid="detail-unavailable">
+                              {strings.detailUnavailable}
+                            </p>
+                          ) : DiffBodyComponent === undefined ? (
+                            <p data-rm="loading">{strings.loading}</p>
+                          ) : (
+                            <DiffBodyComponent
+                              key={diffPhase.diff.path}
+                              diff={diffPhase.diff}
+                              strings={strings}
+                              highlighter={highlighter}
+                              threadsByLine={commentIndex?.byLine}
+                              ThreadList={ThreadList}
+                            />
+                          )
                         ) : null}
                       </div>
                     </div>

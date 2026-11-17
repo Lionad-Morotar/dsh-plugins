@@ -22,6 +22,7 @@ import {
 } from "../src/host/routes.ts";
 import { ROUTE_PREFIX } from "../src/shared.ts";
 import type {
+  CommentsResult,
   CompareFilesResult,
   CredentialStatus,
   FileDiffResult,
@@ -63,9 +64,25 @@ const DIFF: FileDiffResult = {
   diff: { kind: "text", path: "src/a.ts", hunks: [], truncated: false },
 };
 
+const COMMENTS: CommentsResult = {
+  ok: true,
+  comments: [
+    {
+      id: 901,
+      path: "src/a.ts",
+      newLine: 4,
+      body: "narrow the union",
+      authorLogin: "reviewer-a",
+      authorName: "Reviewer A",
+      createdAt: "2026-11-16T10:20:00+08:00",
+      inReplyToId: null,
+    },
+  ],
+};
+
 /** One recorded call into the data layer. */
 interface Call {
-  readonly kind: "credential" | "pulls" | "pull" | "files" | "diff";
+  readonly kind: "credential" | "pulls" | "pull" | "files" | "diff" | "comments";
   readonly query?: Record<string, string | number>;
 }
 
@@ -91,6 +108,10 @@ function deps(overrides: Partial<PrReviewRouteDeps> = {}) {
     async loadDiff(query) {
       calls.push({ kind: "diff", query: { ...query } });
       return DIFF;
+    },
+    async loadComments(query) {
+      calls.push({ kind: "comments", query: { ...query } });
+      return COMMENTS;
     },
     ...overrides,
   };
@@ -326,6 +347,74 @@ describe("the diff route", () => {
     expect(response.status).toBe(500);
     expect(JSON.stringify(response.body)).not.toContain("pat-secret");
     expect(response.body).toEqual({ ok: false, error: "unreadable" });
+  });
+});
+
+describe("the comments route", () => {
+  it("answers with the flat comments the data layer produced", async () => {
+    const { deps: d, calls } = deps();
+
+    const response = await handlePrReviewRequest(d, get(`${ROUTE_PREFIX}/comments?owner=acme&repo=widget&number=51`));
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual(COMMENTS);
+    expect(calls).toEqual([{ kind: "comments", query: { owner: "acme", repo: "widget", number: 51 } }]);
+  });
+
+  it("rejects missing or malformed arguments with 400, before any read", async () => {
+    const { deps: d, calls } = deps();
+    const bad = [
+      `${ROUTE_PREFIX}/comments`,
+      `${ROUTE_PREFIX}/comments?owner=acme&repo=widget`,
+      `${ROUTE_PREFIX}/comments?owner=acme&repo=widget&number=abc`,
+      `${ROUTE_PREFIX}/comments?owner=acme&repo=widget&number=0`,
+      `${ROUTE_PREFIX}/comments?owner=../etc&repo=widget&number=51`,
+    ];
+    for (const url of bad) {
+      const response = await handlePrReviewRequest(d, get(url));
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ ok: false, error: "bad-request" });
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("passes an unconfigured credential through as a 200 domain state", async () => {
+    const { deps: d } = deps({
+      async loadComments() {
+        return { ok: false, error: "no-credential" };
+      },
+    });
+
+    const response = await handlePrReviewRequest(d, get(`${ROUTE_PREFIX}/comments?owner=acme&repo=widget&number=51`));
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ ok: false, error: "no-credential" });
+  });
+
+  it("answers a dependency throw with 500 and no token in the body", async () => {
+    const { deps: d } = deps({
+      async loadComments() {
+        throw new Error("comments quoted access_token=pat-secret in its message");
+      },
+    });
+
+    const response = await handlePrReviewRequest(d, get(`${ROUTE_PREFIX}/comments?owner=acme&repo=widget&number=51`));
+
+    expect(response.status).toBe(500);
+    expect(JSON.stringify(response.body)).not.toContain("pat-secret");
+    expect(response.body).toEqual({ ok: false, error: "unreadable" });
+  });
+
+  it("refuses a non-GET method with 405", async () => {
+    const { deps: d, calls } = deps();
+
+    const response = await handlePrReviewRequest(
+      d,
+      get(`${ROUTE_PREFIX}/comments?owner=acme&repo=widget&number=51`, "POST"),
+    );
+
+    expect(response.status).toBe(405);
+    expect(calls).toEqual([]);
   });
 });
 

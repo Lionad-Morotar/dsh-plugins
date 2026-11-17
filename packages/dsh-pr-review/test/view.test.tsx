@@ -15,13 +15,16 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { createPrReviewView, type PrReviewViewStrings } from "../src/client/view.tsx";
+import { createPrReviewView, type DetailSurface, type PrReviewViewStrings } from "../src/client/view.tsx";
+import * as detailChunk from "../src/client/detail-chunk.tsx";
 import type { DiffHighlighter } from "../src/client/highlight.ts";
 import type { PrReviewRuntime } from "../src/client/runtime.ts";
 import type {
+  CommentsResult,
   CompareFilesResult,
   CredentialStatus,
   FileDiffResult,
+  PrComment,
   PullListResult,
   PullSummary,
 } from "../src/shared.ts";
@@ -77,6 +80,8 @@ const STRINGS: PrReviewViewStrings = {
   errorBadRequest: "仓库格式不正确，应为 owner/repo",
   errorUnreadable: "宿主读取失败",
   errorUnknown: "读取列表时出错",
+  commentsGeneral: "总评",
+  detailUnavailable: "详情组件加载失败，重新选择该 PR 重试",
 };
 
 /** One pull with the fields a case cares about. */
@@ -194,6 +199,7 @@ function fakeRuntime(
     pulls?: PullListResult;
     files?: CompareFilesResult;
     diffs?: Record<string, FileDiffResult>;
+    comments?: CommentsResult;
   } = {},
 ) {
   const calls: { kind: string; owner?: string; repo?: string; number?: number; path?: string }[] = [];
@@ -217,8 +223,26 @@ function fakeRuntime(
       calls.push({ kind: "diff", owner, repo, number, path });
       return (answers.diffs ?? DIFFS)[path] ?? { ok: false, error: "bad-request" };
     },
+    async loadComments(owner, repo, number) {
+      calls.push({ kind: "comments", owner, repo, number });
+      return answers.comments ?? { ok: true, comments: [] };
+    },
   };
   return { runtime, calls };
+}
+
+/** One comment anchored to the StatCard diff's added line (new side 2). */
+function makeComment(overrides: Partial<PrComment> & { id: number }): PrComment {
+  return {
+    path: "src/dashboard/StatCard.ts",
+    newLine: 2,
+    body: `comment ${String(overrides.id)}`,
+    authorLogin: "reviewer-a",
+    authorName: "Reviewer A",
+    createdAt: "2026-11-16T10:20:00+08:00",
+    inReplyToId: null,
+    ...overrides,
+  };
 }
 
 let container: HTMLDivElement;
@@ -235,9 +259,26 @@ afterEach(() => {
   container.remove();
 });
 
+/**
+ * The detail surface the tests mount with: the shipped chunk module, served
+ * from memory. The lazy fetch path is the host's transport, exercised by the
+ * bundle test; here the component under test is the real one.
+ */
+const TEST_DETAIL: DetailSurface = { load: () => Promise.resolve(detailChunk) };
+
 /** Mount the view and let the mount effects land. */
-async function mount(runtime: PrReviewRuntime, sessionId = "s1", highlighter?: DiffHighlighter) {
-  const View = createPrReviewView({ strings: STRINGS, runtime, ...(highlighter === undefined ? {} : { highlighter }) });
+async function mount(
+  runtime: PrReviewRuntime,
+  sessionId = "s1",
+  highlighter?: DiffHighlighter,
+  detail: DetailSurface = TEST_DETAIL,
+) {
+  const View = createPrReviewView({
+    strings: STRINGS,
+    runtime,
+    detail,
+    ...(highlighter === undefined ? {} : { highlighter }),
+  });
   await act(async () => {
     root.render(createElement(View, { sessionId }));
   });
@@ -720,6 +761,9 @@ describe("answers that arrive out of order", () => {
       async loadDiff() {
         return STATCARD_DIFF;
       },
+      async loadComments() {
+        return { ok: true, comments: [] };
+      },
     };
     await mount(runtime);
 
@@ -791,7 +835,7 @@ describe("answers that arrive out of order", () => {
 describe("returning to the tab", () => {
   it("remembers the repository, the pull and the open file across a remount of the same session", async () => {
     const { runtime, calls } = fakeRuntime();
-    const View = createPrReviewView({ strings: STRINGS, runtime });
+    const View = createPrReviewView({ strings: STRINGS, runtime, detail: TEST_DETAIL });
 
     await act(async () => {
       root.render(createElement(View, { sessionId: "s1" }));
@@ -820,6 +864,11 @@ describe("returning to the tab", () => {
     await act(async () => {
       root.render(createElement(View, { sessionId: "s1" }));
     });
+    // The remembered pull re-opens in two hops: the list answer selects it,
+    // then its effects fetch the files, the comments and the detail chunk.
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
     await act(async () => {
       await new Promise(resolve => setTimeout(resolve, 0));
     });
@@ -833,5 +882,114 @@ describe("returning to the tab", () => {
       "export const panel = 1;",
       "export default panel;",
     ]);
+  });
+});
+
+describe("line comment threads", () => {
+  it("renders a thread under the diff line its new_line anchors, root before replies", async () => {
+    const { runtime, calls } = fakeRuntime({
+      comments: {
+        ok: true,
+        comments: [
+          makeComment({ id: 901, body: "收窄成字面量联合" }),
+          makeComment({ id: 902, inReplyToId: 901, body: "收到，下一版改" }),
+          makeComment({ id: 903, inReplyToId: 901, body: "顺带钉住默认值" }),
+        ],
+      },
+    });
+    await openPullA(runtime);
+
+    expect(calls).toContainEqual({ kind: "comments", owner: "acme", repo: "widget", number: 51 });
+    const blocks = Array.from(container.querySelectorAll<HTMLElement>('[data-testid="line-threads"]'));
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.getAttribute("data-line")).toBe("2");
+    // The thread sits immediately after the line it anchors, inside the diff.
+    const anchor = container.querySelector('[data-testid="diff-line"][data-new-line="2"]');
+    expect(anchor?.nextElementSibling).toBe(blocks[0]);
+    const threads = blocks[0]?.querySelectorAll('[data-testid="comment-thread"]');
+    expect(threads).toHaveLength(1);
+    expect(threads?.[0]?.querySelectorAll('[data-testid="comment-reply"]')).toHaveLength(2);
+    expect(blocks[0]?.textContent).toContain("收窄成字面量联合");
+    expect(blocks[0]?.textContent).toContain("收到，下一版改");
+    expect(blocks[0]?.textContent).toContain("顺带钉住默认值");
+  });
+
+  it("keeps an orphan reply visible as its own root on its line", async () => {
+    const { runtime } = fakeRuntime({
+      comments: {
+        ok: true,
+        comments: [
+          makeComment({ id: 901, body: "根评论" }),
+          makeComment({ id: 905, inReplyToId: 99999, body: "孤儿回复也要看得见" }),
+        ],
+      },
+    });
+    await openPullA(runtime);
+
+    const block = container.querySelector('[data-testid="line-threads"][data-line="2"]');
+    expect(block?.querySelectorAll('[data-testid="comment-thread"]')).toHaveLength(2);
+    expect(block?.textContent).toContain("孤儿回复也要看得见");
+  });
+
+  it("renders general comments below the meta header, not on a diff line", async () => {
+    const { runtime } = fakeRuntime({
+      comments: {
+        ok: true,
+        comments: [
+          makeComment({ id: 906, path: null, newLine: null, body: "整体方向没问题" }),
+          makeComment({ id: 907, path: null, newLine: null, inReplyToId: 906, body: "测试今天补上" }),
+        ],
+      },
+    });
+    await openPullA(runtime);
+
+    const general = container.querySelector<HTMLElement>('[data-testid="general-comments"]');
+    expect(general).not.toBeNull();
+    expect(general?.textContent).toContain(STRINGS.commentsGeneral);
+    expect(general?.textContent).toContain("整体方向没问题");
+    expect(general?.textContent).toContain("测试今天补上");
+    const meta = container.querySelector('[data-rm="pull-meta"]');
+    expect(meta?.nextElementSibling).toBe(general);
+    expect(container.querySelectorAll('[data-testid="line-threads"]')).toHaveLength(0);
+  });
+
+  it("shows nothing comment-shaped when the pull has no comments", async () => {
+    const { runtime } = fakeRuntime();
+    await openPullA(runtime);
+
+    expect(container.querySelectorAll('[data-testid="line-threads"]')).toHaveLength(0);
+    expect(container.querySelector('[data-testid="general-comments"]')).toBeNull();
+    expect(diffLines().length).toBeGreaterThan(0);
+  });
+
+  it("answers a comments failure with a state line, keeping the diff readable", async () => {
+    const { runtime } = fakeRuntime({ comments: { ok: false, error: "rate-limited" } });
+    await openPullA(runtime);
+
+    const note = container.querySelector('[data-testid="comments-error"]');
+    expect(note?.textContent).toBe(STRINGS.errorRateLimited);
+    expect(diffLines().length).toBeGreaterThan(0);
+  });
+});
+
+describe("the detail chunk", () => {
+  it("keeps the file list and says so when the detail component cannot load", async () => {
+    const { runtime } = fakeRuntime();
+    const failing: DetailSurface = { load: () => Promise.reject(new Error("chunk 404")) };
+    await mount(runtime, "s1", undefined, failing);
+    await typeRepo("acme/widget");
+    await act(async () => {
+      button("load").click();
+    });
+    await act(async () => {
+      rows()[1]?.click();
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(fileRows()).toHaveLength(3);
+    expect(container.querySelector('[data-testid="detail-unavailable"]')?.textContent).toBe(STRINGS.detailUnavailable);
+    expect(diffLines()).toHaveLength(0);
   });
 });

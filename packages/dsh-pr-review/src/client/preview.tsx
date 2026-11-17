@@ -21,18 +21,21 @@ import { ZH } from "./copy.ts";
 import { createFixtureRuntime } from "./fixture-runtime.ts";
 import { boot as bootHighlight } from "./highlight.ts";
 import * as highlightChunk from "./highlight-chunk.ts";
+import { boot as bootDetail } from "./detail.ts";
+import * as detailChunk from "./detail-chunk.tsx";
 import type { PrReviewRuntime } from "./runtime.ts";
 import { ensureStyles } from "./styles.ts";
 import { createPrReviewView, type PrReviewViewStrings } from "./view.tsx";
 
 /**
- * Hand the highlight loader a require that answers from this bundle.
+ * Hand the lazy loaders a require that answers from this bundle.
  *
- * The shipped tab fetches `client.highlight.js` and then one grammar chunk
- * over the loader; the preview has no loader and no network, so the same two
- * modules are bundled in and served from memory. The loader, the router and
- * the chunk contract it exercises are the shipped ones — only the transport
- * is replaced, which is exactly the seam the host owns.
+ * The shipped tab fetches `client.highlight.js`, one grammar chunk and
+ * `client.detail.js` over the loader; the preview has no loader and no
+ * network, so the same modules are bundled in and served from memory. The
+ * loaders, the router and the chunk contracts they exercise are the shipped
+ * ones — only the transport is replaced, which is exactly the seam the host
+ * owns.
  */
 const previewRequire: LoaderRequire = Object.assign(
   (specifier: string): unknown => {
@@ -42,11 +45,13 @@ const previewRequire: LoaderRequire = Object.assign(
     async: async (specifier: string): Promise<unknown> => {
       if (specifier === "./client.highlight.js") return highlightChunk;
       if (specifier === "./client.lang-typescript.js") return typescriptChunk;
+      if (specifier === "./client.detail.js") return detailChunk;
       throw new Error(`preview: no chunk bundled for ${specifier}`);
     },
   },
 );
 bootHighlight(previewRequire);
+bootDetail(previewRequire);
 
 /** The attribute the host writes on `body` to select the dark palette. */
 const DARK_ATTRIBUTE = "data-ds-dark-theme";
@@ -106,10 +111,12 @@ const STRINGS: PrReviewViewStrings = {
   errorBadRequest: t("errorBadRequest"),
   errorUnreadable: t("errorUnreadable"),
   errorUnknown: t("errorUnknown"),
+  commentsGeneral: t("commentsGeneral"),
+  detailUnavailable: t("detailUnavailable"),
 };
 
 /** Which static state the page should show. */
-type PreviewState = "list" | "diff" | "empty" | "no-credential" | "error" | "loading" | "idle";
+type PreviewState = "list" | "diff" | "comments" | "empty" | "no-credential" | "error" | "loading" | "idle";
 
 /**
  * Read the requested state from the query string.
@@ -119,6 +126,7 @@ type PreviewState = "list" | "diff" | "empty" | "no-credential" | "error" | "loa
 function requestedState(search: string): PreviewState {
   const value = new URLSearchParams(search).get("state");
   return value === "diff" ||
+    value === "comments" ||
     value === "empty" ||
     value === "no-credential" ||
     value === "error" ||
@@ -255,7 +263,11 @@ function mount(host: HTMLElement, state: PreviewState): void {
   whenPresent('[data-testid="repo-input"]', () => {
     driveLoad();
     if (state === "list") whenPresent('[data-testid="pr-row"]', selectFirstRow);
-    if (state === "diff") selectFixturePull();
+    // The comments state opens the same fixture pull as the diff state: its
+    // StatCard change carries the fixture threads, one rooted on the added
+    // line with two replies, one orphan tolerated as a root, and a general
+    // conversation under the meta header.
+    if (state === "diff" || state === "comments") selectFixturePull();
   });
 }
 

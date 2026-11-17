@@ -52,6 +52,13 @@ function pullPath(owner, repo, number) {
   if (ownerSegment === void 0 || repoSegmentValue === void 0 || pull === void 0) return void 0;
   return `/repos/${ownerSegment}/${repoSegmentValue}/pulls/${String(pull)}`;
 }
+function commentsPath(owner, repo, number) {
+  const ownerSegment = repoSegment(owner);
+  const repoSegmentValue = repoSegment(repo);
+  const pull = pullNumber(number);
+  if (ownerSegment === void 0 || repoSegmentValue === void 0 || pull === void 0) return void 0;
+  return `/repos/${ownerSegment}/${repoSegmentValue}/pulls/${String(pull)}/comments?page=1&per_page=${String(PER_PAGE)}`;
+}
 function comparePath(owner, repo, baseSha, headSha) {
   const ownerSegment = repoSegment(owner);
   const repoSegmentValue = repoSegment(repo);
@@ -291,6 +298,28 @@ function contentsText(raw) {
     return { text: void 0, size };
   }
 }
+function projectComment(raw) {
+  const record = asRecord(raw);
+  if (record === void 0) return void 0;
+  const id = record.id;
+  if (typeof id !== "number" || !Number.isInteger(id) || id <= 0) return void 0;
+  const user = asRecord(record.user);
+  const path = typeof record.path === "string" && record.path !== "" ? record.path : null;
+  const newLineValue = record.new_line;
+  const newLine = typeof newLineValue === "number" && Number.isInteger(newLineValue) && newLineValue > 0 ? newLineValue : null;
+  const replyValue = record.in_reply_to_id;
+  const inReplyToId = typeof replyValue === "number" && Number.isInteger(replyValue) && replyValue > 0 ? replyValue : null;
+  return {
+    id,
+    path,
+    newLine,
+    body: stringOf(record.body),
+    authorLogin: stringOf(user?.login),
+    authorName: stringOf(user?.name),
+    createdAt: stringOf(record.created_at),
+    inReplyToId
+  };
+}
 async function readBounded(response, maxBytes) {
   const declared = Number(response.headers.get("content-length") ?? "");
   if (Number.isFinite(declared) && declared > maxBytes) return void 0;
@@ -403,6 +432,19 @@ function createGiteeClient(options = {}) {
     },
     getPull: readPull,
     contents: readContents,
+    async listComments(owner, repo, number, token, signal) {
+      const path = commentsPath(owner, repo, number);
+      if (path === void 0) return { ok: false, error: "bad-request" };
+      const outcome = await read(path, token, signal);
+      if (!outcome.ok) return outcome;
+      if (!Array.isArray(outcome.body)) return { ok: false, error: "upstream" };
+      const comments = [];
+      for (const raw of outcome.body) {
+        const comment = projectComment(raw);
+        if (comment !== void 0) comments.push(comment);
+      }
+      return { ok: true, comments };
+    },
     async listFiles(owner, repo, number, token, signal) {
       const detail = await readPull(owner, repo, number, token, signal);
       if (!detail.ok) return detail;
@@ -488,6 +530,13 @@ async function handlePrReviewRequest(deps, request) {
       if (owner === void 0 || repo === void 0 || number === void 0 || path === void 0) return badRequest();
       return { status: 200, body: await deps.loadDiff({ owner, repo, number, path }) };
     }
+    if (suffix === "comments") {
+      const owner = repoSegment(url.searchParams.get("owner") ?? "");
+      const repo = repoSegment(url.searchParams.get("repo") ?? "");
+      const number = pullNumber(url.searchParams.get("number") ?? "");
+      if (owner === void 0 || repo === void 0 || number === void 0) return badRequest();
+      return { status: 200, body: await deps.loadComments({ owner, repo, number }) };
+    }
     return { status: 404, body: { ok: false, error: "bad-request" } };
   } catch {
     return { status: 500, body: { ok: false, error: "unreadable" } };
@@ -571,6 +620,11 @@ function apply(ctx) {
       const token = credentials === void 0 ? void 0 : await readGiteeToken(credentials);
       if (token === void 0) return { ok: false, error: "no-credential" };
       return client.fileDiff(query.owner, query.repo, query.number, query.path, token, signal);
+    },
+    async loadComments(query, signal) {
+      const token = credentials === void 0 ? void 0 : await readGiteeToken(credentials);
+      if (token === void 0) return { ok: false, error: "no-credential" };
+      return client.listComments(query.owner, query.repo, query.number, token, signal);
     }
   };
   whenWebServer(host, (webServer) => {

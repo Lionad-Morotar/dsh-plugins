@@ -13,6 +13,7 @@
  */
 import {
   ROUTE_PREFIX,
+  type CommentsResult,
   type CompareFilesResult,
   type CredentialStatus,
   type FileDiffResult,
@@ -33,6 +34,8 @@ export interface PrReviewRuntime {
   loadFiles(owner: string, repo: string, number: number): Promise<CompareFilesResult>;
   /** One changed file's whole-file diff. */
   loadDiff(owner: string, repo: string, number: number, path: string): Promise<FileDiffResult>;
+  /** One pull's review comments, flat; threads are the view's reading. */
+  loadComments(owner: string, repo: string, number: number): Promise<CommentsResult>;
 }
 
 /**
@@ -92,6 +95,12 @@ export function createHttpRuntime(fetchImpl: typeof fetch = fetch): PrReviewRunt
       const query = new URLSearchParams({ owner, repo, number: String(number), path });
       const body = await requestJson(fetchImpl, `${ROUTE_PREFIX}/diff?${query.toString()}`);
       return body as FileDiffResult;
+    },
+
+    async loadComments(owner, repo, number) {
+      const query = new URLSearchParams({ owner, repo, number: String(number) });
+      const body = await requestJson(fetchImpl, `${ROUTE_PREFIX}/comments?${query.toString()}`);
+      return body as CommentsResult;
     },
   };
 }

@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import plugin, { apply, inject, name } from "../src/index.ts";
 import { CREDENTIAL_KEY, ROUTE_PREFIX } from "../src/shared.ts";
+import commentsFixture from "./fixtures/gitee-comments.raw.json" with { type: "json" };
 import pullsFixture from "./fixtures/gitee-pulls.raw.json" with { type: "json" };
 
 /** One recorded route registration. */
@@ -246,5 +247,47 @@ describe("the credential chain, end to end", () => {
 
     expect(status).toEqual({ configured: false, writable: false });
     expect(list).toEqual({ ok: false, error: "no-credential" });
+  });
+});
+describe("the comments chain, end to end", () => {
+  it("answers no-credential without making any upstream request", async () => {
+    const fetchSpy = vi.fn(() => {
+      throw new Error("no upstream request may happen without a token");
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    const { ctx, registrations } = createContext({ webServer: {}, credentials: credentialsService(undefined) });
+    apply(ctx as never);
+
+    const body = await callHandler(handlerOf(registrations), `${ROUTE_PREFIX}/comments?owner=acme&repo=widget&number=51`);
+
+    expect(body).toEqual({ ok: false, error: "no-credential" });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("reads the comments with the stored token, and the token never reaches the body", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        urls.push(String(input));
+        return Promise.resolve(
+          new Response(JSON.stringify(commentsFixture), { status: 200, headers: { "content-type": "application/json" } }),
+        );
+      }),
+    );
+    const { ctx, registrations } = createContext({
+      webServer: {},
+      credentials: credentialsService({ kind: "api-key", key: "pat-secret" }),
+    });
+    apply(ctx as never);
+
+    const body = await callHandler(handlerOf(registrations), `${ROUTE_PREFIX}/comments?owner=acme&repo=widget&number=51`);
+
+    expect(body).toMatchObject({ ok: true });
+    expect((body as { comments: unknown[] }).comments).toHaveLength(7);
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).toContain("/repos/acme/widget/pulls/51/comments?");
+    expect(urls[0]).toContain("access_token=pat-secret");
+    expect(JSON.stringify(body)).not.toContain("pat-secret");
   });
 });

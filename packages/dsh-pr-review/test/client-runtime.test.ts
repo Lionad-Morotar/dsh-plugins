@@ -106,3 +106,21 @@ describe("the answers", () => {
     await expect(runtime.loadCredential()).rejects.toThrow();
   });
 });
+describe("the comments url", () => {
+  it("asks for one pull's comments by number, same-origin relative", async () => {
+    const { fetchImpl, urls } = answering({ ok: true, comments: [] });
+    const runtime = createHttpRuntime(fetchImpl);
+
+    const result = await runtime.loadComments("acme", "widget", 51);
+
+    expect(result).toEqual({ ok: true, comments: [] });
+    expect(urls).toEqual([`${ROUTE_PREFIX}/comments?owner=acme&repo=widget&number=51`]);
+  });
+
+  it("passes a comments domain failure through untouched", async () => {
+    const { fetchImpl } = answering({ ok: false, error: "rate-limited" });
+    const runtime = createHttpRuntime(fetchImpl);
+
+    expect(await runtime.loadComments("acme", "widget", 51)).toEqual({ ok: false, error: "rate-limited" });
+  });
+});

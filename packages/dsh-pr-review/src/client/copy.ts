@@ -60,6 +60,8 @@ export const ZH: Readonly<Record<string, string>> = {
   "pr-review.errorBadRequest": "仓库格式不正确，应为 owner/repo",
   "pr-review.errorUnreadable": "宿主读取失败",
   "pr-review.errorUnknown": "读取列表时出错",
+  "pr-review.commentsGeneral": "总评",
+  "pr-review.detailUnavailable": "详情组件加载失败，重新选择该 PR 重试",
 };
 
 /** The English table; the same key set as the Chinese one. */
@@ -112,4 +114,6 @@ export const EN: Readonly<Record<string, string>> = {
   "pr-review.errorBadRequest": "The repository must be in the form owner/repo",
   "pr-review.errorUnreadable": "The host could not read the answer",
   "pr-review.errorUnknown": "Something went wrong reading the list",
+  "pr-review.commentsGeneral": "General comments",
+  "pr-review.detailUnavailable": "The detail component failed to load; select the pull again to retry",
 };

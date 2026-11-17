@@ -12,6 +12,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  commentsPath,
   comparePath,
   contentsPath,
   describeGiteeCredential,
@@ -106,6 +107,25 @@ describe("the contents endpoint", () => {
   it("refuses a ref that is not a commit sha", () => {
     expect(contentsPath("acme", "widget", "a.ts", "main")).toBeUndefined();
     expect(contentsPath("acme", "widget", "a.ts", "")).toBeUndefined();
+  });
+});
+
+describe("the comments endpoint", () => {
+  it("builds exactly one pull's comments path, one page of a hundred", () => {
+    expect(commentsPath("acme", "widget", 51)).toBe("/repos/acme/widget/pulls/51/comments?page=1&per_page=100");
+  });
+
+  it("refuses the same segments the other builders refuse", () => {
+    for (const bad of ["", ".", "..", "../etc", "a/b", "a\\b", "a b", "a\0b", "a?b", "a#b"]) {
+      expect(commentsPath(bad, "widget", 51)).toBeUndefined();
+      expect(commentsPath("acme", bad, 51)).toBeUndefined();
+    }
+  });
+
+  it("refuses a pull number that is not a positive integer", () => {
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(commentsPath("acme", "widget", bad)).toBeUndefined();
+    }
   });
 });
 

@@ -14,16 +14,14 @@
  * text because this package has no build-time CSS step: a string literal is
  * shipped verbatim by the bundler, which is what a stylesheet this size needs.
  *
- * The syntax palette comes from `dsh-text-highlight` under this panel's own
- * prefix (`--prr-syn-*`), so a theme that repaints the file explorer or the
- * review map does not repaint this diff, and the ten roles stay one table.
+ * The diff rows, the syntax palette and the comment cards live in the detail
+ * chunk's own sheet (`detail-styles.ts`): they are only read inside a selected
+ * pull, and the startup bundle should not carry them. The `--rm-*` variables
+ * defined here are the vocabulary that sheet spends.
  */
-import { syntaxStyles } from "dsh-text-highlight/palette.ts";
-
 const STYLE_ATTRIBUTE = "data-dsh-pr-review";
 
-const STYLESHEET = `${syntaxStyles('[data-testid="pr-review"]', "prr")}
-[data-testid="pr-review"] {
+const STYLESHEET = `[data-testid="pr-review"] {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -335,6 +333,36 @@ const STYLESHEET = `${syntaxStyles('[data-testid="pr-review"]', "prr")}
   color: var(--rm-add);
 }
 
+/* General comments: the PR-level conversation, under the meta header and
+   above the files. Bounded and scrolling so a long thread cannot push the
+   diff out of the pane; the cards themselves are the detail chunk's. */
+[data-testid="pr-review"] [data-rm="general-comments"] {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 32%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
+}
+
+[data-testid="pr-review"] [data-rm="general-title"] {
+  margin: 0;
+  font-size: calc(var(--dsh-content-font-size, 14px) * 12 / 14);
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary, #6b655c);
+}
+
+/* A comments read that failed is a note, not a broken diff. */
+[data-testid="pr-review"] [data-rm="comments-error"] {
+  flex: none;
+  margin: 4px 0 0;
+  font-size: var(--rm-code);
+  color: var(--rm-warn);
+}
+
 /* The inner split: the file list beside the diff, each scrolling alone. */
 [data-testid="pr-review"] [data-rm="review-split"] {
   flex: 1 1 auto;
@@ -496,91 +524,6 @@ const STYLESHEET = `${syntaxStyles('[data-testid="pr-review"]', "prr")}
   margin: 0 0 6px;
   font-size: var(--rm-code);
   color: var(--rm-warn);
-}
-
-/* Diff rows: two number gutters, a sign, then the text. A whole-file view
-   keeps both gutters: the old number is what a reviewer cross-references
-   against the base branch. */
-[data-testid="pr-review"] [data-rm="diff"] {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  /* No horizontal scroll: a long line wraps rather than turning the pane
-     into a two-axis scroller. */
-  overflow-x: hidden;
-  outline: none;
-}
-
-[data-testid="pr-review"] [data-rm="diff-hunk"] {
-  padding: 2px 10px;
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-  background: var(--dsw-alias-bg-layer-3, rgba(0, 0, 0, 0.05));
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-[data-testid="pr-review"] [data-rm="diff-line"] {
-  display: grid;
-  grid-template-columns: 3.2em 3.2em 1.2em minmax(0, 1fr);
-  align-items: baseline;
-  /* Compact: a diff is read by scanning, and 20px is the tightest line that
-     still separates two rows of a mono face at this size. */
-  line-height: 20px;
-  min-height: 20px;
-}
-
-/* One gutter for an added file: every line is new, so the second column,
-   the sign and the tint would repeat the header's +N three ways. */
-[data-testid="pr-review"] [data-rm="diff"][data-mode="file"] [data-rm="diff-line"] {
-  grid-template-columns: 3.2em minmax(0, 1fr);
-}
-
-[data-testid="pr-review"] [data-rm="diff"][data-mode="file"] [data-rm="diff-line"][data-kind="add"] {
-  background: none;
-}
-
-[data-testid="pr-review"] [data-rm="diff-old"],
-[data-testid="pr-review"] [data-rm="diff-new"] {
-  text-align: right;
-  padding-right: 6px;
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-  font-variant-numeric: tabular-nums;
-  user-select: none;
-}
-
-[data-testid="pr-review"] [data-rm="diff-sign"] {
-  text-align: center;
-  color: var(--dsw-alias-label-secondary, #6b655c);
-  user-select: none;
-}
-
-[data-testid="pr-review"] [data-rm="diff-text"] {
-  padding-right: 10px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--dsw-alias-label-primary, #14110d);
-}
-
-/* The two state colours are mixed with the surface rather than used at full
-   strength: a solid green block behind every added line is unreadable in a
-   dark theme, and the mix keeps the text's contrast against the panel. */
-[data-testid="pr-review"] [data-rm="diff-line"][data-kind="add"] {
-  background: color-mix(in srgb, var(--rm-add) 14%, transparent);
-}
-
-[data-testid="pr-review"] [data-rm="diff-line"][data-kind="add"] [data-rm="diff-sign"] {
-  color: var(--rm-add);
-}
-
-[data-testid="pr-review"] [data-rm="diff-line"][data-kind="del"] {
-  background: color-mix(in srgb, var(--rm-del) 14%, transparent);
-}
-
-[data-testid="pr-review"] [data-rm="diff-line"][data-kind="del"] [data-rm="diff-sign"] {
-  color: var(--rm-del);
 }
 
 /* The states that are not a list: idle, loading, error, empty. */

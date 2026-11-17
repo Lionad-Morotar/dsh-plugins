@@ -12,6 +12,7 @@
  *   GET /pr-review/api/pull?owner=&repo=&number=           one pull's detail projection
  *   GET /pr-review/api/files?owner=&repo=&number=          the pull's three-dot file list
  *   GET /pr-review/api/diff?owner=&repo=&number=&path=     one changed file's whole-file diff
+ *   GET /pr-review/api/comments?owner=&repo=&number=       the pull's review comments, flat
  *
  * Two conventions run through all of them and are worth stating once.
  *
@@ -34,6 +35,7 @@ import {
   pullStateOf,
   repoSegment,
   safeRelativePath,
+  type CommentsResult,
   type CompareFilesResult,
   type CredentialStatus,
   type FileDiffResult,
@@ -83,6 +85,8 @@ export interface PrReviewRouteDeps {
   loadFiles(query: PullDetailQuery, signal?: AbortSignal): Promise<CompareFilesResult>;
   /** One changed file's diff. */
   loadDiff(query: PullDiffQuery, signal?: AbortSignal): Promise<FileDiffResult>;
+  /** One pull's review comments, flat; an unconfigured token is a domain failure here. */
+  loadComments(query: PullDetailQuery, signal?: AbortSignal): Promise<CommentsResult>;
 }
 
 /** One request, as the pure handler sees it. */
@@ -157,6 +161,14 @@ export async function handlePrReviewRequest(
       const path = safeRelativePath(url.searchParams.get("path") ?? "");
       if (owner === undefined || repo === undefined || number === undefined || path === undefined) return badRequest();
       return { status: 200, body: await deps.loadDiff({ owner, repo, number, path }) };
+    }
+
+    if (suffix === "comments") {
+      const owner = repoSegment(url.searchParams.get("owner") ?? "");
+      const repo = repoSegment(url.searchParams.get("repo") ?? "");
+      const number = pullNumber(url.searchParams.get("number") ?? "");
+      if (owner === undefined || repo === undefined || number === undefined) return badRequest();
+      return { status: 200, body: await deps.loadComments({ owner, repo, number }) };
     }
 
     return { status: 404, body: { ok: false, error: "bad-request" } };

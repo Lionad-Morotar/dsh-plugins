@@ -10,11 +10,16 @@ import { describe, expect, it } from "vitest";
 
 import {
   branchLabel,
+  buildCommentThreads,
   churnText,
+  commentAuthor,
   diffLayout,
   fileChurn,
   fill,
   formatBytes,
+  formatCommentTime,
+  indexCommentThreads,
+  lineThreadKey,
   parseRepoInput,
   pullAuthor,
   sortFiles,
@@ -23,7 +28,7 @@ import {
   stateKey,
   statusMark,
 } from "../src/client/model.ts";
-import type { CompareFile, FileDiff, PullSummary } from "../src/shared.ts";
+import type { CompareFile, FileDiff, PrComment, PullSummary } from "../src/shared.ts";
 
 /** One pull with the fields a case cares about; the rest are inert defaults. */
 function makePull(overrides: Partial<PullSummary> & { number: number }): PullSummary {
@@ -337,5 +342,173 @@ describe("the one-sided layouts", () => {
     const layout = diffLayout({ kind: "binary", path: "a.png", bytes: 10 });
     expect(layout.rows).toEqual([]);
     expect(layout.highlight).toBeNull();
+  });
+});
+/** One comment with the fields a case cares about; the rest are inert defaults. */
+function makeComment(overrides: Partial<PrComment> & { id: number }): PrComment {
+  return {
+    path: "src/a.ts",
+    newLine: 4,
+    body: `comment ${String(overrides.id)}`,
+    authorLogin: "someone",
+    authorName: "",
+    createdAt: "2026-11-16T10:00:00+08:00",
+    inReplyToId: null,
+    ...overrides,
+  };
+}
+
+describe("comment threads", () => {
+  it("groups replies under their root, keeping the root first", () => {
+    const threads = buildCommentThreads([
+      makeComment({ id: 901 }),
+      makeComment({ id: 902, inReplyToId: 901 }),
+      makeComment({ id: 903, inReplyToId: 901 }),
+    ]);
+
+    expect(threads).toHaveLength(1);
+    expect(threads[0]?.root.id).toBe(901);
+    expect(threads[0]?.replies.map(reply => reply.id)).toEqual([902, 903]);
+  });
+
+  it("keeps two roots on one line as two threads", () => {
+    const threads = buildCommentThreads([
+      makeComment({ id: 901 }),
+      makeComment({ id: 904 }),
+      makeComment({ id: 905, inReplyToId: 904 }),
+    ]);
+
+    expect(threads.map(thread => thread.root.id)).toEqual([901, 904]);
+    expect(threads[1]?.replies.map(reply => reply.id)).toEqual([905]);
+  });
+
+  it("turns an orphan reply into its own root rather than dropping it", () => {
+    // Gitee keeps replies whose parent was deleted; the reader still deserves
+    // the text, anchored where the reply says it is.
+    const threads = buildCommentThreads([
+      makeComment({ id: 901 }),
+      makeComment({ id: 905, inReplyToId: 99999 }),
+    ]);
+
+    expect(threads.map(thread => thread.root.id)).toEqual([901, 905]);
+    expect(threads[1]?.replies).toEqual([]);
+  });
+
+  it("walks a reply-to-reply chain up to its root", () => {
+    const threads = buildCommentThreads([
+      makeComment({ id: 901 }),
+      makeComment({ id: 902, inReplyToId: 901 }),
+      makeComment({ id: 903, inReplyToId: 902 }),
+    ]);
+
+    expect(threads).toHaveLength(1);
+    expect(threads[0]?.root.id).toBe(901);
+    expect(threads[0]?.replies.map(reply => reply.id)).toEqual([902, 903]);
+  });
+
+  it("survives a reply cycle without losing comments or looping", () => {
+    const threads = buildCommentThreads([
+      makeComment({ id: 901, inReplyToId: 902 }),
+      makeComment({ id: 902, inReplyToId: 901 }),
+    ]);
+
+    // Every comment still renders exactly once, as a root or a reply.
+    const rendered = threads.flatMap(thread => [thread.root, ...thread.replies]);
+    expect(rendered.map(comment => comment.id).sort()).toEqual([901, 902]);
+  });
+
+  it("orders threads and replies by creation time, the id breaking a tie", () => {
+    const threads = buildCommentThreads([
+      makeComment({ id: 9, createdAt: "2026-11-16T11:00:00+08:00" }),
+      makeComment({ id: 2, createdAt: "2026-11-16T10:00:00+08:00" }),
+      makeComment({ id: 5, inReplyToId: 2, createdAt: "2026-11-16T10:30:00+08:00" }),
+      makeComment({ id: 3, inReplyToId: 2, createdAt: "2026-11-16T10:10:00+08:00" }),
+      makeComment({ id: 4, inReplyToId: 2, createdAt: "2026-11-16T10:10:00+08:00" }),
+    ]);
+
+    expect(threads.map(thread => thread.root.id)).toEqual([2, 9]);
+    expect(threads[0]?.replies.map(reply => reply.id)).toEqual([3, 4, 5]);
+  });
+
+  it("does not mutate the input list", () => {
+    const comments = [makeComment({ id: 902, inReplyToId: 901 }), makeComment({ id: 901 })];
+    const before = comments.map(comment => comment.id);
+
+    buildCommentThreads(comments);
+
+    expect(comments.map(comment => comment.id)).toEqual(before);
+  });
+});
+
+describe("the comment index", () => {
+  it("anchors threads by path and new-side line", () => {
+    const index = indexCommentThreads(
+      buildCommentThreads([
+        makeComment({ id: 901, path: "src/a.ts", newLine: 4 }),
+        makeComment({ id: 902, path: "src/a.ts", newLine: 4, inReplyToId: 901 }),
+        makeComment({ id: 904, path: "src/a.ts", newLine: 8 }),
+        makeComment({ id: 910, path: "src/b.ts", newLine: 4 }),
+      ]),
+    );
+
+    expect(index.byLine.get(lineThreadKey("src/a.ts", 4))?.map(thread => thread.root.id)).toEqual([901]);
+    expect(index.byLine.get(lineThreadKey("src/a.ts", 8))?.map(thread => thread.root.id)).toEqual([904]);
+    expect(index.byLine.get(lineThreadKey("src/b.ts", 4))?.map(thread => thread.root.id)).toEqual([910]);
+    expect(index.general).toEqual([]);
+  });
+
+  it("collects unanchored threads as general comments", () => {
+    const index = indexCommentThreads(
+      buildCommentThreads([
+        makeComment({ id: 906, path: null, newLine: null }),
+        makeComment({ id: 907, path: null, newLine: null, inReplyToId: 906 }),
+      ]),
+    );
+
+    expect(index.byLine.size).toBe(0);
+    expect(index.general.map(thread => thread.root.id)).toEqual([906]);
+    expect(index.general[0]?.replies.map(reply => reply.id)).toEqual([907]);
+  });
+
+  it("anchors a thread by its root, not by a reply's own spelling", () => {
+    // A reply inherits the thread's position; a root without an anchor is a
+    // general comment even if a reply carries line fields.
+    const index = indexCommentThreads(
+      buildCommentThreads([
+        makeComment({ id: 906, path: null, newLine: null }),
+        makeComment({ id: 907, path: "src/a.ts", newLine: 4, inReplyToId: 906 }),
+      ]),
+    );
+
+    expect(index.byLine.size).toBe(0);
+    expect(index.general.map(thread => thread.root.id)).toEqual([906]);
+  });
+
+  it("keeps two threads on one line in creation order", () => {
+    const index = indexCommentThreads(
+      buildCommentThreads([
+        makeComment({ id: 904, createdAt: "2026-11-16T11:00:00+08:00" }),
+        makeComment({ id: 901, createdAt: "2026-11-16T10:00:00+08:00" }),
+      ]),
+    );
+
+    expect(index.byLine.get(lineThreadKey("src/a.ts", 4))?.map(thread => thread.root.id)).toEqual([901, 904]);
+  });
+});
+
+describe("comment display", () => {
+  it("shows the display name when there is one, the login otherwise", () => {
+    expect(commentAuthor(makeComment({ id: 1, authorName: "Reviewer A", authorLogin: "reviewer-a" }))).toBe("Reviewer A");
+    expect(commentAuthor(makeComment({ id: 1, authorName: "", authorLogin: "reviewer-a" }))).toBe("reviewer-a");
+  });
+
+  it("formats the creation instant as a local minute reading", () => {
+    const instant = new Date(2026, 10, 16, 10, 20).toISOString();
+    expect(formatCommentTime(instant)).toBe("2026-11-16 10:20");
+  });
+
+  it("keeps an unparseable instant as sent rather than printing NaN", () => {
+    expect(formatCommentTime("not-a-date")).toBe("not-a-date");
+    expect(formatCommentTime("")).toBe("");
   });
 });

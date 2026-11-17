@@ -7,14 +7,17 @@
  *
  *   lib/index.js             Host half, plain ESM (Node imports it directly).
  *   lib/client.js            Browser half, CJS wrapped in a ModuleLoader factory.
+ *   lib/client.detail.js     Lazy chunk: the diff body, comment threads, palette.
  *   lib/client.highlight.js  Lazy chunk: the language router and the catalogue.
  *   lib/client.lang-*.js     Lazy chunk: one grammar block each, shared sources.
  *
  * The split is the tab's cost model. `client.js` is parsed on every page boot
  * whether or not the review tab is ever opened, so it may not carry the language
- * catalogue (74 rows) or a grammar. The catalogue rides in `client.highlight.js`,
- * fetched when the first diff opens, and the grammar of the file being reviewed
- * is a third fetch. A reader who never opens a review pays for none of it.
+ * catalogue (74 rows), a grammar, or the detail's rows and comment cards. The
+ * detail rides in `client.detail.js`, fetched when a pull is selected; the
+ * catalogue rides in `client.highlight.js`, fetched when the first diff opens,
+ * and the grammar of the file being reviewed is a further fetch. A reader who
+ * never opens a review pays for none of it.
  *
  * The host half stays unminified so the committed output remains readable
  * evidence of what `src/` produced; only the browser halves pay for
@@ -63,6 +66,9 @@ const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-
  * needs more, the answer is a lazy chunk, not a bigger number.
  */
 const CLIENT_MAX_BYTES = 48 * 1024;
+
+/** The detail chunk's name; must match `DETAIL_CHUNK` in src/client/detail.ts. */
+const DETAIL_CHUNK = "client.detail.js";
 
 /** The catalogue chunk's name; must match `HIGHLIGHT_CHUNK` in src/client/highlight.ts. */
 const HIGHLIGHT_CHUNK = "client.highlight.js";
@@ -203,9 +209,36 @@ function assertClientHalf(clientText) {
   if (!clientText.includes(`"${HIGHLIGHT_CHUNK}"`)) {
     throw new Error(`lib/client.js no longer names ${HIGHLIGHT_CHUNK}; a diff would fetch a file nobody built`);
   }
+  if (!clientText.includes(`"${DETAIL_CHUNK}"`)) {
+    throw new Error(`lib/client.js no longer names ${DETAIL_CHUNK}; a detail would fetch a file nobody built`);
+  }
+  // The detail's own vocabulary proves the split: these markers belong to the
+  // chunk a selected pull fetches, not to the bundle every page parses.
+  for (const symbol of ["line-threads", "comment-thread"]) {
+    if (clientText.includes(symbol)) {
+      throw new Error(`lib/client.js contains ${symbol}; it belongs to ${DETAIL_CHUNK}`);
+    }
+  }
   const bytes = Buffer.byteLength(clientText);
   if (bytes > CLIENT_MAX_BYTES) {
     throw new Error(`lib/client.js is ${bytes}B (> ${CLIENT_MAX_BYTES}B); the startup bundle blew its budget`);
+  }
+}
+
+/**
+ * Assert the detail chunk is the surface it claims.
+ *
+ * The markers are the chunk's own rendering vocabulary and its export names;
+ * a stub or a foreign module would mount a detail that draws nothing.
+ * @param text - built `client.detail.js`, wrapper included.
+ * @throws when a marker is missing.
+ */
+function assertDetailChunk(text) {
+  for (const marker of ["line-threads", "comment-thread", "comment-author", "ThreadList", "DiffBody"]) {
+    if (!text.includes(marker)) throw new Error(`${DETAIL_CHUNK} does not carry ${marker}; the detail surface is not inlined`);
+  }
+  if (!text.includes('"detail"')) {
+    throw new Error(`${DETAIL_CHUNK} lost its renderer marker; the loader would refuse it`);
   }
 }
 
@@ -295,6 +328,14 @@ async function main(checkOnly) {
   await emit("client.js", clientText);
   assertClientHalf(clientText);
 
+  const detail = await bundle(join(packageRoot, "src", "client", "detail-chunk.tsx"), "cjs", {
+    external: CLIENT_EXTERNALS,
+    minify: true,
+  });
+  const detailText = wrap(manifest.name, detail, { chunk: DETAIL_CHUNK });
+  await emit(DETAIL_CHUNK, detailText);
+  assertDetailChunk(detailText);
+
   const highlight = await bundle(join(packageRoot, "src", "client", "highlight-chunk.ts"), "cjs", {
     external: CLIENT_EXTERNALS,
     minify: true,
@@ -330,7 +371,7 @@ async function main(checkOnly) {
     assertBatchIds({ block, ids, expected });
   }
 
-  const written = ["index.js", "client.js", HIGHLIGHT_CHUNK, ...languages.written];
+  const written = ["index.js", "client.js", DETAIL_CHUNK, HIGHLIGHT_CHUNK, ...languages.written];
 
   if (checkOnly) {
     const stale = [];

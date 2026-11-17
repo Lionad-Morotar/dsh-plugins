@@ -9,8 +9,9 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { createGiteeClient, contentsText, projectCompare } from "../src/host/gitee.ts";
+import { createGiteeClient, contentsText, projectComment, projectCompare } from "../src/host/gitee.ts";
 import { GITEE_API_BASE } from "../src/shared.ts";
+import commentsFixture from "./fixtures/gitee-comments.raw.json" with { type: "json" };
 import pullsFixture from "./fixtures/gitee-pulls.raw.json" with { type: "json" };
 import pullFixture from "./fixtures/gitee-pull.raw.json" with { type: "json" };
 import compareFixture from "./fixtures/gitee-compare.raw.json" with { type: "json" };
@@ -542,5 +543,113 @@ describe("the single file diff read", () => {
       "export const title = \"Renamed\";",
       "export default name;",
     ]);
+  });
+});
+describe("the comments read", () => {
+  it("projects line comments with their new-side anchor and reply link", async () => {
+    const client = createGiteeClient({ fetchImpl: answering(() => json(commentsFixture)) });
+
+    const result = await client.listComments("acme", "widget", 51, TOKEN);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.comments).toHaveLength(7);
+    expect(result.comments[0]).toEqual({
+      id: 901,
+      path: "src/dashboard/StatCard.ts",
+      newLine: 4,
+      body: "trend 的取值建议收窄成字面量联合，formatTrend 就不用兜底了。",
+      authorLogin: "reviewer-a",
+      authorName: "Reviewer A",
+      createdAt: "2026-11-16T10:20:00+08:00",
+      inReplyToId: null,
+    });
+    expect(result.comments[1]?.inReplyToId).toBe(901);
+    // A PR-level general comment keeps a null anchor, not a line zero.
+    expect(result.comments[5]).toMatchObject({ id: 906, path: null, newLine: null, inReplyToId: null });
+    expect(result.comments[6]?.inReplyToId).toBe(906);
+  });
+
+  it("asks the comments endpoint with GET and the token in the query", async () => {
+    const calls: Call[] = [];
+    const client = createGiteeClient({ fetchImpl: answering(() => json(commentsFixture), calls) });
+
+    await client.listComments("acme", "widget", 51, TOKEN);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.method).toBe("GET");
+    expect(calls[0]?.url.startsWith(`${GITEE_API_BASE}/repos/acme/widget/pulls/51/comments?`)).toBe(true);
+    expect(calls[0]?.url).toContain(`access_token=${TOKEN}`);
+  });
+
+  it("drops entries without a usable id rather than inventing one", async () => {
+    const client = createGiteeClient({
+      fetchImpl: answering(() => json([{ body: "no id" }, { id: "901", body: "string id" }, { id: 908, body: "kept" }])),
+    });
+
+    const result = await client.listComments("acme", "widget", 51, TOKEN);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.comments.map(comment => comment.id)).toEqual([908]);
+  });
+
+  it("answers a non-array body as an upstream failure", async () => {
+    const client = createGiteeClient({ fetchImpl: answering(() => json({ message: "unexpected" })) });
+
+    expect(await client.listComments("acme", "widget", 51, TOKEN)).toEqual({ ok: false, error: "upstream" });
+  });
+
+  it("maps 401 to unauthorized and never echoes the token", async () => {
+    const client = createGiteeClient({
+      fetchImpl: answering(() => json({ message: `bad token ${TOKEN}` }, 401)),
+    });
+
+    const result = await client.listComments("acme", "widget", 51, TOKEN);
+
+    expect(result).toEqual({ ok: false, error: "unauthorized" });
+    expect(JSON.stringify(result)).not.toContain(TOKEN);
+  });
+
+  it("refuses segments before spending a request", async () => {
+    const calls: Call[] = [];
+    const client = createGiteeClient({ fetchImpl: answering(() => json(commentsFixture), calls) });
+
+    expect(await client.listComments("../etc", "widget", 51, TOKEN)).toEqual({ ok: false, error: "bad-request" });
+    expect(await client.listComments("acme", "widget", 0, TOKEN)).toEqual({ ok: false, error: "bad-request" });
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("the comment projection", () => {
+  it("reads a missing anchor as a general comment, not a line zero", () => {
+    expect(projectComment({ id: 1, body: "x", path: null, new_line: null })).toMatchObject({ path: null, newLine: null });
+    expect(projectComment({ id: 1, body: "x" })).toMatchObject({ path: null, newLine: null });
+    expect(projectComment({ id: 1, body: "x", path: "", new_line: 4 })).toMatchObject({ path: null });
+  });
+
+  it("refuses an entry without a positive integer id", () => {
+    expect(projectComment({ body: "x" })).toBeUndefined();
+    expect(projectComment({ id: 0, body: "x" })).toBeUndefined();
+    expect(projectComment({ id: -1, body: "x" })).toBeUndefined();
+    expect(projectComment({ id: "901", body: "x" })).toBeUndefined();
+    expect(projectComment(null)).toBeUndefined();
+  });
+
+  it("reads a non-positive new_line as no anchor", () => {
+    expect(projectComment({ id: 1, path: "a.ts", new_line: 0 })?.newLine).toBeNull();
+    expect(projectComment({ id: 1, path: "a.ts", new_line: -3 })?.newLine).toBeNull();
+    expect(projectComment({ id: 1, path: "a.ts", new_line: "4" })?.newLine).toBeNull();
+  });
+
+  it("reads a missing or malformed reply link as no link", () => {
+    expect(projectComment({ id: 1, in_reply_to_id: null })?.inReplyToId).toBeNull();
+    expect(projectComment({ id: 1, in_reply_to_id: "901" })?.inReplyToId).toBeNull();
+    expect(projectComment({ id: 1, in_reply_to_id: 0 })?.inReplyToId).toBeNull();
+    expect(projectComment({ id: 1, in_reply_to_id: 901 })?.inReplyToId).toBe(901);
+  });
+
+  it("defaults an absent author and body to empty strings, never undefined", () => {
+    expect(projectComment({ id: 1 })).toMatchObject({ body: "", authorLogin: "", authorName: "", createdAt: "" });
   });
 });

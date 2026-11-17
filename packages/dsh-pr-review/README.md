@@ -1,6 +1,6 @@
 # dsh-pr-review
 
-会话顶栏的「PR 评审」标签：把一个 Gitee 仓库的开放 pull request 读成一个评审队列，选中一个 PR 即铺开它的改动文件与整文件 diff。宿主只读数据层读 Gitee 的 compare 与 contents 接口，客户端把补丁拼进新侧全文，按语言懒加载着色。
+会话顶栏的「PR 评审」标签：把一个 Gitee 仓库的开放 pull request 读成一个评审队列，选中一个 PR 即铺开它的改动文件、整文件 diff 与行评论线程。宿主只读数据层读 Gitee 的 compare、contents 与 comments 接口，客户端把补丁拼进新侧全文，按语言懒加载着色，评论按新侧行号锚在对应代码行下。
 
 与 `dsh-pr-explorer` 的分工：那个读本地 git 的 x...y 区间，这个读远端 Gitee 平台的 PR。两者都是 `conversation.view` 标签，order 116 排在 PR 对比 115 之后。
 
@@ -18,6 +18,7 @@
 - 整文件 diff：新侧全文铺开，删除行插回它在旧侧的位置，双列新旧行号加符号列，增删底色，hunk 头只在补丁视图出现。打开文件即落在第一处改动上方三行上下文。新增文件按纯文件画：单列行号、无符号列、无底色；删除文件读旧侧全文；二进制只报大小。
 - 补丁或全文超预算（1MB / 5000 行）、hunk 被截断、或全文盖不住 hunk 时退回只画变更块，并明示补丁已截断。
 - 语法着色与文件面板、评审地图同源（`dsh-text-highlight`）：首个 diff 取 `client.highlight.js`（74 行语言目录），再取该语言那一个语法块；无块或失败静默保持单色，着色只加不改结构。
+- 行评论线程：评论按 `(path, new_line)` 锚在新侧行号上，线程卡渲染在锚定行的正下方，随 diff 一起滚动；`in_reply_to_id` 聚合成回复，缩进加左竖线挂在根评论下。Gitee 不下发 resolved 态，卡片也不画勾选。回复指向不存在的评论时按根评论容忍渲染，同一行多个根按时间先后排。PR 级总评（无行锚）收在元信息头下的「总评」区，限高可滚。评论读失败只换一行提示，diff 照常可读。
 - 按会话记住仓库、选中 PR 与打开的文件：宿主切标签会卸载视图，记忆放在视图工厂闭包的 per-session 记录里，切回来仍停在原处并重读该文件；记录只在内存，页面重载从头开始。
 - 降级态各有自己的句子：未配置凭据、凭据无效、仓库或 PR 不存在、限流、响应过大、超时、读取失败、格式错误。域失败是 200 带错误码，客户端渲染成态而不是坏面板；文件读失败保留清单，只换 diff 区的句子。
 - 窄面板让步：详情 pane 是尺寸容器，窄于 560px 时文件清单折成 diff 上方的一条横带，而不是把 diff 列挤成零宽。
@@ -43,8 +44,9 @@
 | `GET /pull?owner=&repo=&number=` | 详情投影 `{ok, pull}`（含 body，供后续切片） |
 | `GET /files?owner=&repo=&number=` | 三点比较的文件清单 `{ok, files, mergeBaseSha, truncated}` |
 | `GET /diff?owner=&repo=&number=&path=` | 单文件 diff `{ok, diff}`；path 是仓库相对路径，越界即 400 |
+| `GET /comments?owner=&repo=&number=` | 评论投影 `{ok, comments}`；锚点字段缺失归一为 null，坏条目丢弃 |
 
-`files` 与 `diff` 都先读 PR 详情拿 base/head sha，再读 `compare/{base}...{head}`；`diff` 另按 ref 读 contents 拿整侧全文（删除文件读 base 侧）。base64 解码失败（二进制）只报大小，不猜文本。
+`files` 与 `diff` 都先读 PR 详情拿 base/head sha，再读 `compare/{base}...{head}`；`diff` 另按 ref 读 contents 拿整侧全文（删除文件读 base 侧）。base64 解码失败（二进制）只报大小，不猜文本。`comments` 读 `pulls/{n}/comments`（单页 100 条），投影只留渲染所需字段：id、path、new_line、body、作者名与登录名、创建时间、in_reply_to_id。
 
 域失败 200 带 `{ok:false, error:<码>}`；参数畸形 4xx；依赖抛错 500（body 是码不是消息，上游消息可能引用带 token 的 URL）。纯 handler 与注册分离，状态码无需活服务器即可测。
 
@@ -68,20 +70,20 @@ profile 的 `package.json` 里用 `link:` 指向本包：
       name: 'dsh-pr-review'
 ```
 
-宿主按包名同时挂载两半：宿主半 `lib/index.js` 注册五条只读路由，客户端半 `lib/client.js` 注册 `conversation.view` 的「PR 评审」标签（order 116）。`dsh.client.inject` 声明 `dsh-workbench-core`，后续切片的跳转经它。装完要重启宿主。
+宿主按包名同时挂载两半：宿主半 `lib/index.js` 注册六条只读路由，客户端半 `lib/client.js` 注册 `conversation.view` 的「PR 评审」标签（order 116）。`dsh.client.inject` 声明 `dsh-workbench-core`，后续切片的跳转经它。装完要重启宿主。
 
 ## 开发
 
 在包目录下直跑 `.bin`（本 worktree 不跑 pnpm）：
 
 ```bash
-node scripts/build.mjs                    # 产出 lib/ 17 个文件（启动半 ≤48KB）
+node scripts/build.mjs                    # 产出 lib/ 18 个文件（启动半 ≤48KB）
 node scripts/build.mjs --check            # 不写盘，比对 committed lib/ 是否过期
 ../../node_modules/.bin/vitest run        # 全部测试
 ../../node_modules/.bin/tsc -p tsconfig.json
 ```
 
-`lib/` 是提交入库的构建产物，profile 安装态不跑构建。宿主半保持未压缩以便阅读，客户端半压缩并受启动预算约束。启动半之外是懒 chunk：`client.highlight.js` 带语言目录与路由，14 个 `client.lang-*.js` 各带一个语法块（与文件面板、评审地图共用 `dsh-text-highlight` 的源码，按消费包各打一份）。构建断言目录与语法不进启动半、chunk 集合与目录逐块对齐。
+`lib/` 是提交入库的构建产物，profile 安装态不跑构建。宿主半保持未压缩以便阅读，客户端半压缩并受启动预算约束。启动半之外是懒 chunk：`client.detail.js` 带 diff 行渲染、评论卡与语法调色板，选中 PR 时取；`client.highlight.js` 带语言目录与路由，14 个 `client.lang-*.js` 各带一个语法块（与文件面板、评审地图共用 `dsh-text-highlight` 的源码，按消费包各打一份）。构建断言目录、语法与详情渲染词汇不进启动半、chunk 集合与目录逐块对齐。
 
 ## 预览
 
@@ -92,8 +94,8 @@ node scripts/preview.mjs                  # 产出 ../../temp/pr-review-preview�
 node scripts/serve-preview.mjs            # 构建并起 http://127.0.0.1:5853/
 ```
 
-`?state=` 直达各态：`list`（默认，自动选中首行）、`diff`（选中 fixture PR，自动打开最大改动并落在第一处变化）、`empty`、`no-credential`、`error`、`loading`、`idle`；`?theme=dark` 切暗色。页面也可从 `file://` 打开。端口 5853 是本 worktree 的唯一端口（`npx -y @lionad/port-key gitee-pr-review`）。
+`?state=` 直达各态：`list`（默认，自动选中首行）、`diff`（选中 fixture PR，自动打开最大改动并落在第一处变化）、`comments`（同 diff，另渲染 fixture 评论：行 4 双线程含孤儿根、行 8 单线程、总评区一问一答）、`empty`、`no-credential`、`error`、`loading`、`idle`；`?theme=dark` 切暗色。页面也可从 `file://` 打开。端口 5853 是本 worktree 的唯一端口（`npx -y @lionad/port-key gitee-pr-review`）。
 
 ## 当前范围
 
-已交付列表与详情投影、凭据状态、三点文件清单、整文件 diff 与懒加载语法高亮、会话记忆与预览。评论与引用 chip 与 focus 跳转（S3）在后续切片。fixture 为合成数据（`acme/widget`），不含真实仓库数据或真实 token。
+已交付列表与详情投影、凭据状态、三点文件清单、整文件 diff 与懒加载语法高亮、行评论线程与总评、会话记忆与预览。引用 chip 与 focus 跳转在后续切片。fixture 为合成数据（`acme/widget`），不含真实仓库数据或真实 token。

@@ -79,6 +79,25 @@ export function pullPath(owner: string, repo: string, number: number): string | 
 }
 
 /**
+ * Build one pull's comments path, or refuse the arguments.
+ *
+ * One page of a hundred: the same bound as the list, so a chatty pull cannot
+ * turn the detail read into an unbounded crawl. Comments beyond the page are
+ * not fetched; the reader sees the first hundred the platform sent.
+ * @param owner - the repository owner segment.
+ * @param repo - the repository name segment.
+ * @param number - the pull number.
+ * @returns the path under the API base, or undefined.
+ */
+export function commentsPath(owner: string, repo: string, number: number): string | undefined {
+  const ownerSegment = repoSegment(owner);
+  const repoSegmentValue = repoSegment(repo);
+  const pull = pullNumber(number);
+  if (ownerSegment === undefined || repoSegmentValue === undefined || pull === undefined) return undefined;
+  return `/repos/${ownerSegment}/${repoSegmentValue}/pulls/${String(pull)}/comments?page=1&per_page=${String(PER_PAGE)}`;
+}
+
+/**
  * Build the three-dot compare path, or refuse the arguments.
  *
  * Base first, head second: the URL itself carries the merge-base semantics,

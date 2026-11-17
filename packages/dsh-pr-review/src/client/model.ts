@@ -17,6 +17,7 @@ import {
   type CompareFileStatus,
   type DiffHunk,
   type FileDiff,
+  type PrComment,
   type PullSummary,
 } from "../shared.ts";
 
@@ -438,4 +439,138 @@ export function diffLayout(diff: FileDiff): DiffLayout {
     diff.hunks.every(hunk => hunk.newLines === 0 || hunk.newStart + hunk.newLines - 1 <= full.length);
   if (covers && full !== undefined) return wholeFileLayout(diff, full);
   return { mode: "diff", rows, highlight: { blocks, lines: highlightLines, firstLine } };
+}
+/**
+ * One comment thread: a root and the replies that belong to it.
+ *
+ * Gitee has no resolved field, so a thread carries no resolution state: it is
+ * open because the platform says nothing else, and inventing a checkbox would
+ * be inventing a fact.
+ */
+export interface CommentThread {
+  readonly root: PrComment;
+  readonly replies: readonly PrComment[];
+}
+
+/** Threads placed where a reader meets them: under a diff line, or general. */
+export interface CommentIndex {
+  /** Keyed by `lineThreadKey(path, newLine)`; threads in creation order. */
+  readonly byLine: ReadonlyMap<string, readonly CommentThread[]>;
+  /** Threads whose root anchors no line, in creation order. */
+  readonly general: readonly CommentThread[];
+}
+
+/**
+ * The key one diff line's threads live under.
+ *
+ * The line number is the suffix after the last colon, so a path that itself
+ * contains a colon cannot collide with another (path, line) pair.
+ * @param path - the repository-relative path.
+ * @param newLine - the new-side line number.
+ * @returns the index key.
+ */
+export function lineThreadKey(path: string, newLine: number): string {
+  return `${path}:${String(newLine)}`;
+}
+
+/**
+ * Aggregate a flat comment list into threads.
+ *
+ * Three platform facts shape this: a reply points at its parent by id, a
+ * parent may be absent from the page (deleted, or beyond the page bound), and
+ * the ids can even form a cycle. An orphan reply becomes its own root rather
+ * than vanishing — the reader still deserves the text, anchored where the
+ * reply says it is — and a cycle breaks at the first revisit so every comment
+ * renders exactly once. Threads and replies are ordered by creation time, the
+ * id breaking a tie, because that is the order a conversation is read in.
+ * @param comments - the flat list as the wire carried it.
+ * @returns the threads; the input is not mutated.
+ */
+export function buildCommentThreads(comments: readonly PrComment[]): CommentThread[] {
+  const byId = new Map<number, PrComment>();
+  for (const comment of comments) byId.set(comment.id, comment);
+
+  const rootOf = (comment: PrComment): PrComment => {
+    let current = comment;
+    const visited = new Set<number>();
+    while (current.inReplyToId !== null) {
+      if (visited.has(current.id)) return current;
+      visited.add(current.id);
+      const parent = byId.get(current.inReplyToId);
+      if (parent === undefined) return current;
+      current = parent;
+    }
+    return current;
+  };
+
+  const roots: PrComment[] = [];
+  const repliesOf = new Map<number, PrComment[]>();
+  for (const comment of comments) {
+    const root = rootOf(comment);
+    if (root.id === comment.id) {
+      roots.push(comment);
+      continue;
+    }
+    const replies = repliesOf.get(root.id) ?? [];
+    replies.push(comment);
+    repliesOf.set(root.id, replies);
+  }
+
+  const byTime = (left: PrComment, right: PrComment): number => {
+    const byCreated = Date.parse(left.createdAt) - Date.parse(right.createdAt);
+    if (Number.isFinite(byCreated) && byCreated !== 0) return byCreated;
+    return left.id - right.id;
+  };
+  roots.sort(byTime);
+  return roots.map(root => ({ root, replies: (repliesOf.get(root.id) ?? []).sort(byTime) }));
+}
+
+/**
+ * Place threads where the diff meets them.
+ *
+ * The anchor is the root's (path, newLine): a reply inherits its thread's
+ * position, and a root without both fields is a general comment even when a
+ * reply carries line fields of its own.
+ * @param threads - the aggregated threads.
+ * @returns the line index and the general list.
+ */
+export function indexCommentThreads(threads: readonly CommentThread[]): CommentIndex {
+  const byLine = new Map<string, CommentThread[]>();
+  const general: CommentThread[] = [];
+  for (const thread of threads) {
+    const { path, newLine } = thread.root;
+    if (path === null || newLine === null) {
+      general.push(thread);
+      continue;
+    }
+    const key = lineThreadKey(path, newLine);
+    const list = byLine.get(key) ?? [];
+    list.push(thread);
+    byLine.set(key, list);
+  }
+  return { byLine, general };
+}
+
+/**
+ * The name a comment is read under: the display name when there is one.
+ * @param comment - the comment.
+ * @returns the display name, or the login.
+ */
+export function commentAuthor(comment: PrComment): string {
+  return comment.authorName !== "" ? comment.authorName : comment.authorLogin;
+}
+
+/**
+ * The creation instant as a local minute reading.
+ *
+ * Local because the reader sits in one timezone and the platform sends
+ * offsets; an unparseable instant is kept as sent rather than printed as NaN.
+ * @param createdAt - the instant as the wire carried it.
+ * @returns "YYYY-MM-DD HH:mm", or the raw string.
+ */
+export function formatCommentTime(createdAt: string): string {
+  const instant = new Date(createdAt);
+  if (!Number.isFinite(instant.getTime())) return createdAt;
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `${String(instant.getFullYear())}-${pad(instant.getMonth() + 1)}-${pad(instant.getDate())} ${pad(instant.getHours())}:${pad(instant.getMinutes())}`;
 }

@@ -23,6 +23,7 @@ import type { LoaderRequire } from "dsh-text-highlight/contract.ts";
 import { LOCALE_NAMESPACE, PACKAGE_NAME, VIEW_ID, VIEW_ORDER, VIEW_SLOT } from "../shared.ts";
 import { EN, ZH } from "./copy.ts";
 import { boot as bootHighlight } from "./highlight.ts";
+import { boot as bootDetail } from "./detail.ts";
 import { ensureStyles } from "./styles.ts";
 import { createPrReviewView, type PrReviewViewStrings } from "./view.tsx";
 
@@ -137,6 +138,8 @@ export function apply(ctx: PrReviewClientContext): () => void {
       errorBadRequest: t("pr-review.errorBadRequest"),
       errorUnreadable: t("pr-review.errorUnreadable"),
       errorUnknown: t("pr-review.errorUnknown"),
+      commentsGeneral: t("pr-review.commentsGeneral"),
+      detailUnavailable: t("pr-review.detailUnavailable"),
     } satisfies PrReviewViewStrings,
   });
 
@@ -181,13 +184,14 @@ export function apply(ctx: PrReviewClientContext): () => void {
  * Take the loader require into the startup half.
  *
  * The build wrapper calls this right after the module body — the only point
- * where the factory's `require` is reachable — so the highlight loader can
- * fetch its chunk later. The chunk itself gets the same require handed over
+ * where the factory's `require` is reachable — so the lazy loaders can fetch
+ * their chunks later. The highlight chunk gets the same require handed over
  * when it resolves, because it is a separate bundle with a separate copy.
  * @param require - the factory's require, with `async` attached.
  */
 export function boot(require: LoaderRequire): void {
   bootHighlight(require);
+  bootDetail(require);
 }
 
 export default { name: PACKAGE_NAME, inject, apply };

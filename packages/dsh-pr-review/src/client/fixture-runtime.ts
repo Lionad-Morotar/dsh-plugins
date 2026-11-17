@@ -17,6 +17,7 @@
  */
 import pullsRaw from "../../test/fixtures/gitee-pulls.raw.json" with { type: "json" };
 import pullRaw from "../../test/fixtures/gitee-pull.raw.json" with { type: "json" };
+import commentsRaw from "../../test/fixtures/gitee-comments.raw.json" with { type: "json" };
 import compareRaw from "../../test/fixtures/gitee-compare.raw.json" with { type: "json" };
 import contentsStatcard from "../../test/fixtures/gitee-contents-statcard.raw.json" with { type: "json" };
 import contentsNewpanel from "../../test/fixtures/gitee-contents-newpanel.raw.json" with { type: "json" };
@@ -56,6 +57,9 @@ function fixtureFetch(input: RequestInfo | URL): Promise<Response> {
     new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const pull = /^\/api\/v5\/repos\/acme\/widget\/pulls\/(\d+)$/u.exec(url.pathname);
   if (pull !== null) return Promise.resolve(json({ ...pullRaw, number: Number(pull[1]) }));
+  if (/^\/api\/v5\/repos\/acme\/widget\/pulls\/\d+\/comments$/u.test(url.pathname)) {
+    return Promise.resolve(json(commentsRaw));
+  }
   if (/^\/api\/v5\/repos\/acme\/widget\/compare\/[^/]+\.\.\.[^/]+$/u.test(url.pathname)) {
     return Promise.resolve(json(compareRaw));
   }
@@ -143,6 +147,11 @@ export function createFixtureRuntime(options: FixtureOptions = {}): PrReviewRunt
     async loadDiff(owner, repo, number, path) {
       await wait();
       return fixtureClient.fileDiff(owner, repo, number, path, FIXTURE_TOKEN);
+    },
+
+    async loadComments(owner, repo, number) {
+      await wait();
+      return fixtureClient.listComments(owner, repo, number, FIXTURE_TOKEN);
     },
   };
 }

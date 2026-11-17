@@ -225,6 +225,35 @@ export type FileDiffResult =
   | { readonly ok: true; readonly diff: FileDiff }
   | { readonly ok: false; readonly error: PrReviewErrorCode };
 
+/**
+ * One review comment as the wire carries it.
+ *
+ * Gitee's comments endpoint has no resolved field, so none is invented here:
+ * a thread is open because the platform says nothing else. The anchor is the
+ * pair (path, newLine) on the diff's new side; a comment without both is a
+ * PR-level general comment. Live reads show `comment_type: "pr_comment"` on
+ * general comments too, so the anchor fields — not the type word — decide
+ * where a comment lands.
+ */
+export interface PrComment {
+  readonly id: number;
+  /** Repository-relative path, or null for a general comment. */
+  readonly path: string | null;
+  /** New-side line number, or null when the comment anchors no line. */
+  readonly newLine: number | null;
+  readonly body: string;
+  readonly authorLogin: string;
+  readonly authorName: string;
+  readonly createdAt: string;
+  /** The comment this one replies to, or null for a root (or an orphan). */
+  readonly inReplyToId: number | null;
+}
+
+/** The comments answer: a flat list; threads are the client's reading of it. */
+export type CommentsResult =
+  | { readonly ok: true; readonly comments: readonly PrComment[] }
+  | { readonly ok: false; readonly error: PrReviewErrorCode };
+
 /** The states the list route accepts; Gitee's own filter vocabulary. */
 export const PULL_STATES = ["open", "closed", "merged", "all"] as const;
 

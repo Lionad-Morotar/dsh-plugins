@@ -15,6 +15,7 @@
  */
 import {
   PER_PAGE,
+  commentsPath,
   comparePath,
   contentsPath,
   giteeUrl,
@@ -23,12 +24,14 @@ import {
 } from "./contract.ts";
 import { assembleTextDiff, overBudget, wholeFileLines } from "./diff.ts";
 import type {
+  CommentsResult,
   CompareCommit,
   CompareFile,
   CompareFileStatus,
   CompareFilesResult,
   CompareResult,
   FileDiffResult,
+  PrComment,
   PrReviewErrorCode,
   PullAssignee,
   PullDetail,
@@ -76,6 +79,8 @@ export interface GiteeClient {
   listFiles(owner: string, repo: string, number: number, token: string, signal?: AbortSignal): Promise<CompareFilesResult>;
   /** One changed file's diff: compare for the patch, contents for the whole file. */
   fileDiff(owner: string, repo: string, number: number, path: string, token: string, signal?: AbortSignal): Promise<FileDiffResult>;
+  /** The pull's review comments, flat; threading is the client's reading. */
+  listComments(owner: string, repo: string, number: number, token: string, signal?: AbortSignal): Promise<CommentsResult>;
 }
 
 /** One upstream read's outcome: a parsed body or a wire code. */
@@ -236,6 +241,48 @@ export function contentsText(raw: unknown): { readonly text: string | undefined;
 }
 
 /**
+ * Project one raw comment into the wire shape, or drop it.
+ *
+ * A comment without a positive integer id cannot be replied to or addressed,
+ * so it is skipped rather than rendered broken. The anchor is read from the
+ * fields, not from `comment_type`: live reads show general comments carrying
+ * `pr_comment` too, and a path without a positive new-side line anchors
+ * nothing. A missing reply link reads as a root; an orphan link is kept as
+ * sent, because the client tolerates a parent the page never carried.
+ *
+ * Exported for the same reason as projectPull: the preview's fixture runtime
+ * answers through the host's own projection.
+ * @param raw - one element of the comments endpoint's answer.
+ * @returns the comment, or undefined.
+ */
+export function projectComment(raw: unknown): PrComment | undefined {
+  const record = asRecord(raw);
+  if (record === undefined) return undefined;
+  const id = record.id;
+  if (typeof id !== "number" || !Number.isInteger(id) || id <= 0) return undefined;
+  const user = asRecord(record.user);
+  const path = typeof record.path === "string" && record.path !== "" ? record.path : null;
+  const newLineValue = record.new_line;
+  const newLine = typeof newLineValue === "number" && Number.isInteger(newLineValue) && newLineValue > 0
+    ? newLineValue
+    : null;
+  const replyValue = record.in_reply_to_id;
+  const inReplyToId = typeof replyValue === "number" && Number.isInteger(replyValue) && replyValue > 0
+    ? replyValue
+    : null;
+  return {
+    id,
+    path,
+    newLine,
+    body: stringOf(record.body),
+    authorLogin: stringOf(user?.login),
+    authorName: stringOf(user?.name),
+    createdAt: stringOf(record.created_at),
+    inReplyToId,
+  };
+}
+
+/**
  * Read one response body under the byte budget.
  *
  * The cap is enforced while reading, not after: a body that declares or grows
@@ -384,6 +431,20 @@ export function createGiteeClient(options: GiteeClientOptions = {}): GiteeClient
     getPull: readPull,
 
     contents: readContents,
+
+    async listComments(owner, repo, number, token, signal) {
+      const path = commentsPath(owner, repo, number);
+      if (path === undefined) return { ok: false, error: "bad-request" };
+      const outcome = await read(path, token, signal);
+      if (!outcome.ok) return outcome;
+      if (!Array.isArray(outcome.body)) return { ok: false, error: "upstream" };
+      const comments: PrComment[] = [];
+      for (const raw of outcome.body) {
+        const comment = projectComment(raw);
+        if (comment !== undefined) comments.push(comment);
+      }
+      return { ok: true, comments };
+    },
 
     async listFiles(owner, repo, number, token, signal) {
       // The shas come from the pull itself, not from branch names: a branch
