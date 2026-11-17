@@ -457,3 +457,38 @@ describe("agreement with the host's count", () => {
     });
   }
 });
+
+describe("identifying a painted match", () => {
+  it("reports the Turn and the matched text for every span", () => {
+    // Stepping resolves a host hit to a rendered match by Turn and text; without
+    // these two facts the panel can only guess by position, which is how Enter
+    // ended up painting a different occurrence than the counter promised.
+    const { highlighter } = surface(
+      '<div data-chat-turn="3"><p>alpha beta</p></div><div data-chat-turn="7"><p>gamma alpha</p></div>',
+    );
+
+    const { spans } = highlighter.apply(/alpha/gu, -1);
+
+    expect(spans.map(span => span.text)).toEqual(["alpha", "alpha"]);
+    expect(spans.map(span => span.turn)).toEqual([3, 7]);
+  });
+
+  it("paints a span chosen by identity rather than by index", () => {
+    const { highlighter } = surface(
+      '<div data-chat-turn="3"><p>alpha beta</p></div><div data-chat-turn="7"><p>gamma alpha</p></div>',
+    );
+    const { spans } = highlighter.apply(/alpha/gu, -1);
+
+    highlighter.setActiveRange(spans[1]?.range ?? null);
+
+    // The registry is absent in jsdom, so the observable contract is that the
+    // call is accepted and does not disturb the span list the panel resolves
+    // against.
+    expect(highlighter.spans()).toHaveLength(2);
+  });
+
+  it("leaves the Turn null for text outside a Turn row", () => {
+    const { highlighter } = surface("<p>alpha</p>");
+    expect(highlighter.apply(/alpha/gu, -1).spans[0]?.turn).toBeNull();
+  });
+});

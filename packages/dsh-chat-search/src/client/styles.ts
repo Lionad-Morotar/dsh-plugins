@@ -258,16 +258,17 @@ const CSS = `
  * static outline: the point is to show where the jump went, and that survives
  * without the animation.
  */
+/* A wash, not an outline. A 2px ring around the whole row read as "the match is
+   this entire message", which is the opposite of what the text highlight is
+   saying; the row only needs to say "you are here". */
 [data-chat-search-landed] {
   animation: dsh-chat-search-landed 600ms ease-out;
-  outline: 2px solid var(--dsw-alias-state-warn-primary, #f59e0b);
-  outline-offset: 2px;
   border-radius: 6px;
 }
 
 @keyframes dsh-chat-search-landed {
   from {
-    background-color: color-mix(in oklab, var(--dsw-alias-state-warn-primary, #f59e0b) 22%, transparent);
+    background-color: color-mix(in oklab, var(--dsw-alias-state-warn-primary, #f59e0b) 12%, transparent);
   }
   to {
     background-color: transparent;

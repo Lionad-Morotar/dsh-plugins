@@ -114,6 +114,8 @@ interface Segment {
 interface Haystack {
   readonly text: string;
   readonly segments: Segment[];
+  /** The element that owns this line, used to find which Turn it belongs to. */
+  readonly root: Element;
 }
 
 /** The registry surface, structurally typed so no DOM lib version is required. */
@@ -128,6 +130,22 @@ interface HighlightSurface {
   readonly ctor: new (...ranges: Range[]) => unknown;
 }
 
+/**
+ * One painted match with the facts a jump needs to identify it again.
+ *
+ * The host counts hits over every event in the log, while this layer only sees
+ * text that is rendered right now. Indexing one list by the other's position is
+ * what made Enter land on a different occurrence than the counter promised, so
+ * each span carries the Turn it sits in and the text it matched.
+ */
+export interface HighlightSpan {
+  readonly range: Range;
+  /** The Turn row the match belongs to, or null when the text sits outside one. */
+  readonly turn: number | null;
+  /** The matched text. */
+  readonly text: string;
+}
+
 /** What the panel drives. */
 export interface HighlightHandle {
   /**
@@ -136,7 +154,7 @@ export interface HighlightHandle {
    * @param index - which match is current (0-based); out of range paints none.
    * @returns the number of matches found in the DOM and their ranges.
    */
-  apply(pattern: RegExp, index: number): { total: number; ranges: Range[] };
+  apply(pattern: RegExp, index: number): { total: number; ranges: Range[]; spans: HighlightSpan[] };
   /**
    * Move the current-match layer without rescanning.
    *
@@ -146,6 +164,23 @@ export interface HighlightHandle {
    * @param index - which match is current (0-based); out of range paints none.
    */
   setActive(index: number): void;
+  /**
+   * Paint one specific match as current.
+   *
+   * Stepping resolves the span by Turn and text rather than by position, so the
+   * panel hands the range itself; a null clears the active layer without
+   * touching the all-matches layer.
+   * @param range - the match to emphasise.
+   */
+  setActiveRange(range: Range | null): void;
+  /**
+   * The spans from the most recent `apply`.
+   *
+   * The panel resolves a hit to a span after painting, and after a jump rescans,
+   * without walking the transcript again.
+   * @returns the painted matches with their Turn and text.
+   */
+  spans(): readonly HighlightSpan[];
   /** Remove both layers and the fallback rectangle. */
   clear(): void;
 }
@@ -231,11 +266,12 @@ function collectHaystacks(scope: Element, doc: Document): Haystack[] {
   let offset = 0;
   let previousLine: Element | null = null;
   let pendingBreak = false;
+  let lineRoot: Element | null = null;
 
   /** Close the line being accumulated, if it holds any text. */
   const flush = (): void => {
     if (segments.length === 0) return;
-    haystacks.push({ text: parts.join(""), segments });
+    haystacks.push({ text: parts.join(""), segments, root: lineRoot ?? scope });
     parts = [];
     segments = [];
     offset = 0;
@@ -259,6 +295,7 @@ function collectHaystacks(scope: Element, doc: Document): Haystack[] {
     // (`<strong>`, `<code>`, links) do not, so a match may still cross them.
     if (segments.length > 0 && (pendingBreak || line !== previousLine)) flush();
     pendingBreak = false;
+    lineRoot = line;
 
     segments.push({ node: text, start: offset, end: offset + value.length });
     parts.push(value);
@@ -268,6 +305,19 @@ function collectHaystacks(scope: Element, doc: Document): Haystack[] {
 
   flush();
   return haystacks;
+}
+
+/**
+ * Read the Turn number a row belongs to.
+ * @param element - the line's owning element.
+ * @returns the Turn number, or null when the row is not inside a Turn.
+ */
+function turnOf(element: Element): number | null {
+  const row = element.closest("[data-chat-turn]");
+  const raw = row?.getAttribute("data-chat-turn");
+  if (raw === null || raw === undefined) return null;
+  const value = Number.parseInt(raw, 10);
+  return Number.isFinite(value) ? value : null;
 }
 
 /**
@@ -423,7 +473,10 @@ export function createHighlighter(root?: HTMLElement): HighlightHandle {
   const scope: Element = root ?? doc.body;
 
   let ranges: Range[] = [];
+  let spans: HighlightSpan[] = [];
   let activeIndex = -1;
+  /** A match selected by identity rather than by position; wins when set. */
+  let activeRange: Range | null = null;
   let overlay: HTMLElement | null = null;
 
   /**
@@ -448,7 +501,7 @@ export function createHighlighter(root?: HTMLElement): HighlightHandle {
 
   /** Position the fallback rectangle over the current range, if measurable. */
   function positionOverlay(): void {
-    const range = activeIndex >= 0 ? ranges[activeIndex] : undefined;
+    const range = activeRange ?? (activeIndex >= 0 ? ranges[activeIndex] : undefined);
     if (range === undefined) {
       overlay?.remove();
       overlay = null;
@@ -489,27 +542,45 @@ export function createHighlighter(root?: HTMLElement): HighlightHandle {
   }
 
   return {
-    apply(pattern: RegExp, index: number): { total: number; ranges: Range[] } {
+    apply(pattern: RegExp, index: number): {
+      total: number;
+      ranges: Range[];
+      spans: HighlightSpan[];
+    } {
       const regex = globalize(pattern);
-      const built: Range[] = [];
+      const built: HighlightSpan[] = [];
       // Line order is document order, so appending per line keeps the ranges in
       // the order the reader sees them.
       for (const haystack of collectHaystacks(scope, doc)) {
+        const turn = turnOf(haystack.root);
         for (const [start, end] of matchOffsets(haystack.text, regex)) {
           const range = rangeFor(doc, haystack.segments, start, end);
-          if (range !== undefined) built.push(range);
+          if (range === undefined) continue;
+          built.push({ range, turn, text: haystack.text.slice(start, end) });
         }
       }
-      ranges = built;
+      spans = built;
+      ranges = built.map(span => span.range);
       activeIndex = index >= 0 && index < ranges.length ? index : -1;
       paintAll();
       paintActive();
-      return { total: ranges.length, ranges };
+      return { total: ranges.length, ranges, spans };
     },
 
     setActive(index: number): void {
+      activeRange = null;
       activeIndex = index >= 0 && index < ranges.length ? index : -1;
       paintActive();
+    },
+
+    setActiveRange(range: Range | null): void {
+      activeRange = range;
+      activeIndex = -1;
+      paintActive();
+    },
+
+    spans(): readonly HighlightSpan[] {
+      return spans;
     },
 
     clear(): void {
@@ -521,6 +592,7 @@ export function createHighlighter(root?: HTMLElement): HighlightHandle {
       overlay?.remove();
       overlay = null;
       ranges = [];
+      spans = [];
       activeIndex = -1;
     },
   };
