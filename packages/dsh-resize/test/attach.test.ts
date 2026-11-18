@@ -281,6 +281,17 @@ describe("attachResizeHandle", () => {
     dispose();
   });
 
+  it("maps keyboard nudges through a reverse resize direction", () => {
+    const { handle, state, dispose } = mount({ axis: "y", direction: -1 });
+
+    handle.dispatchEvent(keyboardEvent("ArrowUp"));
+    expect(state.commits).toEqual([316]);
+
+    handle.dispatchEvent(keyboardEvent("ArrowDown"));
+    expect(state.commits).toEqual([316, 300]);
+    dispose();
+  });
+
   it("cancels from the window Escape handler", () => {
     const { handle, state, dispose } = mount();
     handle.dispatchEvent(pointerEvent("pointerdown", { clientX: 0 }));

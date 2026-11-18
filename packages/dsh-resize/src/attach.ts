@@ -363,7 +363,7 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
       ? bounds.min
       : action.kind === "max"
         ? bounds.max
-        : clamp(spec.measure() + action.delta, bounds);
+        : clamp(spec.measure() + action.delta * (spec.direction ?? 1), bounds);
     spec.commit(target);
     refreshAriaValue(target);
   }
