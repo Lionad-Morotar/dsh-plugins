@@ -118,7 +118,6 @@ function removeBodyActivity(document: Document, axis: ResizeAxis): void {
 export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec): () => void {
   const document = handle.ownerDocument;
   const view = document.defaultView;
-  const initialBounds = spec.bounds();
   let active: Gesture | null = null;
   let pendingPosition: number | null = null;
   let moveFrame: ScheduledFrame | null = null;
@@ -129,9 +128,7 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
   handle.setAttribute("role", "separator");
   handle.setAttribute("aria-orientation", spec.axis === "x" ? "vertical" : "horizontal");
   handle.setAttribute("aria-label", spec.label);
-  handle.setAttribute("aria-valuemin", String(spec.valuemin ?? initialBounds.min));
-  handle.setAttribute("aria-valuemax", String(spec.valuemax ?? initialBounds.max));
-  refreshAriaValue();
+  refreshAria();
 
   function isReducedMotion(): boolean {
     if (view === null || typeof view.matchMedia !== "function") return false;
@@ -191,6 +188,13 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
 
     scheduled = scheduleFrame(view, tick);
     settleFrame = scheduled;
+  }
+
+  function refreshAria(): void {
+    const bounds = spec.bounds();
+    handle.setAttribute("aria-valuemin", String(spec.valuemin ?? bounds.min));
+    handle.setAttribute("aria-valuemax", String(spec.valuemax ?? bounds.max));
+    refreshAriaValue();
   }
 
   function refreshAriaValue(override?: number | null): void {
@@ -359,11 +363,12 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
     }
 
     const bounds = spec.bounds();
+    const direction = spec.direction ?? 1;
     const target = action.kind === "min"
-      ? bounds.min
+      ? direction === 1 ? bounds.min : bounds.max
       : action.kind === "max"
-        ? bounds.max
-        : clamp(spec.measure() + action.delta * (spec.direction ?? 1), bounds);
+        ? direction === 1 ? bounds.max : bounds.min
+        : clamp(spec.measure() + action.delta * direction, bounds);
     spec.commit(target);
     refreshAriaValue(target);
   }
@@ -374,6 +379,8 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
     refreshAriaValue();
   }
 
+  handle.addEventListener("pointerenter", refreshAria);
+  handle.addEventListener("focus", refreshAria);
   handle.addEventListener("pointerdown", onPointerDown);
   handle.addEventListener("pointermove", onPointerMove);
   handle.addEventListener("pointerup", onPointerUp);
@@ -386,6 +393,8 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
   return () => {
     if (disposed) return;
     disposed = true;
+    handle.removeEventListener("pointerenter", refreshAria);
+    handle.removeEventListener("focus", refreshAria);
     handle.removeEventListener("pointerdown", onPointerDown);
     handle.removeEventListener("pointermove", onPointerMove);
     handle.removeEventListener("pointerup", onPointerUp);

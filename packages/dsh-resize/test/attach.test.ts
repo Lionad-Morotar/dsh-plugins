@@ -292,6 +292,20 @@ describe("attachResizeHandle", () => {
     dispose();
   });
 
+  it.each([
+    { axis: "x" as const, direction: 1 as const, expected: [200, 400] },
+    { axis: "x" as const, direction: -1 as const, expected: [400, 200] },
+    { axis: "y" as const, direction: -1 as const, expected: [400, 200] },
+  ])("moves Home and End to physical bounds for $axis direction $direction", ({ axis, direction, expected }) => {
+    const { handle, state, dispose } = mount({ axis, direction });
+
+    handle.dispatchEvent(keyboardEvent("Home"));
+    handle.dispatchEvent(keyboardEvent("End"));
+
+    expect(state.commits).toEqual(expected);
+    dispose();
+  });
+
   it("cancels from the window Escape handler", () => {
     const { handle, state, dispose } = mount();
     handle.dispatchEvent(pointerEvent("pointerdown", { clientX: 0 }));
@@ -342,6 +356,51 @@ describe("attachResizeHandle", () => {
     handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     expect(state.resets).toBe(1);
     expect(handle.hasAttribute("aria-valuenow")).toBe(false);
+    dispose();
+  });
+
+  it.each(["focus", "pointerenter"])("refreshes dynamic aria values on %s and stops after disposal", (eventType) => {
+    const bounds = { min: 200, max: 400 };
+    let value: number | null = 300;
+    const { handle, dispose } = mount({ bounds: () => bounds, value: () => value });
+
+    bounds.min = 180;
+    bounds.max = 550;
+    value = 350;
+    handle.dispatchEvent(new Event(eventType));
+    expect(handle.getAttribute("aria-valuemin")).toBe("180");
+    expect(handle.getAttribute("aria-valuemax")).toBe("550");
+    expect(handle.getAttribute("aria-valuenow")).toBe("350");
+
+    value = null;
+    handle.dispatchEvent(new Event(eventType));
+    expect(handle.hasAttribute("aria-valuenow")).toBe(false);
+
+    dispose();
+    bounds.max = 600;
+    value = 400;
+    handle.dispatchEvent(new Event(eventType));
+    expect(handle.getAttribute("aria-valuemax")).toBe("550");
+    expect(handle.hasAttribute("aria-valuenow")).toBe(false);
+  });
+
+  it("preserves static aria bounds when refreshing dynamic state", () => {
+    const bounds = { min: 200, max: 400 };
+    let value = 300;
+    const { handle, dispose } = mount({
+      bounds: () => bounds,
+      value: () => value,
+      valuemin: 210,
+      valuemax: 390,
+    });
+
+    bounds.min = 150;
+    bounds.max = 550;
+    value = 320;
+    handle.dispatchEvent(new Event("focus"));
+    expect(handle.getAttribute("aria-valuemin")).toBe("210");
+    expect(handle.getAttribute("aria-valuemax")).toBe("390");
+    expect(handle.getAttribute("aria-valuenow")).toBe("320");
     dispose();
   });
 
