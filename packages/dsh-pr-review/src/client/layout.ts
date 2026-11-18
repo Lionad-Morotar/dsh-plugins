@@ -55,9 +55,6 @@ export const SPLIT_HANDLE_WIDTH = 14;
  */
 export const DETAIL_FOLD_WIDTH = 560;
 
-/** Keyboard nudge per arrow press on a focused separator, in CSS pixels. */
-export const RESIZE_STEP = 16;
-
 /** Sizes assumed when nothing is laid out (jsdom, a hidden mount). */
 export const FALLBACK_PANE_HEIGHT = 600;
 export const FALLBACK_VIEWPORT_HEIGHT = 800;
@@ -217,43 +214,4 @@ export function resetStoredPx(storage: LayoutStorage | null | undefined, key: st
  */
 export function dragReturnedToBase(size: number, base: number): boolean {
   return Math.round(size) === Math.round(base);
-}
-
-/** What one keydown on a focused separator asks the size to do. */
-export type ResizeAction =
-  | { readonly kind: "nudge"; readonly delta: number }
-  | { readonly kind: "min" }
-  | { readonly kind: "max" }
-  | { readonly kind: "reset" };
-
-/**
- * Translate a keypress on a focused separator.
- *
- * On the horizontal axis right widens the queue, matching its visual direction.
- * On the vertical axis the handle sits under the area it sizes, so down grows
- * it and up shrinks it. Home/End park at the bounds; Delete/Backspace reset.
- * Chords carrying a modifier stay with the host: those are accelerators, not
- * adjustments.
- * @param key - the event's `key`.
- * @param modifierHeld - whether any of Alt, Ctrl, Meta or Shift is down.
- * @param axis - the separator's axis.
- * @returns the action, or null when the key is not the separator's.
- */
-export function resizeKeyAction(key: string, modifierHeld: boolean, axis: "x" | "y"): ResizeAction | null {
-  if (modifierHeld) return null;
-  const grow = axis === "x" ? "ArrowRight" : "ArrowDown";
-  const shrink = axis === "x" ? "ArrowLeft" : "ArrowUp";
-  if (key === grow) return { kind: "nudge", delta: RESIZE_STEP };
-  if (key === shrink) return { kind: "nudge", delta: -RESIZE_STEP };
-  switch (key) {
-    case "Home":
-      return { kind: "min" };
-    case "End":
-      return { kind: "max" };
-    case "Backspace":
-    case "Delete":
-      return { kind: "reset" };
-    default:
-      return null;
-  }
 }

@@ -174,7 +174,7 @@ const STYLESHEET = `/* Header: identity, the credential badge, the repository in
 
 [data-testid="pr-review"] [data-rm="split-resizer"]:hover::before,
 [data-testid="pr-review"] [data-rm="split-resizer"]:focus-visible::before,
-body.pr-review-resizing-col [data-testid="pr-review"] [data-rm="split-resizer"]::before {
+body.dsh-resize-dragging.dsh-resize-x [data-testid="pr-review"] [data-rm="split-resizer"]::before {
   background: var(--rm-accent);
   opacity: 1;
 }
@@ -325,7 +325,7 @@ body.pr-review-resizing-col [data-testid="pr-review"] [data-rm="split-resizer"]:
 
 [data-testid="pr-review"] [data-rm="overall-resizer"]:hover::before,
 [data-testid="pr-review"] [data-rm="overall-resizer"]:focus-visible::before,
-body.pr-review-resizing-row [data-testid="pr-review"] [data-rm="overall-resizer"]::before {
+body.dsh-resize-dragging.dsh-resize-y [data-testid="pr-review"] [data-rm="overall-resizer"]::before {
   background: var(--rm-accent);
   opacity: 1;
 }

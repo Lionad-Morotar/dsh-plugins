@@ -25,7 +25,7 @@
 - 未读与标签徽标：每个仓库按 PR 记阅读水位（`updated_at` 时刻、head sha、评论最高 id），落 `localStorage` 的 `dsh-pr-review.read-state`（版本化文档，坏形状逐字段丢弃，隐私模式退内存）。未读 = 从未读过的开放 PR，或活动新于水位的 PR（时刻按 instant 比，不认偏移拼写；head 变了时刻没变也算；评论水位只在两边都记过时比）。选中 PR 即写当前水位，刷新以新事实重写，评论落地补记最高 id。徽标是未读 PR 的个数，画在标签条「Gitee PR」按钮右上角：盒整体自角点向左下偏 0.5em（em 随徽标自身字号），计数包一层内 span 在盒内上移 1.5px，`badge.textContent` 仍是计数本身。宿主 `conversation.view` 契约只有 `{id, label}`，没有原生徽标面，故按 dsh-better 同一接缝寻址（`[data-conversation-tabs]` 容器、`role="tab"` 子按钮、语义 `tabLabel` span 的文本，不认哈希类名），注入一个绝对定位 span（角点定位走内联 top/right，跨角与偏移走启动样式表的 transform），MutationObserver 在宿主重建标签条时补画，宿主把标签挪进 More 或改名时静默消失而不是误标。计数与注入在启动半：标签条先于视图可见，启动时对上次仓库拉一次列表（无凭据或失败即静默，不轮询），视图落地列表、选中、刷新时重算。0 不渲染。颜色走 `--dsw-alias-state-error-primary` 与 `--dsw-alias-label-on-color`，亮暗自随。
 - 降级态各有自己的句子：未配置凭据、凭据无效、仓库或 PR 不存在、限流、响应过大、超时、读取失败、格式错误。域失败是 200 带错误码，客户端渲染成态而不是坏面板；文件读失败保留清单，只换 diff 区的句子。
 - 窄面板让步：详情 pane 是尺寸容器，窄于 560px 时文件清单折成 diff 上方的一条横带，而不是把 diff 列挤成零宽；此时队列与详情之间的竖直分隔条隐藏（折叠态让位），读者钉过的宽度仍生效，窗口放宽到折叠线以上分隔条回来。
-- 两条可拖分隔条：队列与详情之间竖直一条（`pr-review-split-resizer`），总评区底边水平一条（`pr-review-overall-resizer`，无 PR 级总评时不渲染）。原生 pointer 序列加 setPointerCapture 拖拽，不引第三方库；拖拽中 body 挂 `pr-review-resizing` 禁文本选区并钉住 col-resize / row-resize 光标。栏宽 clamp 200–520px 且给详情留 280px 底，总评高 clamp 96px 起、上限取「pane 高留 200px 给评审区」与「视口 60%」的较小者；双击复位出厂默认（栏宽回 fluid 网格、总评回 32%），聚焦后方向键微调 16px、Home/End 到两端、Delete/Backspace 复位。宽度落 `localStorage` 的 `dsh-pr-review.split-width`、高度落 `dsh-pr-review.overall-height`，全局一份，读时不夹用时才夹（term-dock.height 同一纪律），坏形状与低于下限回默认。分隔条平时一条弱发丝线，hover / 聚焦 / 拖拽中取 `--rm-accent` 强调色，亮暗自随；三个网格子件显式占列，折叠卸载分隔条时详情不会滑进手柄轨。拖拽中途 pane 折到 560px 以下会卸载手柄，落点仍落库不丢手势。
+- 两条可拖分隔条：队列与详情之间竖直一条（`pr-review-split-resizer`），总评区底边水平一条（`pr-review-overall-resizer`，无 PR 级总评时不渲染）。两条都由共享 `dsh-resize` 接入器驱动，使用原生 pointer 序列与 `setPointerCapture`，拖拽中 body 挂 `dsh-resize-dragging` 及轴向类，禁文本选区并钉住 col-resize / row-resize 光标。栏宽 clamp 200–520px 且给详情留 280px 底，总评高 clamp 96px 起、上限取「pane 高留 200px 给评审区」与「视口 60%」的较小者；双击复位出厂默认（栏宽回 fluid 网格、总评回 32%），聚焦后方向键微调 16px、Home/End 到两端、Delete/Backspace 复位。宽度落 `localStorage` 的 `dsh-pr-review.split-width`、高度落 `dsh-pr-review.overall-height`，全局一份，读时不夹用时才夹（term-dock.height 同一纪律），坏形状与低于下限回默认。拖拽被取消（`pointercancel`、丢失 capture 或卸载）时恢复拖前值且不写存储；落点回到起点也恢复原状态。分隔条平时一条弱发丝线，hover / 聚焦 / 拖拽中取 `--rm-accent` 强调色，亮暗自随；三个网格子件显式占列，折叠卸载分隔条时详情不会滑进手柄轨。拖拽中途 pane 折到 560px 以下会卸载手柄，落点仍落库不丢手势。
 
 ## 凭据
 
@@ -84,13 +84,13 @@ profile 的 `package.json` 里用 `link:` 指向本包：
 在包目录下直跑 `.bin`（本 worktree 不跑 pnpm）：
 
 ```bash
-node scripts/build.mjs                    # 产出 lib/ 19 个文件（启动半 ≤48KB）
+node scripts/build.mjs                    # 产出 lib/ 19 个文件（启动半 ≤54KB，实测 52,173B）
 node scripts/build.mjs --check            # 不写盘，比对 committed lib/ 是否过期
 ../../node_modules/.bin/vitest run        # 全部测试
 ../../node_modules/.bin/tsc -p tsconfig.json
 ```
 
-`lib/` 是提交入库的构建产物，profile 安装态不跑构建。宿主半保持未压缩以便阅读，客户端半压缩并受启动预算约束。启动半之外是懒 chunk：`client.detail.js` 带 diff 行渲染、评论卡、语法调色板、PR 身份头、选区工具栏、引用写入状态机与 focus 语法解析（引用只能从渲染出的 diff 发起，字节随 chunk 按需取），选中 PR 时取；focus 入站也先取本 chunk 再由其解析交付，外部焦点不触发取 chunk。`client.styles.js` 带视图样式表，首次挂载视图时取：表里每条规则都 scoped 在视图根下，启动页花不到它；启动半只留根尺寸规则（宿主先于 chunk 量面板高度，`--rm-*` 变量也定义在这）与徽标规则（标签条先于视图可见）。样式取失败静默：面板功能完整只是少了修饰，根规则仍撑住尺寸，下次挂载重试。`client.highlight.js` 带语言目录与路由，14 个 `client.lang-*.js` 各带一个语法块（与文件面板、评审地图共用 `dsh-text-highlight` 的源码，按消费包各打一份）。启动半保留引用 codec 与 chip 点击的同步交付（发送期与首次点击不依赖 chunk）、PR 与文件列表（chunk 取失败仍渲染）、阅读状态判定与徽标注入（标签条的未读数先于视图挂载）。构建断言目录、语法、详情渲染、meta/工具栏词汇与视图布局网格不进启动半、chunk 集合与目录逐块对齐。
+`lib/` 是提交入库的构建产物，profile 安装态不跑构建。宿主半保持未压缩以便阅读，客户端半压缩并受启动预算约束；预算从 48KB 抬到 54KB，本批实测 `lib/client.js` 为 52,173B，因为共享 `dsh-resize` 接入器随首帧分隔条进入启动包约增加 4.6KB。CodeMirror 与高亮目录仍由构建断言留在懒 chunk，不随预算抬升进入首屏。启动半之外是懒 chunk：`client.detail.js` 带 diff 行渲染、评论卡、语法调色板、PR 身份头、选区工具栏、引用写入状态机与 focus 语法解析（引用只能从渲染出的 diff 发起，字节随 chunk 按需取），选中 PR 时取；focus 入站也先取本 chunk 再由其解析交付，外部焦点不触发取 chunk。`client.styles.js` 带视图样式表，首次挂载视图时取：表里每条规则都 scoped 在视图根下，启动页花不到它；启动半只留根尺寸规则（宿主先于 chunk 量面板高度，`--rm-*` 变量也定义在这）与徽标规则（标签条先于视图可见）。样式取失败静默：面板功能完整只是少了修饰，根规则仍撑住尺寸，下次挂载重试。`client.highlight.js` 带语言目录与路由，14 个 `client.lang-*.js` 各带一个语法块（与文件面板、评审地图共用 `dsh-text-highlight` 的源码，按消费包各打一份）。启动半保留引用 codec 与 chip 点击的同步交付（发送期与首次点击不依赖 chunk）、PR 与文件列表（chunk 取失败仍渲染）、阅读状态判定与徽标注入（标签条的未读数先于视图挂载）。构建断言目录、语法、详情渲染、meta/工具栏词汇与视图布局网格不进启动半、chunk 集合与目录逐块对齐。
 
 ## 预览
 

@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
-"use strict";var i=Object.defineProperty;var n=Object.getOwnPropertyDescriptor;var s=Object.getOwnPropertyNames;var l=Object.prototype.hasOwnProperty;var p=(e,a)=>{for(var r in a)i(e,r,{get:a[r],enumerable:!0})},m=(e,a,r,o)=>{if(a&&typeof a=="object"||typeof a=="function")for(let t of s(a))!l.call(e,t)&&t!==r&&i(e,t,{get:()=>a[t],enumerable:!(o=n(a,t))||o.enumerable});return e};var c=e=>m(i({},"__esModule",{value:!0}),e);var h={};p(h,{VIEW_STYLE_ATTRIBUTE:()=>d,ensureViewStyles:()=>f,renderer:()=>v});module.exports=c(h);var v="view-styles",d="data-dsh-pr-review-view",w=`/* Header: identity, the credential badge, the repository input, the actions. */
+"use strict";var i=Object.defineProperty;var s=Object.getOwnPropertyDescriptor;var n=Object.getOwnPropertyNames;var l=Object.prototype.hasOwnProperty;var p=(e,a)=>{for(var r in a)i(e,r,{get:a[r],enumerable:!0})},m=(e,a,r,o)=>{if(a&&typeof a=="object"||typeof a=="function")for(let t of n(a))!l.call(e,t)&&t!==r&&i(e,t,{get:()=>a[t],enumerable:!(o=s(a,t))||o.enumerable});return e};var c=e=>m(i({},"__esModule",{value:!0}),e);var f={};p(f,{VIEW_STYLE_ATTRIBUTE:()=>d,ensureViewStyles:()=>w,renderer:()=>v});module.exports=c(f);var v="view-styles",d="data-dsh-pr-review-view",h=`/* Header: identity, the credential badge, the repository input, the actions. */
 [data-testid="pr-review"] [data-rm="header"] {
   flex: none;
   display: flex;
@@ -160,7 +160,7 @@ window.__ModuleLoader__.load({
 
 [data-testid="pr-review"] [data-rm="split-resizer"]:hover::before,
 [data-testid="pr-review"] [data-rm="split-resizer"]:focus-visible::before,
-body.pr-review-resizing-col [data-testid="pr-review"] [data-rm="split-resizer"]::before {
+body.dsh-resize-dragging.dsh-resize-x [data-testid="pr-review"] [data-rm="split-resizer"]::before {
   background: var(--rm-accent);
   opacity: 1;
 }
@@ -311,7 +311,7 @@ body.pr-review-resizing-col [data-testid="pr-review"] [data-rm="split-resizer"]:
 
 [data-testid="pr-review"] [data-rm="overall-resizer"]:hover::before,
 [data-testid="pr-review"] [data-rm="overall-resizer"]:focus-visible::before,
-body.pr-review-resizing-row [data-testid="pr-review"] [data-rm="overall-resizer"]::before {
+body.dsh-resize-dragging.dsh-resize-y [data-testid="pr-review"] [data-rm="overall-resizer"]::before {
   background: var(--rm-accent);
   opacity: 1;
 }
@@ -543,7 +543,7 @@ body.pr-review-resizing-row [data-testid="pr-review"] [data-rm="overall-resizer"
   margin: 0;
   padding: 20px 14px;
   text-align: center;
-}`;function f(e=typeof document>"u"?void 0:document){if(e===void 0)return;let a=e.querySelector(`style[${d}]`);if(a!==null)return a;let r=e.createElement("style");return r.setAttribute(d,""),r.textContent=w,e.head.append(r),r}
+}`;function w(e=typeof document>"u"?void 0:document){if(e===void 0)return;let a=e.querySelector(`style[${d}]`);if(a!==null)return a;let r=e.createElement("style");return r.setAttribute(d,""),r.textContent=h,e.head.append(r),r}
 
     return module.exports.default ?? module.exports;
   }
