@@ -40,6 +40,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "dsh-resize": "workspace:*",
     "dsh-workbench-core": "workspace:*"
   },
   "devDependencies": {
