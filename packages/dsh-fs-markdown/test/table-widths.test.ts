@@ -14,7 +14,6 @@ import { describe, expect, it } from "vitest";
 import {
   TABLE_COLUMN_WIDTHS_KEY,
   clampTableColumnWidth,
-  columnKeyAction,
   readTableWidths,
   resetTableColumnWidth,
   saveTableColumnWidth,
@@ -228,31 +227,5 @@ describe("resetTableColumnWidth", () => {
     refusing.setItem(TABLE_COLUMN_WIDTHS_KEY, '{"a.md":{"0":100}}');
     refusing.refuse("removeItem");
     expect(resetTableColumnWidth(refusing, "a.md", 0)).toEqual({});
-  });
-});
-
-describe("columnKeyAction", () => {
-  it("keeps chords that carry a modifier with the host", () => {
-    for (const key of ["ArrowLeft", "ArrowRight", "Home", "End", "Delete", "Backspace"]) {
-      expect(columnKeyAction(key, true)).toBeNull();
-    }
-  });
-
-  it("nudges by a step in the arrow's visual direction", () => {
-    expect(columnKeyAction("ArrowLeft", false)).toEqual({ kind: "nudge", delta: -16 });
-    expect(columnKeyAction("ArrowRight", false)).toEqual({ kind: "nudge", delta: 16 });
-  });
-
-  it("parks on the bounds and resets through the editing keys", () => {
-    expect(columnKeyAction("Home", false)).toEqual({ kind: "min" });
-    expect(columnKeyAction("End", false)).toEqual({ kind: "max" });
-    expect(columnKeyAction("Delete", false)).toEqual({ kind: "reset" });
-    expect(columnKeyAction("Backspace", false)).toEqual({ kind: "reset" });
-  });
-
-  it("ignores keys that are not column gestures", () => {
-    for (const key of ["a", "Enter", "Escape", "PageUp", "Tab"]) {
-      expect(columnKeyAction(key, false)).toBeNull();
-    }
   });
 });

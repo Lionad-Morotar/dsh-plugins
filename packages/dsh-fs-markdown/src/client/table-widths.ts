@@ -27,9 +27,6 @@ export const TABLE_COLUMN_WIDTHS_KEY = "dsh-fs-markdown:table-col-widths:v1";
 const MIN_TABLE_COLUMN_WIDTH = 48;
 const MAX_TABLE_COLUMN_WIDTH = 960;
 
-/** Keyboard nudge per arrow press on a focused column edge, in CSS pixels. */
-const TABLE_COLUMN_STEP = 16;
-
 /**
  * Pull a desired width onto the draggable range. Bounds are inclusive: a
  * width parked exactly on a bound is a legitimate intent. A non-finite input
@@ -179,38 +176,4 @@ export function resetTableColumnWidth(
   }
   writeEntry(storage, doc, path, widths);
   return widths;
-}
-
-/** What one keydown on a focused column edge asks that column's width to do. */
-export type TableColumnKeyAction =
-  | { readonly kind: "nudge"; readonly delta: number }
-  | { readonly kind: "min" }
-  | { readonly kind: "max" }
-  | { readonly kind: "reset" };
-
-/**
- * Translate a keypress on a focused column edge. Left narrows and right
- * widens, matching the visual direction of the column. Home and End park the
- * edge on the bounds, Delete and Backspace drop the stored width. The action
- * carries no column index: the edge knows which column it belongs to, and
- * guessing here would only be wrong the first time an edge is reused.
- * Chords carrying a modifier stay with the host: those are accelerators.
- */
-export function columnKeyAction(key: string, modifierHeld: boolean): TableColumnKeyAction | null {
-  if (modifierHeld) return null;
-  switch (key) {
-    case "ArrowLeft":
-      return { kind: "nudge", delta: -TABLE_COLUMN_STEP };
-    case "ArrowRight":
-      return { kind: "nudge", delta: TABLE_COLUMN_STEP };
-    case "Home":
-      return { kind: "min" };
-    case "End":
-      return { kind: "max" };
-    case "Backspace":
-    case "Delete":
-      return { kind: "reset" };
-    default:
-      return null;
-  }
 }

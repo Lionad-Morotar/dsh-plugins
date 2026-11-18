@@ -17,10 +17,11 @@
  * persistence is the host's, through the `onWidthChange` callback.
  */
 import { WidgetType, type EditorView } from "@codemirror/view";
+import { attachResizeHandle, elasticLimitFor } from "dsh-resize/index.ts";
 
 import { CLASS_NAMES } from "./classes.ts";
 import { planInline } from "./decorations.ts";
-import { clampTableColumnWidth, columnKeyAction } from "./table-widths.ts";
+import { clampTableColumnWidth } from "./table-widths.ts";
 import type { TableAlignment, TableBlock, TableCell, TableRow } from "./tables.ts";
 
 /** The width a drag starts from when neither the store nor layout gives one. */
@@ -84,55 +85,17 @@ function widthsFingerprint(widths: Readonly<Record<number, number>>): string {
 /** One draggable column edge: the strip, its column, and the cell it sits in. */
 interface ColumnEdge {
   readonly index: number;
-  readonly handle: HTMLDivElement;
   readonly col: HTMLTableColElement;
   readonly cell: HTMLTableCellElement;
 }
 
-/** One platform's handle-gesture wiring: the same drag on its event set. */
-interface GestureEvents {
-  /** The press that starts the gesture, listened for on the handle. */
-  readonly start: string;
-  /** The moves that paint it, listened for on the document. */
-  readonly move: string;
-  /** The release that rests it. */
-  readonly end: string;
-  /** The platform's cancel signal, when it has one. */
-  readonly cancel: string | null;
-  /** Grab the pointer for the gesture's life, when the platform allows it. */
-  readonly capture: (handle: HTMLElement, event: PointerEvent) => void;
+interface TableMount {
+  owner: TableWidget;
+  readonly disposeHandles: Array<() => void>;
 }
 
-/**
- * Pointer events with capture: a finger or a pen drags an edge as well as a
- * mouse does, and capture keeps the gesture alive after the pointer leaves
- * the strip. `setPointerCapture` is guarded because hosts exist that ship
- * the event without the capture half of the API.
- */
-const POINTER_GESTURE: GestureEvents = {
-  start: "pointerdown",
-  move: "pointermove",
-  end: "pointerup",
-  cancel: "pointercancel",
-  capture: (handle, event) => {
-    if (typeof handle.setPointerCapture !== "function") return;
-    try {
-      handle.setPointerCapture(event.pointerId);
-    } catch {
-      // A pointer already gone has nothing to capture; the document
-      // listeners still carry the gesture.
-    }
-  },
-};
-
-/** Mouse events: the whole gesture on the platform's baseline event set. */
-const MOUSE_GESTURE: GestureEvents = {
-  start: "mousedown",
-  move: "mousemove",
-  end: "mouseup",
-  cancel: null,
-  capture: () => {},
-};
+// CodeMirror can adopt a widget's DOM into a different widget instance.
+const TABLE_MOUNTS = new WeakMap<HTMLElement, TableMount>();
 
 export class TableWidget extends WidgetType {
   /** Identity fingerprint: the table's source plus the widths injected this build. */
@@ -188,9 +151,11 @@ export class TableWidget extends WidgetType {
     const wrap = document.createElement("div");
     wrap.className = "fmd-table-block";
     wrap.dataset.testid = "fs-md-table";
-    wrap.append(this.buildTable());
+    const mount: TableMount = { owner: this, disposeHandles: [] };
+    TABLE_MOUNTS.set(wrap, mount);
+    wrap.append(this.buildTable(mount));
     wrap.addEventListener("mousedown", event => {
-      this.revealSource(event, view);
+      mount.owner.revealSource(event, mount.owner.view ?? view);
     });
     return wrap;
   }
@@ -207,12 +172,30 @@ export class TableWidget extends WidgetType {
    * @returns true, the DOM is adopted rather than rebuilt.
    */
   override updateDOM(dom: HTMLElement, view: EditorView): boolean {
+    const mount = TABLE_MOUNTS.get(dom);
+    if (mount === undefined) return false;
     this.view = view;
+    mount.owner = this;
     dom.querySelectorAll<HTMLTableColElement>("colgroup col").forEach((col, index) => {
       const width = this.options.widths[index];
-      col.style.width = typeof width === "number" && Number.isFinite(width) ? `${width}px` : "";
+      const handle = dom.querySelector<HTMLElement>(`[data-testid="fs-md-col-handle"][data-col-index="${String(index)}"]`);
+      if (typeof width === "number" && Number.isFinite(width)) {
+        col.style.width = `${width}px`;
+        handle?.setAttribute("aria-valuenow", String(width));
+      } else {
+        col.style.width = "";
+        handle?.removeAttribute("aria-valuenow");
+      }
     });
+    this.invalidateHeightMap();
     return true;
+  }
+
+  override destroy(dom: HTMLElement): void {
+    const mount = TABLE_MOUNTS.get(dom);
+    if (mount === undefined) return;
+    for (const dispose of mount.disposeHandles) dispose();
+    TABLE_MOUNTS.delete(dom);
   }
 
   /**
@@ -226,9 +209,7 @@ export class TableWidget extends WidgetType {
   private revealSource(event: MouseEvent, view: EditorView): void {
     if (event.button !== 0) return;
     const target = event.target instanceof Element ? event.target : null;
-    // A press on a column handle is a width gesture, not a place in the
-    // source. The handle stops the event itself; this second check is for the
-    // path that reaches the wrapper anyway.
+    // A column handle is a width gesture, not a place in the source.
     if (target !== null && target.closest("[data-testid=fs-md-col-handle]") !== null) return;
     const cell = target?.closest<HTMLElement>("[data-fmd-pos]");
     const position = cell?.dataset.fmdPos;
@@ -239,7 +220,7 @@ export class TableWidget extends WidgetType {
   }
 
   /** Paint the table: a colgroup, one header row, then the body rows GFM normalized. */
-  private buildTable(): HTMLTableElement {
+  private buildTable(mount: TableMount): HTMLTableElement {
     const table = document.createElement("table");
     table.className = "fmd-table";
     table.append(this.buildColgroup());
@@ -247,7 +228,7 @@ export class TableWidget extends WidgetType {
     const headerRow = this.buildRow("th", this.table.header);
     head.append(headerRow);
     table.append(head);
-    this.mountHandles(table, headerRow);
+    this.mountHandles(table, headerRow, mount);
     if (this.table.rows.length > 0) {
       const body = document.createElement("tbody");
       for (const row of this.table.rows) body.append(this.buildRow("td", row));
@@ -278,7 +259,7 @@ export class TableWidget extends WidgetType {
    * moving it is the table's own width that follows, which shrink-to-fit
    * renders without touching any other column.
    */
-  private mountHandles(table: HTMLTableElement, headerRow: HTMLTableRowElement): void {
+  private mountHandles(table: HTMLTableElement, headerRow: HTMLTableRowElement, mount: TableMount): void {
     const columns = this.table.header.cells.length;
     if (columns < 1) return;
     const cols = table.querySelectorAll<HTMLTableColElement>("colgroup col");
@@ -286,55 +267,51 @@ export class TableWidget extends WidgetType {
       const col = cols[index];
       const cell = headerRow.cells[index];
       if (col === undefined || cell === undefined) continue;
-      cell.append(this.buildHandle({ index, col, cell }));
+      cell.append(this.buildHandle({ index, col, cell }, mount));
     }
   }
 
-  /**
-   * The strip on one column's right edge. It is a width gesture, never a cell
-   * press: its mousedown is stopped here and at the wrapper, so the table
-   * opens for editing only from its cells.
-   */
-  private buildHandle(edge: Omit<ColumnEdge, "handle">): HTMLDivElement {
+  private buildHandle(edge: ColumnEdge, mount: TableMount): HTMLDivElement {
     const { index, col, cell } = edge;
     const handle = document.createElement("div");
     handle.className = "fmd-table-col-handle";
     handle.dataset.testid = "fs-md-col-handle";
     handle.dataset.colIndex = String(index);
     handle.tabIndex = 0;
-    handle.setAttribute("role", "separator");
-    handle.setAttribute("aria-orientation", "vertical");
-    // A screen reader has to say which column and what width before the
-    // gesture means anything; the injected width is the one this mount
-    // painted, and the fallback stands in when nobody set one.
     const label = `列 ${String(index + 1)} 宽度`;
-    handle.setAttribute("aria-label", label);
-    handle.setAttribute("aria-valuemin", String(MIN_TABLE_COLUMN_WIDTH));
-    handle.setAttribute("aria-valuemax", String(MAX_TABLE_COLUMN_WIDTH));
-    handle.setAttribute("aria-valuenow", String(this.currentWidth(col, cell)));
     handle.title = label;
-    // Feature-detected at bind time: a gesture must not switch event sets
-    // mid-flight, and a host without the constructor keeps the mouse path.
-    const events = typeof PointerEvent === "function" ? POINTER_GESTURE : MOUSE_GESTURE;
-    handle.addEventListener(events.start, event => {
-      event.preventDefault();
-      event.stopPropagation();
-      const press = event as MouseEvent;
-      if (press.button !== 0) return;
-      events.capture(handle, press as PointerEvent);
-      this.beginColumnDrag({ ...edge, handle }, press.clientX, events);
-    });
-    handle.addEventListener("dblclick", () => {
-      col.style.width = "";
-      // A dropped width leaves the column to the content's own layout, which
-      // is no width of its own to announce.
-      handle.removeAttribute("aria-valuenow");
-      this.invalidateHeightMap();
-      this.options.onWidthChange(index, null);
-    });
-    handle.addEventListener("keydown", event => {
-      this.applyColumnKey({ ...edge, handle }, event);
-    });
+    let baseInline = col.style.width;
+    mount.disposeHandles.push(attachResizeHandle(handle, {
+      axis: "x",
+      direction: 1,
+      bounds: () => ({ min: MIN_TABLE_COLUMN_WIDTH, max: MAX_TABLE_COLUMN_WIDTH }),
+      measure: () => {
+        baseInline = col.style.width;
+        return mount.owner.currentWidth(col, cell);
+      },
+      value: () => mount.owner.currentWidth(col, cell),
+      preview: width => {
+        col.style.width = `${width}px`;
+        mount.owner.invalidateHeightMap();
+      },
+      commit: width => {
+        col.style.width = `${width}px`;
+        mount.owner.reportWidth(edge, width);
+      },
+      restore: () => {
+        col.style.width = baseInline;
+        mount.owner.invalidateHeightMap();
+      },
+      onReset: () => {
+        col.style.width = "";
+        mount.owner.invalidateHeightMap();
+        mount.owner.options.onWidthChange(index, null);
+      },
+      label,
+      valuemin: MIN_TABLE_COLUMN_WIDTH,
+      valuemax: MAX_TABLE_COLUMN_WIDTH,
+      limit: elasticLimitFor("column"),
+    }));
     return handle;
   }
 
@@ -350,48 +327,6 @@ export class TableWidget extends WidgetType {
   }
 
   /**
-   * Drag one column's edge, writing the live width into this table's own col.
-   *
-   * Only the resting width is reported: the moves paint the drag, and the
-   * gesture ends on release or when the window loses focus, which is a
-   * pointer stranded outside the document. A cancel is the platform taking
-   * the gesture over, so it cleans up without storing a half drag. A press
-   * that never moved the edge rests where it started and reports nothing:
-   * pinning the width a click happened on is not an intent the reader
-   * expressed.
-   */
-  private beginColumnDrag(edge: ColumnEdge, startX: number, events: GestureEvents): void {
-    const { col, cell } = edge;
-    const base = this.currentWidth(col, cell);
-    let width = clampTableColumnWidth(base);
-    const onMove = (event: Event): void => {
-      width = clampTableColumnWidth(base + (event as MouseEvent).clientX - startX);
-      col.style.width = `${width}px`;
-      // The drag reflows the table live, and a rewrap can change its height
-      // mid-gesture; the ask is cheap and CodeMirror coalesces the repeats.
-      this.invalidateHeightMap();
-    };
-    const onEnd = (): void => finish(true);
-    const onCancel = (): void => finish(false);
-    const onBlur = (): void => finish(true);
-    const finish = (store: boolean): void => {
-      document.removeEventListener(events.move, onMove);
-      document.removeEventListener(events.end, onEnd);
-      if (events.cancel !== null) document.removeEventListener(events.cancel, onCancel);
-      window.removeEventListener("blur", onBlur);
-      document.body.classList.remove("fmd-col-resizing");
-      if (!store) return;
-      if (Math.round(width) === Math.round(base)) return;
-      this.reportWidth(edge, width);
-    };
-    document.body.classList.add("fmd-col-resizing");
-    document.addEventListener(events.move, onMove);
-    document.addEventListener(events.end, onEnd);
-    if (events.cancel !== null) document.addEventListener(events.cancel, onCancel);
-    window.addEventListener("blur", onBlur);
-  }
-
-  /**
    * Rest a finished gesture on the width the browser actually renders.
    *
    * The cells keep a CSS floor wider than a small ask, so storing the ask
@@ -404,7 +339,6 @@ export class TableWidget extends WidgetType {
     const rendered = Math.round(edge.col.getBoundingClientRect().width);
     const width = rendered > 0 ? rendered : candidate;
     edge.col.style.width = `${width}px`;
-    edge.handle.setAttribute("aria-valuenow", String(width));
     this.invalidateHeightMap();
     this.options.onWidthChange(edge.index, width);
   }
@@ -420,34 +354,6 @@ export class TableWidget extends WidgetType {
    */
   private invalidateHeightMap(): void {
     this.view?.requestMeasure();
-  }
-
-  /**
-   * One keydown on a focused edge. The translator hands back null for a chord
-   * carrying a modifier; those stay with the host, so nothing is prevented
-   * and the event keeps bubbling to the editor's own keymap.
-   */
-  private applyColumnKey(edge: ColumnEdge, event: KeyboardEvent): void {
-    const { index, col, cell } = edge;
-    const modifierHeld = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey;
-    const action = columnKeyAction(event.key, modifierHeld);
-    if (action === null) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (action.kind === "reset") {
-      col.style.width = "";
-      edge.handle.removeAttribute("aria-valuenow");
-      this.invalidateHeightMap();
-      this.options.onWidthChange(index, null);
-      return;
-    }
-    const next =
-      action.kind === "nudge" ? this.currentWidth(col, cell) + action.delta
-      : action.kind === "min" ? MIN_TABLE_COLUMN_WIDTH
-      : MAX_TABLE_COLUMN_WIDTH;
-    const width = clampTableColumnWidth(next);
-    col.style.width = `${width}px`;
-    this.reportWidth(edge, width);
   }
 
   /**
