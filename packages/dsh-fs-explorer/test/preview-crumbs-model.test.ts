@@ -133,4 +133,18 @@ describe("previewCrumbs", () => {
     expect(second).toEqual(first);
     expect(second.segments).not.toBe(first.segments);
   });
+
+  it("keeps the home prefix as a walkable crumb", () => {
+    const model = previewCrumbs("~/.claude/skills/flow-skill/watchdog.md");
+    expect(model.absolute).toBe(true);
+    expect(model.segments.map(segment => segment.name)).toEqual(["~", ".claude", "skills", "flow-skill", "watchdog.md"]);
+    expect(model.segments[0]).toEqual({ name: "~", path: "~", kind: "directory", parent: "" });
+    expect(model.segments[1]?.path).toBe("~/.claude");
+    expect(model.segments.at(-1)).toEqual({
+      name: "watchdog.md",
+      path: "~/.claude/skills/flow-skill/watchdog.md",
+      kind: "file",
+      parent: "~/.claude/skills/flow-skill",
+    });
+  });
 });

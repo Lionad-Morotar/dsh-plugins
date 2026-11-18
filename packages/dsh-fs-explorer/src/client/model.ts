@@ -406,7 +406,15 @@ export function listingPath(path: string): string {
  * @returns true for a path that does not need a workspace root.
  */
 export function isAbsolutePath(path: string): boolean {
-  return path.startsWith("/") || /^[A-Za-z]:[/\\]/u.test(path) || path.startsWith("\\\\");
+  // `~/x` is resolved by the host against the reader's home, so it leaves the
+  // workspace just as a leading slash does: the tree has no row for it either.
+  return (
+    path.startsWith("/") ||
+    path === "~" ||
+    path.startsWith("~/") ||
+    /^[A-Za-z]:[/\\]/u.test(path) ||
+    path.startsWith("\\\\")
+  );
 }
 
 /** Join a parent workspace path and a child basename with the host's separator. */

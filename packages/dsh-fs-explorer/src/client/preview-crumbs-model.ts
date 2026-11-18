@@ -24,6 +24,10 @@ export interface PreviewCrumbsModel {
  * first crumb's `parent` reads the way the caller wrote the path.
  */
 function absoluteRoot(path: string): string {
+  // A home prefix is a root the reader can walk from, and the one crumb worth
+  // showing: without it the toolbar would read like a workspace path and the
+  // `.claude` under the workspace would look like the same directory.
+  if (path === "~" || path.startsWith("~/")) return "";
   if (path.startsWith("//")) {
     const parts = path.slice(2).split("/");
     const server = parts[0] ?? "";

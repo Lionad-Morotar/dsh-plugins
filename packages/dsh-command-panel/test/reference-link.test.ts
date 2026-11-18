@@ -112,6 +112,17 @@ describe("classifyReference", () => {
     });
   });
 
+  it("takes a home-prefixed path, which the host expands before reading", () => {
+    expect(classifyReference(code("~/.claude/skills/flow-skill/references/refactor/watchdog.md"))).toEqual({
+      target: "~/.claude/skills/flow-skill/references/refactor/watchdog.md",
+      kind: "code",
+    });
+    expect(classifyReference(bare("~/.claude/skills/flow-skill/references/refactor/watchdog.md"))).toEqual({
+      target: "~/.claude/skills/flow-skill/references/refactor/watchdog.md",
+      kind: "text",
+    });
+  });
+
   it("takes an absolute path or a site route from inline code", () => {
     expect(classifyReference(code("/Users/x/project/agents/"))).toEqual({
       target: "/Users/x/project/agents",
@@ -257,6 +268,12 @@ describe("referenceCandidates", () => {
     expect(chain[0]).toBe("content/6.maps/a");
     expect(chain).toContain("content/6.maps/a.md");
     expect(chain).toContain("content/6.maps/a.markdown");
+  });
+
+  it("keeps a home prefix as written instead of rooting it at the workspace", () => {
+    const chain = referenceCandidates("~/.claude/skills/x/watchdog.md");
+    expect(chain[0]).toBe("~/.claude/skills/x/watchdog.md");
+    expect(chain.some(candidate => candidate.startsWith("content/"))).toBe(false);
   });
 
   it("reads a site route as both a workspace path and a content root path", () => {
