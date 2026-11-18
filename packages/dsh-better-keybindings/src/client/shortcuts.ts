@@ -2,7 +2,7 @@
 import type { NavigationRuntime } from "./navigation-runtime.ts";
 
 export type ShortcutProfile = "desktop:macos" | "web:macos";
-export type ShortcutModifier = "control" | "alt" | "shift" | "meta";
+export type ShortcutModifier = "primary" | "control" | "alt" | "shift" | "meta";
 
 export interface ShortcutBinding {
   readonly code: string;
@@ -115,7 +115,7 @@ export function navigationShortcutCommands(navigation: NavigationRuntime): reado
       "better.forge.toggle",
       "开关变更请求",
       ["change request", "forge panel", "changes"],
-      binding("BracketRight", ["control"]),
+      binding("BracketRight", ["primary"]),
       () => navigation.toggleForgePanel(),
     ),
   ];

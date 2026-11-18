@@ -1392,7 +1392,7 @@ describe("navigation shortcut fallback", () => {
     const actions = navigation();
     mount({ navigation: actions, platform: "macos" });
 
-    const e = keydown({ key: "]", code: "BracketRight", ctrlKey: true });
+    const e = keydown({ key: "]", code: "BracketRight", metaKey: true });
     doc.body.dispatchEvent(e);
 
     expect(e.defaultPrevented).toBe(true);
@@ -1403,7 +1403,7 @@ describe("navigation shortcut fallback", () => {
     const actions = navigation();
     mount({ navigation: actions, platform: "macos" });
 
-    const e = keydown({ key: "]", code: "BracketRight", ctrlKey: true, repeat: true });
+    const e = keydown({ key: "]", code: "BracketRight", metaKey: true, repeat: true });
     doc.body.dispatchEvent(e);
 
     expect(e.defaultPrevented).toBe(true);
@@ -1414,7 +1414,7 @@ describe("navigation shortcut fallback", () => {
     const actions = navigation();
     mount({ navigation: actions, platform: "macos" });
 
-    const e = keydown({ key: "]", code: "BracketRight", ctrlKey: true });
+    const e = keydown({ key: "]", code: "BracketRight", metaKey: true });
     e.preventDefault();
     doc.body.dispatchEvent(e);
 

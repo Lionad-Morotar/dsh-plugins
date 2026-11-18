@@ -74,18 +74,20 @@ export interface ForgeShortcutAction {
 }
 
 /**
- * Match the change-request panel toggle, Control+] exactly.
+ * Match the change-request panel toggle: Command+] on macOS, Control+] elsewhere.
  *
- * Control is deliberate: the plugin's other navigation chords live on Command,
- * and Meta+] must stay the browser's own next-tab gesture. Shift/Alt are
- * excluded so the chord cannot collide with a layout's bracket characters.
- *
- * macOS only: on Windows and Linux Control+] is CodeMirror's default
- * "indent more", and stealing it from a file editor would break typing for a
- * shortcut the reader can still assign in Settings.
+ * The chord rides the platform's primary modifier, the same one every other
+ * command in this plugin uses, so a Mac reader reaches for Command rather than
+ * reaching across the keyboard for Control. Shift and Alt are excluded so the
+ * stroke cannot collide with a layout's bracket characters, and the modifier set
+ * has to be exact: a host or browser chord that already owns a wider combination
+ * keeps it.
  */
 export function matchForgeShortcut(event: CaretKeyEvent, platform: ShortcutPlatform): ForgeShortcutAction | null {
-  if (platform !== "macos" || event.isComposing || event.altKey || event.metaKey || event.shiftKey || !event.ctrlKey) return null;
+  if (event.isComposing || event.altKey || event.shiftKey) return null;
+  const primary = platform === "macos" ? event.metaKey : event.ctrlKey;
+  const foreign = platform === "macos" ? event.ctrlKey : event.metaKey;
+  if (!primary || foreign) return null;
   if (event.key !== "]" && event.code !== "BracketRight") return null;
   return { action: "toggle" };
 }

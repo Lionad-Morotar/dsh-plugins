@@ -52,7 +52,7 @@ describe("navigation shortcut declarations", () => {
     const command = navigationShortcutCommands(runtime)[7]!;
     expect(command.label()).toBe("开关变更请求");
     expect(command.defaults).toEqual({
-      "desktop:macos": { code: "BracketRight", modifiers: ["control"] },
+      "desktop:macos": { code: "BracketRight", modifiers: ["primary"] },
     });
     const resolution = command.resolve({ modal: null });
     expect(resolution.status).toBe("handled");

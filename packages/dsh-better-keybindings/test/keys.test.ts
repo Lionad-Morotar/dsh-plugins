@@ -46,16 +46,17 @@ describe("new navigation shortcuts", () => {
   });
 
   it("matches Control+] by key or physical code and nothing wider", () => {
-    expect(matchForgeShortcut(key("]", { ctrlKey: true }), "macos")).toEqual({ action: "toggle" });
-    expect(matchForgeShortcut(key("+", { code: "BracketRight", ctrlKey: true }), "macos")).toEqual({ action: "toggle" });
-    expect(matchForgeShortcut(key("]", { ctrlKey: true, metaKey: true }), "macos")).toBeNull();
-    expect(matchForgeShortcut(key("]", { ctrlKey: true, shiftKey: true }), "macos")).toBeNull();
-    expect(matchForgeShortcut(key("]", { ctrlKey: true, altKey: true }), "macos")).toBeNull();
-    expect(matchForgeShortcut(key("]", { ctrlKey: true, isComposing: true }), "macos")).toBeNull();
+    expect(matchForgeShortcut(key("]", { metaKey: true }), "macos")).toEqual({ action: "toggle" });
+    expect(matchForgeShortcut(key("+", { code: "BracketRight", metaKey: true }), "macos")).toEqual({ action: "toggle" });
+    expect(matchForgeShortcut(key("]", { metaKey: true, ctrlKey: true }), "macos")).toBeNull();
+    expect(matchForgeShortcut(key("]", { metaKey: true, shiftKey: true }), "macos")).toBeNull();
+    expect(matchForgeShortcut(key("]", { metaKey: true, altKey: true }), "macos")).toBeNull();
+    expect(matchForgeShortcut(key("]", { metaKey: true, isComposing: true }), "macos")).toBeNull();
     expect(matchForgeShortcut(key("]"), "macos")).toBeNull();
-    expect(matchForgeShortcut(key("BracketRight", { ctrlKey: true }), "macos")).toBeNull();
-    expect(matchForgeShortcut(key("]", { ctrlKey: true }), "windows")).toBeNull();
-    expect(matchForgeShortcut(key("]", { ctrlKey: true }), "linux")).toBeNull();
+    expect(matchForgeShortcut(key("BracketRight", { metaKey: true }), "macos")).toBeNull();
+    expect(matchForgeShortcut(key("]", { ctrlKey: true }), "windows")).toEqual({ action: "toggle" });
+    expect(matchForgeShortcut(key("]", { ctrlKey: true }), "linux")).toEqual({ action: "toggle" });
+    expect(matchForgeShortcut(key("]", { metaKey: true }), "windows")).toBeNull();
   });
 });
 
