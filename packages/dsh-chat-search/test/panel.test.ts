@@ -15,6 +15,7 @@ import { createRequire } from "node:module";
 import { describe, expect, it, vi } from "vitest";
 
 import { createPanel, readAnswer, type TimerHandle } from "../src/client/panel.ts";
+import type { JumperDeps } from "../src/client/jump.ts";
 
 /** jsdom, loaded through `require` because the package ships no declarations. */
 interface JsdomInstance {
@@ -95,7 +96,11 @@ function answer(fields: Partial<Record<string, unknown>> = {}, status = 200): Re
 }
 
 /** One panel over a fresh document, with the seams a test needs to observe. */
-function surface(options: { fetch?: typeof fetch; transcript?: () => HTMLElement } = {}): {
+function surface(options: {
+  fetch?: typeof fetch;
+  transcript?: () => HTMLElement;
+  jumper?: JumperDeps;
+} = {}): {
   doc: Document;
   panel: ReturnType<typeof createPanel>;
   scheduler: ReturnType<typeof manualScheduler>;
@@ -115,10 +120,17 @@ function surface(options: { fetch?: typeof fetch; transcript?: () => HTMLElement
     fetch: fetchSpy as unknown as typeof fetch,
     sessionId: () => "session-1",
     transcript: options.transcript ?? (() => doc.body),
+    jumper: options.jumper,
   });
   // The panel reads `document` at construction; restore so suites stay isolated.
   scope["document"] = previous;
   return { doc, panel, scheduler, fetchSpy };
+}
+
+/** Build the value once, then keep handing back the same node. */
+function memo<T>(build: () => T): () => T {
+  let value: T | undefined;
+  return () => (value ??= build());
 }
 
 /** Type into the panel's input and let the debounce fire. */
@@ -413,6 +425,29 @@ describe("closing with the mouse", () => {
     toggle.dispatchEvent(new doc.defaultView!.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(doc.querySelector("[data-chat-search-panel]")).toBeNull();
   });
+
+  it("closes on Escape while focus is outside the panel", () => {
+    // The reader often clicks into the conversation to read the landed match.
+    // Escape is a panel-wide gesture, not an input-scoped one.
+    const { doc, panel } = surface();
+    panel.open();
+    const outside = doc.createElement("button");
+    doc.body.append(outside);
+    outside.focus();
+    doc.body.dispatchEvent(new doc.defaultView!.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(doc.querySelector("[data-chat-search-panel]")).toBeNull();
+  });
+
+  it("leaves Escape to a host menu or dialog that is on screen", () => {
+    const { doc, panel } = surface();
+    panel.open();
+    const dialog = doc.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    doc.body.append(dialog);
+    doc.body.dispatchEvent(new doc.defaultView!.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(doc.querySelector("[data-chat-search-panel]")).not.toBeNull();
+  });
 });
 
 describe("the counter's states", () => {
@@ -493,6 +528,73 @@ describe("stepping without the host", () => {
     (doc.querySelector("[data-chat-search-nav=\"previous\"]") as HTMLElement).click();
     await settle();
     expect(doc.querySelector("[data-chat-search-count]")?.textContent).toBe("2/2");
+  });
+
+  it("smoothly scrolls the next loaded-only match into view", async () => {
+    let docRef: Document | null = null;
+    let host: HTMLElement | null = null;
+    let port: HTMLElement | null = null;
+    const firstScroll = vi.fn();
+    const secondScroll = vi.fn();
+    const page = surface({
+      fetch: (async () => response("", 405)) as unknown as typeof fetch,
+      transcript: () => {
+        if (host !== null) return host;
+        host = docRef!.createElement("div");
+        port = docRef!.createElement("div");
+        Object.defineProperty(port, "getBoundingClientRect", {
+          value: () => ({ top: 0, bottom: 800, height: 800 }),
+        });
+        const first = docRef!.createElement("p");
+        first.setAttribute("data-chat-turn", "1");
+        first.textContent = "alpha one";
+        Object.defineProperty(first, "getBoundingClientRect", {
+          value: () => ({ top: 100, bottom: 140, height: 40 }),
+        });
+        Object.defineProperty(first, "scrollIntoView", { value: firstScroll });
+        const second = docRef!.createElement("p");
+        second.setAttribute("data-chat-turn", "2");
+        second.textContent = "alpha two";
+        Object.defineProperty(second, "getBoundingClientRect", {
+          value: () => ({ top: 100, bottom: 140, height: 40 }),
+        });
+        Object.defineProperty(second, "scrollIntoView", { value: secondScroll });
+        host.append(first, second);
+        docRef!.body.append(port, host);
+        return host;
+      },
+      jumper: {
+        scrollport: () => port,
+        nextFrame: run => run(),
+        maxRetries: 0,
+      },
+    });
+    docRef = page.doc;
+    page.panel.open();
+    typeInto(page.doc, page.scheduler, "alpha");
+    await settle();
+
+    (page.doc.querySelector("[data-chat-search-nav=\"next\"]") as HTMLElement).click();
+    await settle();
+
+    // The first press lands on the first hit rather than skipping it.
+    expect(firstScroll).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "center",
+      inline: "nearest",
+    });
+
+    (page.doc.querySelector("[data-chat-search-nav=\"next\"]") as HTMLElement).click();
+    await settle();
+    expect(secondScroll).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "center",
+      inline: "nearest",
+    });
+
+    (page.doc.querySelector("[data-chat-search-nav=\"previous\"]") as HTMLElement).click();
+    await settle();
+    expect(firstScroll).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -589,6 +691,30 @@ describe("a view with no transcript", () => {
   });
 });
 
+describe("a query settling", () => {
+  it("highlights without moving the page", async () => {
+    // The first host hit can live in unloaded history. Paging to it while the
+    // reader is still typing is what turned a search into a long scroll.
+    const scrolls: string[] = [];
+    const built = surface({
+      fetch: (async () => answer({ total: 9, hits: [{ seq: 3, turn: 3, text: "alpha" }] })) as unknown as typeof fetch,
+      transcript: memo(() => {
+        const host = built.doc.createElement("div");
+        const row = built.doc.createElement("p");
+        row.textContent = "alpha here";
+        Object.defineProperty(row, "scrollIntoView", { value: () => scrolls.push("row") });
+        host.append(row);
+        return host;
+      }),
+    });
+    built.panel.open();
+    typeInto(built.doc, built.scheduler, "alpha");
+    await settle();
+    expect(built.doc.querySelector("[data-chat-search-count]")?.textContent).toBe("1/9");
+    expect(scrolls).toEqual([]);
+  });
+});
+
 describe("stepping between hits", () => {
   /** A panel with three host hits loaded. */
   async function withHits(): Promise<{
@@ -596,6 +722,8 @@ describe("stepping between hits", () => {
     panel: ReturnType<typeof createPanel>;
     scheduler: ReturnType<typeof manualScheduler>;
   }> {
+    // The host count and the rendered window agree here, which is the state the
+    // arrows walk: stepping stays inside what is on screen.
     const built = surface({
       fetch: (async () =>
         answer({
@@ -606,6 +734,16 @@ describe("stepping between hits", () => {
             { seq: 3, turn: 3 },
           ],
         })) as unknown as typeof fetch,
+      transcript: memo(() => {
+        const host = built.doc.createElement("div");
+        for (const turn of [1, 2, 3]) {
+          const row = built.doc.createElement("p");
+          row.setAttribute("data-chat-turn", String(turn));
+          row.textContent = `alpha ${turn}`;
+          host.append(row);
+        }
+        return host;
+      }),
     });
     built.panel.open();
     typeInto(built.doc, built.scheduler, "alpha");
@@ -617,6 +755,12 @@ describe("stepping between hits", () => {
     const { doc, panel } = await withHits();
     const input = doc.querySelector<HTMLInputElement>("[data-chat-search-input]");
     const view = doc.defaultView!;
+
+    // The first press lands on the first hit: nothing is painted when the
+    // query settles, so advancing before painting would skip hit one entirely.
+    input!.dispatchEvent(new view.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
+    expect(doc.querySelector("[data-chat-search-count]")?.textContent).toBe("1/3");
 
     input!.dispatchEvent(new view.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await settle();
@@ -635,7 +779,8 @@ describe("stepping between hits", () => {
     const input = doc.querySelector<HTMLInputElement>("[data-chat-search-input]");
     const view = doc.defaultView!;
 
-    for (let step = 0; step < 3; step += 1) {
+    // Three hits, starting unpainted: four presses visit 1, 2, 3 and wrap to 1.
+    for (let step = 0; step < 4; step += 1) {
       input!.dispatchEvent(new view.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       await settle();
     }

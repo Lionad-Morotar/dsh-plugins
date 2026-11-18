@@ -4,6 +4,7 @@ import { indexIgnoredPaths } from "../src/client/ignored.ts";
 import {
   adoptsOpenFile,
   ancestorChain,
+  isAbsolutePath,
   badgeFor,
   buildTree,
   computeTreeWindow,
@@ -714,5 +715,15 @@ describe("externalPathsAdopting", () => {
   it("keeps unrelated outside directories out of the answer", () => {
     const levels = new Map<string, TreeLevel>([["other", failedWith("/Users/lionad/Documents")]]);
     expect(externalPathsAdopting(levels, "/Users/lionad/.data/flow-workflow/datas")).toEqual([]);
+  });
+});
+
+describe("isAbsolutePath", () => {
+  it("treats a home-prefixed path as outside the workspace", () => {
+    expect(isAbsolutePath("~/.claude/skills/flow-skill/references/refactor/watchdog.md")).toBe(true);
+    expect(isAbsolutePath("~/notes.md")).toBe(true);
+    expect(isAbsolutePath("~")).toBe(true);
+    // A bare word that merely starts with the character is still a workspace path.
+    expect(isAbsolutePath("~backup/notes.md")).toBe(false);
   });
 });

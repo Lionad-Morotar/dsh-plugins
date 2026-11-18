@@ -104,7 +104,11 @@ function looksLikePath(target: string): boolean {
   const head = segments[offset];
   if (head === undefined || head === "." || head === "..") return false;
   if (FOREIGN_SCHEMES.some(scheme => head.toLowerCase().startsWith(scheme))) return false;
-  return segments.slice(offset).every(segment => segment !== "" && SEGMENT.test(segment));
+  // `~` is the one head that is not a path character and still names a place:
+  // the host expands it before resolving, so the rest has to be a path.
+  const body = head === "~" ? segments.slice(offset + 1) : segments.slice(offset);
+  if (head === "~" && body.length === 0) return false;
+  return body.every(segment => segment !== "" && SEGMENT.test(segment));
 }
 
 /**
@@ -119,7 +123,15 @@ function looksLikePath(target: string): boolean {
  * @returns true for a path that does not resolve against the workspace root.
  */
 function isAbsoluteTarget(target: string): boolean {
-  return target.startsWith("/") || /^[A-Za-z]:\//u.test(target) || target.startsWith("//");
+  // A home prefix is resolved by the host against the reader's own home, not
+  // against the workspace, so it takes the absolute route end to end.
+  return (
+    target.startsWith("/") ||
+    target === "~" ||
+    target.startsWith("~/") ||
+    /^[A-Za-z]:\//u.test(target) ||
+    target.startsWith("//")
+  );
 }
 
 /**

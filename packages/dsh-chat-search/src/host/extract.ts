@@ -32,6 +32,8 @@ export interface ExtractedText {
   readonly turn: number | null;
   readonly kind: TextKind;
   readonly text: string;
+  /** Host chat node identity, when the event contains its complete identity. */
+  readonly nodeKey?: string;
 }
 
 /** Narrow an unknown JSON value to a plain object. */
@@ -44,6 +46,20 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 /** Read a finite integer field, or undefined when it is absent or malformed. */
 function asInteger(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : undefined;
+}
+
+/** Build the same context key the host uses for its chat nodes. */
+function nodeKey(kind: string, id: unknown): { readonly nodeKey?: string } {
+  return typeof id === "string" && id !== "" ? { nodeKey: `${kind.length}:${kind}${id}` } : {};
+}
+
+/** Assistant identity must come from the event itself, not the folded turn. */
+function assistantNodeKey(data: Record<string, unknown>): { readonly nodeKey?: string } {
+  const turn = data["turn"];
+  const step = data["step"];
+  return typeof turn === "number" && Number.isFinite(turn) && typeof step === "number" && Number.isFinite(step)
+    ? nodeKey("assistant-step", `${turn}:${step}`)
+    : {};
 }
 
 /**
@@ -127,10 +143,9 @@ function toolCallText(data: Record<string, unknown>): string | undefined {
 /**
  * Extract every searchable text unit from a raw event log.
  *
- * Turn attribution is folded forward: `turn/start` opens a turn, and an event
- * that carries its own `data.turn` wins over the folded value. `user/message`
- * has no turn field at all, so without the fold every user message would be
- * unattributed and the client could not label its hits.
+ * Turn attribution is folded forward between `turn/start` and `turn/end`.
+ * An event's own `data.turn`, including an explicit null, wins over the fold.
+ * `user/message` usually has no turn field, so it needs the active turn.
  * @param events - the raw log as `readSession` returned it.
  * @returns the extracted units in log order; unknown event types contribute none.
  */
@@ -145,19 +160,29 @@ export function extractTexts(events: readonly unknown[]): ExtractedText[] {
     if (seq === undefined) continue;
     const type = record["type"];
     if (typeof type !== "string") continue;
+    if (type === "turn/end") {
+      currentTurn = null;
+      continue;
+    }
     const data = asRecord(record["data"]);
     if (data === undefined) continue;
 
     const ownTurn = asInteger(data["turn"]);
     if (type === "turn/start") {
-      if (ownTurn !== undefined) currentTurn = ownTurn;
+      if (data["turn"] === null) currentTurn = null;
+      else if (ownTurn !== undefined) currentTurn = ownTurn;
       continue;
     }
-    const turn = ownTurn === undefined ? currentTurn : ownTurn;
+    const turn = data["turn"] === null ? null : ownTurn ?? currentTurn;
+
+    if (
+      (type === "user/message" || type === "assistant/message" || type === "tool/result") &&
+      "surfaceOp" in record && record["surfaceOp"] !== "append"
+    ) continue;
 
     if (type === "user/message") {
-      const text = blockTexts(data["content"], ["text"]).join("\n");
-      if (text !== "") out.push({ seq, turn, kind: "user-text", text });
+      const text = blockTexts(data["content"], ["text"]).join("");
+      if (text !== "") out.push({ seq, turn, kind: "user-text", text, ...nodeKey("input-message", data["id"]) });
       continue;
     }
 
@@ -165,16 +190,17 @@ export function extractTexts(events: readonly unknown[]): ExtractedText[] {
       const message = asRecord(data["message"]);
       if (message === undefined) continue;
       const content = message["content"];
+      const identity = assistantNodeKey(data);
       const text = blockTexts(content, ["text"]).join("\n");
-      if (text !== "") out.push({ seq, turn, kind: "assistant-text", text });
+      if (text !== "") out.push({ seq, turn, kind: "assistant-text", text, ...identity });
       const reasoning = blockTexts(content, ["reasoning"]).join("\n");
-      if (reasoning !== "") out.push({ seq, turn, kind: "reasoning", text: reasoning });
+      if (reasoning !== "") out.push({ seq, turn, kind: "reasoning", text: reasoning, ...identity });
       continue;
     }
 
     if (type === "tool/call") {
       const text = toolCallText(data);
-      if (text !== undefined) out.push({ seq, turn, kind: "tool-call", text });
+      if (text !== undefined) out.push({ seq, turn, kind: "tool-call", text, ...nodeKey("tool-call", data["callId"]) });
       continue;
     }
 
@@ -186,7 +212,8 @@ export function extractTexts(events: readonly unknown[]): ExtractedText[] {
       const message = asRecord(data["message"]);
       if (message === undefined) continue;
       const text = blockTexts(message["content"], ["text"]).join("\n");
-      if (text !== "") out.push({ seq, turn, kind: "tool-result", text });
+      const source = asRecord(message["source"]);
+      if (text !== "") out.push({ seq, turn, kind: "tool-result", text, ...nodeKey("tool-call", source?.["callId"]) });
       continue;
     }
 
@@ -195,7 +222,7 @@ export function extractTexts(events: readonly unknown[]): ExtractedText[] {
       if (typeof commandName !== "string" || commandName === "") continue;
       const args = data["args"];
       const text = typeof args === "string" && args !== "" ? `${commandName} ${args}` : commandName;
-      out.push({ seq, turn, kind: "command", text });
+      out.push({ seq, turn, kind: "command", text, ...nodeKey("command", data["commandId"]) });
     }
   }
 

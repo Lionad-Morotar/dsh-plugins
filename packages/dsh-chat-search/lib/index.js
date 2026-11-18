@@ -1,9 +1,22 @@
+// src/pattern.ts
+function wholeWordSource(source) {
+  return `(?<![\\p{L}\\p{N}\\p{M}_])(?:${source})(?![\\p{L}\\p{N}\\p{M}_])`;
+}
+
 // src/host/extract.ts
 function asRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
 }
 function asInteger(value) {
   return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : void 0;
+}
+function nodeKey(kind, id) {
+  return typeof id === "string" && id !== "" ? { nodeKey: `${kind.length}:${kind}${id}` } : {};
+}
+function assistantNodeKey(data) {
+  const turn = data["turn"];
+  const step = data["step"];
+  return typeof turn === "number" && Number.isFinite(turn) && typeof step === "number" && Number.isFinite(step) ? nodeKey("assistant-step", `${turn}:${step}`) : {};
 }
 function blockTexts(content, wanted) {
   if (!Array.isArray(content)) return [];
@@ -59,39 +72,47 @@ function extractTexts(events) {
     if (seq === void 0) continue;
     const type = record["type"];
     if (typeof type !== "string") continue;
+    if (type === "turn/end") {
+      currentTurn = null;
+      continue;
+    }
     const data = asRecord(record["data"]);
     if (data === void 0) continue;
     const ownTurn = asInteger(data["turn"]);
     if (type === "turn/start") {
-      if (ownTurn !== void 0) currentTurn = ownTurn;
+      if (data["turn"] === null) currentTurn = null;
+      else if (ownTurn !== void 0) currentTurn = ownTurn;
       continue;
     }
-    const turn = ownTurn === void 0 ? currentTurn : ownTurn;
+    const turn = data["turn"] === null ? null : ownTurn ?? currentTurn;
+    if ((type === "user/message" || type === "assistant/message" || type === "tool/result") && "surfaceOp" in record && record["surfaceOp"] !== "append") continue;
     if (type === "user/message") {
-      const text = blockTexts(data["content"], ["text"]).join("\n");
-      if (text !== "") out.push({ seq, turn, kind: "user-text", text });
+      const text = blockTexts(data["content"], ["text"]).join("");
+      if (text !== "") out.push({ seq, turn, kind: "user-text", text, ...nodeKey("input-message", data["id"]) });
       continue;
     }
     if (type === "assistant/message") {
       const message = asRecord(data["message"]);
       if (message === void 0) continue;
       const content = message["content"];
+      const identity = assistantNodeKey(data);
       const text = blockTexts(content, ["text"]).join("\n");
-      if (text !== "") out.push({ seq, turn, kind: "assistant-text", text });
+      if (text !== "") out.push({ seq, turn, kind: "assistant-text", text, ...identity });
       const reasoning = blockTexts(content, ["reasoning"]).join("\n");
-      if (reasoning !== "") out.push({ seq, turn, kind: "reasoning", text: reasoning });
+      if (reasoning !== "") out.push({ seq, turn, kind: "reasoning", text: reasoning, ...identity });
       continue;
     }
     if (type === "tool/call") {
       const text = toolCallText(data);
-      if (text !== void 0) out.push({ seq, turn, kind: "tool-call", text });
+      if (text !== void 0) out.push({ seq, turn, kind: "tool-call", text, ...nodeKey("tool-call", data["callId"]) });
       continue;
     }
     if (type === "tool/result") {
       const message = asRecord(data["message"]);
       if (message === void 0) continue;
       const text = blockTexts(message["content"], ["text"]).join("\n");
-      if (text !== "") out.push({ seq, turn, kind: "tool-result", text });
+      const source = asRecord(message["source"]);
+      if (text !== "") out.push({ seq, turn, kind: "tool-result", text, ...nodeKey("tool-call", source?.["callId"]) });
       continue;
     }
     if (type === "command/run") {
@@ -99,7 +120,7 @@ function extractTexts(events) {
       if (typeof commandName !== "string" || commandName === "") continue;
       const args = data["args"];
       const text = typeof args === "string" && args !== "" ? `${commandName} ${args}` : commandName;
-      out.push({ seq, turn, kind: "command", text });
+      out.push({ seq, turn, kind: "command", text, ...nodeKey("command", data["commandId"]) });
     }
   }
   return out;
@@ -129,7 +150,7 @@ function escapeLiteral(value) {
 }
 function compilePattern(pattern, mode, caseSensitive, wholeWord) {
   const source = mode === "literal" ? escapeLiteral(pattern) : pattern;
-  const wrapped = wholeWord && mode === "literal" ? `\\b${source}\\b` : source;
+  const wrapped = wholeWord && mode === "literal" ? wholeWordSource(source) : source;
   const flags = caseSensitive ? "gu" : "giu";
   try {
     return { regex: new RegExp(wrapped, flags) };
@@ -176,6 +197,7 @@ function scanUnit(state, unit) {
           seq: unit.seq,
           turn: unit.turn,
           kind: unit.kind,
+          ...unit.nodeKey === void 0 ? {} : { nodeKey: unit.nodeKey },
           start,
           end,
           snippet: snippetOf(text, start, end),
@@ -215,7 +237,8 @@ function scanTexts(units, query) {
   let totalChars = 0;
   for (const unit of units) totalChars += unit.text.length;
   for (const unit of units) {
-    if (state.scannedChars + unit.text.length > budget.bytes) {
+    const searchableChars = Math.min(unit.text.length, Math.trunc(state.maxUnitChars));
+    if (state.scannedChars + searchableChars > budget.bytes) {
       state.stopReason ??= "char-budget";
       break;
     }
@@ -223,7 +246,7 @@ function scanTexts(units, query) {
       state.stopReason ??= "time-budget";
       break;
     }
-    state.scannedChars += unit.text.length;
+    state.scannedChars += searchableChars;
     state.scannedEvents += 1;
     scanUnit(state, unit);
   }

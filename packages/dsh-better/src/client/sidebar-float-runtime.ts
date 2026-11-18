@@ -74,6 +74,13 @@ const FLOAT_SHEET = `
 [${FRAME_MARK}] [data-sidebar-right-panel]:not([data-sidebar-right-panel='fullscreen']) [data-dockkit-pane][data-dockkit-column='0'] {
   border-left: none;
 }
+/* A card that shares its rows with the composer stops above it, the same way
+   the terminal dock does. The inset is a variable because only the clearance
+   pass knows the composer's height, and it belongs to the card, not to the
+   panel's column geometry. */
+[${FRAME_MARK}] [data-sidebar-right-panel]:not([data-sidebar-right-panel='fullscreen']) {
+  bottom: var(--dsh-better-float-clear, 0px);
+}
 `.trim();
 
 /**

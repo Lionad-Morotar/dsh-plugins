@@ -250,7 +250,6 @@ describe("line-anchored matching", () => {
 describe("skipped subtrees", () => {
   const cases: Array<{ name: string; html: string }> = [
     { name: "hidden", html: '<p>visible</p><p hidden>needle</p>' },
-    { name: "hidden=until-found", html: '<p>visible</p><p hidden="until-found">needle</p>' },
     { name: "data-turn-process-hidden", html: '<p>visible</p><p data-turn-process-hidden>needle</p>' },
     { name: "data-text-interaction-exclude", html: '<p>visible</p><p data-text-interaction-exclude>needle</p>' },
     { name: "data-chat-search-panel", html: '<p>visible</p><p data-chat-search-panel>needle</p>' },
@@ -264,6 +263,16 @@ describe("skipped subtrees", () => {
       expect(highlighter.apply(/visible/g, 0).total).toBe(1);
     });
   }
+
+  it("keeps matches in host-owned searchable collapsed content", () => {
+    const { highlighter } = surface('<div hidden="until-found" data-turn-process-hidden><p>needle</p></div>');
+    expect(highlighter.apply(/needle/g, 0).total).toBe(1);
+  });
+
+  it("ignores text hidden by styling or kept for screen readers", () => {
+    const { highlighter } = surface('<p style="display:none">needle</p><p class="sr-only">needle</p><p>needle</p>');
+    expect(highlighter.apply(/needle/g, 0).total).toBe(1);
+  });
 
   it("ignores a skipped subtree nested deep inside the transcript", () => {
     const { highlighter } = surface('<div><div><p><span hidden>needle</span></p></div></div>');
@@ -351,6 +360,22 @@ describe("the native highlight path", () => {
       expect(allSetsAfter).toBe(allSetsBefore);
       const actives = api.set.filter(entry => entry.name === HIGHLIGHT_ACTIVE);
       expect(actives.at(-1)?.ranges[0]?.startOffset).toBe(11);
+    } finally {
+      restore();
+    }
+  });
+
+  it("paints a Range selected by the caller in the native highlight layer", () => {
+    const { dom, highlighter } = surface("<p>alpha beta alpha</p>");
+    const api = installHighlightApi(dom);
+    const restore = useGlobals(dom);
+    try {
+      const result = highlighter.apply(/alpha/g, -1);
+      const selected = result.ranges[1];
+      expect(selected).toBeDefined();
+      highlighter.setActiveRange(selected ?? null);
+      const active = api.set.filter(entry => entry.name === HIGHLIGHT_ACTIVE).at(-1);
+      expect(active?.ranges[0]?.startOffset).toBe(11);
     } finally {
       restore();
     }
