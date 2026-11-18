@@ -32,7 +32,7 @@ import { ensureStyles } from "./styles.ts";
 import { createPrReviewView, type PrReadStateFace, type PrReviewViewStrings } from "./view.tsx";
 import pullsRaw from "../../test/fixtures/gitee-pulls.raw.json" with { type: "json" };
 import { projectPull } from "../host/gitee.ts";
-import type { PullSummary } from "../shared.ts";
+import type { PrComment, PullSummary } from "../shared.ts";
 
 /**
  * Hand the lazy loaders a require that answers from this bundle.
@@ -129,11 +129,15 @@ const STRINGS: PrReviewViewStrings = {
   quoteFile: t("quoteFile"),
   quoteLines: t("quoteLines"),
   referenceFailed: t("referenceFailed"),
+  splitResize: t("splitResize"),
+  splitResizeHint: t("splitResizeHint"),
+  overallResize: t("overallResize"),
+  overallResizeHint: t("overallResizeHint"),
 };
 
 /** Which static state the page should show. */
 type PreviewState =
-  | "list" | "default" | "diff" | "comments" | "focus" | "select" | "empty" | "no-credential" | "error" | "loading" | "idle"
+  | "list" | "default" | "diff" | "comments" | "comments-long" | "focus" | "select" | "empty" | "no-credential" | "error" | "loading" | "idle"
   | "detail" | "conflict" | "detail-failed" | "unread";
 
 /** The focus the focus state arrives with: the fixture pull's StatCard, lines 4-8. */
@@ -149,6 +153,7 @@ function requestedState(search: string): PreviewState {
   return value === "default" ||
     value === "diff" ||
     value === "comments" ||
+    value === "comments-long" ||
     value === "focus" ||
     value === "select" ||
     value === "empty" ||
@@ -203,6 +208,35 @@ function runtimeFor(state: PreviewState): PrReviewRuntime {
   if (state === "loading") return createFixtureRuntime({ latencyMs: 600_000 });
   if (state === "empty") {
     return { ...createFixtureRuntime(), loadPulls: async () => ({ ok: true, pulls: [], truncated: false }) };
+  }
+  if (state === "comments-long") {
+    // The state the resizer exists for: a PR-level conversation longer than
+    // the shipped share, clipped until the reader drags the area open. The
+    // fixture's general thread is repeated into a long one; the line threads
+    // stay as committed, so the diff keeps its own conversation.
+    const base = createFixtureRuntime();
+    return {
+      ...base,
+      async loadComments(owner, repo, number) {
+        const answer = await base.loadComments(owner, repo, number);
+        if (!answer.ok) return answer;
+        const general = answer.comments.filter(comment => comment.path === null);
+        const anchored = answer.comments.filter(comment => comment.path !== null);
+        const grown: PrComment[] = [];
+        let id = 10000;
+        for (let round = 0; round < 4; round += 1) {
+          for (const comment of general) {
+            grown.push({
+              ...comment,
+              id: (id += 1),
+              inReplyToId: null,
+              body: `${comment.body} 第 ${String(round + 1)} 轮：补充意见，展开后应完整可见。`,
+            });
+          }
+        }
+        return { ok: true, comments: [...anchored, ...grown] };
+      },
+    };
   }
   return createFixtureRuntime();
 }
@@ -434,7 +468,7 @@ function mount(host: HTMLElement, state: PreviewState): void {
     // line with two replies, one orphan tolerated as a root, and a general
     // conversation under the meta header.
     if (
-      state === "diff" || state === "comments" ||
+      state === "diff" || state === "comments" || state === "comments-long" ||
       state === "detail" || state === "conflict" || state === "detail-failed"
     ) {
       selectFixturePull();

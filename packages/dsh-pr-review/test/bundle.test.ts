@@ -169,10 +169,13 @@ describe("the client bundle", () => {
     expect(bundle).not.toContain("node:");
     expect(bundle).not.toContain("react.production.min.js");
     expect(Buffer.byteLength(bundle)).toBeLessThan(48 * 1024);
-    // The detail meta wiring (loadPull effect + three runtime strings) added
-    // ~0.9KB over the 44892B baseline; the markdown parser stays in the chunk.
-    // This tighter ceiling catches significant creep back toward the budget.
-    expect(Buffer.byteLength(bundle)).toBeLessThan(46500);
+    // The two resizers (native pointer gesture, persistence, keyboard parity,
+    // separator a11y) added ~6.7KB over the 40781B baseline. The split handle
+    // is a startup feature — it divides the queue from the detail before any
+    // lazy chunk is fetched — so its logic cannot ride a chunk without a
+    // dead-handle failure mode. This tighter ceiling still catches creep back
+    // toward the budget; the hard ceiling above is the build's own.
+    expect(Buffer.byteLength(bundle)).toBeLessThan(48000);
   });
 
   it("keeps the catalogue and the grammars out of the boot bundle", () => {

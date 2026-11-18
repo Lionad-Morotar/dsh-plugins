@@ -241,6 +241,10 @@ export function apply(ctx: PrReviewClientContext): () => void {
       quoteFile: t("pr-review.quoteFile"),
       quoteLines: t("pr-review.quoteLines"),
       referenceFailed: t("pr-review.referenceFailed"),
+      splitResize: t("pr-review.splitResize"),
+      splitResizeHint: t("pr-review.splitResizeHint"),
+      overallResize: t("pr-review.overallResize"),
+      overallResizeHint: t("pr-review.overallResizeHint"),
     } satisfies PrReviewViewStrings,
   });
 

@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
-"use strict";var i=Object.defineProperty;var n=Object.getOwnPropertyDescriptor;var l=Object.getOwnPropertyNames;var s=Object.prototype.hasOwnProperty;var p=(e,a)=>{for(var r in a)i(e,r,{get:a[r],enumerable:!0})},m=(e,a,r,o)=>{if(a&&typeof a=="object"||typeof a=="function")for(let t of l(a))!s.call(e,t)&&t!==r&&i(e,t,{get:()=>a[t],enumerable:!(o=n(a,t))||o.enumerable});return e};var c=e=>m(i({},"__esModule",{value:!0}),e);var x={};p(x,{VIEW_STYLE_ATTRIBUTE:()=>d,ensureViewStyles:()=>w,renderer:()=>v});module.exports=c(x);var v="view-styles",d="data-dsh-pr-review-view",f=`/* Header: identity, the credential badge, the repository input, the actions. */
+"use strict";var i=Object.defineProperty;var n=Object.getOwnPropertyDescriptor;var s=Object.getOwnPropertyNames;var l=Object.prototype.hasOwnProperty;var p=(e,a)=>{for(var r in a)i(e,r,{get:a[r],enumerable:!0})},m=(e,a,r,o)=>{if(a&&typeof a=="object"||typeof a=="function")for(let t of s(a))!l.call(e,t)&&t!==r&&i(e,t,{get:()=>a[t],enumerable:!(o=n(a,t))||o.enumerable});return e};var c=e=>m(i({},"__esModule",{value:!0}),e);var h={};p(h,{VIEW_STYLE_ATTRIBUTE:()=>d,ensureViewStyles:()=>f,renderer:()=>v});module.exports=c(h);var v="view-styles",d="data-dsh-pr-review-view",w=`/* Header: identity, the credential badge, the repository input, the actions. */
 [data-testid="pr-review"] [data-rm="header"] {
   flex: none;
   display: flex;
@@ -107,13 +107,68 @@ window.__ModuleLoader__.load({
   color: var(--rm-warn);
 }
 
-/* The split: the queue on the left, the review surface on the right. */
+/* The split: the queue on the left, the review surface on the right, and the
+   draggable divider between them. The left track is a custom property so a
+   drag can pin it to pixels while a fresh install keeps the fluid default;
+   the 14px handle track keeps the pane-to-pane distance the two-track layout
+   had, and stays in place when the handle yields to the fold, so the detail
+   pane's width never jumps across the breakpoint. */
 [data-testid="pr-review"] [data-rm="split"] {
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(280px, 380px) 1fr;
-  gap: 14px;
+  grid-template-columns: var(--rm-split-track, minmax(280px, 380px)) 14px minmax(0, 1fr);
+  gap: 0;
+}
+
+/* Explicit tracks: when the handle yields to the fold it unmounts, and auto
+   placement would slide the detail pane into the 14px handle track. Each pane
+   owns its column regardless of which siblings are mounted. */
+[data-testid="pr-review"] [data-rm="list-pane"] {
+  grid-column: 1;
+}
+
+[data-testid="pr-review"] [data-rm="split-resizer"] {
+  grid-column: 2;
+}
+
+[data-testid="pr-review"] [data-rm="detail-pane"] {
+  grid-column: 3;
+}
+
+/* The vertical divider. A hairline that is faint at rest and accent on hover,
+   keyboard focus or a live drag: discoverable without reading as a border,
+   and the accent token flips with the host's light and dark palettes. The hit
+   area is the whole 14px track; the line is 1px of it. */
+[data-testid="pr-review"] [data-rm="split-resizer"] {
+  position: relative;
+  width: 14px;
+  cursor: col-resize;
+}
+
+[data-testid="pr-review"] [data-rm="split-resizer"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-0.5px);
+  background: var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
+  opacity: 0.6;
+}
+
+[data-testid="pr-review"] [data-rm="split-resizer"]:hover::before,
+[data-testid="pr-review"] [data-rm="split-resizer"]:focus-visible::before,
+body.pr-review-resizing-col [data-testid="pr-review"] [data-rm="split-resizer"]::before {
+  background: var(--rm-accent);
+  opacity: 1;
+}
+
+/* The handle is 14px wide, so the default focus ring collapses into noise;
+   the keyboard focus reuses the hover line instead. */
+[data-testid="pr-review"] [data-rm="split-resizer"]:focus-visible {
+  outline: none;
 }
 
 [data-testid="pr-review"] [data-rm="list-pane"] {
@@ -217,17 +272,52 @@ window.__ModuleLoader__.load({
 
 /* General comments: the PR-level conversation, under the meta header and
    above the files. Bounded and scrolling so a long thread cannot push the
-   diff out of the pane; the cards themselves are the detail chunk's. */
+   diff out of the pane; the cards themselves are the detail chunk's. The
+   ceiling is a custom property so the reader's drag can raise it; the shipped
+   share stays the default for a reader who never dragged. */
 [data-testid="pr-review"] [data-rm="general-comments"] {
   flex: none;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 32%;
+  max-height: var(--rm-overall-h, 32%);
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 8px 0;
   border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
+}
+
+/* The horizontal divider under the general comments: the same hairline
+   grammar as the vertical one, on the other axis. It only renders while the
+   area exists, so the fold and the empty pane never carry a dead handle. */
+[data-testid="pr-review"] [data-rm="overall-resizer"] {
+  position: relative;
+  flex: none;
+  height: 10px;
+  cursor: row-resize;
+}
+
+[data-testid="pr-review"] [data-rm="overall-resizer"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  transform: translateY(-0.5px);
+  background: var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
+  opacity: 0.6;
+}
+
+[data-testid="pr-review"] [data-rm="overall-resizer"]:hover::before,
+[data-testid="pr-review"] [data-rm="overall-resizer"]:focus-visible::before,
+body.pr-review-resizing-row [data-testid="pr-review"] [data-rm="overall-resizer"]::before {
+  background: var(--rm-accent);
+  opacity: 1;
+}
+
+[data-testid="pr-review"] [data-rm="overall-resizer"]:focus-visible {
+  outline: none;
 }
 
 [data-testid="pr-review"] [data-rm="general-title"] {
@@ -453,7 +543,7 @@ window.__ModuleLoader__.load({
   margin: 0;
   padding: 20px 14px;
   text-align: center;
-}`;function w(e=typeof document>"u"?void 0:document){if(e===void 0)return;let a=e.querySelector(`style[${d}]`);if(a!==null)return a;let r=e.createElement("style");return r.setAttribute(d,""),r.textContent=f,e.head.append(r),r}
+}`;function f(e=typeof document>"u"?void 0:document){if(e===void 0)return;let a=e.querySelector(`style[${d}]`);if(a!==null)return a;let r=e.createElement("style");return r.setAttribute(d,""),r.textContent=w,e.head.append(r),r}
 
     return module.exports.default ?? module.exports;
   }

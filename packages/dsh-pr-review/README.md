@@ -24,7 +24,8 @@
 - 按会话记住仓库、选中 PR 与打开的文件：宿主切标签会卸载视图，记忆放在视图工厂闭包的 per-session 记录里，切回来仍停在原处并重读该文件；记录只在内存，页面重载从头开始。
 - 未读与标签徽标：每个仓库按 PR 记阅读水位（`updated_at` 时刻、head sha、评论最高 id），落 `localStorage` 的 `dsh-pr-review.read-state`（版本化文档，坏形状逐字段丢弃，隐私模式退内存）。未读 = 从未读过的开放 PR，或活动新于水位的 PR（时刻按 instant 比，不认偏移拼写；head 变了时刻没变也算；评论水位只在两边都记过时比）。选中 PR 即写当前水位，刷新以新事实重写，评论落地补记最高 id。徽标是未读 PR 的个数，画在标签条「Gitee PR」按钮右上角：盒整体自角点向左下偏 0.5em（em 随徽标自身字号），计数包一层内 span 在盒内上移 1.5px，`badge.textContent` 仍是计数本身。宿主 `conversation.view` 契约只有 `{id, label}`，没有原生徽标面，故按 dsh-better 同一接缝寻址（`[data-conversation-tabs]` 容器、`role="tab"` 子按钮、语义 `tabLabel` span 的文本，不认哈希类名），注入一个绝对定位 span（角点定位走内联 top/right，跨角与偏移走启动样式表的 transform），MutationObserver 在宿主重建标签条时补画，宿主把标签挪进 More 或改名时静默消失而不是误标。计数与注入在启动半：标签条先于视图可见，启动时对上次仓库拉一次列表（无凭据或失败即静默，不轮询），视图落地列表、选中、刷新时重算。0 不渲染。颜色走 `--dsw-alias-state-error-primary` 与 `--dsw-alias-label-on-color`，亮暗自随。
 - 降级态各有自己的句子：未配置凭据、凭据无效、仓库或 PR 不存在、限流、响应过大、超时、读取失败、格式错误。域失败是 200 带错误码，客户端渲染成态而不是坏面板；文件读失败保留清单，只换 diff 区的句子。
-- 窄面板让步：详情 pane 是尺寸容器，窄于 560px 时文件清单折成 diff 上方的一条横带，而不是把 diff 列挤成零宽。
+- 窄面板让步：详情 pane 是尺寸容器，窄于 560px 时文件清单折成 diff 上方的一条横带，而不是把 diff 列挤成零宽；此时队列与详情之间的竖直分隔条隐藏（折叠态让位），读者钉过的宽度仍生效，窗口放宽到折叠线以上分隔条回来。
+- 两条可拖分隔条：队列与详情之间竖直一条（`pr-review-split-resizer`），总评区底边水平一条（`pr-review-overall-resizer`，无 PR 级总评时不渲染）。原生 pointer 序列加 setPointerCapture 拖拽，不引第三方库；拖拽中 body 挂 `pr-review-resizing` 禁文本选区并钉住 col-resize / row-resize 光标。栏宽 clamp 200–520px 且给详情留 280px 底，总评高 clamp 96px 起、上限取「pane 高留 200px 给评审区」与「视口 60%」的较小者；双击复位出厂默认（栏宽回 fluid 网格、总评回 32%），聚焦后方向键微调 16px、Home/End 到两端、Delete/Backspace 复位。宽度落 `localStorage` 的 `dsh-pr-review.split-width`、高度落 `dsh-pr-review.overall-height`，全局一份，读时不夹用时才夹（term-dock.height 同一纪律），坏形状与低于下限回默认。分隔条平时一条弱发丝线，hover / 聚焦 / 拖拽中取 `--rm-accent` 强调色，亮暗自随；三个网格子件显式占列，折叠卸载分隔条时详情不会滑进手柄轨。拖拽中途 pane 折到 560px 以下会卸载手柄，落点仍落库不丢手势。
 
 ## 凭据
 
@@ -100,7 +101,7 @@ node scripts/preview.mjs                  # 产出 ../../temp/pr-review-preview�
 node scripts/serve-preview.mjs            # 构建并起 http://127.0.0.1:5853/
 ```
 
-`?state=` 直达各态：`list`（默认，自动选中首行；阅读状态全已读，标签条 replica 无徽标）、`default`（fixture 模拟 repo-default 命中 `acme/widget`，无脚本点击，输入框自动预填并加载列表）、`unread`（#37 已读、#51 与 #42 未读，标签条 replica 右上角徽标读 2，不自动选中）、`diff`（选中 fixture PR，自动打开最大改动并落在第一处变化）、`comments`（同 diff，另渲染 fixture 评论：行 4 双线程含孤儿根、行 8 单线程、总评区一问一答）、`focus`（经队列交付 `pr:gitee:acme/widget:51:src/dashboard/StatCard.ts#L4-L8`，无脚本点击，自动加载并标记行区间）、`select`（focus 之上再模拟拖选 L2-L5，展示选中标记与启用的引用行按钮）、`empty`、`no-credential`、`error`、`loading`、`idle`（无远端的手动态，中性提示）；`?theme=dark` 切暗色。`unread` 与 `list` 两态渲染宿主标签条的同构 replica（`data-conversation-tabs` + `role="tab"` + 语义 `tabLabel` span，几何照宿主 `.tab` 规则），跑的是出厂同一份徽标注入代码；阅读状态用内存存储双替身保证静态态跨刷新确定。页面也可从 `file://` 打开。端口 5853 是本 worktree 的唯一端口（`npx -y @lionad/port-key gitee-pr-review`）。
+`?state=` 直达各态：`list`（默认，自动选中首行；阅读状态全已读，标签条 replica 无徽标）、`default`（fixture 模拟 repo-default 命中 `acme/widget`，无脚本点击，输入框自动预填并加载列表）、`unread`（#37 已读、#51 与 #42 未读，标签条 replica 右上角徽标读 2，不自动选中）、`diff`（选中 fixture PR，自动打开最大改动并落在第一处变化）、`comments`（同 diff，另渲染 fixture 评论：行 4 双线程含孤儿根、行 8 单线程、总评区一问一答）、`comments-long`（总评重复成八条长讨论，默认限高裁切、拖拽展开后完整可见，resizer 验收态）、`focus`（经队列交付 `pr:gitee:acme/widget:51:src/dashboard/StatCard.ts#L4-L8`，无脚本点击，自动加载并标记行区间）、`select`（focus 之上再模拟拖选 L2-L5，展示选中标记与启用的引用行按钮）、`empty`、`no-credential`、`error`、`loading`、`idle`（无远端的手动态，中性提示）；`?theme=dark` 切暗色。`unread` 与 `list` 两态渲染宿主标签条的同构 replica（`data-conversation-tabs` + `role="tab"` + 语义 `tabLabel` span，几何照宿主 `.tab` 规则），跑的是出厂同一份徽标注入代码；阅读状态用内存存储双替身保证静态态跨刷新确定。页面也可从 `file://` 打开。端口 5853 是本 worktree 的唯一端口（`npx -y @lionad/port-key gitee-pr-review`）。
 
 ## 当前范围
 

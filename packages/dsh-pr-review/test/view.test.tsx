@@ -99,6 +99,10 @@ const STRINGS: PrReviewViewStrings = {
   quoteFile: "引用文件",
   quoteLines: "引用行",
   referenceFailed: "引用写入失败",
+  splitResize: "调整队列宽度",
+  splitResizeHint: "拖拽调整队列宽度，双击恢复默认",
+  overallResize: "调整总评高度",
+  overallResizeHint: "拖拽调整总评高度，双击恢复默认",
 };
 
 /** One pull with the fields a case cares about. */

@@ -35,6 +35,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type ReactElement,
 } from "react";
@@ -43,6 +44,25 @@ import { createHttpRuntime, type PrReviewRuntime } from "./runtime.ts";
 import { createDiffHighlighter, type DiffHighlighter } from "./highlight.ts";
 import { createDetailSurface, type DetailModule, type DetailSurface } from "./detail.ts";
 import { createViewStylesSurface, type ViewStylesSurface } from "./styles-face.ts";
+import {
+  DETAIL_FOLD_WIDTH,
+  OVERALL_HEIGHT_KEY,
+  OVERALL_MIN_HEIGHT,
+  SPLIT_MAX_WIDTH,
+  SPLIT_MIN_WIDTH,
+  SPLIT_WIDTH_KEY,
+  clampOverallHeight,
+  clampSplitWidth,
+  layoutStorage,
+  overallCeiling,
+  readOverallHeight,
+  readSplitWidth,
+  resetStoredPx,
+  saveOverallHeight,
+  saveSplitWidth,
+  splitCeiling,
+} from "./layout.ts";
+import { ResizeHandle } from "./resize-handle.tsx";
 
 export type { DetailModule, DetailSurface } from "./detail.ts";
 import type { PrInputActions, PrReferenceResolver, PrViewFocusFace } from "./interop.ts";
@@ -146,6 +166,10 @@ export interface PrReviewViewStrings {
   readonly quoteFile: string;
   readonly quoteLines: string;
   readonly referenceFailed: string;
+  readonly splitResize: string;
+  readonly splitResizeHint: string;
+  readonly overallResize: string;
+  readonly overallResizeHint: string;
 }
 
 /** What the factory is handed. */
@@ -219,6 +243,17 @@ interface ReviewMemory {
   repo?: string;
   selected?: number;
   file?: string;
+}
+
+/**
+ * The layout's live bounds, measured rather than assumed: the queue's ceiling
+ * follows the panel's width, the overall area's follows the pane's height and
+ * the viewport, and the vertical handle yields when the detail pane folds.
+ */
+interface LayoutBounds {
+  readonly splitCeiling: number;
+  readonly overallCeiling: number;
+  readonly narrow: boolean;
 }
 
 /** Per-session memory, held by the factory because the host unmounts the view. */
@@ -400,6 +435,21 @@ export function createPrReviewView({
     // A refresh re-reads the spine even when the list answers the same pull
     // objects: the files effect keys on this tick, not on selection identity.
     const [refreshTick, setRefreshTick] = useState(0);
+    // The two sizes the reader dials in, read once per mount: the host unmounts
+    // this view on every tab switch, and the global store carries them across.
+    // A corrupt or below-floor entry reads as null, keeping the shipped default.
+    const storage = useMemo(() => layoutStorage(), []);
+    const [splitWidth, setSplitWidth] = useState<number | null>(() => readSplitWidth(storage));
+    const [overallHeight, setOverallHeight] = useState<number | null>(() => readOverallHeight(storage));
+    const [bounds, setBounds] = useState<LayoutBounds>(() => ({
+      splitCeiling: SPLIT_MAX_WIDTH,
+      overallCeiling: overallCeiling(0, 0),
+      narrow: false,
+    }));
+    const splitRef = useRef<HTMLDivElement>(null);
+    const listPaneRef = useRef<HTMLDivElement>(null);
+    const detailPaneRef = useRef<HTMLDivElement>(null);
+    const generalRef = useRef<HTMLDivElement>(null);
     // The identity of the newest request of each kind. A response whose id is
     // not the current one answers a question the reader has already moved on
     // from.
@@ -568,6 +618,73 @@ export function createPrReviewView({
 
     const ready = phase.kind === "ready" ? phase : undefined;
     const selectedPull = ready?.pulls.find(pull => pull.number === selected);
+
+    // The split's live bounds. One observer measures the panel and the detail
+    // pane; the state only moves when a number actually changed, so a drag
+    // cannot spin the observer into a loop. The vertical handle yields when
+    // the detail pane folds into a band (the stylesheet's container query),
+    // while the reader's pinned width stays applied: dropping it there would
+    // widen the pane, un-fold it, and oscillate across the breakpoint.
+    const hasSplit = ready !== undefined;
+    useEffect(() => {
+      if (!hasSplit) return undefined;
+      const measureBounds = (): void => {
+        const splitBox = splitRef.current?.getBoundingClientRect();
+        const detailBox = detailPaneRef.current?.getBoundingClientRect();
+        const next: LayoutBounds = {
+          splitCeiling: splitCeiling(splitBox?.width ?? 0),
+          overallCeiling: overallCeiling(detailBox?.height ?? 0, typeof window === "undefined" ? 0 : window.innerHeight),
+          narrow: detailBox !== undefined && detailBox.width > 0 && detailBox.width < DETAIL_FOLD_WIDTH,
+        };
+        setBounds(current =>
+          current.splitCeiling === next.splitCeiling &&
+          current.overallCeiling === next.overallCeiling &&
+          current.narrow === next.narrow
+            ? current
+            : next,
+        );
+      };
+      measureBounds();
+      // jsdom has no ResizeObserver; the bounds then stay at their defaults
+      // and the gesture measures at drag time instead.
+      if (typeof ResizeObserver === "undefined") return undefined;
+      const observer = new ResizeObserver(measureBounds);
+      if (splitRef.current !== null) observer.observe(splitRef.current);
+      if (detailPaneRef.current !== null) observer.observe(detailPaneRef.current);
+      return () => observer.disconnect();
+    }, [hasSplit]);
+
+    /** The queue's rendered width and the ceiling the panel affords. */
+    const measureSplit = useCallback(
+      (): { base: number; ceiling: number } => ({
+        base: listPaneRef.current?.getBoundingClientRect().width ?? 0,
+        ceiling: splitCeiling(splitRef.current?.getBoundingClientRect().width ?? 0),
+      }),
+      [],
+    );
+
+    /** The overall area's rendered height and the ceiling the pane affords. */
+    const measureOverall = useCallback(
+      (): { base: number; ceiling: number } => ({
+        base: generalRef.current?.getBoundingClientRect().height ?? 0,
+        ceiling: overallCeiling(
+          detailPaneRef.current?.getBoundingClientRect().height ?? 0,
+          typeof window === "undefined" ? 0 : window.innerHeight,
+        ),
+      }),
+      [],
+    );
+
+    const saveSplit = useCallback((px: number): number => saveSplitWidth(storage, px), [storage]);
+    const resetSplit = useCallback((): void => {
+      resetStoredPx(storage, SPLIT_WIDTH_KEY);
+      setSplitWidth(null);
+    }, [storage]);
+    const saveOverall = useCallback((px: number): number => saveOverallHeight(storage, px), [storage]);
+    const resetOverall = useCallback((): void => {
+      resetStoredPx(storage, OVERALL_HEIGHT_KEY);
+      setOverallHeight(null);
+    }, [storage]);
 
     // Opening a pull is the read: write its current watermark so the badge
     // clears it. A refresh re-runs this with the fresh facts, which is what
@@ -1022,8 +1139,16 @@ export function createPrReviewView({
               <span data-rm="count">{fill(strings.pullsCount, { count: String(ready.pulls.length) })}</span>
               {ready.truncated ? <span data-rm="truncated">{strings.truncated}</span> : null}
             </div>
-            <div data-rm="split">
-              <div data-rm="list-pane">
+            <div
+              data-rm="split"
+              ref={splitRef}
+              style={
+                splitWidth === null
+                  ? undefined
+                  : ({ "--rm-split-track": `${String(clampSplitWidth(splitWidth, bounds.splitCeiling))}px` } as CSSProperties)
+              }
+            >
+              <div data-rm="list-pane" ref={listPaneRef}>
                 <div
                   data-rm="list"
                   data-testid="pr-list"
@@ -1053,7 +1178,23 @@ export function createPrReviewView({
                   )}
                 </div>
               </div>
-              <div data-rm="detail-pane" data-testid="pr-detail">
+              {bounds.narrow ? null : (
+                <ResizeHandle
+                  axis="x"
+                  testId="pr-review-split-resizer"
+                  rm="split-resizer"
+                  label={strings.splitResize}
+                  hint={strings.splitResizeHint}
+                  min={SPLIT_MIN_WIDTH}
+                  max={SPLIT_MAX_WIDTH}
+                  value={splitWidth}
+                  measure={measureSplit}
+                  onValue={setSplitWidth}
+                  onSave={saveSplit}
+                  onReset={resetSplit}
+                />
+              )}
+              <div data-rm="detail-pane" data-testid="pr-detail" ref={detailPaneRef}>
                 {selectedPull === undefined ? (
                   <p data-rm="detail-empty">{strings.detailEmpty}</p>
                 ) : (
@@ -1082,10 +1223,37 @@ export function createPrReviewView({
                       </p>
                     ) : null}
                     {commentIndex !== undefined && commentIndex.general.length > 0 && ThreadList !== undefined ? (
-                      <div data-rm="general-comments" data-testid="general-comments">
-                        <h3 data-rm="general-title">{strings.commentsGeneral}</h3>
-                        <ThreadList threads={commentIndex.general} />
-                      </div>
+                      <>
+                        <div
+                          data-rm="general-comments"
+                          data-testid="general-comments"
+                          ref={generalRef}
+                          style={
+                            overallHeight === null
+                              ? undefined
+                              : ({
+                                  "--rm-overall-h": `${String(clampOverallHeight(overallHeight, bounds.overallCeiling))}px`,
+                                } as CSSProperties)
+                          }
+                        >
+                          <h3 data-rm="general-title">{strings.commentsGeneral}</h3>
+                          <ThreadList threads={commentIndex.general} />
+                        </div>
+                        <ResizeHandle
+                          axis="y"
+                          testId="pr-review-overall-resizer"
+                          rm="overall-resizer"
+                          label={strings.overallResize}
+                          hint={strings.overallResizeHint}
+                          min={OVERALL_MIN_HEIGHT}
+                          max={Math.round(bounds.overallCeiling)}
+                          value={overallHeight}
+                          measure={measureOverall}
+                          onValue={setOverallHeight}
+                          onSave={saveOverall}
+                          onReset={resetOverall}
+                        />
+                      </>
                     ) : null}
                     <div data-rm="review-split">
                       <div data-rm="files-pane">

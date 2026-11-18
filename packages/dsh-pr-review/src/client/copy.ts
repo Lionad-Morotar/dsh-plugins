@@ -69,6 +69,10 @@ export const ZH: Readonly<Record<string, string>> = {
   "pr-review.quoteFile": "引用文件",
   "pr-review.quoteLines": "引用行",
   "pr-review.referenceFailed": "引用写入失败",
+  "pr-review.splitResize": "调整队列宽度",
+  "pr-review.splitResizeHint": "拖拽调整队列宽度，双击恢复默认",
+  "pr-review.overallResize": "调整总评高度",
+  "pr-review.overallResizeHint": "拖拽调整总评高度，双击恢复默认",
 };
 
 /** The English table; the same key set as the Chinese one. */
@@ -130,4 +134,8 @@ export const EN: Readonly<Record<string, string>> = {
   "pr-review.quoteFile": "Quote file",
   "pr-review.quoteLines": "Quote lines",
   "pr-review.referenceFailed": "Could not write the reference",
+  "pr-review.splitResize": "Resize review queue",
+  "pr-review.splitResizeHint": "Drag to resize the queue; double-click to reset",
+  "pr-review.overallResize": "Resize general comments",
+  "pr-review.overallResizeHint": "Drag to resize the general comments; double-click to reset",
 };
