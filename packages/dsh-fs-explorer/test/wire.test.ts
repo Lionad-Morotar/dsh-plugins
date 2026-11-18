@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import type { OpenResult } from "../src/client/document-session.ts";
 import { PreviewReadError } from "../src/client/preview.ts";
 import {
   createByteReader,
@@ -11,6 +12,7 @@ import {
   normalizeBytes,
   normalizeListing,
   normalizeStatusSnapshot,
+  outsideDocumentReader,
 } from "../src/client/wire.ts";
 
 describe("normalizeListing", () => {
@@ -43,12 +45,26 @@ describe("normalizeListing", () => {
     expect(normalizeListing({ ok: false, error: { code: "workspace-file/not-found", message: "gone" } })).toEqual({
       ok: false,
       message: "gone",
+      code: "workspace-file/not-found",
     });
     expect(normalizeListing({ ok: true, value: { ok: false, error: { code: "denied" } } })).toEqual({
       ok: false,
       message: "denied",
+      code: "denied",
     });
     expect(normalizeListing(null)).toEqual({ ok: false, message: "文件服务返回了无效响应" });
+  });
+
+  it("keeps the outside-workspace code so the view can offer the consent door", () => {
+    const result = normalizeListing({
+      ok: false,
+      error: { code: "workspace-file/outside-workspace", message: '"datas" is outside the workspace' },
+    });
+    expect(result).toEqual({
+      ok: false,
+      message: '"datas" is outside the workspace',
+      code: "workspace-file/outside-workspace",
+    });
   });
 
   it("rejects an envelope without entries", () => {
@@ -572,5 +588,120 @@ describe("createGitPreviewReader", () => {
   it("keeps PreviewReadError for a malformed transport answer", async () => {
     const reader = createGitPreviewReader({ show: async () => null }, "s1", "17b6a55");
     await expect(reader.read("a.txt", { limit: 1 })).rejects.toBeInstanceOf(PreviewReadError);
+  });
+});
+
+describe("outsideDocumentReader", () => {
+  const WORKSPACE_TEXT = Array.from({ length: 450 }, (_, i) => `line-${String(i + 1)}`).join("\n");
+  /** A reader whose workspace read refuses with the host's not-found envelope. */
+  function refusingReader(calls: string[] = []) {
+    return {
+      async read(path: string) {
+        calls.push(path);
+        return { ok: false, error: { code: "workspace-file/not-found", message: `no entry at "${path}"` } };
+      },
+    };
+  }
+
+  it("falls back to the document channel for an absolute path and cuts the page", async () => {
+    const calls: string[] = [];
+    const opened: string[] = [];
+    const reader = outsideDocumentReader(refusingReader(calls), async path => {
+      opened.push(path);
+      return { ok: true, text: WORKSPACE_TEXT } satisfies OpenResult;
+    });
+    const page = (await reader.read("/Users/lionad/.env.example", { limit: 200 })) as {
+      text: string;
+      lines: number;
+      offset: number;
+      eof: boolean;
+      totalLines: number;
+    };
+    expect(calls).toEqual(["/Users/lionad/.env.example"]);
+    expect(opened).toEqual(["/Users/lionad/.env.example"]);
+    expect(page).toMatchObject({ offset: 1, lines: 200, eof: false, totalLines: 450 });
+    expect(page.text.startsWith("line-1\n")).toBe(true);
+    expect(page.text.endsWith("line-200")).toBe(true);
+    expect(page.text.includes("\n\n")).toBe(false);
+  });
+
+  it("serves a later page with 1-based offsets and the eof marker", async () => {
+    const reader = outsideDocumentReader(refusingReader(), async () => ({ ok: true, text: "a\nb\nc" }));
+    const page = (await reader.read("/Users/lionad/.env.example", { offset: 2, limit: 200 })) as {
+      text: string;
+      lines: number;
+      offset: number;
+      eof: boolean;
+      totalLines: number;
+    };
+    expect(page).toMatchObject({ text: "b\nc", offset: 2, lines: 2, eof: true, totalLines: 3 });
+  });
+
+  it("keeps the original refusal when the fallback fails too", async () => {
+    const reader = outsideDocumentReader(refusingReader(), async () => ({
+      ok: false,
+      code: "io-error",
+      message: "disk gone",
+    }));
+    await expect(reader.read("/Users/lionad/.env.example", { limit: 10 })).rejects.toMatchObject({
+      code: "workspace-file/not-found",
+    });
+  });
+
+  it("does not fall back for workspace-relative paths", async () => {
+    const reader = outsideDocumentReader(refusingReader(), async () => ({ ok: true, text: "x" }));
+    await expect(reader.read("src/a.ts", { limit: 10 })).rejects.toBeInstanceOf(PreviewReadError);
+  });
+
+  it("does not fall back when the refusal is not an outside-file refusal", async () => {
+    const open = async (): Promise<OpenResult> => ({ ok: true, text: "x" });
+    const denied = outsideDocumentReader(
+      { async read() { return { ok: false, error: { code: "workspace-file/not-regular-file", message: "is a directory" } }; } },
+      open,
+    );
+    await expect(denied.read("/Users/lionad", { limit: 10 })).rejects.toMatchObject({
+      code: "workspace-file/not-regular-file",
+    });
+    const unknown = outsideDocumentReader(
+      { async read() { throw new Error("socket"); } },
+      open,
+    );
+    await expect(unknown.read("/Users/lionad/a.md", { limit: 10 })).rejects.toThrow("socket");
+  });
+
+  it("also falls back on the outside-workspace refusal", async () => {
+    const opened: string[] = [];
+    const reader = outsideDocumentReader(
+      { async read(path: string) { return { ok: false, error: { code: "workspace-file/outside-workspace", message: "outside" } }; } },
+      async path => {
+        opened.push(path);
+        return { ok: true, text: "whole" };
+      },
+    );
+    const page = (await reader.read("/Users/lionad/.env", { limit: 10 })) as { text: string; lines: number; eof: boolean; totalLines: number };
+    expect(opened).toEqual(["/Users/lionad/.env"]);
+    expect(page).toMatchObject({ text: "whole", lines: 1, eof: true, totalLines: 1 });
+  });
+
+  it("passes a successful workspace read through untouched", async () => {
+    const opened: string[] = [];
+    const reader = outsideDocumentReader(
+      { async read() { return { ok: true, value: { text: "host page", lines: 1, offset: 1, eof: true } }; } },
+      async path => {
+        opened.push(path);
+        return { ok: true, text: "fallback" };
+      },
+    );
+    const page = await reader.read("src/a.ts", { limit: 10 });
+    expect(opened).toEqual([]);
+    // The raw envelope passes through; the loader normalizes it downstream.
+    expect(page).toMatchObject({ ok: true, value: { text: "host page", lines: 1, eof: true } });
+  });
+
+  it("passes reads through when no opener exists", async () => {
+    const reader = outsideDocumentReader(refusingReader(), undefined);
+    // No fallback face: the raw envelope travels on, for the loader to classify.
+    const page = await reader.read("/Users/lionad/.env.example", { limit: 10 });
+    expect(page).toMatchObject({ ok: false, error: { code: "workspace-file/not-found" } });
   });
 });

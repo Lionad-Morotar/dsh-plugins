@@ -370,6 +370,9 @@ describe("FsExplorerWorkspaceService", () => {
       "reveal",
       "create",
       "ignored",
+      "grantExternal",
+      "listExternal",
+      "revokeExternal",
       "loadBookmarks",
       "saveBookmarks",
     ]);

@@ -231,6 +231,19 @@ export async function locatePath(
   }
 }
 
+/**
+ * How many children one outside-workspace listing reports before the rest are
+ * cut.
+ *
+ * The workspace listing bounds itself at a host-configured cap; the authorized
+ * external channel in `external.ts` has no config row, so it keeps this
+ * shared one. 500 covers every real sibling directory many times over, and the
+ * flyout states the cut instead of implying the list is complete. The constant
+ * kept its historical name because the channel named it before it grew a
+ * consent door.
+ */
+export const PEERS_MAX_ENTRIES = 500;
+
 /** The annotation budget: decoded PNG bytes, not the base64 text that carries them. */
 export const ANNOTATION_MAX_BYTES = 32 * 1024 * 1024;
 

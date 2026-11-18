@@ -166,6 +166,7 @@ async function locatePath(deps, request, signal) {
     return failureOf(error);
   }
 }
+var PEERS_MAX_ENTRIES = 500;
 var ANNOTATION_MAX_BYTES = 32 * 1024 * 1024;
 var ANNOTATION_NAME_MAX = 60;
 var ANNOTATION_WRITE_ATTEMPTS = 5;
@@ -665,6 +666,223 @@ var BOOKMARK_DOMAIN_SPEC = {
   }
 };
 
+// src/host/external.ts
+var GRANT_ACCESS_DOMAIN_NAME = `${BOOKMARK_DOMAIN_NAME}_access`;
+var GRANT_TABLE_NAME = "grants";
+var MAX_TARGET = 4096;
+var MAX_MESSAGE3 = 600;
+function parseGrantRecord(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("grants: a record must be an object");
+  }
+  const record = value;
+  if (record.version !== 1) throw new Error(`grants: version must be 1, received ${JSON.stringify(record.version)}`);
+  if (!Array.isArray(record.grants)) throw new Error("grants: grants must be an array");
+  const grants = [];
+  for (const entry of record.grants) {
+    if (typeof entry !== "object" || entry === null) throw new Error("grants: an entry must be an object");
+    const candidate = entry;
+    if (typeof candidate.target !== "string" || candidate.target === "" || candidate.target.length > MAX_TARGET) {
+      throw new Error("grants: an entry target must be a non-empty path");
+    }
+    if (typeof candidate.grantedAt !== "string" || candidate.grantedAt === "") {
+      throw new Error("grants: an entry grantedAt must be a non-empty string");
+    }
+    grants.push({ target: candidate.target, grantedAt: candidate.grantedAt });
+  }
+  return { version: 1, grants };
+}
+var GRANT_DOMAIN_SPEC = {
+  name: GRANT_ACCESS_DOMAIN_NAME,
+  version: 1,
+  invalidRecords: "backup-and-skip",
+  tables: {
+    [GRANT_TABLE_NAME]: {
+      valueSchema: { parse: parseGrantRecord }
+    }
+  }
+};
+function refuse(code, message) {
+  return { ok: false, error: { code, message: message.slice(0, MAX_MESSAGE3) } };
+}
+function refuseWithTarget(code, message, target) {
+  return { ok: false, error: { code, message: message.slice(0, MAX_MESSAGE3), target } };
+}
+function messageOf4(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function failureOf3(error) {
+  return refuse("io-error", messageOf4(error));
+}
+function blankPath2(path2) {
+  return typeof path2 !== "string" || path2.trim() === "";
+}
+async function openGrantStore(storageDomain) {
+  if (storageDomain === void 0) return null;
+  const domain = await storageDomain.open(GRANT_DOMAIN_SPEC);
+  const table = domain.table(GRANT_TABLE_NAME);
+  const read = (key) => {
+    const stored = table.get(key);
+    if (stored === void 0 || stored === null) return [];
+    try {
+      return parseGrantRecord(stored).grants;
+    } catch {
+      return [];
+    }
+  };
+  return {
+    async list(key) {
+      return read(key);
+    },
+    async grant(key, target) {
+      const current = read(key);
+      const next = {
+        version: 1,
+        grants: [...current.filter((grant) => grant.target !== target), { target, grantedAt: (/* @__PURE__ */ new Date()).toISOString() }]
+      };
+      await table.put(key, parseGrantRecord(next));
+    },
+    async revoke(key, target) {
+      const current = read(key);
+      if (!current.some((grant) => grant.target === target)) return;
+      await table.put(key, parseGrantRecord({ version: 1, grants: current.filter((grant) => grant.target !== target) }));
+    },
+    async close() {
+      await domain.close();
+    }
+  };
+}
+function memoryGrantStore() {
+  const records = /* @__PURE__ */ new Map();
+  return {
+    async list(key) {
+      return records.get(key)?.grants ?? [];
+    },
+    async grant(key, target) {
+      const current = records.get(key)?.grants ?? [];
+      records.set(key, {
+        version: 1,
+        grants: [...current.filter((grant) => grant.target !== target), { target, grantedAt: (/* @__PURE__ */ new Date()).toISOString() }]
+      });
+    },
+    async revoke(key, target) {
+      const current = records.get(key);
+      if (current === void 0) return;
+      records.set(key, { version: 1, grants: current.grants.filter((grant) => grant.target !== target) });
+    },
+    async close() {
+      records.clear();
+    }
+  };
+}
+async function resolveExternal(deps, requestPath, signal) {
+  const root = await deps.fs.resolve(deps.cwd, { cwd: deps.cwd, signal });
+  const target = await deps.fs.resolve(requestPath, { cwd: deps.cwd, signal });
+  return {
+    root,
+    target,
+    absolutePath: deps.fs.processPath?.(target) ?? target.displayPath,
+    key: deps.fs.processPath?.(root) ?? root.displayPath
+  };
+}
+function isInside(deps, resolved) {
+  return deps.fs.contains?.(resolved.root, resolved.target) ?? false;
+}
+async function grantCovers(deps, grant, target) {
+  if (deps.fs.contains === void 0) return false;
+  try {
+    const granted = await deps.fs.resolve(grant.target);
+    return deps.fs.contains(granted, target);
+  } catch {
+    return false;
+  }
+}
+async function coveringGrants(deps, store, resolved) {
+  const grants = await store.list(resolved.key);
+  const covering = [];
+  for (const grant of grants) {
+    if (await grantCovers(deps, grant, resolved.target)) covering.push(grant);
+  }
+  return covering;
+}
+async function readListing(deps, resolved, signal) {
+  try {
+    const info = await deps.fs.stat(resolved.target, signal);
+    if (info === void 0) return refuse("not-found", `${resolved.absolutePath} does not exist`);
+    if (info.type !== "directory") return refuse("not-directory", `${resolved.absolutePath} is not a directory`);
+    if (deps.fs.listDir === void 0) {
+      return refuse("unsupported", "this filesystem backend cannot list directories");
+    }
+    const children = await deps.fs.listDir(resolved.target, signal);
+    const entries = children.filter((child) => child.type === "file" || child.type === "directory").map((child) => ({ name: child.name, kind: child.type === "directory" ? "directory" : "file" }));
+    return {
+      ok: true,
+      listing: {
+        path: resolved.absolutePath,
+        entries: entries.slice(0, PEERS_MAX_ENTRIES),
+        truncated: entries.length > PEERS_MAX_ENTRIES
+      }
+    };
+  } catch (error) {
+    return failureOf3(error);
+  }
+}
+async function grantExternalDirectory(deps, store, request, signal) {
+  if (blankPath2(request?.path)) return refuse("io-error", "path must be a non-empty string");
+  let resolved;
+  try {
+    resolved = await resolveExternal(deps, request.path, signal);
+  } catch (error) {
+    return failureOf3(error);
+  }
+  if (isInside(deps, resolved)) {
+    return refuse("inside-workspace", `${request.path} resolves inside the session workspace`);
+  }
+  try {
+    await store.grant(resolved.key, resolved.absolutePath);
+  } catch (error) {
+    return failureOf3(error);
+  }
+  const listing = await readListing(deps, resolved, signal);
+  if (!listing.ok) {
+    return listing;
+  }
+  return { ok: true, listing: listing.listing, target: resolved.absolutePath };
+}
+async function listExternalDirectory(deps, store, request, signal) {
+  if (blankPath2(request?.path)) return refuse("io-error", "path must be a non-empty string");
+  let resolved;
+  try {
+    resolved = await resolveExternal(deps, request.path, signal);
+  } catch (error) {
+    return failureOf3(error);
+  }
+  if (isInside(deps, resolved)) {
+    return refuse("inside-workspace", `${request.path} resolves inside the session workspace`);
+  }
+  if ((await coveringGrants(deps, store, resolved)).length === 0) {
+    return refuseWithTarget("needs-authorization", `${resolved.absolutePath} needs an explicit grant`, resolved.absolutePath);
+  }
+  return readListing(deps, resolved, signal);
+}
+async function revokeExternalDirectory(deps, store, request, signal) {
+  if (blankPath2(request?.path)) return refuse("io-error", "path must be a non-empty string");
+  let resolved;
+  try {
+    resolved = await resolveExternal(deps, request.path, signal);
+  } catch (error) {
+    return failureOf3(error);
+  }
+  try {
+    for (const grant of await coveringGrants(deps, store, resolved)) {
+      await store.revoke(resolved.key, grant.target);
+    }
+    return { ok: true };
+  } catch (error) {
+    return failureOf3(error);
+  }
+}
+
 // src/host/bookmarks.ts
 async function openBookmarkStore(storageDomain) {
   if (storageDomain === void 0) return null;
@@ -771,8 +989,8 @@ __publicField(FsExplorerDocumentsService, "inject", inject);
 __publicField(FsExplorerDocumentsService, "Config", Schema.object({
   maxBytes: Schema.number().default(DEFAULT_DOCUMENTS_CONFIG.maxBytes).description("\u5355\u4EFD\u53EF\u8BFB\u53D6\u4E0E\u4FDD\u5B58\u7684\u6587\u6863\u5B57\u8282\u4E0A\u9650")
 }));
-var _saveBookmarks_dec, _loadBookmarks_dec, _ignored_dec, _create_dec, _reveal_dec, _info_dec, _capabilities_dec, _a2, _init2;
-var FsExplorerWorkspaceService = class extends (_a2 = TypertRemoteService, _capabilities_dec = [Remote("capabilities")], _info_dec = [Remote("info")], _reveal_dec = [Remote("reveal")], _create_dec = [Remote("create")], _ignored_dec = [Remote("ignored")], _loadBookmarks_dec = [Remote("loadBookmarks")], _saveBookmarks_dec = [Remote("saveBookmarks")], _a2) {
+var _saveBookmarks_dec, _loadBookmarks_dec, _revokeExternal_dec, _listExternal_dec, _grantExternal_dec, _ignored_dec, _create_dec, _reveal_dec, _info_dec, _capabilities_dec, _a2, _init2;
+var FsExplorerWorkspaceService = class extends (_a2 = TypertRemoteService, _capabilities_dec = [Remote("capabilities")], _info_dec = [Remote("info")], _reveal_dec = [Remote("reveal")], _create_dec = [Remote("create")], _ignored_dec = [Remote("ignored")], _grantExternal_dec = [Remote("grantExternal")], _listExternal_dec = [Remote("listExternal")], _revokeExternal_dec = [Remote("revokeExternal")], _loadBookmarks_dec = [Remote("loadBookmarks")], _saveBookmarks_dec = [Remote("saveBookmarks")], _a2) {
   constructor(ctx, env) {
     super(ctx, WORKSPACE_SERVICE);
     __runInitializers(_init2, 5, this);
@@ -781,6 +999,17 @@ var FsExplorerWorkspaceService = class extends (_a2 = TypertRemoteService, _capa
     __publicField(this, "sessionPersistence");
     __publicField(this, "storageDomain");
     __publicField(this, "env");
+    /**
+     * The grant registry behind the authorized external listings.
+     *
+     * Same lifecycle as the bookmark store: lazy, because opening it touches the
+     * host's storage directory, and remembered, because the domain holds an open
+     * handle. A host without `storageDomain` — or one whose open fails for the
+     * same transient reasons a bookmark open can — degrades to a run-scoped
+     * memory store, so the consent, the listing and the revocation all still
+     * behave; they only stop surviving a restart.
+     */
+    __publicField(this, "grantStorePromise");
     /**
      * The bookmark store, opened once and remembered.
      *
@@ -832,6 +1061,28 @@ var FsExplorerWorkspaceService = class extends (_a2 = TypertRemoteService, _capa
     const git = this.env.git;
     if (git === void 0) return fail2("io-error", "this host has no git runner");
     return listIgnoredPaths({ cwd: deps.cwd, git }, request, signal);
+  }
+  grantStore() {
+    this.grantStorePromise ??= openGrantStore(this.storageDomain).then((store) => store ?? memoryGrantStore()).catch(() => {
+      this.grantStorePromise = void 0;
+      return memoryGrantStore();
+    });
+    return this.grantStorePromise;
+  }
+  async grantExternal(request, signal) {
+    const deps = await this.deps(request.sessionId);
+    if ("ok" in deps) return deps;
+    return grantExternalDirectory({ fs: this.fs, cwd: deps.cwd }, await this.grantStore(), request, signal);
+  }
+  async listExternal(request, signal) {
+    const deps = await this.deps(request.sessionId);
+    if ("ok" in deps) return deps;
+    return listExternalDirectory({ fs: this.fs, cwd: deps.cwd }, await this.grantStore(), request, signal);
+  }
+  async revokeExternal(request, signal) {
+    const deps = await this.deps(request.sessionId);
+    if ("ok" in deps) return deps;
+    return revokeExternalDirectory({ fs: this.fs, cwd: deps.cwd }, await this.grantStore(), request, signal);
   }
   bookmarkStore() {
     this.storePromise ??= openBookmarkStore(this.storageDomain).catch(() => {
@@ -895,6 +1146,9 @@ __decorateElement(_init2, 1, "info", _info_dec, FsExplorerWorkspaceService);
 __decorateElement(_init2, 1, "reveal", _reveal_dec, FsExplorerWorkspaceService);
 __decorateElement(_init2, 1, "create", _create_dec, FsExplorerWorkspaceService);
 __decorateElement(_init2, 1, "ignored", _ignored_dec, FsExplorerWorkspaceService);
+__decorateElement(_init2, 1, "grantExternal", _grantExternal_dec, FsExplorerWorkspaceService);
+__decorateElement(_init2, 1, "listExternal", _listExternal_dec, FsExplorerWorkspaceService);
+__decorateElement(_init2, 1, "revokeExternal", _revokeExternal_dec, FsExplorerWorkspaceService);
 __decorateElement(_init2, 1, "loadBookmarks", _loadBookmarks_dec, FsExplorerWorkspaceService);
 __decorateElement(_init2, 1, "saveBookmarks", _saveBookmarks_dec, FsExplorerWorkspaceService);
 __decoratorMetadata(_init2, FsExplorerWorkspaceService);

@@ -41,6 +41,14 @@ import {
 } from "./host/documents.ts";
 import { createGitRunner, listIgnoredPaths, type IgnoredRunner } from "./host/ignored.ts";
 import {
+  grantExternalDirectory,
+  listExternalDirectory,
+  memoryGrantStore,
+  openGrantStore,
+  revokeExternalDirectory,
+  type ExternalStore,
+} from "./host/external.ts";
+import {
   capabilitiesResult,
   createWorkspaceEntry,
   describeWorkspacePath,
@@ -74,6 +82,12 @@ import type {
   BookmarkSaveRequest,
   BookmarkSaveResult,
   WorkspaceCapabilitiesRequest,
+  WorkspaceExternalGrantRequest,
+  WorkspaceExternalGrantResult,
+  WorkspaceExternalListRequest,
+  WorkspaceExternalListResult,
+  WorkspaceExternalRevokeRequest,
+  WorkspaceExternalRevokeResult,
   WorkspaceFailure,
   WorkspaceCapabilitiesResult,
   WorkspaceCreateRequest,
@@ -93,6 +107,7 @@ export type {
   DocumentFailure,
   DocumentFailureCode,
   DocumentSnapshot,
+  ExternalListing,
   FileSystemFace,
   FsFileInfo,
   FsTargetFace,
@@ -116,6 +131,12 @@ export type {
   WorkspaceCreateRequest,
   WorkspaceCreateResult,
   WorkspaceCreatedEntry,
+  WorkspaceExternalGrantRequest,
+  WorkspaceExternalGrantResult,
+  WorkspaceExternalListRequest,
+  WorkspaceExternalListResult,
+  WorkspaceExternalRevokeRequest,
+  WorkspaceExternalRevokeResult,
   WorkspaceFailure,
   WorkspaceFailureCode,
   WorkspaceFileManager,
@@ -372,6 +393,70 @@ export class FsExplorerWorkspaceService extends TypertRemoteService {
     const git = this.env.git;
     if (git === undefined) return failWorkspace("io-error", "this host has no git runner");
     return listIgnoredPaths({ cwd: deps.cwd, git }, request, signal);
+  }
+
+  /**
+   * The grant registry behind the authorized external listings.
+   *
+   * Same lifecycle as the bookmark store: lazy, because opening it touches the
+   * host's storage directory, and remembered, because the domain holds an open
+   * handle. A host without `storageDomain` — or one whose open fails for the
+   * same transient reasons a bookmark open can — degrades to a run-scoped
+   * memory store, so the consent, the listing and the revocation all still
+   * behave; they only stop surviving a restart.
+   */
+  private grantStorePromise: Promise<ExternalStore> | undefined;
+
+  private grantStore(): Promise<ExternalStore> {
+    this.grantStorePromise ??= openGrantStore(this.storageDomain)
+      .then(store => store ?? memoryGrantStore())
+      .catch(() => {
+        this.grantStorePromise = undefined;
+        return memoryGrantStore();
+      });
+    return this.grantStorePromise;
+  }
+
+  /**
+   * Record one reader grant and answer the listing it unlocks.
+   *
+   * The request path is the row the consent button sat on, resolved like every
+   * other endpoint's path — through the backend, so a symlink names the place
+   * it actually points at. The grant is keyed by the workspace's canonical
+   * path, so the next conversation in this workspace inherits the answer.
+   */
+  @Remote("grantExternal")
+  async grantExternal(request: WorkspaceExternalGrantRequest, signal?: AbortSignal): Promise<WorkspaceExternalGrantResult> {
+    const deps = await this.deps(request.sessionId);
+    if ("ok" in deps) return deps;
+    return grantExternalDirectory({ fs: this.fs, cwd: deps.cwd }, await this.grantStore(), request, signal);
+  }
+
+  /**
+   * List one outside directory a grant covers, or name what a grant would.
+   *
+   * `needs-authorization` is the ask-first answer the tree paints its button
+   * from; every other refusal stays an ordinary failed row. The endpoint never
+   * lists anything the workspace gateway itself would serve — those paths
+   * belong to the gateway, and the client is told as much with
+   * `inside-workspace`.
+   */
+  @Remote("listExternal")
+  async listExternal(request: WorkspaceExternalListRequest, signal?: AbortSignal): Promise<WorkspaceExternalListResult> {
+    const deps = await this.deps(request.sessionId);
+    if ("ok" in deps) return deps;
+    return listExternalDirectory({ fs: this.fs, cwd: deps.cwd }, await this.grantStore(), request, signal);
+  }
+
+  /** Remove every grant whose reach includes this path. */
+  @Remote("revokeExternal")
+  async revokeExternal(
+    request: WorkspaceExternalRevokeRequest,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceExternalRevokeResult> {
+    const deps = await this.deps(request.sessionId);
+    if ("ok" in deps) return deps;
+    return revokeExternalDirectory({ fs: this.fs, cwd: deps.cwd }, await this.grantStore(), request, signal);
   }
 
   /**

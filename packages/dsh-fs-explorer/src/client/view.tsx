@@ -57,7 +57,7 @@ import type { BookmarkNode, BookmarkTree } from "../bookmarks.ts";
 import { writeClipboard } from "./clipboard.ts";
 import { NamePrompt } from "./name-prompt.tsx";
 import { KEYMAP, createEscapeHandler, hasOpenModal, isEditableTarget, matchesKeymap, pageCloseIntent } from "./keyboard.ts";
-import type { DocumentStore, SaveAnnotation } from "./document-session.ts";
+import type { DocumentStore, OpenDocument, SaveAnnotation } from "./document-session.ts";
 import type { SymlinkLocator } from "./preview.ts";
 import {
   ancestorChain,
@@ -67,7 +67,10 @@ import {
   findFrontPage,
   flattenTree,
   isAbsolutePath,
+  isUnderExternalRoot,
+  externalPathsAdopting,
   listingPath,
+  type FsEntryLike,
   type TreeKind,
   type TreeLevel,
   type TreeRow,
@@ -91,6 +94,7 @@ import { createFsViewMemoryRegistry } from "./view-memory.ts";
 import type { PreviewScrollMemory } from "./preview-scroll.ts";
 import { headLabel, joinChangeStats, parseStatusZ, type FsGitHead, type StatusMap } from "./status.ts";
 import { PreviewPane, saveFailureReason } from "./preview-pane.tsx";
+import type { PreviewCrumbsExternal } from "./preview-crumbs.tsx";
 import type { RendererRegistry } from "./renderer-registry.ts";
 import {
   CollapseIcon,
@@ -209,6 +213,13 @@ export interface ViewWiring {
   readonly renderers?: RendererRegistry;
   /** The shared drafts; absent hides the save affordance and the close confirmation. */
   readonly documents?: DocumentStore;
+  /**
+   * The document channel's whole-file opener, probed per session.
+   *
+   * The read-only paged face falls back through it when an outside absolute
+   * file's workspace read refuses; absent leaves the pane on the refusal.
+   */
+  readonly openDocument?: OpenDocument;
   /**
    * The annotation save channel, probed per session.
    *
@@ -514,6 +525,7 @@ export function createFsExplorerView({
   git: resolveGit = () => undefined,
   renderers,
   documents,
+  openDocument,
   annotationSaver: resolveAnnotationSaver,
   locate,
   workspace: resolveWorkspace,
@@ -611,6 +623,8 @@ export function createFsExplorerView({
           readonly absolutePath: string | undefined;
           /** The directory a create lands in; `""` is the workspace root. */
           readonly createParent: string | undefined;
+          /** Whether the row's listing flows through the authorized external channel. */
+          readonly externalAuthorized: boolean;
           /** Where the keyboard goes when the menu closes. */
           readonly trigger: HTMLElement | undefined;
         }
@@ -665,6 +679,16 @@ export function createFsExplorerView({
     const activeRevision = activeEntry?.revision;
     const [reloadToken, setReloadToken] = useState(0);
     const controllers = useRef<Map<string, AbortController>>(new Map());
+    /**
+     * Workspace-relative roots whose listing flows through the authorized
+     * external channel.
+     *
+     * Session-scoped routing memory, not a consent record: the grants live on
+     * the host keyed by the workspace. This set only spares the descendants of
+     * a known-outside root a workspace listing that would refuse them, and a
+     * stale entry costs one round trip that answers and re-adds the root.
+     */
+    const externalRoots = useRef<Set<string>>(new Set());
     const handledRequest = useRef<string | undefined>(undefined);
     // The selection-restore request one focus carried, addressed at the panel
     // it names. The nonce makes a repeated chip click a fresh request; the pane
@@ -740,9 +764,36 @@ export function createFsExplorerView({
      * selection restore for the pane: the line alone used to be written to a
      * data attribute nobody read, and the quote chain is its first consumer.
      */
+    /**
+     * Hand the keyboard to the panel that just became active.
+     *
+     * A focus request comes from outside the tree (a command panel, the Git
+     * panel, the address bridge), so leaving the keyboard on `body` would make
+     * the freshly opened file a dead end for every following key. The pane can
+     * still be rendering its first frame — a lazy renderer chunk lands after
+     * the request — so the lookup retries for a few frames before giving up.
+     * @param attempt - the retry count of this lookup.
+     */
+    const focusOpenedPanel = useCallback((attempt = 0): void => {
+      if (typeof document === "undefined") return;
+      const panel = document.querySelector<HTMLElement>('[data-testid="fs-panel"]:not([hidden])');
+      const body = panel?.querySelector<HTMLElement>('[data-testid="fs-preview-body"]');
+      if (body === null || body === undefined) {
+        if (attempt < 3 && typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => focusOpenedPanel(attempt + 1));
+        }
+        return;
+      }
+      // An editable surface owns its own caret: focusing the wrapper instead
+      // would leave the keyboard one element away from where typing goes.
+      const editable = body.querySelector<HTMLElement>('[contenteditable="true"]');
+      (editable ?? body).focus({ preventScroll: true });
+    }, []);
+
     const openRequest = useCallback(
       (path: string, line: number, absolute: boolean, revision?: string, lineEnd?: number): void => {
         stack.open(path, line, absolute, revision, lineEnd);
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => focusOpenedPanel());
         // Line 1 without a range is the default position, not a gesture: a
         // line-less focus keeps the panel's remembered page instead of yanking
         // the reader to the top.
@@ -752,7 +803,7 @@ export function createFsExplorerView({
         quoteNonce.current += 1;
         setQuoteRequest({ key, from: line, to: lineEnd ?? line, nonce: quoteNonce.current });
       },
-      [stack],
+      [stack, focusOpenedPanel],
     );
 
     /**
@@ -900,56 +951,98 @@ export function createFsExplorerView({
      * then writes nothing. The session captured by the caller is compared with
      * the live one before any state is written, so a late response from a
      * previous conversation never leaks into this tree.
+     *
+     * The workspace gateway stays the first ask for every level, but two
+     * refusals route elsewhere. A directory the gateway refuses because it
+     * resolves outside the workspace — the symlinked data directory case — is
+     * retried through the authorized external channel, which answers a
+     * granted listing, an ask-first refusal the row paints its consent button
+     * from, or a plain failure. And once a level is known to live outside,
+     * its descendants skip the doomed gateway ask entirely.
      */
-    const loadLevel = useCallback(async (path: string, sid: string, face: WorkspaceFilesFace): Promise<boolean> => {
-      controllers.current.get(path)?.abort();
-      const controller = new AbortController();
-      controllers.current.set(path, controller);
-      setLevels(previous => new Map(previous).set(path, loadingLevel()));
-      try {
-        // The host refuses an empty path; `listingPath` maps the ledger's root
-        // key to the `"."` the endpoint resolves against the workspace root.
-        const response = await face.list(sid, listingPath(path), controller.signal);
-        if (controller.signal.aborted || sessionRef.current !== sid) return false;
-        const normalized = normalizeListing(response);
-        if (!normalized.ok) {
+    const loadLevel = useCallback(
+      async (path: string, sid: string, face: WorkspaceFilesFace, ws?: WorkspaceClient): Promise<boolean> => {
+        controllers.current.get(path)?.abort();
+        const controller = new AbortController();
+        controllers.current.set(path, controller);
+        setLevels(previous => new Map(previous).set(path, loadingLevel()));
+        const writeFailed = (message: string, authorize?: true, target?: string): void => {
           setLevels(previous =>
             new Map(previous).set(path, {
               status: "failed",
               nodes: [],
               truncated: false,
               total: 0,
-              message: normalized.message,
+              ...(message === "" ? {} : { message }),
+              ...(authorize === undefined ? {} : { authorize }),
+              ...(target === undefined ? {} : { target }),
             }),
           );
+        };
+        const writeReady = (entries: readonly FsEntryLike[], truncated: boolean): boolean => {
+          setLevels(previous =>
+            new Map(previous).set(path, {
+              status: "ready",
+              nodes: buildTree(entries),
+              truncated,
+              total: entries.length,
+            }),
+          );
+          return true;
+        };
+        // The consent channel. It exists only when the host half predates
+        // nothing: an absent endpoint reads as a plain failure, exactly the
+        // row this feature replaced.
+        const listViaExternal = async (): Promise<boolean> => {
+          const list = ws?.listExternal;
+          if (typeof list !== "function") return false;
+          try {
+            const outcome = await list.call(ws, sid, listingPath(path), controller.signal);
+            if (controller.signal.aborted || sessionRef.current !== sid) return false;
+            if (outcome.ok) {
+              externalRoots.current.add(path);
+              return writeReady(outcome.listing.entries, outcome.listing.truncated);
+            }
+            if (outcome.error.code === "needs-authorization") {
+              writeFailed(outcome.error.message, true, outcome.target);
+              return false;
+            }
+            writeFailed(outcome.error.message);
+            return false;
+          } catch (error) {
+            if (controller.signal.aborted) return false;
+            writeFailed(describeFailure(error));
+            return false;
+          }
+        };
+        try {
+          if (ws !== undefined && isUnderExternalRoot(path, externalRoots.current)) {
+            const ok = await listViaExternal();
+            return ok;
+          }
+          // The host refuses an empty path; `listingPath` maps the ledger's root
+          // key to the `"."` the endpoint resolves against the workspace root.
+          const response = await face.list(sid, listingPath(path), controller.signal);
+          if (controller.signal.aborted || sessionRef.current !== sid) return false;
+          const normalized = normalizeListing(response);
+          if (!normalized.ok) {
+            if (normalized.code === "workspace-file/outside-workspace" && typeof ws?.listExternal === "function") {
+              return await listViaExternal();
+            }
+            writeFailed(normalized.message);
+            return false;
+          }
+          return writeReady(normalized.listing.entries, normalized.listing.truncated === true);
+        } catch (error) {
+          if (controller.signal.aborted) return false;
+          writeFailed(describeFailure(error));
           return false;
+        } finally {
+          if (controllers.current.get(path) === controller) controllers.current.delete(path);
         }
-        const nodes = buildTree(normalized.listing.entries);
-        setLevels(previous =>
-          new Map(previous).set(path, {
-            status: "ready",
-            nodes,
-            truncated: normalized.listing.truncated === true,
-            total: normalized.listing.entries.length,
-          }),
-        );
-        return true;
-      } catch (error) {
-        if (controller.signal.aborted) return false;
-        setLevels(previous =>
-          new Map(previous).set(path, {
-            status: "failed",
-            nodes: [],
-            truncated: false,
-            total: 0,
-            message: describeFailure(error),
-          }),
-        );
-        return false;
-      } finally {
-        if (controllers.current.get(path) === controller) controllers.current.delete(path);
-      }
-    }, []);
+      },
+      [],
+    );
 
     // Reset every piece of session state and list the new root. A reload token
     // is the refresh gesture: it drops cached levels and starts from the root.
@@ -961,6 +1054,7 @@ export function createFsExplorerView({
       for (const controller of controllers.current.values()) controller.abort();
       controllers.current.clear();
       setLevels(new Map());
+      externalRoots.current = new Set();
       const sessionChanged = lastSessionId.current !== sessionId;
       const reloaded = lastReload.current !== reloadToken;
       lastSessionId.current = sessionId;
@@ -968,12 +1062,12 @@ export function createFsExplorerView({
       if (sessionChanged) setExpanded(new Set(memory.expanded));
       else if (reloaded) setExpanded(new Set());
       handledRequest.current = undefined;
-      if (sessionId !== undefined && files !== undefined) void loadLevel("", sessionId, files);
+      if (sessionId !== undefined && files !== undefined) void loadLevel("", sessionId, files, workspace);
       return () => {
         for (const controller of controllers.current.values()) controller.abort();
         controllers.current.clear();
       };
-    }, [sessionId, memory, files, reloadToken, loadLevel]);
+    }, [sessionId, memory, files, reloadToken, loadLevel, workspace]);
 
     // The expanded set is part of the reading, so it is written back as it
     // changes; a refresh clears it above, which the same effect publishes.
@@ -986,8 +1080,8 @@ export function createFsExplorerView({
     useEffect(() => {
       if (!rootReady || sessionId === undefined || files === undefined) return;
       const missing = [...expanded].filter(path => levelsRef.current.get(path) === undefined);
-      for (const path of missing) void loadLevel(path, sessionId, files);
-    }, [expanded, rootReady, sessionId, files, loadLevel]);
+      for (const path of missing) void loadLevel(path, sessionId, files, workspace);
+    }, [expanded, rootReady, sessionId, files, loadLevel, workspace]);
 
     // Working-tree colours are an enhancement, never a failure: a missing Git
     // namespace, a plain directory or a broken snapshot all read as "no status"
@@ -1175,13 +1269,13 @@ export function createFsExplorerView({
         });
         if (sessionId === undefined || files === undefined) return;
         for (const directory of chain) {
-          if (levelsRef.current.get(directory) === undefined) void loadLevel(directory, sessionId, files);
+          if (levelsRef.current.get(directory) === undefined) void loadLevel(directory, sessionId, files, workspace);
         }
         if (kind === "directory" && levelsRef.current.get(path) === undefined) {
-          void loadLevel(path, sessionId, files);
+          void loadLevel(path, sessionId, files, workspace);
         }
       },
-      [files, loadLevel, sessionId],
+      [files, loadLevel, sessionId, workspace],
     );
 
     /**
@@ -1381,8 +1475,8 @@ export function createFsExplorerView({
       if (sessionId === undefined || files === undefined) return;
       const missing = chain.filter(directory => levelsRef.current.get(directory)?.status !== "ready");
       if (missing.length === 0) return;
-      void Promise.all(missing.map(directory => loadLevel(directory, sessionId, files)));
-    }, [activePath, activeRevision, rootReady, sessionId, files, loadLevel]);
+      void Promise.all(missing.map(directory => loadLevel(directory, sessionId, files, workspace)));
+    }, [activePath, activeRevision, rootReady, sessionId, files, loadLevel, workspace]);
 
     /** Focus the host's conversation composer, the Esc destination. */
     const focusComposer = useCallback((): boolean => {
@@ -1730,18 +1824,20 @@ export function createFsExplorerView({
         }
         setExpanded(previous => new Set(previous).add(path));
         const level = levels.get(path);
-        if (level === undefined || level.status === "failed") void loadLevel(path, sessionId, files);
+        if (level === undefined || level.status === "failed") void loadLevel(path, sessionId, files, workspace);
       },
-      [expanded, levels, sessionId, files, loadLevel],
+      [expanded, levels, sessionId, files, loadLevel, workspace],
     );
 
     const retryDirectory = useCallback(
       (path: string): void => {
         if (sessionId === undefined || files === undefined) return;
-        void loadLevel(path, sessionId, files);
+        void loadLevel(path, sessionId, files, workspace);
       },
-      [sessionId, files, loadLevel],
+      [sessionId, files, loadLevel, workspace],
     );
+
+
 
     // Load this session's bookmarks. The store never rejects, but the guard and
     // the catch are both here anyway: a bookmark bar that throws on mount would
@@ -1792,12 +1888,12 @@ export function createFsExplorerView({
         if (sessionId !== undefined && files !== undefined) {
           const missing = chain.filter(directory => levelsRef.current.get(directory)?.status !== "ready");
           if (missing.length > 0) {
-            void Promise.all(missing.map(directory => loadLevel(directory, sessionId, files)));
+            void Promise.all(missing.map(directory => loadLevel(directory, sessionId, files, workspace)));
           }
         }
         setEntryFocus({ path });
       },
-      [sessionId, files, loadLevel],
+      [sessionId, files, loadLevel, workspace],
     );
 
     /**
@@ -1947,13 +2043,171 @@ export function createFsExplorerView({
      * The answer is allowed to arrive late; the menu opens immediately and the
      * row enables itself when it lands.
      */
+    /**
+     * Record one reader grant for a directory, then show what it unlocked.
+     *
+     * The click is the consent; this only carries it to the host, which
+     * remembers the resolved target per workspace. Success rewrites the level
+     * from the grant's own answer — the endpoint returns the listing, so no
+     * second round trip — and adds the path to the routing set so descendants
+     * skip the workspace gateway's refusal. A refusal keeps the failed row
+     * with its button, because `needs-authorization` after a grant attempt
+     * means the grant never landed.
+     */
+    const authorizeDirectory = useCallback(
+      (path: string): void => {
+        const sid = sessionId;
+        const grant = workspace?.grantExternal;
+        if (sid === undefined || files === undefined || typeof grant !== "function") return;
+        controllers.current.get(path)?.abort();
+        const controller = new AbortController();
+        controllers.current.set(path, controller);
+        setLevels(previous => new Map(previous).set(path, loadingLevel()));
+        void grant
+          .call(workspace, sid, listingPath(path), controller.signal)
+          .then(outcome => {
+            if (controller.signal.aborted || sessionRef.current !== sid) return;
+            if (controllers.current.get(path) !== controller) return;
+            if (outcome.ok) {
+              externalRoots.current.add(path);
+              setLevels(previous =>
+                new Map(previous).set(path, {
+                  status: "ready",
+                  nodes: buildTree(outcome.listing.entries),
+                  truncated: outcome.listing.truncated,
+                  total: outcome.listing.entries.length,
+                }),
+              );
+              announce(t("notice.authorized"), "ok");
+              return;
+            }
+            setLevels(previous =>
+              new Map(previous).set(path, {
+                status: "failed",
+                nodes: [],
+                truncated: false,
+                total: 0,
+                message: outcome.error.message,
+                ...(outcome.error.code === "needs-authorization" ? { authorize: true as const } : {}),
+                ...(outcome.error.target === undefined ? {} : { target: outcome.error.target }),
+              }),
+            );
+            announce(t("notice.authorizeFailed").replace("{reason}", outcome.error.message), "error");
+          })
+          .catch(error => {
+            if (controller.signal.aborted || sessionRef.current !== sid) return;
+            setLevels(previous =>
+              new Map(previous).set(path, {
+                status: "failed",
+                nodes: [],
+                truncated: false,
+                total: 0,
+                message: error instanceof Error ? error.message : String(error),
+                authorize: true,
+              }),
+            );
+          })
+          .finally(() => {
+            if (controllers.current.get(path) === controller) controllers.current.delete(path);
+          });
+      },
+      [announce, files, sessionId, t, workspace],
+    );
+
+    /**
+     * Take one directory's authorization back.
+     *
+     * The host removes the grants whose reach includes the path; the view then
+     * forgets the routing entries and the ledger under it and asks for the
+     * listing again, which now refuses and paints the consent door — the row
+     * the reader revoked says so instead of silently keeping its children.
+     */
+    const revokeExternal = useCallback(
+      (path: string): void => {
+        const sid = sessionId;
+        const revoke = workspace?.revokeExternal;
+        if (sid === undefined || files === undefined || typeof revoke !== "function") return;
+        void revoke
+          .call(workspace, sid, listingPath(path))
+          .then(outcome => {
+            if (!outcome.ok) {
+              announce(t("notice.revokeFailed").replace("{reason}", outcome.error.message), "error");
+              return;
+            }
+            for (const root of [...externalRoots.current]) {
+              if (root === path || root.startsWith(`${path}/`)) externalRoots.current.delete(root);
+            }
+            setLevels(previous => {
+              const next = new Map(previous);
+              for (const key of [...next.keys()]) {
+                if (key === path || key.startsWith(`${path}/`)) next.delete(key);
+              }
+              return next;
+            });
+            announce(t("notice.revoked"), "ok");
+            void loadLevel(path, sid, files, workspace);
+          })
+          .catch(() => {
+            announce(t("notice.revokeFailed").replace("{reason}", ""), "error");
+          });
+      },
+      [announce, files, loadLevel, sessionId, t, workspace],
+    );
+
+    /**
+     * Fold a grant made through the breadcrumb back into the tree's memory.
+     *
+     * The consent door has two entrances - a failed row's button names a
+     * workspace path, the preview breadcrumb names the absolute path the
+     * reader arrived by - and both write the same per-workspace grant on the
+     * host. The tree's routing set, though, only learns from its own
+     * entrance, so a breadcrumb grant would leave the covered rows paying one
+     * doomed workspace listing before the channel answered. Matching the
+     * failed rows' resolved absolute targets against the granted one adopts
+     * exactly the rows the grant covers and reloads them through the channel.
+     */
+    const adoptExternalGrant = useCallback(
+      (grantedTarget: string): void => {
+        const sid = sessionId;
+        if (sid === undefined || files === undefined) return;
+        const adopted = externalPathsAdopting(levelsRef.current, grantedTarget);
+        if (adopted.length === 0) return;
+        for (const path of adopted) externalRoots.current.add(path);
+        for (const path of adopted) void loadLevel(path, sid, files, workspace);
+      },
+      [files, loadLevel, sessionId, workspace],
+    );
+
+    // The breadcrumb's outside channel is the same consent door the tree rows
+    // use, so a grant made from either one is one record on the host. Built
+    // from the client rather than probed separately: the two must not drift.
+    // The grant folds back through `adoptExternalGrant`, so the tree rows it
+    // covers light up without asking again.
+    const crumbsExternal = useMemo<PreviewCrumbsExternal | undefined>(() => {
+      if (workspace === undefined || sessionId === undefined) return undefined;
+      const list = workspace.listExternal;
+      const grant = workspace.grantExternal;
+      if (typeof list !== "function" || typeof grant !== "function") return undefined;
+      return {
+        list: (dir, signal) => list.call(workspace, sessionId, dir, signal),
+        grant: (dir, signal) =>
+          grant.call(workspace, sessionId, dir, signal).then(outcome => {
+            if (outcome.ok) adoptExternalGrant(outcome.target);
+            return outcome;
+          }),
+      };
+    }, [adoptExternalGrant, sessionId, workspace]);
     const openContextMenu = useCallback(
       (row: ContextMenuRow | undefined, anchor: ContextMenuAnchor, trigger?: HTMLElement): void => {
         // A create lands beside the row that was right-clicked: a directory row
         // names itself, a file row names its own directory, and the blank area
         // names the workspace root. The root is `""`, which is a real answer.
         const createParent = row === undefined ? "" : row.kind === "directory" ? row.path : parentDirectory(row.path);
-        setContextMenu({ row, anchor, absolutePath: undefined, trigger, createParent });
+        // The revoke row is a fact about the row, known the moment the menu
+        // opens: the routing set is the view's own memory, not an answer the
+        // host owes while the menu is up.
+        const externalAuthorized = row?.kind === "directory" && isUnderExternalRoot(row.path, externalRoots.current);
+        setContextMenu({ row, anchor, absolutePath: undefined, trigger, createParent, externalAuthorized });
         if (row === undefined || workspace === undefined) return;
         const target = row.path;
         void workspace.info(sessionId ?? "", target).then(outcome => {
@@ -2182,6 +2436,10 @@ export function createFsExplorerView({
           insertReferenceFor(row.path, row.name, row.kind);
           return;
         }
+        if (id === MENU_ACTION.revokeExternal) {
+          revokeExternal(row.path);
+          return;
+        }
         if (id !== MENU_ACTION.reveal) return;
         if (workspace === undefined) {
           announce(revealFailureText({ code: "unsupported", message: "" }), "error");
@@ -2196,7 +2454,7 @@ export function createFsExplorerView({
           announce(t("notice.revealed").replace("{manager}", manager), "ok");
         });
       },
-      [announce, capabilities, contextMenu, insertReferenceFor, remoteLinks, revealFailureText, sessionId, t, workspace],
+      [announce, capabilities, contextMenu, insertReferenceFor, remoteLinks, revealFailureText, revokeExternal, sessionId, t, workspace],
     );
 
     /**
@@ -2232,7 +2490,7 @@ export function createFsExplorerView({
           }
           setNamePrompt(null);
           const created = outcome.path;
-          if (files !== undefined) void loadLevel(prompt.parent, sid, files);
+          if (files !== undefined) void loadLevel(prompt.parent, sid, files, workspace);
           if (prompt.kind === "file") {
             stack.open(created);
             announce(t("notice.createdFile"), "ok");
@@ -2241,7 +2499,7 @@ export function createFsExplorerView({
           // A folder is a place to put things: expand it, list it, and leave the
           // cursor on it so the next keystroke acts on what was just made.
           setExpanded(previous => new Set(previous).add(created));
-          if (files !== undefined) void loadLevel(created, sid, files);
+          if (files !== undefined) void loadLevel(created, sid, files, workspace);
           setEntryFocus({ path: created });
           announce(t("notice.createdFolder"), "ok");
         });
@@ -2276,6 +2534,7 @@ export function createFsExplorerView({
                         kind: contextMenu.row.kind,
                       },
                 inputTarget: referenceTarget(),
+                externalAuthorized: contextMenu.externalAuthorized,
               },
               t,
             ),
@@ -2535,6 +2794,7 @@ export function createFsExplorerView({
                     onToggle={toggleDirectory}
                     onSelect={path => (searching ? openSearchResult(path) : stack.open(path))}
                     onRetry={retryDirectory}
+                    onAuthorize={authorizeDirectory}
                     onEntryFocusSettled={releaseEntryFocus}
                     onContextMenu={openContextMenu}
                     cursorRequest={cursorRequest}
@@ -2626,7 +2886,9 @@ export function createFsExplorerView({
                             visible={isActive}
                             renderers={renderers}
                             documents={documents}
+                            openDocument={openDocument}
                             locate={sessionLocator}
+                            external={crumbsExternal}
                             onOpenPeer={openPeer}
                             onOpenReference={openReference}
                             initialScroll={previewMemory(panel.key)}

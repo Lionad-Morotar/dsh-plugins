@@ -12,6 +12,8 @@ import {
   flattenTree,
   formatSize,
   iconFor,
+  externalPathsAdopting,
+  isUnderExternalRoot,
   joinPath,
   listingPath,
   pageEntryIndex,
@@ -613,5 +615,104 @@ describe("page steps", () => {
     expect(pageEntryIndex([0, 3, 7], undefined, 1, 3)).toBe(0);
     expect(pageEntryIndex([0, 3, 7], undefined, -1, 3)).toBe(7);
     expect(pageEntryIndex([], 0, 1, 3)).toBeUndefined();
+  });
+});
+
+describe("flattenTree authorization rows", () => {
+  const root = level(
+    buildTree([
+      { name: "src", kind: "directory" },
+      { name: "datas", kind: "directory" },
+    ]),
+  );
+
+  it("carries the authorize flag and the resolved target onto the failed row", () => {
+    const levels = new Map<string, TreeLevel>([
+      ["", root],
+      [
+        "datas",
+        {
+          status: "failed",
+          nodes: [],
+          truncated: false,
+          total: 0,
+          message: '"datas" is outside the workspace',
+          authorize: true,
+          target: "/Users/lionad/.data/flow-workflow/datas",
+        },
+      ],
+    ]);
+    const rows = flattenTree(levels, new Set(["datas"]));
+    const failed = rows.find(row => row.type === "status" && row.state === "failed");
+    expect(failed?.type === "status" ? failed.authorize : undefined).toBe(true);
+    expect(failed?.type === "status" ? failed.target : undefined).toBe("/Users/lionad/.data/flow-workflow/datas");
+    expect(failed?.type === "status" ? failed.message : undefined).toBe('"datas" is outside the workspace');
+  });
+
+  it("omits both fields on a plain failure", () => {
+    const levels = new Map<string, TreeLevel>([
+      ["", root],
+      ["src", { status: "failed", nodes: [], truncated: false, total: 0, message: "denied" }],
+    ]);
+    const rows = flattenTree(levels, new Set(["src"]));
+    const failed = rows.find(row => row.type === "status" && row.state === "failed");
+    expect(failed?.type === "status" ? failed.authorize : undefined).toBeUndefined();
+    expect(failed?.type === "status" ? failed.target : undefined).toBeUndefined();
+  });
+});
+
+describe("isUnderExternalRoot", () => {
+  const roots = new Set(["datas", "vendor/link"]);
+
+  it("matches the root itself and its descendants", () => {
+    expect(isUnderExternalRoot("datas", roots)).toBe(true);
+    expect(isUnderExternalRoot("datas/run/sub", roots)).toBe(true);
+    expect(isUnderExternalRoot("vendor/link/deep", roots)).toBe(true);
+  });
+
+  it("does not let a prefix read as a descendant", () => {
+    expect(isUnderExternalRoot("database", roots)).toBe(false);
+    expect(isUnderExternalRoot("vendor", roots)).toBe(false);
+    expect(isUnderExternalRoot("src/main.ts", roots)).toBe(false);
+  });
+
+  it("answers false for an empty set", () => {
+    expect(isUnderExternalRoot("datas", new Set())).toBe(false);
+  });
+});
+
+describe("externalPathsAdopting", () => {
+  const failedWith = (target: string): TreeLevel => ({
+    status: "failed",
+    nodes: [],
+    truncated: false,
+    total: 0,
+    authorize: true,
+    target,
+  });
+
+  it("adopts failed levels whose target is the granted directory", () => {
+    const levels = new Map<string, TreeLevel>([
+      ["datas", failedWith("/Users/lionad/.data/flow-workflow/datas")],
+      ["src", { status: "failed", nodes: [], truncated: false, total: 0, message: "denied" }],
+      ["datas/run", failedWith("/Users/lionad/.data/flow-workflow/datas/run-24h-bot")],
+    ]);
+    expect(externalPathsAdopting(levels, "/Users/lionad/.data/flow-workflow/datas")).toEqual([
+      "datas",
+      "datas/run",
+    ]);
+  });
+
+  it("ignores ready levels and failures that name no target", () => {
+    const levels = new Map<string, TreeLevel>([
+      ["datas", { status: "ready", nodes: [], truncated: false, total: 0 }],
+      ["src", { status: "failed", nodes: [], truncated: false, total: 0, message: "denied" }],
+    ]);
+    expect(externalPathsAdopting(levels, "/Users/lionad/.data/flow-workflow/datas")).toEqual([]);
+  });
+
+  it("keeps unrelated outside directories out of the answer", () => {
+    const levels = new Map<string, TreeLevel>([["other", failedWith("/Users/lionad/Documents")]]);
+    expect(externalPathsAdopting(levels, "/Users/lionad/.data/flow-workflow/datas")).toEqual([]);
   });
 });

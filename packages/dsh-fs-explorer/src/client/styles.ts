@@ -1311,8 +1311,11 @@ ${syntaxStyles(".fx-root", "fx")}
 .fx-crumb[data-file="true"] { flex-shrink: 0; color: var(--fx-text); }
 .fx-crumb:hover { background: var(--fx-hover); color: var(--fx-text); }
 .fx-crumb:focus-visible { outline: 2px solid var(--fx-accent); outline-offset: -1px; }
-.fx-preview-crumbs[data-interactive="false"] .fx-crumb { cursor: default; }
-.fx-preview-crumbs[data-interactive="false"] .fx-crumb:hover { background: transparent; }
+/* A label, not a dead button: directories sink to caption grey while the file
+   name keeps its color, so the row reads as "this is where you are" instead of
+   a control that ignores clicks. The file-name rule above out-specifies this. */
+.fx-preview-crumbs[data-interactive="false"] .fx-crumb { cursor: default; color: var(--fx-caption); }
+.fx-preview-crumbs[data-interactive="false"] .fx-crumb:hover { background: transparent; color: var(--fx-caption); }
 .fx-crumb-sep {
   flex: none;
   padding: 0 2px;
@@ -1386,6 +1389,25 @@ ${syntaxStyles(".fx-root", "fx")}
 .fx-peers-row[data-current="true"]::before { content: "✓"; flex: none; color: var(--fx-accent); }
 .fx-peers-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fx-peers-status { flex: none; padding: 5px 8px; color: var(--fx-caption); }
+/* The consent row is the flyout's one action, so it reads as a button rather
+   than a hint: full-width, accent text, hover fill, and a top rule that
+   separates it from the refusal sentence above it. */
+.fx-peers-authorize {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin: 2px 6px 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--fx-border);
+  border-radius: 6px;
+  background: var(--fx-panel-2);
+  color: var(--fx-accent);
+  font: inherit;
+  cursor: pointer;
+}
+.fx-peers-authorize:hover { background: var(--fx-hover); }
+.fx-peers-authorize:focus-visible { outline: 2px solid var(--fx-accent); outline-offset: -1px; }
 `;
 
 /**

@@ -96,6 +96,9 @@ describe("bookmark endpoints", () => {
       "reveal",
       "create",
       "ignored",
+      "grantExternal",
+      "listExternal",
+      "revokeExternal",
       "loadBookmarks",
       "saveBookmarks",
     ]);

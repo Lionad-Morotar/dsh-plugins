@@ -25,7 +25,8 @@ import { ALL_LANGUAGES, BY_ID } from "dsh-text-languages/catalog.ts";
 import { FAMILY_CHUNKS } from "../shared.ts";
 import { writeClipboard } from "./clipboard.ts";
 import type { Translate } from "./copy.ts";
-import type { DocumentStore, SaveAnnotation } from "./document-session.ts";
+import type { DocumentStore, OpenDocument, SaveAnnotation,
+} from "./document-session.ts";
 import { renderMarkdown } from "./markdown.ts";
 import {
   classifyPreviewFailure,
@@ -73,7 +74,7 @@ import { ContextMenu } from "./context-menu-view.tsx";
 import type { ReferenceTargetFacts } from "./reference.ts";
 import { PreviewFailureView, PreviewLoadingView } from "./preview-failure.tsx";
 import { PreviewFindBar } from "./preview-find.tsx";
-import { PREVIEW_CRUMBS_COPY, PreviewCrumbs } from "./preview-crumbs.tsx";
+import { PREVIEW_CRUMBS_COPY, PreviewCrumbs, type PreviewCrumbsExternal } from "./preview-crumbs.tsx";
 import { isAbsolutePath } from "./model.ts";
 import { createImageLinks, type ImageLinks } from "./image-links.ts";
 import {
@@ -101,7 +102,7 @@ import {
   followSymlinkReader,
   normalizeListing,
   type GitShowFace,
-  type WorkspaceFilesFace,
+  type WorkspaceFilesFace, outsideDocumentReader,
 } from "./wire.ts";
 
 /** Props the view hands the preview pane. */
@@ -137,8 +138,22 @@ export interface PreviewPaneProps {
    * just because a toolbar wanted to offer a button.
    */
   readonly documents?: DocumentStore;
+  /**
+   * The document channel's whole-file opener for the pane's session.
+   *
+   * The read-only paged face falls back through it when an outside absolute
+   * file's workspace read refuses; absent leaves the pane on the refusal.
+   */
+  readonly openDocument?: OpenDocument;
   /** Follows a symbolic link the workspace service refused; absent keeps the refusal. */
   readonly locate?: SymlinkLocator;
+  /**
+   * The authorized channel behind the breadcrumb flyout outside the workspace.
+   *
+   * Undefined means this host has no consent door, and an absolute path keeps
+   * its non-interactive crumb row rather than a flyout that can only fail.
+   */
+  readonly external?: PreviewCrumbsExternal;
   /**
    * Opens a file beside the one on screen.
    *
@@ -208,7 +223,7 @@ export interface PreviewPaneProps {
 export const PREVIEW_COPY = {
   zh: {
     ...PREVIEW_CRUMBS_COPY.zh,
-    "preview.crumbs.unavailable": "提交版本与工作区外的路径没有同级面板",
+    "preview.crumbs.unavailable": "提交版本的路径没有同级面板",
     "preview.save": "保存",
     "preview.saving": "保存中…",
     "preview.saveFailed": "保存失败：{message}",
@@ -227,7 +242,7 @@ export const PREVIEW_COPY = {
   },
   en: {
     ...PREVIEW_CRUMBS_COPY.en,
-    "preview.crumbs.unavailable": "Commit versions and paths outside the workspace expose no sibling panels",
+    "preview.crumbs.unavailable": "Commit versions expose no sibling panels",
     "preview.save": "Save",
     "preview.saving": "Saving…",
     "preview.saveFailed": "Save failed: {message}",
@@ -934,7 +949,9 @@ export function PreviewPane({
   visible = true,
   renderers,
   documents,
+  openDocument,
   locate,
+  external,
   onOpenPeer,
   onOpenReference,
   initialScroll,
@@ -953,9 +970,15 @@ export function PreviewPane({
         : git === undefined || sessionId === undefined
           ? undefined
           : createGitPreviewReader(git, sessionId, revision);
+    if (base === undefined) return undefined;
+    // An outside absolute file's paged read can refuse where the document
+    // channel succeeds; the fallback cuts pages from the whole document.
+    const sessionOpen =
+      openDocument === undefined || sessionId === undefined ? undefined : (path: string, signal?: AbortSignal) => openDocument(sessionId, path, signal);
+    const paged = outsideDocumentReader(base, sessionOpen);
     // A commit version is read from the object store, which has no link to follow.
-    return base === undefined || revision !== undefined || locate === undefined ? base : followSymlinkReader(base, locate);
-  }, [files, sessionId, revision, git, locate]);
+    return revision !== undefined || locate === undefined ? paged : followSymlinkReader(paged, locate);
+  }, [files, sessionId, revision, git, locate, openDocument]);
   const byteReader = useMemo(() => (revision === undefined ? createByteReader(files) : undefined), [files, revision]);
   const registry = renderers ?? fallbackRegistry();
   // Resolved once per mount: the pane is created per open file, so the family
@@ -1053,6 +1076,9 @@ export function PreviewPane({
   // The page this mount has settled on. A change after mount is a page turn,
   // not a restore, and starts a fresh scroll offset at the top.
   const pageRef = useRef(initialScroll?.offset ?? 1);
+  // Whether the panel was on screen last render, so "became visible" is a
+  // tab switch and not every re-render while already showing.
+  const wasVisible = useRef(visible);
 
   useEffect(() => {
     if (reader === undefined) {
@@ -1079,6 +1105,18 @@ export function PreviewPane({
     if (loader === null || path === undefined || family !== null) return;
     void loader.open(path, requestedOffset.current);
   }, [loader, path, family]);
+
+  useEffect(() => {
+    // A hidden panel keeps the snapshot it failed with. Coming back to that tab
+    // is the reader asking for the file again, so a stale "deleted" (a restart,
+    // a transient read, an outside file whose channel has since caught up) gets
+    // one honest retry instead of standing there forever.
+    const becameVisible = visible && !wasVisible.current;
+    wasVisible.current = visible;
+    if (!becameVisible || loader === null || path === undefined || family !== null) return;
+    if (loader.getSnapshot().status !== "failed") return;
+    void loader.retry();
+  }, [visible, loader, path, family]);
 
   useEffect(() => {
     // The page the pane holds is part of the panel's place, not just its pixel
@@ -1322,15 +1360,16 @@ export function PreviewPane({
   const page = describePage(snapshot);
   const shownPath = snapshot.linkPath ?? path;
   const linkTarget = binary ? binaryLink : snapshot.linkTarget;
-  // A commit version lives in the object store and an absolute path has no
-  // workspace listing behind it, so neither can offer siblings; the crumb row
-  // stays a label there and the container carries the reason instead.
+  // A commit version lives in the object store and has no directory to list,
+  // so its crumb row stays a label there. An absolute path used to be gated the
+  // same way because the workspace listing refuses it; the authorized external
+  // channel now answers those, so the gate only stands while it is absent.
   const crumbInteractive =
     revision === undefined &&
     sessionId !== undefined &&
     files !== undefined &&
     onOpenPeer !== undefined &&
-    !isAbsolutePath(shownPath);
+    (!isAbsolutePath(shownPath) || external !== undefined);
   const markdown = !binary && isMarkdownFile(path);
   const busy = binary
     ? !commitBinary && byteSource !== null && rendererState.status !== "ready" && rendererState.status !== "failed"
@@ -1691,6 +1730,7 @@ export function PreviewPane({
             path={shownPath}
             sessionId={sessionId}
             files={files}
+            external={external}
             t={t}
             interactive={crumbInteractive}
             unavailableReason={t("preview.crumbs.unavailable")}
@@ -1865,7 +1905,16 @@ export function PreviewPane({
           )}
         </div>
       ) : null}
-      <div className="fx-preview-body" data-scroll={reading ? "y" : "none"} ref={bodyHost}>
+      <div
+        className="fx-preview-body"
+        data-scroll={reading ? "y" : "none"}
+        data-testid="fs-preview-body"
+        // Focusable by script only: a request that opened this file has to be
+        // able to hand the keyboard to its text without adding a tab stop the
+        // reader never asked for.
+        tabIndex={-1}
+        ref={bodyHost}
+      >
         {body}
       </div>
       {quoteMenu === null || quoteMenuInput === null ? null : (

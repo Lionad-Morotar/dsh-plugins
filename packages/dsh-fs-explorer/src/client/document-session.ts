@@ -161,6 +161,7 @@ export interface DocumentsFace {
     request: { readonly sessionId: string; readonly sourceName: string; readonly dataBase64: string },
     signal?: AbortSignal,
   ): Promise<unknown> | unknown;
+
 }
 
 /** The client context slice the resolver probes. */
@@ -403,6 +404,7 @@ export function createSymlinkLocator(ctx: DocumentsContextLike, sessionId: strin
     }
   };
 }
+
 
 /**
  * Resolve the document namespace on every call so a late mount works.

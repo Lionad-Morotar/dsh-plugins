@@ -39,6 +39,8 @@ export const MENU_ACTION = {
   addBookmark: "add.bookmark",
   /** Insert this row's path into the composer as a structured reference. */
   reference: "reference.input",
+  /** Remove the grants that cover this directory's authorized external listing. */
+  revokeExternal: "revoke.external",
 } as const;
 
 /** Where a context menu opens, in viewport coordinates. */
@@ -130,6 +132,14 @@ export interface ContextMenuInput {
    * exactly what the row then says.
    */
   readonly inputTarget?: ReferenceTargetFacts | undefined;
+  /**
+   * Whether this row's listing flows through the authorized external channel.
+   *
+   * Only a directory row can carry it, and only while the view's routing set
+   * names the row's path or an ancestor: the revoke row exists to take back a
+   * consent the reader made, so it appears exactly there and nowhere else.
+   */
+  readonly externalAuthorized?: boolean | undefined;
 }
 
 /**
@@ -255,6 +265,13 @@ export function buildContextMenu(
         ? {}
         : { disabled: true, reason: t("menu.addBookmark.reason") }),
     },
+    // The revoke row exists to take a consent back, so it is a fact about the
+    // row: a directory the authorized channel serves, and nothing else. It
+    // sits last because undoing an authorization is rarer than every other
+    // gesture the menu offers.
+    ...(row.kind === "directory" && input.externalAuthorized === true
+      ? [{ id: MENU_ACTION.revokeExternal, label: t("menu.revokeExternal") } satisfies ContextMenuEntry]
+      : []),
   ];
 }
 

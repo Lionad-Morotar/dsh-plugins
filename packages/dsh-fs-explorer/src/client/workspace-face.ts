@@ -47,6 +47,19 @@ export interface WorkspaceFace {
   ): Promise<unknown> | unknown;
   /** Absent on a host that predates the ignored listing. */
   ignored?(request: { readonly sessionId: string }, signal?: AbortSignal): Promise<unknown> | unknown;
+  /** Absent on a host that predates the authorized external-listing channel. */
+  grantExternal?(
+    request: { readonly sessionId: string; readonly path: string },
+    signal?: AbortSignal,
+  ): Promise<unknown> | unknown;
+  listExternal?(
+    request: { readonly sessionId: string; readonly path: string },
+    signal?: AbortSignal,
+  ): Promise<unknown> | unknown;
+  revokeExternal?(
+    request: { readonly sessionId: string; readonly path: string },
+    signal?: AbortSignal,
+  ): Promise<unknown> | unknown;
 }
 
 /** The client context slice the resolver probes. */
@@ -118,6 +131,9 @@ export function createRpcWorkspaceFace(call: WorkspaceRpcCall): WorkspaceFace {
     loadBookmarks: invoke("loadBookmarks"),
     saveBookmarks: invoke("saveBookmarks"),
     ignored: invoke("ignored"),
+    grantExternal: invoke("grantExternal"),
+    listExternal: invoke("listExternal"),
+    revokeExternal: invoke("revokeExternal"),
   };
 }
 
@@ -185,6 +201,13 @@ function unwrap(response: unknown): Record<string, unknown> | undefined {
 export interface WorkspaceError {
   readonly code: WorkspaceFailureCode;
   readonly message: string;
+  /**
+   * The resolved absolute target, on `needs-authorization` answers.
+   *
+   * The tree puts it in the consent button's tooltip: a symlink row names a
+   * workspace-relative path the reader cannot read as an outside location.
+   */
+  readonly target?: string;
 }
 
 /** The codes the client maps to a sentence; anything else reads as `io-error`. */
@@ -198,6 +221,8 @@ const KNOWN_CODES: readonly WorkspaceFailureCode[] = [
   "unsupported",
   "permission",
   "no-storage",
+  "needs-authorization",
+  "inside-workspace",
   "io-error",
 ];
 
@@ -211,9 +236,11 @@ const KNOWN_CODES: readonly WorkspaceFailureCode[] = [
 function errorOf(payload: unknown): WorkspaceError {
   const record = isRecord(payload) ? payload : {};
   const code = typeof record.code === "string" ? record.code : "";
+  const target = typeof record.target === "string" && record.target !== "" ? record.target : undefined;
   return {
     code: KNOWN_CODES.find(candidate => candidate === code) ?? "io-error",
     message: typeof record.message === "string" ? record.message : "",
+    ...(target === undefined ? {} : { target }),
   };
 }
 
@@ -254,6 +281,97 @@ export type BookmarkSaveOutcome =
 export type IgnoredOutcome =
   | { readonly ok: true; readonly entries: readonly string[]; readonly truncated: boolean }
   | { readonly ok: false; readonly error: WorkspaceError };
+
+/** One child of an authorized external listing, narrowed to what the tree paints. */
+export interface ExternalListingEntry {
+  readonly name: string;
+  readonly kind: "file" | "directory";
+}
+
+/** One authorized listing as the client folds it. */
+export interface ExternalListing {
+  readonly path: string;
+  readonly entries: readonly ExternalListingEntry[];
+  readonly truncated: boolean;
+}
+
+/** What one grant answered: the listing it unlocked, and where it actually pointed. */
+export type ExternalGrantOutcome =
+  | { readonly ok: true; readonly listing: ExternalListing; readonly target: string }
+  | { readonly ok: false; readonly error: WorkspaceError };
+
+/**
+ * What one authorized listing answered.
+ *
+ * `needs-authorization` keeps the resolved absolute target at the top level,
+ * because the tooltip that names the place is the whole point of the answer.
+ */
+export type ExternalListOutcome =
+  | { readonly ok: true; readonly listing: ExternalListing }
+  | { readonly ok: false; readonly error: WorkspaceError; readonly target?: string };
+
+/** What one revocation answered. */
+export type ExternalRevokeOutcome = { readonly ok: true } | { readonly ok: false; readonly error: WorkspaceError };
+
+/** Entries a host folded oddly are dropped one by one, like the peers channel's. */
+function readExternalListing(value: unknown): ExternalListing | undefined {
+  const record = isRecord(value) ? value : undefined;
+  if (record === undefined || typeof record.path !== "string") return undefined;
+  if (!Array.isArray(record.entries)) return undefined;
+  const entries = record.entries.filter((entry): entry is ExternalListingEntry => {
+    if (entry === null || typeof entry !== "object") return false;
+    const candidate = entry as { readonly name?: unknown; readonly kind?: unknown };
+    return (
+      typeof candidate.name === "string" && (candidate.kind === "file" || candidate.kind === "directory")
+    );
+  });
+  return { path: record.path, entries, truncated: record.truncated === true };
+}
+
+/**
+ * Fold one `grantExternal` answer down to the listing and the resolved target.
+ * @param response - whatever the endpoint resolved to.
+ * @returns the grant receipt, or the failure to paint.
+ */
+export function normalizeExternalGrant(response: unknown): ExternalGrantOutcome {
+  const result = unwrap(response);
+  if (result === undefined) return { ok: false, error: { code: "io-error", message: "" } };
+  if (result.ok === false) return { ok: false, error: errorOf(result.error) };
+  const listing = readExternalListing(result.listing);
+  if (listing === undefined || typeof result.target !== "string" || result.target === "") {
+    return { ok: false, error: { code: "io-error", message: "" } };
+  }
+  return { ok: true, listing, target: result.target };
+}
+
+/**
+ * Fold one `listExternal` answer down to a listing or the ask-first refusal.
+ * @param response - whatever the endpoint resolved to.
+ * @returns the listing, or the failure with its lifted target.
+ */
+export function normalizeExternalList(response: unknown): ExternalListOutcome {
+  const result = unwrap(response);
+  if (result === undefined) return { ok: false, error: { code: "io-error", message: "" } };
+  if (result.ok === false) {
+    const error = errorOf(result.error);
+    return { ok: false, error, ...(error.target === undefined ? {} : { target: error.target }) };
+  }
+  const listing = readExternalListing(result.listing);
+  if (listing === undefined) return { ok: false, error: { code: "io-error", message: "" } };
+  return { ok: true, listing };
+}
+
+/**
+ * Fold one `revokeExternal` answer down to a receipt or a failure.
+ * @param response - whatever the endpoint resolved to.
+ * @returns the receipt, or the failure to paint.
+ */
+export function normalizeExternalRevoke(response: unknown): ExternalRevokeOutcome {
+  const result = unwrap(response);
+  if (result === undefined) return { ok: false, error: { code: "io-error", message: "" } };
+  if (result.ok === false) return { ok: false, error: errorOf(result.error) };
+  return { ok: true };
+}
 
 /**
  * Fold one `capabilities` answer down to the two facts a menu row needs.
@@ -417,6 +535,17 @@ export interface WorkspaceClient {
    * decorates rows the reader can already see.
    */
   ignored?(sessionId: string, signal?: AbortSignal): Promise<IgnoredOutcome>;
+  /**
+   * Record one reader grant for a directory and answer the listing it unlocks.
+   *
+   * Absent on a host that predates the channel: the tree then keeps the plain
+   * failed row instead of offering a button that would answer nothing.
+   */
+  grantExternal?(sessionId: string, path: string, signal?: AbortSignal): Promise<ExternalGrantOutcome>;
+  /** List one outside directory a grant covers. */
+  listExternal?(sessionId: string, path: string, signal?: AbortSignal): Promise<ExternalListOutcome>;
+  /** Remove every grant whose reach includes this path. */
+  revokeExternal?(sessionId: string, path: string, signal?: AbortSignal): Promise<ExternalRevokeOutcome>;
 }
 
 /** The failure a missing channel answers with. */
@@ -472,5 +601,23 @@ export function createWorkspaceClient(ctx: WorkspaceContextLike): WorkspaceClien
         if (typeof ignored !== "function") return { ok: false, error: UNAVAILABLE };
         return ignored.call(face, { sessionId }, signal);
       }, normalizeIgnored),
+    grantExternal: (sessionId, path, signal) =>
+      guard(face => {
+        const grant = face.grantExternal;
+        if (typeof grant !== "function") return { ok: false, error: UNAVAILABLE };
+        return grant.call(face, { sessionId, path }, signal);
+      }, normalizeExternalGrant),
+    listExternal: (sessionId, path, signal) =>
+      guard(face => {
+        const list = face.listExternal;
+        if (typeof list !== "function") return { ok: false, error: UNAVAILABLE };
+        return list.call(face, { sessionId, path }, signal);
+      }, normalizeExternalList),
+    revokeExternal: (sessionId, path, signal) =>
+      guard(face => {
+        const revoke = face.revokeExternal;
+        if (typeof revoke !== "function") return { ok: false, error: UNAVAILABLE };
+        return revoke.call(face, { sessionId, path }, signal);
+      }, normalizeExternalRevoke),
   };
 }

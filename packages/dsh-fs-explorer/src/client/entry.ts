@@ -310,6 +310,7 @@ export function apply(ctx: ClientContextLike): () => void {
     git: createGitShowResolver(ctx),
     renderers: registry,
     documents: documentsStore(ctx),
+    openDocument: createDocumentOpener(ctx),
     annotationSaver: sessionId => createAnnotationSaver(ctx, sessionId),
     locate: sessionId => createSymlinkLocator(ctx, sessionId),
     workspace: () => createWorkspaceClient(ctx),

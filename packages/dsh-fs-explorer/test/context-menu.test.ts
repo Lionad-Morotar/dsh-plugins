@@ -206,6 +206,7 @@ describe("buildContextMenu", () => {
       copyRemote: "copy.remote",
       addBookmark: "add.bookmark",
       reference: "reference.input",
+      revokeExternal: "revoke.external",
     });
   });
 });

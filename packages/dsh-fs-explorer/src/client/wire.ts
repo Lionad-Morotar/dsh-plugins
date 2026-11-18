@@ -19,11 +19,13 @@
  */
 import type { ReadFile } from "dsh-preview-viewers/contracts.ts";
 
-import type { FsEntryLike } from "./model.ts";
+import type { OpenResult } from "./document-session.ts";
+import { isAbsolutePath, type FsEntryLike } from "./model.ts";
 import {
   classifyPreviewFailure,
   normalizePreviewPage,
   PreviewReadError,
+  PREVIEW_MAX_LINES,
   type PreviewFiles,
   type SymlinkLocator,
 } from "./preview.ts";
@@ -185,6 +187,70 @@ export function followSymlinkReader(reader: PreviewFiles, locate: SymlinkLocator
       if (located === undefined) throw refusal;
       const page = normalizePreviewPage(await reader.read(located.absolutePath, range, signal), range.offset ?? 1);
       return { ...page, linkTarget: located.absolutePath };
+    },
+  };
+}
+
+/**
+ * The document channel's whole-file opener, bound to one session.
+ *
+ * The pane composes this from the shared opener and the live session, so the
+ * wrapper itself stays session-free.
+ */
+export type OutsideOpen = (path: string, signal?: AbortSignal) => Promise<OpenResult>;
+
+/**
+ * Wrap the paged reader so outside absolute files fall back to the document
+ * channel.
+ *
+ * The workspace read is the fast path for every file, and the host allows
+ * absolute paths — yet an outside file's paged read can still refuse with the
+ * workspace-file refusals (`not-found` on some hosts, `outside-workspace` on
+ * others), while the document channel's `open`, built for exactly this reach,
+ * answers the same file fine. The editor face never notices because it reads
+ * through that channel; only the read-only paged face dead-ends. The wrapper
+ * keeps the workspace read as the first ask, and when an absolute path is
+ * refused, reads the whole document once and cuts the requested page here,
+ * mirroring the host's join semantics (`\n` between lines, no trailing
+ * newline, 1-based offsets). A fallback that itself fails rethrows the
+ * ORIGINAL refusal, so a genuinely deleted file still reads as deleted.
+ * @param reader - the paged reader built over the workspace file face.
+ * @param open - the document channel's whole-file opener for this session, or
+ *   undefined when this deployment has none; reads then pass through.
+ * @returns the wrapped reader.
+ */
+export function outsideDocumentReader(reader: PreviewFiles, open: OutsideOpen | undefined): PreviewFiles {
+  if (open === undefined) return reader;
+  return {
+    async read(path, range, signal) {
+      let response: unknown;
+      try {
+        response = await reader.read(path, range, signal);
+        // The workspace face resolves refusals as envelopes, not throws;
+        // normalizing here is what turns one into the triageable error.
+        normalizePreviewPage(response, range.offset ?? 1);
+        return response;
+      } catch (error) {
+        if (!(error instanceof PreviewReadError) || !isAbsolutePath(path)) throw error;
+        const kind = classifyPreviewFailure(error);
+        const refusable = kind.kind === "deleted" || error.code.includes("outside-workspace");
+        if (!refusable) throw error;
+        const opened = await open(path, signal);
+        if (!opened.ok) throw error;
+        const lines = opened.text.split("\n");
+        if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+        const total = lines.length;
+        const offset = Math.max(1, Math.trunc(range.offset ?? 1));
+        const limit = Math.max(1, Math.trunc(range.limit ?? PREVIEW_MAX_LINES));
+        const page = lines.slice(offset - 1, offset - 1 + limit);
+        return {
+          text: page.join("\n"),
+          lines: page.length,
+          offset,
+          eof: offset + page.length - 1 >= total,
+          totalLines: total,
+        };
+      }
     },
   };
 }
@@ -415,7 +481,18 @@ export function createByteReader(files: WorkspaceFilesFace | undefined): ReadFil
 /** A listing after the transport envelope has been folded away. */
 export type NormalizedListing =
   | { readonly ok: true; readonly listing: WorkspaceDirectoryListingLike }
-  | { readonly ok: false; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly message: string;
+      /**
+       * The host's own failure code, when it named one.
+       *
+       * The tree triages on this: `workspace-file/outside-workspace` is the
+       * one refusal that offers the reader a consent door, and everything
+       * else stays an ordinary failed row.
+       */
+      readonly code?: string;
+    };
 
 function messageOf(error: unknown): string {
   if (error !== null && typeof error === "object") {
@@ -425,6 +502,13 @@ function messageOf(error: unknown): string {
   }
   if (typeof error === "string" && error !== "") return error;
   return "文件服务返回了错误";
+}
+
+/** The host's failure code, when the payload carried one. */
+function codeOf(error: unknown): string | undefined {
+  if (error === null || typeof error !== "object") return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && code !== "" ? code : undefined;
 }
 
 function readListing(value: unknown): NormalizedListing {
@@ -463,18 +547,23 @@ export function normalizeListing(response: unknown): NormalizedListing {
     return { ok: false, message: "文件服务返回了无效响应" };
   }
   const record = response as { ok?: unknown; value?: unknown; error?: unknown };
-  if (record.ok === false) return { ok: false, message: messageOf(record.error) };
+  if (record.ok === false) {
+    return { ok: false, message: messageOf(record.error), ...(codeOf(record.error) === undefined ? {} : { code: codeOf(record.error) }) };
+  }
   if (record.ok === true) {
     const inner = record.value;
     if (inner !== null && typeof inner === "object" && typeof (inner as { ok?: unknown }).ok === "boolean") {
       const nested = inner as { ok: boolean; value?: unknown; error?: unknown };
-      if (!nested.ok) return { ok: false, message: messageOf(nested.error) };
+      if (!nested.ok) {
+        return { ok: false, message: messageOf(nested.error), ...(codeOf(nested.error) === undefined ? {} : { code: codeOf(nested.error) }) };
+      }
       return readListing(nested.value);
     }
     return readListing(inner);
   }
   return readListing(record);
 }
+
 
 /** One-line description of a thrown failure. */
 export function describeFailure(error: unknown): string {

@@ -109,6 +109,18 @@ export type LocateResult =
   | { readonly ok: false; readonly error: DocumentFailure };
 
 /**
+ * Structural slice of one listed child (`FsDirEntry` in `@deepseek-ai/dsh-fs`).
+ *
+ * Only the two fields the authorized external-listing channel folds into one
+ * entry are declared; the resolved target and the metadata tokens stay
+ * backend-private.
+ */
+export interface FsDirEntryFace {
+  readonly name: string;
+  readonly type: "file" | "directory" | "other";
+}
+
+/**
  * Structural slice of one resolved target (`FsTarget` in `@deepseek-ai/dsh-fs`).
  *
  * `targetKey` is opaque on purpose: it is passed back to the backend untouched
@@ -231,11 +243,29 @@ export type WorkspaceFailureCode =
    * showing a message.
    */
   | "no-storage"
+  /**
+   * The named directory is outside the workspace and no grant covers it.
+   *
+   * The external-listing channel's "ask first" answer: the client paints the
+   * authorize button on the strength of this code alone, so it must never be
+   * returned for any other cause.
+   */
+  | "needs-authorization"
+  /** The request path resolves inside the workspace, so the workspace gateway owns it. */
+  | "inside-workspace"
   | "io-error";
 
 export interface WorkspaceFailure {
   readonly code: WorkspaceFailureCode;
   readonly message: string;
+  /**
+   * The resolved absolute target, on `needs-authorization` answers.
+   *
+   * The tree shows the reader what a grant would cover — a symlink row names a
+   * workspace-relative path the reader cannot read as an outside location, so
+   * the consent button carries the real place in its tooltip.
+   */
+  readonly target?: string;
 }
 
 /**
@@ -309,6 +339,56 @@ export interface WorkspaceCreatedEntry {
 
 export type WorkspaceCreateResult =
   | { readonly ok: true; readonly path: string }
+  | { readonly ok: false; readonly error: WorkspaceFailure };
+
+/**
+ * One child an authorized external listing reports.
+ *
+ * Same narrowing as the peers channel: sockets, fifos and every other shape
+ * the backend reports are dropped on the host side, because the tree has no
+ * row for them and the workspace listing has no entry either.
+ */
+export interface ExternalListing {
+  /** The directory actually read, absolute, as the backend normalized it. */
+  readonly path: string;
+  readonly entries: readonly { readonly name: string; readonly kind: "file" | "directory" }[];
+  readonly truncated: boolean;
+}
+
+export interface WorkspaceExternalGrantRequest {
+  readonly sessionId: string;
+  /** Workspace-relative or absolute; resolved against the session's cwd. */
+  readonly path: string;
+}
+
+export interface WorkspaceExternalListRequest {
+  readonly sessionId: string;
+  readonly path: string;
+}
+
+export interface WorkspaceExternalRevokeRequest {
+  readonly sessionId: string;
+  readonly path: string;
+}
+
+/** A grant the reader just made: the listing, and where it actually pointed. */
+export type WorkspaceExternalGrantResult =
+  | { readonly ok: true; readonly listing: ExternalListing; readonly target: string }
+  | { readonly ok: false; readonly error: WorkspaceFailure };
+
+/**
+ * One authorized listing, or the ask-first refusal.
+ *
+ * `needs-authorization` is the only answer the tree treats as an offer; every
+ * other failure stays a plain failed row with the endpoint's message.
+ */
+export type WorkspaceExternalListResult =
+  | { readonly ok: true; readonly listing: ExternalListing }
+  | { readonly ok: false; readonly error: WorkspaceFailure };
+
+/** A revocation receipt; revoking a path nothing covers still succeeds. */
+export type WorkspaceExternalRevokeResult =
+  | { readonly ok: true }
   | { readonly ok: false; readonly error: WorkspaceFailure };
 
 /**

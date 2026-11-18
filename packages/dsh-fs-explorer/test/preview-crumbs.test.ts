@@ -281,4 +281,140 @@ describe("PreviewCrumbs", () => {
     expect(PREVIEW_CRUMBS_COPY.zh["preview.crumbs.truncated"]).toContain("{count}");
     expect(PREVIEW_CRUMBS_COPY.en["preview.crumbs.truncated"]).toContain("{count}");
   });
+
+  describe("absolute paths", () => {
+    const OUTSIDE = "/Users/lionad/.data/flow-workflow/create-pelican-test/create-pelican-test.md";
+    const OUTSIDE_DIR = "/Users/lionad/.data/flow-workflow";
+
+    /**
+     * The channel as the pane hands it over: folded outcomes, exactly the
+     * `WorkspaceClient` contract, because the view rebinds that client rather
+     * than wrapping a second transport.
+     */
+    function channelFor(
+      list: (dir: string) => unknown,
+      grant?: (dir: string) => unknown,
+    ): NonNullable<PreviewCrumbsProps["external"]> {
+      return {
+        list: vi.fn(async (dir: string) => list(dir)) as unknown as NonNullable<
+          PreviewCrumbsProps["external"]
+        >["list"],
+        grant: vi.fn(async (dir: string) =>
+          grant === undefined
+            ? { ok: false, error: { code: "unsupported", message: "no grant channel" } }
+            : grant(dir),
+        ) as unknown as NonNullable<PreviewCrumbsProps["external"]>["grant"],
+      };
+    }
+
+    const AUTHORIZED = (path: string, entries: { name: string; kind: "file" | "directory" }[]) => ({
+      ok: true as const,
+      listing: { path, entries, truncated: false },
+    });
+
+    it("asks the external channel for the crumb's parent and renders its flyout", async () => {
+      const external = channelFor(() =>
+        AUTHORIZED(OUTSIDE_DIR, [entry("create-pelican-test", "directory"), entry("README.md", "file")]),
+      );
+      await mount({ path: OUTSIDE, external });
+      await click(crumbs()[4] as HTMLElement);
+      expect(external.list).toHaveBeenCalledWith(OUTSIDE_DIR);
+      expect(flyout()).not.toBeNull();
+      // The workspace listing never answers absolute paths; the external
+      // listing must come out through the same presentation: directories
+      // first, then files.
+      expect(names()).toEqual(["create-pelican-test", "README.md"]);
+      expect(host.querySelector('[data-testid="fs-preview-crumb-head"]')?.textContent).toBe(OUTSIDE_DIR);
+    });
+
+    it("offers the grant button when the host answers needs-authorization", async () => {
+      const external = channelFor(() => ({
+        ok: false as const,
+        error: { code: "needs-authorization", message: "needs an explicit grant", target: OUTSIDE_DIR },
+        target: OUTSIDE_DIR,
+      }));
+      await mount({ path: OUTSIDE, external });
+      await click(crumbs()[4] as HTMLElement);
+      const button = host.querySelector<HTMLElement>('[data-testid="fs-preview-crumb-authorize"]');
+      expect(button).not.toBeNull();
+      expect(button?.textContent).toBe("preview.crumbs.authorize");
+      // The refusal is a state, not a failure line: no error row beside it.
+      expect(status()?.textContent).toBe("preview.crumbs.needsAuthorization");
+    });
+
+    it("records the grant and shows what it unlocked without reopening", async () => {
+      const external = channelFor(
+        () => ({ ok: false as const, error: { code: "needs-authorization", message: "needs a grant" } }),
+        () => ({
+          ok: true as const,
+          target: OUTSIDE_DIR,
+          listing: { path: OUTSIDE_DIR, entries: [entry("README.md", "file")], truncated: false },
+        }),
+      );
+      await mount({ path: OUTSIDE, external });
+      await click(crumbs()[4] as HTMLElement);
+      await click(host.querySelector('[data-testid="fs-preview-crumb-authorize"]') as HTMLElement);
+      expect(external.grant).toHaveBeenCalledWith(OUTSIDE_DIR);
+      expect(names()).toEqual(["README.md"]);
+      expect(host.querySelector('[data-testid="fs-preview-crumb-authorize"]')).toBeNull();
+    });
+
+    it("paints a failed grant as the failure line, keeping the flyout open", async () => {
+      const external = channelFor(
+        () => ({ ok: false as const, error: { code: "needs-authorization", message: "needs a grant" } }),
+        () => ({ ok: false as const, error: { code: "io-error", message: "store is down" } }),
+      );
+      await mount({ path: OUTSIDE, external });
+      await click(crumbs()[4] as HTMLElement);
+      await click(host.querySelector('[data-testid="fs-preview-crumb-authorize"]') as HTMLElement);
+      expect(status()?.textContent).toBe("preview.crumbs.failed");
+      expect(flyout()).not.toBeNull();
+    });
+
+    it("opens a peer by its absolute path and closes the flyout", async () => {
+      const onOpenPeer = vi.fn();
+      const external = channelFor(() => AUTHORIZED("/Users/lionad", [entry("notes.md", "file")]));
+      await mount({ path: OUTSIDE, external, onOpenPeer });
+      await click(crumbs()[2] as HTMLElement);
+      await click(rows()[0] as HTMLElement);
+      expect(onOpenPeer).toHaveBeenCalledWith("/Users/lionad/notes.md", "file");
+      expect(flyout()).toBeNull();
+    });
+
+    it("drills down inside the flyout through absolute child paths", async () => {
+      const external = channelFor((dir: string) =>
+        dir === "/Users/lionad"
+          ? AUTHORIZED("/Users/lionad", [entry("flow-workflow", "directory")])
+          : AUTHORIZED("/Users/lionad/flow-workflow", [entry("run.md", "file")]),
+      );
+      await mount({ path: OUTSIDE, external });
+      await click(crumbs()[2] as HTMLElement);
+      await click(rows()[0] as HTMLElement);
+      expect(external.list).toHaveBeenLastCalledWith("/Users/lionad/flow-workflow");
+      expect(names()).toEqual(["run.md"]);
+    });
+
+    it("reports a non-consent external failure through the same status line", async () => {
+      const external = channelFor(() => ({
+        ok: false as const,
+        error: { code: "not-directory", message: "not a directory" },
+      }));
+      await mount({ path: OUTSIDE, external });
+      await click(crumbs()[2] as HTMLElement);
+      expect(status()?.textContent).toBe("preview.crumbs.failed");
+      expect(host.querySelector('[data-testid="fs-preview-crumb-authorize"]')).toBeNull();
+    });
+
+    it("never asks the external channel without one, and fails the flyout instead", async () => {
+      // Only reachable through a misjudged `interactive` flag; the pane keeps
+      // the crumbs non-interactive without a channel, and this guards the
+      // component's own fallback rather than a UX branch.
+      const list = vi.fn(async () => ({ entries: [] }));
+      await mount({ path: OUTSIDE, external: undefined, files: { list }, sessionId: "s1" });
+      await click(crumbs()[2] as HTMLElement);
+      expect(flyout()).not.toBeNull();
+      expect(status()?.textContent).toBe("preview.crumbs.failed");
+      expect(list).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -16,6 +16,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 
 import type { IgnoredRunner } from "./ignored.ts";
+import type { FsDirEntryFace } from "./types.ts";
 import type {
   FsTargetFace,
   WorkspaceCapabilities,
@@ -91,6 +92,15 @@ export interface WorkspaceFsFace {
   ): Promise<unknown>;
   deleteFile?(target: FsTargetFace, expected?: { readonly version: string }, signal?: AbortSignal): Promise<unknown>;
   processPath?(target: FsTargetFace): string;
+  /**
+   * Direct children of one directory, metadata only.
+   *
+   * The same shape the document channel's `FileSystemFace` declares, and the
+   * one read the authorized external listing is built on: a grant covers the
+   * directory's names and kinds, nothing else. Optional so a test fake can
+   * omit it; the external channel answers `unsupported` when it is absent.
+   */
+  listDir?(target: FsTargetFace, signal?: AbortSignal): Promise<readonly FsDirEntryFace[]>;
 }
 
 /** What one endpoint call needs beyond the request. */

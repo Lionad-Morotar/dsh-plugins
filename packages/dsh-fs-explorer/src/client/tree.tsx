@@ -26,6 +26,7 @@ import { useRowHeight } from "./font-scale.ts";
 import {
   adoptsOpenFile,
   computeTreeWindow,
+  isAbsolutePath,
   firstChildIndex,
   formatSize,
   pageEntryIndex,
@@ -241,14 +242,25 @@ export interface StatusRowViewProps {
   readonly top: number;
   readonly t: Translate;
   readonly onRetry: (path: string) => void;
+  /**
+   * The consent gesture for an outside-workspace refusal, or undefined when
+   * the view has no channel to carry it. The button exists only when both the
+   * row's failure is that refusal and this gesture exists.
+   */
+  readonly onAuthorize?: (path: string) => void;
 }
 
 /**
  * Render a loading, failure, empty-directory or truncation row.
+ *
+ * An outside-workspace failure keeps its retry button — a refusal can be a
+ * transient permission state — and gains the authorize button ahead of it:
+ * the one action that can actually change the answer, labeled as the consent
+ * it is, with the resolved target in its tooltip.
  * @param props - the status row, its top offset and the retry gesture.
  * @returns the row element.
  */
-export function StatusRowView({ row, top, t, onRetry }: StatusRowViewProps) {
+export function StatusRowView({ row, top, t, onRetry, onAuthorize }: StatusRowViewProps) {
   const message =
     row.state === "loading"
       ? t("state.loadingDirectory")
@@ -257,6 +269,7 @@ export function StatusRowView({ row, top, t, onRetry }: StatusRowViewProps) {
         : row.state === "failed"
           ? row.message ?? t("state.failedDirectory")
           : row.label ?? t("state.truncated");
+  const authorize = row.state === "failed" && row.authorize === true && onAuthorize !== undefined;
   return (
     <div
       className="fx-status"
@@ -267,9 +280,24 @@ export function StatusRowView({ row, top, t, onRetry }: StatusRowViewProps) {
     >
       {row.state === "loading" ? <span className="fx-spinner" aria-hidden="true" /> : null}
       <span className="fx-status-text" title={message}>
-        {message}
+        {authorize ? t("state.failedExternal") : message}
       </span>
       {row.state === "truncated" ? <span className="fx-status-note" aria-hidden="true">↧</span> : null}
+      {authorize ? (
+        <button
+          type="button"
+          className="fx-linkbtn"
+          data-testid="fx-authorize"
+          title={
+            row.target === undefined
+              ? t("action.authorize.title")
+              : `${t("action.authorize.title")}\n${row.target}`
+          }
+          onClick={() => onAuthorize?.(row.path)}
+        >
+          {t("action.authorize")}
+        </button>
+      ) : null}
       {row.state === "failed" ? (
         <button type="button" className="fx-linkbtn" onClick={() => onRetry(row.path)}>
           {t("action.retry")}
@@ -329,6 +357,8 @@ export interface TreeBodyProps {
   readonly onToggle: (path: string) => void;
   readonly onSelect: (path: string) => void;
   readonly onRetry: (path: string) => void;
+  /** The consent gesture behind the failed row's authorize button, when the channel exists. */
+  readonly onAuthorize?: (path: string) => void;
   readonly onEntryFocusSettled: (() => void) | undefined;
   /** Right-click on a row or on the blank area below the rows. */
   readonly onContextMenu: ContextMenuGesture;
@@ -357,6 +387,7 @@ export function TreeBody({
   onToggle,
   onSelect,
   onRetry,
+  onAuthorize,
   onEntryFocusSettled,
   onContextMenu,
   cursorRequest,
@@ -441,6 +472,13 @@ export function TreeBody({
     const selectionMoved = seenSelection.current !== selectedPath;
     seenSelection.current = selectedPath;
     if (pendingDrill.current !== undefined || selectedPath === undefined) return;
+    // An absolute path is a file outside the workspace: no row can ever name
+    // it, so keeping the cursor on whatever row it last rested on would claim
+    // the open file is that other one.
+    if (isAbsolutePath(selectedPath)) {
+      setCursor(undefined);
+      return;
+    }
     const resting = cursorRef.current === undefined ? undefined : rows[cursorRef.current];
     if (!adoptsOpenFile({
       cursorPath: resting?.type === "entry" ? resting.path : undefined,
@@ -828,7 +866,7 @@ export function TreeBody({
               }
             />
           ) : (
-            <StatusRowView key={row.key} row={row} top={top} t={t} onRetry={onRetry} />
+            <StatusRowView key={row.key} row={row} top={top} t={t} onRetry={onRetry} onAuthorize={onAuthorize} />
           );
         })}
       </div>

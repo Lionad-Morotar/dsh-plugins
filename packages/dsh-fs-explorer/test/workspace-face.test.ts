@@ -16,6 +16,8 @@ import {
   createWorkspaceResolver,
   createWorkspaceRpc,
   normalizeCapabilities,
+  normalizeExternalGrant,
+  normalizeExternalList,
   normalizeIgnored,
   normalizeInfo,
   normalizeReveal,
@@ -300,6 +302,164 @@ describe("createWorkspaceClient", () => {
       ok: true,
       entries: ["node_modules"],
       truncated: false,
+    });
+  });
+});
+
+describe("external listing channel", () => {
+  const LISTING = {
+    path: "/data",
+    entries: [
+      { name: "run-24h-bot", kind: "directory" },
+      { name: "index.md", kind: "file" },
+    ],
+    truncated: false,
+  };
+
+  it("sends the grant request and folds the listing with the target", async () => {
+    const { ctx, calls } = connection({ ok: true, value: { ok: true, listing: LISTING, target: "/data" } });
+    const client = createWorkspaceClient(ctx);
+    await expect(client.grantExternal?.("s1", "datas")).resolves.toEqual({
+      ok: true,
+      listing: LISTING,
+      target: "/data",
+    });
+    expect(calls[0]?.endpoint).toBe("fsExplorerWorkspace/grantExternal");
+    expect(calls[0]?.payload).toEqual({ args: { request: { sessionId: "s1", path: "datas" } } });
+  });
+
+  it("sends the list request and folds a granted listing", async () => {
+    const { ctx, calls } = connection({ ok: true, value: { ok: true, listing: LISTING } });
+    const client = createWorkspaceClient(ctx);
+    await expect(client.listExternal?.("s1", "datas")).resolves.toEqual({ ok: true, listing: LISTING });
+    expect(calls[0]?.endpoint).toBe("fsExplorerWorkspace/listExternal");
+  });
+
+  it("folds a needs-authorization refusal and keeps the target", async () => {
+    const { ctx } = connection({
+      ok: true,
+      value: { ok: false, error: { code: "needs-authorization", message: "", target: "/data" } },
+    });
+    const client = createWorkspaceClient(ctx);
+    await expect(client.listExternal?.("s1", "datas")).resolves.toEqual({
+      ok: false,
+      error: { code: "needs-authorization", message: "", target: "/data" },
+      target: "/data",
+    });
+  });
+
+  it("folds a plain refusal", async () => {
+    const { ctx } = connection({
+      ok: true,
+      value: { ok: false, error: { code: "not-directory", message: "it is a file" } },
+    });
+    const client = createWorkspaceClient(ctx);
+    await expect(client.listExternal?.("s1", "datas/index.md")).resolves.toEqual({
+      ok: false,
+      error: { code: "not-directory", message: "it is a file" },
+    });
+  });
+
+  it("sends the revoke request and folds the receipt", async () => {
+    const { ctx, calls } = connection({ ok: true, value: { ok: true } });
+    const client = createWorkspaceClient(ctx);
+    await expect(client.revokeExternal?.("s1", "datas")).resolves.toEqual({ ok: true });
+    expect(calls[0]?.endpoint).toBe("fsExplorerWorkspace/revokeExternal");
+  });
+
+  it("answers unsupported when the host predates the endpoints", async () => {
+    const client = createWorkspaceClient({
+      fsExplorerWorkspace: {
+        capabilities: async () => ({}),
+        info: async () => ({}),
+        reveal: async () => ({}),
+      },
+    });
+    await expect(client.listExternal?.("s1", "datas")).resolves.toMatchObject({
+      ok: false,
+      error: { code: "unsupported" },
+    });
+    await expect(client.grantExternal?.("s1", "datas")).resolves.toMatchObject({
+      ok: false,
+      error: { code: "unsupported" },
+    });
+  });
+
+  it("folds a thrown transport error into io-error", async () => {
+    const client = createWorkspaceClient({
+      fsExplorerWorkspace: {
+        capabilities: async () => ({}),
+        info: async () => ({}),
+        reveal: async () => ({}),
+        listExternal: async () => {
+          throw new Error("socket closed");
+        },
+      },
+    });
+    await expect(client.listExternal?.("s1", "datas")).resolves.toEqual({
+      ok: false,
+      error: { code: "io-error", message: "socket closed" },
+    });
+  });
+
+  it("builds the three endpoints over the RPC caller", async () => {
+    const call = vi.fn(async () => ({ ok: true, value: { ok: true } }));
+    const face = createRpcWorkspaceFace(call);
+    await face.grantExternal?.({ sessionId: "s1", path: "datas" });
+    await face.listExternal?.({ sessionId: "s1", path: "datas" });
+    await face.revokeExternal?.({ sessionId: "s1", path: "datas" });
+    expect(call).toHaveBeenNthCalledWith(1, "grantExternal", { args: { request: { sessionId: "s1", path: "datas" } } }, undefined);
+    expect(call).toHaveBeenNthCalledWith(2, "listExternal", { args: { request: { sessionId: "s1", path: "datas" } } }, undefined);
+    expect(call).toHaveBeenNthCalledWith(3, "revokeExternal", { args: { request: { sessionId: "s1", path: "datas" } } }, undefined);
+  });
+});
+
+describe("normalizeExternalGrant", () => {
+  it("accepts the listing and the resolved target", () => {
+    expect(
+      normalizeExternalGrant({ ok: true, listing: { path: "/data", entries: [], truncated: false }, target: "/data" }),
+    ).toEqual({ ok: true, listing: { path: "/data", entries: [], truncated: false }, target: "/data" });
+  });
+
+  it("refuses an answer without the resolved target", () => {
+    expect(normalizeExternalGrant({ ok: true, listing: { path: "/data", entries: [], truncated: false } })).toEqual({
+      ok: false,
+      error: { code: "io-error", message: "" },
+    });
+  });
+
+  it("folds the failure union", () => {
+    expect(
+      normalizeExternalGrant({ ok: false, error: { code: "inside-workspace", message: "no" } }),
+    ).toEqual({ ok: false, error: { code: "inside-workspace", message: "no" } });
+  });
+});
+
+describe("normalizeExternalList", () => {
+  it("accepts a granted listing", () => {
+    expect(normalizeExternalList({ ok: true, listing: { path: "/data", entries: [], truncated: true } })).toEqual({
+      ok: true,
+      listing: { path: "/data", entries: [], truncated: true },
+    });
+  });
+
+  it("lifts the target off a needs-authorization refusal", () => {
+    expect(
+      normalizeExternalList({ ok: false, error: { code: "needs-authorization", message: "", target: "/data" } }),
+    ).toEqual({ ok: false, error: { code: "needs-authorization", message: "", target: "/data" }, target: "/data" });
+  });
+
+  it("folds a refusal without a target", () => {
+    expect(normalizeExternalList({ ok: false, error: { code: "not-found", message: "gone" } })).toEqual({
+      ok: false,
+      error: { code: "not-found", message: "gone" },
+    });
+  });
+
+  it("refuses an answer without entries", () => {
+    expect(normalizeExternalList({ ok: true, listing: { path: "/data", truncated: false } })).toEqual({
+      ok: false,
+      error: { code: "io-error", message: "" },
     });
   });
 });

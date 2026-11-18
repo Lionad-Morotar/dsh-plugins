@@ -303,6 +303,9 @@ describe("FsExplorerWorkspaceService create endpoint", () => {
       "reveal",
       "create",
       "ignored",
+      "grantExternal",
+      "listExternal",
+      "revokeExternal",
       "loadBookmarks",
       "saveBookmarks",
     ]);

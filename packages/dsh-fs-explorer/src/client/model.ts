@@ -416,6 +416,54 @@ export function joinPath(parent: string, name: string): string {
 }
 
 /**
+ * Whether a path is one of the authorized external roots or under one.
+ *
+ * The tree routes these levels straight to the consent channel instead of
+ * paying for a workspace listing that will refuse them. Segment boundaries
+ * are compared, not raw prefixes: `datas` must not swallow `database`.
+ * @param path - a workspace-relative level key.
+ * @param roots - the workspace-relative external roots the view knows.
+ * @returns true when the level belongs to the authorized channel.
+ */
+export function isUnderExternalRoot(path: string, roots: ReadonlySet<string>): boolean {
+  for (const root of roots) {
+    if (path === root || path.startsWith(`${root}/`)) return true;
+  }
+  return false;
+}
+
+/**
+ * The failed levels a grant just made elsewhere already covers.
+ *
+ * The consent door has two entrances — a tree row's button and the preview
+ * breadcrumb's, for the absolute path the reader got there by. Both write the
+ * same per-workspace grant on the host, but only the tree's entrance knows the
+ * row's routing memory. This matches the failed rows' resolved absolute
+ * targets against the granted one, so a grant made through the breadcrumb
+ * adopts the tree rows it covers and they reload through the channel without
+ * asking again.
+ *
+ * A prefix miss is the safe direction: a level left unadopted pays one doomed
+ * workspace listing before the channel answers, while a level wrongly adopted
+ * simply re-refuses and paints its own button again.
+ * @param levels - the loaded level ledger, keyed by workspace path.
+ * @param grantedTarget - the resolved absolute target the grant recorded.
+ * @returns the level keys the grant covers, for the view to route and reload.
+ */
+export function externalPathsAdopting(
+  levels: ReadonlyMap<string, TreeLevel>,
+  grantedTarget: string,
+): string[] {
+  const adopted: string[] = [];
+  for (const [path, level] of levels) {
+    if (level.status !== "failed" || level.target === undefined) continue;
+    const target = level.target;
+    if (target === grantedTarget || target.startsWith(`${grantedTarget}/`)) adopted.push(path);
+  }
+  return adopted;
+}
+
+/**
  * The ancestor directories between the root and one workspace file.
  *
  * Reveal keeps every ancestor of the active panel open so its row stays
@@ -638,6 +686,15 @@ export interface TreeLevel {
   readonly truncated: boolean;
   readonly total: number;
   readonly message?: string;
+  /**
+   * The failure is the workspace gateway's outside-workspace refusal.
+   *
+   * Present only on that one refusal: it is what turns the failed row's retry
+   * button into a pair, adding the consent door beside it.
+   */
+  readonly authorize?: true;
+  /** The resolved absolute target the consent would cover, when the host named it. */
+  readonly target?: string;
 }
 
 /** One row of the flattened tree: an entry or the status block under a directory. */
@@ -682,6 +739,10 @@ export type TreeRow =
       readonly state: "loading" | "failed" | "empty" | "truncated";
       readonly message?: string;
       readonly label?: string;
+      /** The failure is the outside-workspace refusal, so the row carries the consent door. */
+      readonly authorize?: true;
+      /** The resolved absolute target the consent would cover. */
+      readonly target?: string;
     };
 
 /**
@@ -784,6 +845,8 @@ export function flattenTree(
           depth: depth + 1,
           state: "failed",
           message: childLevel.message ?? "加载失败",
+          ...(childLevel.authorize === true ? { authorize: true as const } : {}),
+          ...(childLevel.target === undefined ? {} : { target: childLevel.target }),
         });
         continue;
       }

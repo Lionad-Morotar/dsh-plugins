@@ -17,15 +17,38 @@ import {
 } from "react";
 
 import type { Translate } from "./copy.ts";
-import { badgeFor, buildTree, iconFor, joinPath, listingPath, type TreeNode } from "./model.ts";
+import { badgeFor, buildTree, iconFor, isAbsolutePath, joinPath, listingPath, type TreeNode } from "./model.ts";
 import { previewCrumbs } from "./preview-crumbs-model.ts";
 import { FolderIcon } from "./tree.tsx";
+import type { ExternalGrantOutcome, ExternalListOutcome } from "./workspace-face.ts";
 import { describeFailure, normalizeListing, type WorkspaceFilesFace } from "./wire.ts";
+
+/**
+ * The two calls the flyout makes outside the workspace: list a directory a
+ * grant covers, and record the grant itself.
+ *
+ * Both are the view's `WorkspaceClient` bound to the open session, so a grant
+ * made from the breadcrumb and one made from a tree row are the same consent.
+ */
+export interface PreviewCrumbsExternal {
+  list(dir: string, signal?: AbortSignal): Promise<ExternalListOutcome>;
+  grant(dir: string, signal?: AbortSignal): Promise<ExternalGrantOutcome>;
+}
 
 export interface PreviewCrumbsProps {
   readonly path: string;
   readonly sessionId?: string;
   readonly files?: WorkspaceFilesFace;
+  /**
+   * The authorized channel for directories `files` refuses.
+   *
+   * The workspace gateway confines listing to the workspace, so an absolute
+   * path goes here instead: the same consent door the file tree's rows use,
+   * reading the same per-workspace grants. A path with no grant answers
+   * `needs-authorization`, and the flyout offers the grant button on the spot.
+   * Absent keeps absolute paths on the label rendering.
+   */
+  readonly external?: PreviewCrumbsExternal;
   readonly t: Translate;
   /** 由调用方判定：提交版本、工作区外绝对路径、缺文件服务时传 false。 */
   readonly interactive: boolean;
@@ -43,6 +66,8 @@ export const PREVIEW_CRUMBS_COPY: { zh: Record<string, string>; en: Record<strin
     "preview.crumbs.empty": "空目录",
     "preview.crumbs.failed": "读取目录失败",
     "preview.crumbs.truncated": "仅显示前 {count} 项",
+    "preview.crumbs.needsAuthorization": "此目录在工作区外，需要授权",
+    "preview.crumbs.authorize": "授权访问此目录",
   },
   en: {
     "preview.crumbs.open": "Open the sibling panel",
@@ -50,6 +75,8 @@ export const PREVIEW_CRUMBS_COPY: { zh: Record<string, string>; en: Record<strin
     "preview.crumbs.empty": "Empty directory",
     "preview.crumbs.failed": "Could not read the directory",
     "preview.crumbs.truncated": "Showing the first {count} items",
+    "preview.crumbs.needsAuthorization": "This directory sits outside the workspace",
+    "preview.crumbs.authorize": "Authorize this directory",
   },
 };
 
@@ -57,13 +84,20 @@ export const PREVIEW_CRUMBS_COPY: { zh: Record<string, string>; en: Record<strin
 interface PeersState {
   /** The directory that was asked for; the head line shows it verbatim. */
   readonly dir: string;
-  readonly status: "loading" | "ready" | "failed";
+  /**
+   * `needs-authorization` is a state, not a failure: the host refused because
+   * nobody has granted this path yet, which the flyout answers with a button
+   * rather than an error line.
+   */
+  readonly status: "loading" | "ready" | "failed" | "needs-authorization";
   readonly nodes: readonly TreeNode[];
   /** Prefix for a peer's own path: the host's normalized dir when it sent one. */
   readonly prefix: string;
   readonly truncated: boolean;
   /** Failure detail, kept for the status row's tooltip only. */
   readonly message: string;
+  /** The resolved directory a grant would cover; shown on the consent row. */
+  readonly target?: string;
 }
 
 /** Gap between the crumb button and the flyout, and the viewport margin. */
@@ -76,6 +110,45 @@ function failedPeers(dir: string, message: string): PeersState {
   return { dir, status: "failed", nodes: [], prefix: dir, truncated: false, message };
 }
 
+/** One listing in the shape both channels fold down to. */
+interface ListingShape {
+  readonly path?: string;
+  readonly entries: readonly { readonly name: string; readonly kind?: string; readonly type?: string }[];
+  readonly truncated?: boolean;
+}
+
+/** Fold one listing into the flyout state; the asked dir survives a missing path. */
+function readyPeers(dir: string, listing: ListingShape): PeersState {
+  return {
+    dir,
+    status: "ready",
+    nodes: buildTree(listing.entries),
+    // The host answers with the directory it actually read, which may be
+    // normalized differently from what was asked for; peer paths follow it.
+    prefix: typeof listing.path === "string" ? listing.path : dir,
+    truncated: listing.truncated === true,
+    message: "",
+  };
+}
+
+/** Fold a workspace listing into the flyout state; a failure keeps the asked dir. */
+function peersFromListing(dir: string, normalized: ReturnType<typeof normalizeListing>): PeersState {
+  return normalized.ok ? readyPeers(dir, normalized.listing) : failedPeers(dir, normalized.message);
+}
+
+/** The consent row a `needs-authorization` answer paints. */
+function needsAuthorization(dir: string, message: string, target?: string): PeersState {
+  return {
+    dir,
+    status: "needs-authorization",
+    nodes: [],
+    prefix: target ?? dir,
+    truncated: false,
+    message,
+    ...(target === undefined ? {} : { target }),
+  };
+}
+
 /**
  * The preview path as breadcrumbs, each opening its own directory's siblings.
  *
@@ -84,7 +157,7 @@ function failedPeers(dir: string, message: string): PeersState {
  * get the same visual with the reason on the container instead of dead buttons.
  */
 export function PreviewCrumbs(props: PreviewCrumbsProps): ReactElement {
-  const { path, sessionId, files, t, interactive, unavailableReason, onOpenPeer } = props;
+  const { path, sessionId, files, external, t, interactive, unavailableReason, onOpenPeer } = props;
   const model = previewCrumbs(path);
 
   const [openIndex, setOpenIndex] = useState<number | null>(null);
@@ -114,6 +187,29 @@ export function PreviewCrumbs(props: PreviewCrumbsProps): ReactElement {
         setPeers(next);
       };
       setPeers({ dir, status: "loading", nodes: [], prefix: dir, truncated: false, message: "" });
+      // The two transports end in the same presentation state. Workspace
+      // paths go through the session's files face; absolute paths go through
+      // the authorized external channel, because the workspace gateway refuses
+      // them and a grant is the only way in. A missing channel is a caller
+      // mistake the pane already prevents by keeping the crumbs a label, so
+      // the guard stays a fallback rather than a UX branch.
+      if (isAbsolutePath(dir)) {
+        if (external === undefined) {
+          settle(failedPeers(dir, ""));
+          return;
+        }
+        const outcome = await external.list(dir);
+        if (outcome.ok) {
+          settle(readyPeers(dir, outcome.listing));
+          return;
+        }
+        settle(
+          outcome.error.code === "needs-authorization"
+            ? needsAuthorization(dir, outcome.error.message, outcome.target)
+            : failedPeers(dir, outcome.error.message),
+        );
+        return;
+      }
       if (files === undefined || sessionId === undefined) {
         settle(failedPeers(dir, ""));
         return;
@@ -125,25 +221,28 @@ export function PreviewCrumbs(props: PreviewCrumbsProps): ReactElement {
         settle(failedPeers(dir, describeFailure(error)));
         return;
       }
-      const normalized = normalizeListing(response);
-      if (!normalized.ok) {
-        settle(failedPeers(dir, normalized.message));
-        return;
-      }
-      const { listing } = normalized;
-      settle({
-        dir,
-        status: "ready",
-        nodes: buildTree(listing.entries),
-        // The host answers with the directory it actually read, which may be
-        // normalized differently from what was asked for; peer paths follow it.
-        prefix: typeof listing.path === "string" ? listing.path : dir,
-        truncated: listing.truncated === true,
-        message: "",
-      });
+      settle(peersFromListing(dir, normalizeListing(response)));
     },
-    [files, sessionId],
+    [external, files, sessionId],
   );
+
+  /**
+   * Record the reader's consent for the directory on screen and show what it
+   * unlocked. The grant is keyed by the workspace on the host, so the tree's
+   * rows read the same consent the moment it lands.
+   */
+  const authorize = useCallback(async (): Promise<void> => {
+    const current = peers;
+    if (external === undefined || current === null || current.status !== "needs-authorization") return;
+    const ticket = ++ticketRef.current;
+    const settle = (next: PeersState): void => {
+      if (!aliveRef.current || ticket !== ticketRef.current) return;
+      setPeers(next);
+    };
+    settle({ ...current, status: "loading" });
+    const outcome = await external.grant(current.dir);
+    settle(outcome.ok ? readyPeers(current.dir, outcome.listing) : failedPeers(current.dir, outcome.error.message));
+  }, [external, peers]);
 
   const close = useCallback((restoreFocus: boolean): void => {
     const trigger = triggerRef.current;
@@ -177,9 +276,15 @@ export function PreviewCrumbs(props: PreviewCrumbsProps): ReactElement {
   );
 
   // Focus lands on the highlighted row so the flyout is usable from the
-  // keyboard the moment it opens, and again after a drill-down.
+  // keyboard the moment it opens, and again after a drill-down. The consent
+  // state has no rows, so the grant button is what takes focus there.
   useEffect(() => {
-    if (openIndex === null || peers === null || peers.status !== "ready") return;
+    if (openIndex === null || peers === null) return;
+    if (peers.status === "needs-authorization") {
+      popoverRef.current?.querySelector<HTMLButtonElement>("[data-testid=\"fs-preview-crumb-authorize\"]")?.focus();
+      return;
+    }
+    if (peers.status !== "ready") return;
     const current = peers.nodes.findIndex(node => node.name === model.segments[openIndex]?.name);
     rowRefs.current[current >= 0 ? current : 0]?.focus();
   }, [model.segments, openIndex, peers]);
@@ -256,9 +361,11 @@ export function PreviewCrumbs(props: PreviewCrumbsProps): ReactElement {
         ? t("preview.crumbs.loading")
         : peers.status === "failed"
           ? t("preview.crumbs.failed")
-          : peers.nodes.length === 0
-            ? t("preview.crumbs.empty")
-            : "";
+          : peers.status === "needs-authorization"
+            ? t("preview.crumbs.needsAuthorization")
+            : peers.nodes.length === 0
+              ? t("preview.crumbs.empty")
+              : "";
 
   return (
     <div
@@ -363,6 +470,19 @@ export function PreviewCrumbs(props: PreviewCrumbsProps): ReactElement {
               </button>
             );
           })}
+          {peers.status === "needs-authorization" ? (
+            <button
+              type="button"
+              className="fx-peers-authorize"
+              data-testid="fs-preview-crumb-authorize"
+              title={peers.target ?? peers.dir}
+              onClick={() => {
+                void authorize();
+              }}
+            >
+              {t("preview.crumbs.authorize")}
+            </button>
+          ) : null}
           {statusText === "" ? null : (
             <div
               className="fx-peers-status"
