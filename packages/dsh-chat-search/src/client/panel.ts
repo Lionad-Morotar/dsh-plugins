@@ -63,6 +63,33 @@ interface HostAnswer {
  */
 export type TimerHandle = ReturnType<typeof setTimeout>;
 
+/**
+ * Layers that own Escape while they are on screen.
+ *
+ * Presence is not openness: the host keeps dialog shells mounted while hidden.
+ * `checkVisibility` answers for the engine's own visibility rules, and the
+ * attribute checks cover the cheap cases where it is unavailable.
+ */
+const ESCAPE_OWNERS = [
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[role="dialog"]',
+  '[aria-modal="true"]',
+  '[data-shortcut-modal]',
+  '[data-popup-open="true"]',
+].join(",");
+
+function isOnScreen(element: Element): boolean {
+  if (element.hasAttribute("hidden") || element.getAttribute("aria-hidden") === "true") return false;
+  const check = (element as HTMLElement).checkVisibility;
+  if (typeof check === "function") return check.call(element, { visibilityProperty: true });
+  return true;
+}
+
+function hostPopupOwnsEscape(doc: Document): boolean {
+  return Array.from(doc.querySelectorAll(ESCAPE_OWNERS)).some(isOnScreen);
+}
+
 /** What the panel needs from the page; all injectable for tests. */
 export interface PanelDeps {
   /** The element the panel is appended to; defaults to `document.body`. */
@@ -252,8 +279,6 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
   // The painted match, named by identity instead of list index: expanding a
   // collapsed step adds matches around it, which would shift an index.
   let localAnchor: { nodeKey: string | null; text: string; occurrence: number } | null = null;
-  // Whether the host-hit list has already been painted once for this query.
-  let hostVisited = false;
   // Where focus was when the panel opened, so closing can hand it back.
   let restoreFocusTo: HTMLElement | null = null;
   // Set while the pattern the reader typed does not compile, which is what
@@ -492,7 +517,6 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     hostHits = [];
     current = 0;
     localAnchor = null;
-    hostVisited = false;
     domTotal = dom.total;
     hostTotal = dom.total;
     lastAnswer = null;
@@ -566,7 +590,7 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
         hostCountUsable = false;
         lastAnswer = null;
         renderCounts();
-          return;
+        return;
       }
       hostHits = answer.hits ?? [];
       current = 0;
@@ -574,9 +598,9 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
       lastAnswer = answer;
       hostCountUsable = true;
       renderCounts();
-      const first = hostHits[0];
-      if (first === undefined || typeof first.text !== "string") ensureHighlighter().setActiveRange(null);
-      else void navigateHostHit(first, 0, built.pattern, revision);
+      // A query highlights; it does not move the page. The first host hit can
+      // live in unloaded history, and paging to it on every keystroke is what
+      // turned a search into a sixty-thousand-pixel scroll. Enter is the move.
     } catch (error) {
       // An aborted fetch is the normal path when the reader keeps typing, so it
       // is not an error the panel should show.
@@ -714,65 +738,59 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
       hostCountUsable = false;
     }
 
-    if (hostHits.length === 0) {
-      // Whole-session search unavailable, but the loaded window still has hits.
-      // Stepping those locally keeps the arrows honest instead of refusing to
-      // move while the counter shows a number. The Range is also handed to the
-      // jumper so Enter behaves like a real find-in-page transition instead of
-      // merely repainting a result that may still be above the viewport.
-      const spans = ensureHighlighter().spans();
-      if (spans.length === 0) {
-        // The transcript was rebuilt under the panel; keep the counter honest
-        // even though there is no Range left to scroll to.
-        if (domTotal === 0) return;
-        current = (current + delta + domTotal) % domTotal;
-        renderCounts();
-        return;
-      }
-      // Nothing is painted yet after a new query: the first press lands on the
-      // first match (or the last, going backwards) instead of skipping it.
-      const painted = spanOfAnchor(spans);
-      const base = painted === null ? (delta > 0 ? -1 : 0) : spans.indexOf(painted);
-      current = (base + delta + spans.length) % spans.length;
-      const target = spans[current] ?? null;
-      // Record the intended match before the jump resolves: a second Enter
-      // during the animation must advance from here, not restart at the top.
-      if (target !== null) localAnchor = anchorOf(target, spans);
-      stepNote = target === null ? "This match is inside a collapsed step" : "";
-      ensureHighlighter().setActiveRange(target?.range ?? null);
+    const spans = ensureHighlighter().spans();
+    if (spans.length === 0 && hostHits.length > 0) {
+      // Nothing matching is rendered. Only here is paging history the right
+      // answer: the reader pressed Enter on a count whose every match lives
+      // outside the loaded window. Doing it on every press instead is what sent
+      // the transcript to the top of a sixty-thousand-pixel log.
+      stepNote = "Looking for this match in loaded messages";
       renderCounts();
-      if (target !== null) {
-        const outcome = await navigateRange(target.range, revision);
-        if (outcome?.status !== "landed" || revision !== navigationRevision) return;
-        // The host may have expanded a body around this match, which replaces
-        // nodes and adds matches. Rescan, then name the landed match by identity
-        // so the next press advances from it instead of from a stale index.
-        const landedRange = outcome.range ?? target.range;
-        const refreshed = ensureHighlighter().apply(built.pattern, -1);
-        domTotal = refreshed.total;
-        if (!hostCountUsable) hostTotal = refreshed.total;
-        const selected = spanAtRange(refreshed.spans, landedRange) ?? spanOfAnchor(refreshed.spans);
-        if (selected !== null && selected.range.startContainer.isConnected) {
-          localAnchor = anchorOf(selected, refreshed.spans);
-          current = refreshed.spans.indexOf(selected);
-          ensureHighlighter().setActiveRange(selected.range);
-        } else {
-          localAnchor = null;
-          ensureHighlighter().setActiveRange(landedRange.startContainer.isConnected ? landedRange : null);
-        }
-        renderCounts();
-      }
+      await navigateHostHit(hostHits[0]!, 0, built.pattern, revision);
+      return;
+    }
+    if (spans.length === 0) {
+      // The transcript was rebuilt under the panel; keep the counter honest
+      // even though there is no Range left to scroll to.
+      if (domTotal === 0) return;
+      current = (current + delta + domTotal) % domTotal;
+      renderCounts();
       return;
     }
 
-    const base = !hostVisited ? (delta > 0 ? -1 : 0) : current;
-    current = (base + delta + hostHits.length) % hostHits.length;
-    const index = current;
-    const hit = hostHits[index];
-    if (hit === undefined) return;
+    // Stepping stays inside the rendered window. The host count still names the
+    // real total, and the note below the counter says how many live in older
+    // messages; walking those would mean loading them on every press.
+    const painted = spanOfAnchor(spans);
+    const base = painted === null ? (delta > 0 ? -1 : 0) : spans.indexOf(painted);
+    current = (base + delta + spans.length) % spans.length;
+    const target = spans[current] ?? null;
+    // Record the intended match before the jump resolves: a second Enter during
+    // the animation must advance from here, not restart at the first match.
+    if (target !== null) localAnchor = anchorOf(target, spans);
+    stepNote = target === null ? "This match is inside a collapsed step" : "";
+    ensureHighlighter().setActiveRange(target?.range ?? null);
+    renderCounts();
+    if (target === null) return;
 
-    await navigateHostHit(hit, index, built.pattern, revision);
-    hostVisited = true;
+    const outcome = await navigateRange(target.range, revision);
+    if (outcome?.status !== "landed" || revision !== navigationRevision) return;
+    // Expanding a body replaces nodes and adds matches. Rescan, then name the
+    // landed match by identity so the next press advances from it.
+    const landedRange = outcome.range ?? target.range;
+    const refreshed = ensureHighlighter().apply(built.pattern, -1);
+    domTotal = refreshed.total;
+    if (!hostCountUsable) hostTotal = refreshed.total;
+    const selected = spanAtRange(refreshed.spans, landedRange) ?? spanOfAnchor(refreshed.spans);
+    if (selected !== null && selected.range.startContainer.isConnected) {
+      localAnchor = anchorOf(selected, refreshed.spans);
+      current = refreshed.spans.indexOf(selected);
+      ensureHighlighter().setActiveRange(selected.range);
+    } else {
+      localAnchor = null;
+      ensureHighlighter().setActiveRange(landedRange.startContainer.isConnected ? landedRange : null);
+    }
+    renderCounts();
   }
 
   /**
@@ -1004,6 +1022,9 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     const element = build();
     const host = deps.host?.() ?? doc.body;
     host.append(element);
+    // Escape is the panel's dismiss gesture wherever focus is; a visible host
+    // menu or dialog still owns it, because that layer is the reader's context.
+    doc.addEventListener("keydown", onEscape, true);
     position();
     // The panel is anchored to the header corner, which moves when the window is
     // resized; without this the card keeps a stale right offset and drifts off
@@ -1041,8 +1062,17 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     trigger?.setAttribute("aria-expanded", String(expanded));
   }
 
+  function onEscape(event: KeyboardEvent): void {
+    if (event.key !== "Escape" || root === null) return;
+    if (hostPopupOwnsEscape(doc)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+  }
+
   function close(): void {
     navigationRevision += 1;
+    doc.removeEventListener("keydown", onEscape, true);
     jumper?.dispose();
     jumper = null;
     if (debounce !== null) {

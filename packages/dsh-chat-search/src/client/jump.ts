@@ -77,6 +77,9 @@ const MOUNT_FRAMES = 40;
 /** Frames to wait for a smooth landing to settle before spending a retry. */
 const SETTLE_FRAMES = 40;
 
+/** Gap kept above a match so a landing never sits exactly on the history edge. */
+const HISTORY_EDGE_GAP = 24;
+
 /** Ancestors to inspect when centring by hand. */
 const MAX_SCROLL_ANCESTORS = 8;
 
@@ -488,11 +491,35 @@ export function createJumper(deps: JumperDeps = {}): {
       && animation.effect?.getTiming().iterations !== Infinity);
   }
 
+  /**
+   * Wait out the host's own history/fold batch.
+   *
+   * Paging history and expanding a step both change the transcript's content
+   * height while the host animates scrollTop to keep its reading anchor. Every
+   * offset measured during that window is in a coordinate space that is about to
+   * be thrown away, so scrolling then is what sent the page to the top.
+   * @returns false when the ticket was superseded while waiting.
+   */
+  async function waitForTranscriptSettled(ticket: number): Promise<boolean> {
+    const port = resolveScrollport();
+    if (port === null) return true;
+    let previous = "";
+    let quiet = 0;
+    for (let i = 0; i < SETTLE_FRAMES * 3 && ticket === generation; i += 1) {
+      const current = [port.scrollTop, port.scrollHeight, port.clientHeight].join(":");
+      quiet = current === previous ? quiet + 1 : 0;
+      if (quiet >= 4) return true;
+      previous = current;
+      await frame();
+    }
+    return ticket === generation;
+  }
+
   /** Wait until a range, its scroll dimensions, and the host's own motion stop moving. */
   async function waitForLayoutStable(range: Range, ticket: number): Promise<boolean> {
     let previous = "";
     let stable = 0;
-    for (let i = 0; i < SETTLE_FRAMES && ticket === generation; i += 1) {
+    for (let i = 0; i < SETTLE_FRAMES * 3 && ticket === generation; i += 1) {
       if (!range.startContainer.isConnected) return false;
       const rect = rangeRect(range);
       const ports = rangeScrollports(range).map(({ port }) =>
@@ -500,7 +527,7 @@ export function createJumper(deps: JumperDeps = {}): {
       const current = [rect?.top, rect?.left, rect?.width, rect?.height, ...ports].join("|");
       const quiet = !hostAnimationsRunning(range);
       stable = quiet && current === previous ? stable + 1 : 0;
-      if (stable >= 2) return true;
+      if (stable >= 6) return true;
       previous = current;
       await frame();
     }
@@ -567,7 +594,12 @@ export function createJumper(deps: JumperDeps = {}): {
     if (Math.abs(dTop) <= 1 && Math.abs(dLeft) <= 1) return;
     const reduced = typeof view?.matchMedia === "function"
       && view.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced || view === null) {
+    // A native-length animation across a whole viewport reads as the page
+    // running away, and it also keeps the host's fold batch chasing a moving
+    // reference while history loads. Far jumps go straight to the destination;
+    // the 200ms ease is for the final centring, where motion explains the move.
+    const far = Math.abs(dTop) > port.clientHeight * 0.5 || Math.abs(dLeft) > port.clientWidth * 0.5;
+    if (reduced || far || view === null) {
       port.scrollTop = top;
       port.scrollLeft = left;
       return;
@@ -585,18 +617,44 @@ export function createJumper(deps: JumperDeps = {}): {
     }
   }
 
-  /** Keep a landed match visible through the host's own fold and anchor changes. */
+  /**
+   * Keep a landed match visible through the host's own fold and anchor changes.
+   *
+   * Expanding a collapsed body or paging history runs a host animation that
+   * keeps rewriting scrollTop for a second or more. Correcting during that
+   * animation only feeds it a moving reference, which reads as the page
+   * wandering. Wait until the geometry is quiet, then correct at most twice.
+   */
   async function holdVisible(range: Range, target: HTMLElement, ticket: number): Promise<boolean> {
     let corrections = 0;
-    for (let sample = 0; sample < 4 && ticket === generation; sample += 1) {
-      await frame();
+    let previous = "";
+    let quiet = 0;
+    let steady = 0;
+    for (let sample = 0; sample < 60 && ticket === generation; sample += 1) {
       await frame();
       if (ticket !== generation) return false;
       if (!range.startContainer.isConnected) return false;
-      if (rangeIsVisible(range)) continue;
+      const rect = rangeRect(range);
+      const ports = rangeScrollports(range).map(({ port }) =>
+        [port.scrollTop, port.scrollHeight, port.clientHeight].join(":"));
+      const current = [rect?.top, rect?.height, ...ports].join("|");
+      quiet = current === previous ? quiet + 1 : 0;
+      previous = current;
+      if (rangeIsVisible(range)) {
+        steady += 1;
+        // Stay watching for a moment after the first visible frame: the host's
+        // fold batch can still move the page afterwards, and a match that goes
+        // off-screen then is what the reader reports as a broken jump.
+        if (steady >= 12 && quiet >= 4) return true;
+        continue;
+      }
+      steady = 0;
+      if (quiet < 6) continue;
+      if (!(await waitForTranscriptSettled(ticket))) return false;
       if (corrections >= 2) return false;
       corrections += 1;
       if (!(await revealRange(range, target, ticket))) return false;
+      quiet = 0;
     }
     return ticket === generation && range.startContainer.isConnected && rangeIsVisible(range);
   }
@@ -621,6 +679,7 @@ export function createJumper(deps: JumperDeps = {}): {
   /** Centre the actual text, not its potentially much taller paragraph or code block. */
   async function revealRange(range: Range, target: HTMLElement, ticket: number): Promise<boolean> {
     for (let attempt = 0; attempt < 3 && ticket === generation; attempt += 1) {
+      if (!(await waitForTranscriptSettled(ticket))) return false;
       if (!(await waitForLayoutStable(range, ticket))) return false;
       const ports = rangeScrollports(range);
       for (const port of activeScrollports.keys()) {
@@ -629,6 +688,10 @@ export function createJumper(deps: JumperDeps = {}): {
           activeScrollports.delete(port);
         }
       }
+      // Innermost first, then centre each outer port on the child port's box.
+      // Centring the text itself in the outer port would push the inner box
+      // off-screen and the next correction would send the page to the top.
+      let focus: Element | null = null;
       for (const { port, x, y } of ports) {
         if (ticket !== generation) return false;
         // Tell the host this movement is the reader's, not a layout clamp it
@@ -636,13 +699,18 @@ export function createJumper(deps: JumperDeps = {}): {
         // page-key plugin uses; without it the host's reading anchor wins.
         const EventCtor = port.ownerDocument.defaultView?.KeyboardEvent ?? KeyboardEvent;
         port.dispatchEvent(new EventCtor("keydown", { key: "PageDown", bubbles: false }));
-        const rect = rangeRect(range);
+        const rect = focus === null ? rangeRect(range) : focus.getBoundingClientRect();
         if (rect === null) return false;
         const bounds = port.getBoundingClientRect();
+        // Leave a small gap above a match that sits near the top of the loaded
+        // window: landing on exactly scrollTop 0 makes the host page in older
+        // history, which then shifts everything the reader just landed on.
+        const contentTop = port.scrollTop + rect.top - bounds.top;
+        const limit = port.scrollHeight - port.clientHeight;
         const top = y
           ? Math.min(
-              Math.max(0, port.scrollTop + rect.top + rect.height / 2 - bounds.top - port.clientHeight / 2),
-              port.scrollHeight - port.clientHeight,
+              Math.max(Math.min(HISTORY_EDGE_GAP, limit), contentTop - port.clientHeight / 2 + rect.height / 2),
+              limit,
             )
           : port.scrollTop;
         const left = x
@@ -651,6 +719,7 @@ export function createJumper(deps: JumperDeps = {}): {
               port.scrollWidth - port.clientWidth,
             )
           : port.scrollLeft;
+        focus = port;
         if (Math.abs(top - port.scrollTop) > 1 || Math.abs(left - port.scrollLeft) > 1) {
           activeScrollports.set(port, ticket);
           await animateScroll(port, top, left, ticket);

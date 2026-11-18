@@ -127,6 +127,12 @@ function surface(options: {
   return { doc, panel, scheduler, fetchSpy };
 }
 
+/** Build the value once, then keep handing back the same node. */
+function memo<T>(build: () => T): () => T {
+  let value: T | undefined;
+  return () => (value ??= build());
+}
+
 /** Type into the panel's input and let the debounce fire. */
 function typeInto(doc: Document, scheduler: ReturnType<typeof manualScheduler>, value: string): void {
   const input = doc.querySelector<HTMLInputElement>("[data-chat-search-input]");
@@ -419,6 +425,29 @@ describe("closing with the mouse", () => {
     toggle.dispatchEvent(new doc.defaultView!.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(doc.querySelector("[data-chat-search-panel]")).toBeNull();
   });
+
+  it("closes on Escape while focus is outside the panel", () => {
+    // The reader often clicks into the conversation to read the landed match.
+    // Escape is a panel-wide gesture, not an input-scoped one.
+    const { doc, panel } = surface();
+    panel.open();
+    const outside = doc.createElement("button");
+    doc.body.append(outside);
+    outside.focus();
+    doc.body.dispatchEvent(new doc.defaultView!.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(doc.querySelector("[data-chat-search-panel]")).toBeNull();
+  });
+
+  it("leaves Escape to a host menu or dialog that is on screen", () => {
+    const { doc, panel } = surface();
+    panel.open();
+    const dialog = doc.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    doc.body.append(dialog);
+    doc.body.dispatchEvent(new doc.defaultView!.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(doc.querySelector("[data-chat-search-panel]")).not.toBeNull();
+  });
 });
 
 describe("the counter's states", () => {
@@ -662,6 +691,30 @@ describe("a view with no transcript", () => {
   });
 });
 
+describe("a query settling", () => {
+  it("highlights without moving the page", async () => {
+    // The first host hit can live in unloaded history. Paging to it while the
+    // reader is still typing is what turned a search into a long scroll.
+    const scrolls: string[] = [];
+    const built = surface({
+      fetch: (async () => answer({ total: 9, hits: [{ seq: 3, turn: 3, text: "alpha" }] })) as unknown as typeof fetch,
+      transcript: memo(() => {
+        const host = built.doc.createElement("div");
+        const row = built.doc.createElement("p");
+        row.textContent = "alpha here";
+        Object.defineProperty(row, "scrollIntoView", { value: () => scrolls.push("row") });
+        host.append(row);
+        return host;
+      }),
+    });
+    built.panel.open();
+    typeInto(built.doc, built.scheduler, "alpha");
+    await settle();
+    expect(built.doc.querySelector("[data-chat-search-count]")?.textContent).toBe("1/9");
+    expect(scrolls).toEqual([]);
+  });
+});
+
 describe("stepping between hits", () => {
   /** A panel with three host hits loaded. */
   async function withHits(): Promise<{
@@ -669,6 +722,8 @@ describe("stepping between hits", () => {
     panel: ReturnType<typeof createPanel>;
     scheduler: ReturnType<typeof manualScheduler>;
   }> {
+    // The host count and the rendered window agree here, which is the state the
+    // arrows walk: stepping stays inside what is on screen.
     const built = surface({
       fetch: (async () =>
         answer({
@@ -679,6 +734,16 @@ describe("stepping between hits", () => {
             { seq: 3, turn: 3 },
           ],
         })) as unknown as typeof fetch,
+      transcript: memo(() => {
+        const host = built.doc.createElement("div");
+        for (const turn of [1, 2, 3]) {
+          const row = built.doc.createElement("p");
+          row.setAttribute("data-chat-turn", String(turn));
+          row.textContent = `alpha ${turn}`;
+          host.append(row);
+        }
+        return host;
+      }),
     });
     built.panel.open();
     typeInto(built.doc, built.scheduler, "alpha");
