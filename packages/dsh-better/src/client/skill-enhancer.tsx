@@ -363,6 +363,20 @@ function tokenBox(doc: Document, name: string): TokenBox | undefined {
   return undefined;
 }
 
+/** Re-anchor body-level hints when the composer changes width without a window resize. */
+function observeComposerGeometry(doc: Document, measure: () => void): () => void {
+  const view = doc.defaultView;
+  view?.addEventListener("resize", measure);
+  const observer = typeof view?.ResizeObserver === "function" ? new view.ResizeObserver(measure) : undefined;
+  for (const seat of doc.querySelectorAll("[data-composer-seat]")) {
+    if (seat.closest('[hidden], [aria-hidden="true"]') === null) observer?.observe(seat);
+  }
+  return () => {
+    observer?.disconnect();
+    view?.removeEventListener("resize", measure);
+  };
+}
+
 /** The viewport width, tolerating a document without a window. */
 function viewportWidth(doc: Document): number {
   return doc.defaultView?.innerWidth ?? 0;
@@ -866,10 +880,8 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
       }
       const measure = (): void => setBox(tokenBox(doc, hintName));
       measure();
-      const view = doc.defaultView;
-      view?.addEventListener("resize", measure);
-      return () => view?.removeEventListener("resize", measure);
-    }, [doc, hintName, draft]);
+      return observeComposerGeometry(doc, measure);
+    }, [doc, hintName, draft, sessionId]);
 
     // The hover timer. One entry/exit pair per token, cancelled on the way out so a
     // pointer sweeping across a line of text never opens anything.
@@ -1008,10 +1020,8 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
       }
       const measure = (): void => setParamBox(paramAnchorBox(doc));
       measure();
-      const view = doc.defaultView;
-      view?.addEventListener("resize", measure);
-      return () => view?.removeEventListener("resize", measure);
-    }, [doc, paramOpen, draft]);
+      return observeComposerGeometry(doc, measure);
+    }, [doc, paramOpen, draft, sessionId]);
 
     // The candidate list. Rebuilt whenever the token or the candidate set changes,
     // so the rows always match what has been typed; the click handlers read the
@@ -1131,10 +1141,8 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
       }
       const measure = (): void => setCatalogBox(paramAnchorBox(doc));
       measure();
-      const view = doc.defaultView;
-      view?.addEventListener("resize", measure);
-      return () => view?.removeEventListener("resize", measure);
-    }, [doc, catalogOpen, draft]);
+      return observeComposerGeometry(doc, measure);
+    }, [doc, catalogOpen, draft, sessionId]);
 
     // The highlighted row follows the list. A new query makes a new list, so the
     // highlight goes back to the first row rather than pointing at whatever used

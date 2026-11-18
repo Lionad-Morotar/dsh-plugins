@@ -260,12 +260,83 @@ describe("sidebar float outside click", () => {
     press(null);
     expect(controls.clicked).toBe(0);
   });
+
+  it("closes the visible session when a hidden expanded panel sorts first", () => {
+    const layout = fakeLayout();
+    const frame = fakeFrame();
+    const hidden = {
+      hidden: true,
+      parentElement: frame,
+      querySelector: () => ({ clicked: 0, click: () => undefined }),
+    };
+    const visible = {
+      parentElement: frame,
+      querySelector: () => ({ click: () => { visible.clicked += 1; } }),
+      clicked: 0,
+    };
+    const listeners: { type: string; listener: (event: SidebarFloatInputEvent) => void }[] = [];
+    const doc: SidebarFloatDocumentFace = {
+      querySelector: (selector) => {
+        if (selector === "[data-rightbar-col]") return { parentElement: frame };
+        if (selector === "[data-sidebar-right-panel][data-sidebar-right-open]") return hidden;
+        return null;
+      },
+      querySelectorAll: (selector) => selector === "[data-sidebar-right-panel][data-sidebar-right-open]" ? [hidden, visible] : [],
+      addEventListener: (type, listener) => listeners.push({ type, listener }),
+      removeEventListener: () => undefined,
+    };
+    installSidebarFloat({ layout, document: doc, storage: storageWith(true) });
+    const outside = { closest: () => null } as unknown as EventTarget;
+    listeners.find(entry => entry.type === "pointerdown")?.listener({ target: outside });
+    expect(visible.clicked).toBe(1);
+  });
+
+  it("closes the open session's panel when another session's toggle is mounted first", () => {
+    const layout = fakeLayout();
+    const frame = fakeFrame();
+    const stale = { clicked: 0, click: () => { stale.clicked += 1; } };
+    const active = { clicked: 0, click: () => { active.clicked += 1; } };
+    const panel = {
+      getAttribute: (name: string) => name === "data-sidebar-right-session" ? "session-active" : "push",
+      parentElement: frame,
+      querySelector: (selector: string) => selector === "[data-sidebar-right-toggle]" ? active : null,
+    };
+    const listeners: { type: string; listener: (event: SidebarFloatInputEvent) => void }[] = [];
+    const doc: SidebarFloatDocumentFace = {
+      querySelector: (selector) => {
+        if (selector === "[data-rightbar-col]") return { parentElement: frame };
+        if (selector === "[data-sidebar-right-panel][data-sidebar-right-open]") return panel;
+        if (selector === "[data-sidebar-right-toggle]") return stale;
+        return null;
+      },
+      addEventListener: (type, listener) => listeners.push({ type, listener }),
+      removeEventListener: () => undefined,
+    };
+    installSidebarFloat({ layout, document: doc, storage: storageWith(true) });
+    const outside = { closest: () => null } as unknown as EventTarget;
+    listeners.find(entry => entry.type === "pointerdown")?.listener({ target: outside });
+    expect(active.clicked).toBe(1);
+    expect(stale.clicked).toBe(0);
+  });
 });
 
 describe("sidebar float escape", () => {
   it("collapses the panel on Escape while it floats", () => {
     const layout = fakeLayout();
     const { doc, escape, prevented, controls } = fakeDocument({ getAttribute: () => "push" });
+    installSidebarFloat({ layout, document: doc, storage: storageWith(true) });
+
+    escape();
+    expect(controls.clicked).toBe(1);
+    expect(prevented()).toBe(true);
+  });
+
+  it("ignores the panel itself when it also has dialog semantics", () => {
+    const layout = fakeLayout();
+    const { doc, escape, prevented, controls } = fakeDocument({ getAttribute: () => "push" });
+    const panel = doc.querySelector("[data-sidebar-right-panel][data-sidebar-right-open]");
+    const query = doc.querySelector.bind(doc);
+    doc.querySelector = (selector) => selector.includes('[role="dialog"]') ? panel : query(selector);
     installSidebarFloat({ layout, document: doc, storage: storageWith(true) });
 
     escape();

@@ -90,6 +90,14 @@ describe("escape ownership", () => {
     expect(hasOpenPopup(doc([{ clientRects: 0 }]))).toBe(false);
   });
 
+  it("ignores a popup hidden by an ancestor or CSS visibility", () => {
+    const underHiddenAncestor = { closest: () => ({}), checkVisibility: () => true };
+    const cssHidden = { closest: () => null, checkVisibility: (options?: { visibilityProperty?: boolean }) => options?.visibilityProperty !== true };
+    for (const layer of [underHiddenAncestor, cssHidden]) {
+      expect(hasOpenPopup({ querySelector: () => layer, querySelectorAll: () => [layer] })).toBe(false);
+    }
+  });
+
   it("keeps Escape for a layer that is on screen", () => {
     expect(hasOpenPopup(doc([{ clientRects: 1 }]))).toBe(true);
     expect(hasOpenPopup(doc([{ hidden: true }, { clientRects: 1 }]))).toBe(true);

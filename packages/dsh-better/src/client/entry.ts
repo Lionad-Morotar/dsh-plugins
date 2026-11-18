@@ -70,6 +70,7 @@ import { installPanelGrow, type PanelGrowLayoutFace } from "./panel-grow-runtime
 import { readFloatDismiss, writeFloatDismiss } from "./float-dismiss.ts";
 import { readSidebarFloat, writeSidebarFloat } from "./sidebar-float.ts";
 import { installSidebarFloat } from "./sidebar-float-runtime.ts";
+import { installSidebarFloatComposer } from "./sidebar-float-composer.ts";
 import { CompactionStat } from "./compaction-stat.tsx";
 import { COMPACTION_ID, COMPACTION_ORDER, COMPACTION_SLOT } from "./compaction-registration.ts";
 import { installCompactionStyles } from "./compaction-styles.ts";
@@ -663,6 +664,11 @@ export const clientPlugin = {
         if (typeof stop === "function") stop();
       };
     }, "dsh-better: right panel presentation");
+
+    ctx.effect(
+      () => doc === undefined ? () => {} : installSidebarFloatComposer(doc),
+      "dsh-better: floating composer clearance",
+    );
 
     // The compression count beside the context meter. Nothing is injected: the
     // slot hands every entry `useProjection` and a namespace-bound `t`, which is

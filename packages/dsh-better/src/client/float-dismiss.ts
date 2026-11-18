@@ -137,13 +137,15 @@ export function isLayerOnScreen(node: unknown): boolean {
   const el = node as {
     hidden?: unknown;
     getAttribute?(name: string): string | null;
-    checkVisibility?(): boolean;
+    closest?(selector: string): unknown;
+    checkVisibility?(options?: { visibilityProperty?: boolean }): boolean;
     getClientRects?(): { readonly length: number };
   } | null;
   if (el === null || typeof el !== "object") return false;
   if (el.hidden === true) return false;
   if (typeof el.getAttribute === "function" && el.getAttribute("aria-hidden") === "true") return false;
-  if (typeof el.checkVisibility === "function") return el.checkVisibility();
+  if (el.closest?.('[hidden], [aria-hidden="true"]') != null) return false;
+  if (typeof el.checkVisibility === "function") return el.checkVisibility({ visibilityProperty: true });
   if (typeof el.getClientRects === "function") return el.getClientRects().length > 0;
   return true;
 }
@@ -157,14 +159,15 @@ export interface FloatPopupQuery {
 /**
  * Whether another layer is open and therefore owns the next Escape.
  * @param document - the document to look in.
+ * @param ignore - an already-open float that may also match `[role="dialog"]`.
  * @returns true only when at least one matched layer is on screen.
  */
-export function hasOpenPopup(document: FloatPopupQuery): boolean {
+export function hasOpenPopup(document: FloatPopupQuery, ignore?: unknown): boolean {
   if (typeof document.querySelectorAll === "function") {
-    return Array.from(document.querySelectorAll(FLOAT_POPUP_SELECTOR)).some(isLayerOnScreen);
+    return Array.from(document.querySelectorAll(FLOAT_POPUP_SELECTOR)).some(node => node !== ignore && isLayerOnScreen(node));
   }
   const only = document.querySelector(FLOAT_POPUP_SELECTOR);
-  return only !== null && isLayerOnScreen(only);
+  return only !== null && only !== ignore && isLayerOnScreen(only);
 }
 
 /**
@@ -178,6 +181,7 @@ export function hasOpenPopup(document: FloatPopupQuery): boolean {
  */
 export const FLOAT_SURFACE_SELECTOR = [
   "[data-dsh-float-surface]",
+  "[data-better-floatbar] [data-sidebar-right-panel][data-sidebar-right-open]",
   "[data-side]",
   '[role="menu"]',
   '[role="listbox"]',

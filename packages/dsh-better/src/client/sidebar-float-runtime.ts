@@ -26,7 +26,7 @@
  * wrapper beside it keeps working exactly as before.
  */
 
-import { closestFrom, hasOpenPopup, isOutsideFloats, readFloatDismiss } from "./float-dismiss.ts";
+import { closestFrom, hasOpenPopup, isLayerOnScreen, isOutsideFloats, readFloatDismiss } from "./float-dismiss.ts";
 import { readSidebarFloat, type SidebarFloatStorage } from "./sidebar-float.ts";
 
 /** The right column: its parent is the frame that owns the grid. */
@@ -109,6 +109,8 @@ export interface SidebarFloatElementFace {
   getAttribute?(name: string): string | null;
   setAttribute?(name: string, value: string): void;
   removeAttribute?(name: string): void;
+  querySelector?(selector: string): SidebarFloatElementFace | null;
+  closest?(selector: string): SidebarFloatElementFace | null;
   click?(): void;
   readonly parentElement?: SidebarFloatElementFace | null;
 }
@@ -122,6 +124,7 @@ export interface SidebarFloatEventTarget {
 /** The document surface: the panel, the frame around it, and the sheet's home. */
 export interface SidebarFloatDocumentFace extends SidebarFloatEventTarget {
   querySelector(selector: string): SidebarFloatElementFace | null;
+  querySelectorAll?(selector: string): ArrayLike<SidebarFloatElementFace>;
   createElement?(tag: string): { id: string; textContent: string | null };
   head?: { appendChild(node: unknown): void };
   getElementById?(id: string): unknown;
@@ -157,6 +160,7 @@ export function installSidebarFloat(deps: SidebarFloatDeps): () => void {
   const previousOpen = layout.openRightbar;
   const previousClose = layout.closeRightbar;
   let disposed = false;
+  const view = doc.defaultView ?? doc;
 
   /**
    * The dismissal rule.
@@ -172,14 +176,14 @@ export function installSidebarFloat(deps: SidebarFloatDeps): () => void {
     // reader using the page, not a gesture against the panel.
     if (!readSidebarFloat(storage).float) return;
     if (!readFloatDismiss(storage).dismissOnOutsideClick) return;
-    if (doc.querySelector(OPEN_PANEL) === null) return;
+    const panel = findVisibleOpenPanel(doc);
+    if (panel === null) return;
     if (closestFrom(event.target, "[data-sidebar-right-expand]")) return;
     if (!isOutsideFloats(event.target)) return;
-    doc.querySelector(TOGGLE_CONTROL)?.click?.();
+    toggleForPanel(doc, panel)?.click?.();
   };
   // Window capture, not document: it is the first stop on the way down, so a
   // host that stops the press at its own root still reaches this rule.
-  const view = doc.defaultView ?? doc;
   view.addEventListener?.("pointerdown", onPointerDown, true);
 
   /**
@@ -194,18 +198,21 @@ export function installSidebarFloat(deps: SidebarFloatDeps): () => void {
     if (event.key !== "Escape") return;
     if (event.defaultPrevented === true || event.isComposing === true) return;
     if (!readSidebarFloat(storage).float) return;
-    if (doc.querySelector(OPEN_PANEL) === null) return;
-    if (hasOpenPopup(doc)) return;
+    const panel = findVisibleOpenPanel(doc);
+    if (panel === null) return;
+    if (hasOpenPopup(doc, panel)) return;
+    const toggle = toggleForPanel(doc, panel);
+    if (typeof toggle?.click !== "function") return;
     event.preventDefault?.();
     event.stopPropagation?.();
-    doc.querySelector(TOGGLE_CONTROL)?.click?.();
+    toggle.click();
   };
   view.addEventListener?.("keydown", onKeyDown, true);
 
   const openRightbar = (track: boolean, fullscreen: boolean): void => {
     const floating = readSidebarFloat(storage).float;
     previousOpen.call(layout, floating ? false : track, fullscreen);
-    if (floating) markFrame(doc);
+    if (floating) markFrame(doc, findVisibleOpenPanel(doc) ?? undefined);
     else unmarkFrame(doc);
   };
 
@@ -223,7 +230,7 @@ export function installSidebarFloat(deps: SidebarFloatDeps): () => void {
   // report the floating presentation once so the panel is not left holding a
   // column until the user closes and reopens it. Reading the presentation off
   // the DOM rather than assuming "normal" keeps a fullscreen panel fullscreen.
-  const alreadyOpen = doc.querySelector(OPEN_PANEL);
+  const alreadyOpen = findVisibleOpenPanel(doc);
   if (alreadyOpen !== null && readSidebarFloat(storage).float) {
     openRightbar(false, alreadyOpen.getAttribute?.("data-sidebar-right-panel") === "fullscreen");
   }
@@ -240,6 +247,22 @@ export function installSidebarFloat(deps: SidebarFloatDeps): () => void {
   };
 }
 
+/**
+ * The host retains expanded panels for background sessions. `open` therefore
+ * means "expanded for that session", not "the panel the reader can see".
+ */
+function findVisibleOpenPanel(doc: SidebarFloatDocumentFace): SidebarFloatElementFace | null {
+  const panels = typeof doc.querySelectorAll === "function"
+    ? Array.from(doc.querySelectorAll(OPEN_PANEL))
+    : [doc.querySelector(OPEN_PANEL)].filter((panel): panel is SidebarFloatElementFace => panel !== null);
+  return panels.find(isLayerOnScreen) ?? null;
+}
+
+/** The current host nests its control in the session panel; older hosts may not expose a query method. */
+function toggleForPanel(doc: SidebarFloatDocumentFace, panel: SidebarFloatElementFace): SidebarFloatElementFace | null {
+  return typeof panel.querySelector === "function" ? panel.querySelector(TOGGLE_CONTROL) : doc.querySelector(TOGGLE_CONTROL);
+}
+
 /** The install record still on a layout instance, when it is present and well formed. */
 function installationOf(layout: SidebarFloatLayoutFace): SidebarFloatInstallation | undefined {
   const value = (layout as SidebarFloatLayoutFace & { readonly [key: symbol]: unknown })[INSTALLED];
@@ -249,21 +272,32 @@ function installationOf(layout: SidebarFloatLayoutFace): SidebarFloatInstallatio
   return record as SidebarFloatInstallation;
 }
 
-/** Mark the frame and make sure the sheet is there; a frame that is not rendered yet is not an error. */
-function markFrame(doc: SidebarFloatDocumentFace): void {
-  const frame = doc.querySelector(RIGHTBAR_COLUMN)?.parentElement;
+/** Mark only the visible session's frame and panel; retained sessions stay inert. */
+function markFrame(doc: SidebarFloatDocumentFace, panel?: SidebarFloatElementFace): void {
+  const column = panel?.closest?.(RIGHTBAR_COLUMN) ?? doc.querySelector(RIGHTBAR_COLUMN);
+  const frame = column?.parentElement;
   if (frame === undefined || frame === null) return;
+  unmarkFrame(doc);
   installSheet(doc);
   frame.setAttribute?.(FRAME_MARK, "");
-  // The dismissal rule treats every float as "inside", so the panel has to
-  // carry the marker its sibling (the terminal card) carries too.
-  doc.querySelector(OPEN_PANEL)?.setAttribute?.(SURFACE_MARK, "");
+  panel?.setAttribute?.(SURFACE_MARK, "");
 }
 
-/** Drop the mark; the sheet stays installed for the next open. */
+/** Drop every mark; the sheet stays installed for the next open. */
 function unmarkFrame(doc: SidebarFloatDocumentFace): void {
-  doc.querySelector(RIGHTBAR_COLUMN)?.parentElement?.removeAttribute?.(FRAME_MARK);
-  doc.querySelector(SURFACE_SELECTOR)?.removeAttribute?.(SURFACE_MARK);
+  const frames = typeof doc.querySelectorAll === "function"
+    ? Array.from(doc.querySelectorAll(`[${FRAME_MARK}]`))
+    : [doc.querySelector(`[${FRAME_MARK}]`)].filter((frame): frame is SidebarFloatElementFace => frame !== null);
+  if (frames.length > 0) {
+    for (const frame of frames) frame.removeAttribute?.(FRAME_MARK);
+  } else {
+    doc.querySelector(RIGHTBAR_COLUMN)?.parentElement?.removeAttribute?.(FRAME_MARK);
+  }
+
+  const panels = typeof doc.querySelectorAll === "function"
+    ? Array.from(doc.querySelectorAll(SURFACE_SELECTOR))
+    : [doc.querySelector(SURFACE_SELECTOR)].filter((panel): panel is SidebarFloatElementFace => panel !== null);
+  for (const panel of panels) panel.removeAttribute?.(SURFACE_MARK);
 }
 
 /** Put the sheet in the document once; a second install reuses the same tag. */
