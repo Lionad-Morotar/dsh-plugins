@@ -602,6 +602,19 @@ describe("HistoryPane columns", () => {
     expect(store.getItem(HISTORY_COLUMNS_KEY)).toBeNull();
   });
 
+  it("updates the accessible value when a column is reset by double-click", async () => {
+    const store = memoryStorage({ [HISTORY_COLUMNS_KEY]: JSON.stringify({ time: 120, hash: 100 }) });
+    await mount({ storage: store });
+    const separator = handle("time");
+    await act(async () => separator.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    await act(async () => {
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(columnWidth("time")).toBe("84px");
+    expect(separator.getAttribute("aria-valuenow")).toBe("84");
+    expect(store.getItem(HISTORY_COLUMNS_KEY)).toBe(JSON.stringify({ hash: 100 }));
+  });
+
   it("resets only the column whose handle was pressed", async () => {
     const store = memoryStorage({ [HISTORY_COLUMNS_KEY]: JSON.stringify({ time: 120, hash: 100 }) });
     await mount({ storage: store });
@@ -655,15 +668,41 @@ describe("HistoryPane columns", () => {
     await act(async () => {
       separator.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, clientX: 300, button: 0, bubbles: true }));
       separator.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, clientX: 340, bubbles: true }));
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
     });
     // Moving only changes state; the store is untouched until the pointer rests.
     expect(store.getItem(HISTORY_COLUMNS_KEY)).toBeNull();
     expect(columnWidth("time")).toBe(`${String(DEFAULT_HISTORY_COLUMN_WIDTHS.time + 40)}px`);
+    expect(separator.getAttribute("aria-valuenow")).toBe(String(DEFAULT_HISTORY_COLUMN_WIDTHS.time + 40));
 
     await act(async () => {
       separator.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, clientX: 340, bubbles: true }));
     });
     expect(store.getItem(HISTORY_COLUMNS_KEY)).toBe(JSON.stringify({ time: DEFAULT_HISTORY_COLUMN_WIDTHS.time + 40 }));
+  });
+
+  it.each(["pointercancel", "lostpointercapture"])("restores the column on %s", async type => {
+    const store = memoryStorage({ [HISTORY_COLUMNS_KEY]: JSON.stringify({ time: 120, hash: 100 }) });
+    await mount({ storage: store });
+    const separator = handle("time");
+    separator.setPointerCapture = () => undefined;
+    separator.releasePointerCapture = () => undefined;
+    await act(async () => {
+      separator.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, clientX: 300, button: 0, bubbles: true }));
+      separator.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, clientX: 330, bubbles: true }));
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(columnWidth("time")).toBe("150px");
+    await act(async () => {
+      separator.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX: 330, bubbles: true }));
+    });
+    expect(columnWidth("time")).toBe("120px");
+    expect(columnWidth("hash")).toBe("100px");
+    await act(async () => {
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(separator.getAttribute("aria-valuenow")).toBe("120");
+    expect(store.getItem(HISTORY_COLUMNS_KEY)).toBe(JSON.stringify({ time: 120, hash: 100 }));
   });
 
   it("undoes a drag that lands back where it began instead of pinning the pixels", async () => {
@@ -690,11 +729,13 @@ describe("HistoryPane columns", () => {
     await act(async () => {
       separator.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, clientX: 300, button: 0, bubbles: true }));
     });
-    expect(document.body.classList.contains("gx-col-resizing")).toBe(true);
+    expect(document.body.classList.contains("dsh-resize-dragging")).toBe(true);
+    expect(document.body.classList.contains("dsh-resize-x")).toBe(true);
     await act(async () => {
       separator.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, clientX: 300, bubbles: true }));
     });
-    expect(document.body.classList.contains("gx-col-resizing")).toBe(false);
+    expect(document.body.classList.contains("dsh-resize-dragging")).toBe(false);
+    expect(document.body.classList.contains("dsh-resize-x")).toBe(false);
   });
 });
 
