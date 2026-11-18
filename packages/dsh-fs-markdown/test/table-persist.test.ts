@@ -7,7 +7,7 @@
  * a reopen of the same path paints the saved width, another file's table is
  * untouched, and a reset gesture reaches the store. jsdom has no layout, so a
  * drag that starts nowhere reads the 120px fallback base, never a measured
- * cell; the gesture itself is driven with real MouseEvents.
+ * cell; the gesture is driven with pointer events.
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -80,16 +80,10 @@ describe("EditorBody table column persistence", () => {
     // the whole swap. Fresh per test: leftovers cannot leak across files.
     storage = new MemoryStorage();
     vi.stubGlobal("localStorage", storage);
-    // Pin the mouse gesture path: this suite drives MouseEvents, and the
-    // jsdom build carries a PointerEvent constructor the real browser match
-    // would route the drag through instead.
-    vi.stubGlobal("PointerEvent", undefined);
   });
 
   afterEach(async () => {
     await unmountBody();
-    // Close any drag a test left live, so document listeners cannot leak.
-    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
     vi.unstubAllGlobals();
   });
 
@@ -127,9 +121,12 @@ describe("EditorBody table column persistence", () => {
 
   /** Drag one edge from `from` to `to` and let it rest there. */
   function dragColumn(index: number, from: number, to: number): void {
-    handleOf(index).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: from }));
-    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: to }));
-    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: to }));
+    const handle = handleOf(index);
+    handle.setPointerCapture = vi.fn();
+    handle.releasePointerCapture = vi.fn();
+    handle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: from, pointerId: 1 }));
+    handle.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: to, pointerId: 1 }));
+    handle.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX: to, pointerId: 1 }));
   }
 
   it("paints a reading-mode table with resizable column handles", async () => {

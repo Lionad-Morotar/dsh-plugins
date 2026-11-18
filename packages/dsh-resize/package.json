@@ -1,0 +1,23 @@
+{
+  "name": "dsh-resize",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DOM-free resize core shared by DeepSeek Harness panels and workbench surfaces",
+  "license": "MIT",
+  "author": "Lionad <1806234223@qq.com>",
+  "exports": {
+    "./elastic.ts": "./src/elastic.ts",
+    "./session.ts": "./src/session.ts",
+    "./keys.ts": "./src/keys.ts",
+    "./index.ts": "./src/index.ts",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}

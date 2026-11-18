@@ -14,9 +14,9 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
 } from "react";
+
+import { attachResizeHandle, type ResizeBounds, type ResizeHandleSpec } from "dsh-resize/index.ts";
 
 import { ChangesPane } from "./changes-pane.tsx";
 import { getBranchStore, type BranchStoreFace } from "./branch-store.ts";
@@ -67,9 +67,6 @@ import {
 import {
   LEFT_COLUMN_MAX_WIDTH,
   LEFT_COLUMN_MIN_WIDTH,
-  clampLeftColumnWidth,
-  dragReturnedToBase,
-  paneResizeKeyAction,
   readLeftColumnWidth,
   resetLeftColumnWidth,
   saveLeftColumnWidth,
@@ -78,12 +75,9 @@ import {
 import { readSidebarCollapsed, writeSidebarCollapsed } from "dsh-workbench-core/sidebar-collapse.ts";
 import {
   DEFAULT_DETAIL_PERCENT,
-  DETAIL_MAX_PERCENT,
   DETAIL_MIN_HEIGHT,
-  DETAIL_MIN_PERCENT,
   FALLBACK_COLUMN_HEIGHT,
   clampDetailPixels,
-  detailResizeKeyAction,
   percentFromPixels,
   pixelsFromPercent,
   readDetailHeight,
@@ -427,6 +421,144 @@ function StateBlock({
   );
 }
 
+interface PaneResizeProps {
+  readonly width: number | null;
+  readonly storage: PaneWidthStorage | null;
+  readonly t: Translate;
+  readonly onWidth: (width: number | null) => void;
+}
+
+function PaneResizeHandle(props: PaneResizeProps) {
+  const nodeRef = useRef<HTMLDivElement | null>(null);
+  const specRef = useRef(props);
+  specRef.current = props;
+  const restRef = useRef<number | null | undefined>(undefined);
+  const proxyRef = useRef<ResizeHandleSpec | null>(null);
+
+  if (proxyRef.current === null) {
+    const current = () => specRef.current;
+    proxyRef.current = {
+      axis: "x",
+      direction: 1,
+      bounds: (): ResizeBounds => ({ min: LEFT_COLUMN_MIN_WIDTH, max: LEFT_COLUMN_MAX_WIDTH }),
+      measure: (): number => {
+        restRef.current = current().width;
+        const pane = nodeRef.current?.previousElementSibling;
+        const measured = pane instanceof HTMLElement ? pane.getBoundingClientRect().width : 0;
+        return measured === 0 ? (current().width ?? LEFT_COLUMN_MIN_WIDTH) : measured;
+      },
+      value: (): number | null => current().width,
+      preview: value => current().onWidth(value),
+      commit: value => {
+        const spec = current();
+        spec.onWidth(saveLeftColumnWidth(spec.storage, value));
+        restRef.current = undefined;
+      },
+      restore: (rest: number | null) => {
+        current().onWidth(rest);
+        restRef.current = undefined;
+      },
+      onReset: () => {
+        const spec = current();
+        resetLeftColumnWidth(spec.storage);
+        spec.onWidth(null);
+        restRef.current = undefined;
+      },
+      disabled: stackedLayout,
+      get label(): string {
+        return current().t("pane.resize");
+      },
+      valuemin: LEFT_COLUMN_MIN_WIDTH,
+      valuemax: LEFT_COLUMN_MAX_WIDTH,
+    };
+  }
+
+  useEffect(() => {
+    const node = nodeRef.current;
+    const proxy = proxyRef.current;
+    if (node === null || proxy === null) return undefined;
+    return attachResizeHandle(node, proxy);
+  }, []);
+
+  return <div ref={nodeRef} className="gx-pane-handle" title={props.t("pane.resizeHint")} tabIndex={0} data-testid="gx-pane-handle" />;
+}
+
+interface DetailResizeProps {
+  readonly height: number | null;
+  readonly storage: PaneWidthStorage | null;
+  readonly t: Translate;
+  readonly onHeight: (height: number | null) => void;
+}
+
+function DetailResizeHandle(props: DetailResizeProps) {
+  const nodeRef = useRef<HTMLDivElement | null>(null);
+  const specRef = useRef(props);
+  specRef.current = props;
+  const restRef = useRef<number | null | undefined>(undefined);
+  const gestureColumnRef = useRef<number | undefined>(undefined);
+  const proxyRef = useRef<ResizeHandleSpec | null>(null);
+
+  if (proxyRef.current === null) {
+    const current = () => specRef.current;
+    const columnHeight = (): number => nodeRef.current?.parentElement?.getBoundingClientRect().height || FALLBACK_COLUMN_HEIGHT;
+    const currentPixels = (): number => {
+      const column = columnHeight();
+      const detail = nodeRef.current?.nextElementSibling;
+      const measured = detail instanceof HTMLElement ? detail.getBoundingClientRect().height : 0;
+      return measured || clampDetailPixels(pixelsFromPercent(current().height ?? DEFAULT_DETAIL_PERCENT, column), column);
+    };
+    proxyRef.current = {
+      axis: "y",
+      direction: -1,
+      bounds: (): ResizeBounds => {
+        const column = columnHeight();
+        return { min: clampDetailPixels(DETAIL_MIN_HEIGHT, column), max: clampDetailPixels(column, column) };
+      },
+      measure: (): number => {
+        restRef.current = current().height;
+        gestureColumnRef.current = columnHeight();
+        return currentPixels();
+      },
+      value: (): number => currentPixels(),
+      preview: value => current().onHeight(percentFromPixels(value, gestureColumnRef.current ?? columnHeight())),
+      commit: value => {
+        const spec = current();
+        const height = percentFromPixels(value, gestureColumnRef.current ?? columnHeight());
+        spec.onHeight(saveDetailHeight(spec.storage, height));
+        restRef.current = undefined;
+        gestureColumnRef.current = undefined;
+      },
+      restore: () => {
+        // The detail share is stored as a percentage, while the shared spec
+        // speaks pixels: the pre-drag share is remembered here, not passed in.
+        current().onHeight(restRef.current === undefined ? current().height : restRef.current);
+        restRef.current = undefined;
+        gestureColumnRef.current = undefined;
+      },
+      onReset: () => {
+        const spec = current();
+        resetDetailHeight(spec.storage);
+        spec.onHeight(null);
+        restRef.current = undefined;
+        gestureColumnRef.current = undefined;
+      },
+      limit: 12,
+      get label(): string {
+        return current().t("detail.resize");
+      },
+    };
+  }
+
+  useEffect(() => {
+    const node = nodeRef.current;
+    const proxy = proxyRef.current;
+    if (node === null || proxy === null) return undefined;
+    return attachResizeHandle(node, proxy);
+  }, []);
+
+  return <div ref={nodeRef} className="gx-row-handle" title={props.t("detail.resizeHint")} tabIndex={0} data-testid="gx-row-handle" />;
+}
+
 /**
  * Build the view component for one mount.
  * @param wiring - the core service, contract version, copy and Remote resolver.
@@ -555,13 +687,6 @@ export function createGitExplorerView(wiring: ViewWiring) {
     // is written once at drag rest.
     const paneStorage = useMemo(() => paneWidthStorage(), []);
     const [leftWidth, setLeftWidth] = useState<number | null>(() => readLeftColumnWidth(paneStorage));
-    const handleRef = useRef<HTMLDivElement | null>(null);
-    // `restWidth` is the width state at drag start: what a drag that lands
-    // back where it began must restore, so a persisted pixel count survives
-    // its own no-op drag and an unpinned session stays fluid.
-    const dragRef = useRef<{ pointerId: number; startX: number; baseWidth: number; restWidth: number | null } | null>(
-      null,
-    );
 
     // The left column's collapse, remembered per workspace. The workspace key
     // is the repository root the snapshot reports; a snapshot that has not
@@ -581,14 +706,6 @@ export function createGitExplorerView(wiring: ViewWiring) {
     // share (not pixels) is what gets stored, so the split survives a window
     // resize instead of turning a tall screen's drag into a short one's fate.
     const [detailHeight, setDetailHeight] = useState<number | null>(() => readDetailHeight(paneStorage));
-    const rowHandleRef = useRef<HTMLDivElement | null>(null);
-    const rowDragRef = useRef<{
-      pointerId: number;
-      startY: number;
-      baseHeight: number;
-      columnHeight: number;
-      restHeight: number | null;
-    } | null>(null);
 
     /** Re-read the snapshot: history, refs, worktree and branch counts. */
     const refresh = useCallback((): void => setReloadToken(token => token + 1), []);
@@ -823,226 +940,6 @@ export function createGitExplorerView(wiring: ViewWiring) {
     }, []);
 
     const closeCommitActionForm = useCallback((): void => setCommitAction(null), []);
-
-    // The left column's divider. The pane left of the handle is the baseline:
-    // the fluid default has no number in state, so a drag measures the
-    // rendered box and works in pixel deltas from there.
-    const beginPaneDrag = useCallback(
-      (event: ReactPointerEvent<HTMLDivElement>): void => {
-        if (event.button !== 0 || dragRef.current !== null || stackedLayout()) return;
-        const pane = handleRef.current?.previousElementSibling;
-        if (!(pane instanceof HTMLElement)) return;
-        try {
-          event.currentTarget.setPointerCapture(event.pointerId);
-        } catch {
-          return; // Without capture a pointer leaving the window strands the drag.
-        }
-        dragRef.current = {
-          pointerId: event.pointerId,
-          startX: event.clientX,
-          baseWidth: pane.getBoundingClientRect().width,
-          restWidth: leftWidth,
-        };
-        document.body.classList.add("gx-pane-resizing");
-      },
-      [leftWidth],
-    );
-
-    const movePaneDrag = useCallback((event: ReactPointerEvent<HTMLDivElement>): void => {
-      const drag = dragRef.current;
-      if (drag === null || drag.pointerId !== event.pointerId) return;
-      setLeftWidth(clampLeftColumnWidth(drag.baseWidth + event.clientX - drag.startX));
-    }, []);
-
-    const endPaneDrag = useCallback(
-      (event: ReactPointerEvent<HTMLDivElement>): void => {
-        const drag = dragRef.current;
-        if (drag === null || drag.pointerId !== event.pointerId) return;
-        dragRef.current = null;
-        document.body.classList.remove("gx-pane-resizing");
-        try {
-          event.currentTarget.releasePointerCapture(event.pointerId);
-        } catch {
-          // Capture is already gone; pointercancel beats this handler here.
-        }
-        const width = drag.baseWidth + event.clientX - drag.startX;
-        // The moves already pinned transient pixels into state; a drag that
-        // lands back where it began must undo that, or the fluid default
-        // stays lost for the rest of the session.
-        if (dragReturnedToBase(width, drag.baseWidth)) {
-          setLeftWidth(drag.restWidth);
-          return;
-        }
-        setLeftWidth(saveLeftColumnWidth(paneStorage, width));
-      },
-      [paneStorage],
-    );
-
-    const resetPaneWidth = useCallback((): void => {
-      resetLeftColumnWidth(paneStorage);
-      setLeftWidth(null);
-    }, [paneStorage]);
-
-    // Keyboard parity for the separator. A fluid pane has no number in
-    // state, so a nudge measures the rendered box and steps from what is on
-    // screen; preventDefault keeps the arrows from scrolling the list.
-    const onPaneHandleKeyDown = useCallback(
-      (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-        if (event.nativeEvent.isComposing) return;
-        const action = paneResizeKeyAction(
-          event.key,
-          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey,
-        );
-        if (action === null) return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (action.kind === "reset") {
-          resetPaneWidth();
-          return;
-        }
-        if (action.kind === "min" || action.kind === "max") {
-          const bound = action.kind === "min" ? LEFT_COLUMN_MIN_WIDTH : LEFT_COLUMN_MAX_WIDTH;
-          setLeftWidth(saveLeftColumnWidth(paneStorage, bound));
-          return;
-        }
-        const pane = handleRef.current?.previousElementSibling;
-        const current =
-          pane instanceof HTMLElement ? pane.getBoundingClientRect().width : (leftWidth ?? LEFT_COLUMN_MIN_WIDTH);
-        setLeftWidth(saveLeftColumnWidth(paneStorage, current + action.delta));
-      },
-      [paneStorage, resetPaneWidth, leftWidth],
-    );
-
-    /** Measure the column the row separator divides; 0 when it is not laid out. */
-    const measureColumn = useCallback((): number => {
-      const column = rowHandleRef.current?.parentElement;
-      return column instanceof HTMLElement ? column.getBoundingClientRect().height : 0;
-    }, []);
-
-    /**
-     * The column height to reason about: its rendered box, or a plausible one
-     * when nothing was laid out (a hidden mount, jsdom). The clamps need a
-     * height, and refusing to nudge because the box measures zero would make
-     * the keyboard silently dead rather than merely approximate.
-     */
-    const columnHeight = useCallback((): number => measureColumn() || FALLBACK_COLUMN_HEIGHT, [measureColumn]);
-
-    /** The detail pane's height right now, measured rather than assumed. */
-    const currentDetailHeight = useCallback((): number => {
-      const height = columnHeight();
-      const stored = detailHeight === null ? DEFAULT_DETAIL_PERCENT : detailHeight;
-      return clampDetailPixels(pixelsFromPercent(stored, height), height);
-    }, [columnHeight, detailHeight]);
-
-    // The row divider between history and detail. Height is the axis here, so
-    // the drag reads clientY and the pane above the handle is the baseline: a
-    // downward move shrinks the detail pane sitting under the handle.
-    const beginRowDrag = useCallback(
-      (event: ReactPointerEvent<HTMLDivElement>): void => {
-        if (event.button !== 0 || rowDragRef.current !== null) return;
-        const column = rowHandleRef.current?.parentElement;
-        if (!(column instanceof HTMLElement)) return;
-        const detail = rowHandleRef.current?.nextElementSibling;
-        if (!(detail instanceof HTMLElement)) return;
-        try {
-          event.currentTarget.setPointerCapture(event.pointerId);
-        } catch {
-          return; // Without capture a pointer leaving the window strands the drag.
-        }
-        rowDragRef.current = {
-          pointerId: event.pointerId,
-          startY: event.clientY,
-          baseHeight: detail.getBoundingClientRect().height,
-          // A column that measures zero has no shared axis to divide; the drag
-          // then works against the same fallback the keyboard uses, so the
-          // gesture stays proportional instead of pinning every share to 0.
-          columnHeight: column.getBoundingClientRect().height || FALLBACK_COLUMN_HEIGHT,
-          restHeight: detailHeight,
-        };
-        document.body.classList.add("gx-row-resizing");
-      },
-      [detailHeight],
-    );
-
-    const moveRowDrag = useCallback((event: ReactPointerEvent<HTMLDivElement>): void => {
-      const drag = rowDragRef.current;
-      if (drag === null || drag.pointerId !== event.pointerId) return;
-      const height = clampDetailPixels(drag.baseHeight - (event.clientY - drag.startY), drag.columnHeight);
-      setDetailHeight(percentFromPixels(height, drag.columnHeight));
-    }, []);
-
-    const endRowDrag = useCallback(
-      (event: ReactPointerEvent<HTMLDivElement>): void => {
-        const drag = rowDragRef.current;
-        if (drag === null || drag.pointerId !== event.pointerId) return;
-        rowDragRef.current = null;
-        document.body.classList.remove("gx-row-resizing");
-        try {
-          event.currentTarget.releasePointerCapture(event.pointerId);
-        } catch {
-          // Capture is already gone; pointercancel beats this handler here.
-        }
-        const height = clampDetailPixels(drag.baseHeight - (event.clientY - drag.startY), drag.columnHeight);
-        // A drag that lands back where it began expresses no new intent: the
-        // transient percentages the moves pinned into state are undone and the
-        // stylesheet default stays for the rest of the session.
-        if (dragReturnedToBase(height, drag.baseHeight)) {
-          setDetailHeight(drag.restHeight);
-          return;
-        }
-        setDetailHeight(saveDetailHeight(paneStorage, percentFromPixels(height, drag.columnHeight)));
-      },
-      [paneStorage],
-    );
-
-    const resetDetailPane = useCallback((): void => {
-      resetDetailHeight(paneStorage);
-      setDetailHeight(null);
-    }, [paneStorage]);
-
-    // Keyboard parity for the row separator. The pane is stored as a share of
-    // the column, so a nudge converts through the measured height, steps in
-    // pixels and converts back; preventDefault keeps the arrows from scrolling
-    // the list under the focus ring.
-    const onRowHandleKeyDown = useCallback(
-      (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-        if (event.nativeEvent.isComposing) return;
-        const action = detailResizeKeyAction(
-          event.key,
-          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey,
-        );
-        if (action === null) return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (action.kind === "reset") {
-          resetDetailPane();
-          return;
-        }
-        const height = columnHeight();
-        if (action.kind === "min" || action.kind === "max") {
-          // The bounds are the same pixel clamp the drag obeys, converted to
-          // shares: a stored 6% would render at the pane's 180px floor, so
-          // publishing the raw storage bound would promise a height the box
-          // never takes.
-          const target = action.kind === "min" ? clampDetailPixels(DETAIL_MIN_HEIGHT, height) : clampDetailPixels(height, height);
-          setDetailHeight(saveDetailHeight(paneStorage, percentFromPixels(target, height)));
-          return;
-        }
-        const next = clampDetailPixels(currentDetailHeight() + action.delta, height);
-        setDetailHeight(saveDetailHeight(paneStorage, percentFromPixels(next, height)));
-      },
-      [columnHeight, currentDetailHeight, paneStorage, resetDetailPane],
-    );
-
-    // A drag that outlives this mount (view switched mid-gesture) must not
-    // leave the document-level resizing class behind.
-    useEffect(
-      () => () => {
-        if (dragRef.current !== null) document.body.classList.remove("gx-pane-resizing");
-        if (rowDragRef.current !== null) document.body.classList.remove("gx-row-resizing");
-      },
-      [],
-    );
 
     // The shell hands the selected-view opener to the entry. Binding it here is
     // what lets a jump from the changes pane land in fs-explorer for this very
@@ -1767,26 +1664,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
                     </button>
                   }
                 />
-                <div
-                  ref={handleRef}
-                  className="gx-pane-handle"
-                  role="separator"
-                  aria-orientation="vertical"
-                  aria-label={t("pane.resize")}
-                  aria-valuemin={LEFT_COLUMN_MIN_WIDTH}
-                  aria-valuemax={LEFT_COLUMN_MAX_WIDTH}
-                  aria-valuenow={leftWidth ?? undefined}
-                  title={t("pane.resizeHint")}
-                  tabIndex={0}
-                  data-testid="gx-pane-handle"
-                  onPointerDown={beginPaneDrag}
-                  onPointerMove={movePaneDrag}
-                  onPointerUp={endPaneDrag}
-                  onPointerCancel={endPaneDrag}
-                  onLostPointerCapture={endPaneDrag}
-                  onKeyDown={onPaneHandleKeyDown}
-                  onDoubleClick={resetPaneWidth}
-                />
+                <PaneResizeHandle width={leftWidth} storage={paneStorage} t={t} onWidth={setLeftWidth} />
               </>
             )}
             <div
@@ -1826,26 +1704,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
                     }
                   : {})}
               />
-              <div
-                ref={rowHandleRef}
-                className="gx-row-handle"
-                role="separator"
-                aria-orientation="horizontal"
-                aria-label={t("detail.resize")}
-                aria-valuemin={DETAIL_MIN_PERCENT}
-                aria-valuemax={DETAIL_MAX_PERCENT}
-                aria-valuenow={detailHeight ?? undefined}
-                title={t("detail.resizeHint")}
-                tabIndex={0}
-                data-testid="gx-row-handle"
-                onPointerDown={beginRowDrag}
-                onPointerMove={moveRowDrag}
-                onPointerUp={endRowDrag}
-                onPointerCancel={endRowDrag}
-                onLostPointerCapture={endRowDrag}
-                onKeyDown={onRowHandleKeyDown}
-                onDoubleClick={resetDetailPane}
-              />
+              <DetailResizeHandle height={detailHeight} storage={paneStorage} t={t} onHeight={setDetailHeight} />
               {selected === UNCOMMITTED && workingTree !== undefined ? (
                 <WorkingTreePane groups={workingTree.groups} stats={workingTree.stats} t={t} onOpen={onOpenFile} />
               ) : (

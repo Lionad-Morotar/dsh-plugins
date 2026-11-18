@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createFsExplorerView, type WorkbenchFace } from "../src/client/view.tsx";
 
 import {
   PANE_RESIZE_STEP,
@@ -142,5 +147,161 @@ describe("resetTreePaneWidth", () => {
   it("tolerates a missing or refusing store", () => {
     expect(() => resetTreePaneWidth(undefined)).not.toThrow();
     expect(() => resetTreePaneWidth(deniedStorage())).not.toThrow();
+  });
+});
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const workbench: WorkbenchFace = {
+  version: 1,
+  currentSessionId: () => "s1",
+  openViewOrSwitch: () => ({ opened: true, focused: true }),
+};
+
+function pointer(type: string, clientX: number): MouseEvent {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX });
+  Object.defineProperty(event, "pointerId", { value: 1 });
+  return event;
+}
+
+describe("file tree pane resizing", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  let frames: FrameRequestCallback[];
+  let originalRequestAnimationFrame: typeof window.requestAnimationFrame;
+  let originalCancelAnimationFrame: typeof window.cancelAnimationFrame;
+  let originalMatchMedia: typeof window.matchMedia;
+
+  beforeEach(() => {
+    localStorage.clear();
+    frames = [];
+    originalRequestAnimationFrame = window.requestAnimationFrame;
+    originalCancelAnimationFrame = window.cancelAnimationFrame;
+    originalMatchMedia = window.matchMedia;
+    window.requestAnimationFrame = callback => {
+      frames.push(callback);
+      return frames.length;
+    };
+    window.cancelAnimationFrame = id => {
+      frames[id - 1] = () => undefined;
+    };
+    window.matchMedia = vi.fn(query => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    window.requestAnimationFrame = originalRequestAnimationFrame;
+    window.cancelAnimationFrame = originalCancelAnimationFrame;
+    window.matchMedia = originalMatchMedia;
+  });
+
+  async function show(): Promise<void> {
+    const View = createFsExplorerView({
+      workbench,
+      version: 1,
+      t: key => key,
+      files: () => ({
+        list: async () => ({ entries: [{ name: "README.md", kind: "file" }] }),
+        read: async () => ({ text: "readme", offset: 1, total: 1, eof: true }),
+      }),
+      status: () => ({ snapshot: async () => ({ ok: true, value: { status: "", root: "/work/repo" } }) }),
+    });
+    await act(async () => root.render(createElement(View, { sessionId: "s1" })));
+    for (let index = 0; index < 6; index += 1) {
+      await act(async () => { await Promise.resolve(); });
+    }
+  }
+
+  function handle(): HTMLDivElement {
+    const element = host.querySelector<HTMLDivElement>('[data-testid="fs-pane-handle"]');
+    if (element === null) throw new Error("pane handle missing");
+    element.setPointerCapture = () => undefined;
+    element.releasePointerCapture = () => undefined;
+    const pane = element.previousElementSibling;
+    if (!(pane instanceof HTMLElement)) throw new Error("tree pane missing");
+    pane.getBoundingClientRect = () => ({ width: 300 } as DOMRect);
+    return element;
+  }
+
+  function paneWidth(): string {
+    const pane = host.querySelector<HTMLElement>(".fx-tree-pane");
+    if (pane === null) throw new Error("tree pane missing");
+    return pane.style.getPropertyValue("--fx-tree-width");
+  }
+
+  async function send(element: HTMLElement, type: string, clientX: number): Promise<void> {
+    await act(async () => { element.dispatchEvent(pointer(type, clientX)); });
+  }
+
+  async function flushFrame(): Promise<void> {
+    const scheduled = frames;
+    frames = [];
+    await act(async () => scheduled.forEach(callback => callback(performance.now())));
+  }
+
+  async function click(testId: string): Promise<void> {
+    const button = host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+    if (button === null) throw new Error(`${testId} missing`);
+    await act(async () => button.click());
+  }
+
+  it("keeps the fluid default when a drag is cancelled", async () => {
+    await show();
+    const separator = handle();
+    await send(separator, "pointerdown", 300);
+    await send(separator, "pointermove", 380);
+    await flushFrame();
+    expect(paneWidth()).toBe("380px");
+
+    await send(separator, "pointercancel", 380);
+    expect(paneWidth()).toBe("");
+    expect(localStorage.getItem(TREE_PANE_WIDTH_KEY)).toBeNull();
+  });
+
+  it("keeps a saved width when pointer capture is lost", async () => {
+    localStorage.setItem(TREE_PANE_WIDTH_KEY, "300");
+    await show();
+    const separator = handle();
+    await send(separator, "pointerdown", 300);
+    await send(separator, "pointermove", 380);
+    await flushFrame();
+    expect(paneWidth()).toBe("380px");
+
+    await send(separator, "lostpointercapture", 380);
+    expect(paneWidth()).toBe("300px");
+    expect(localStorage.getItem(TREE_PANE_WIDTH_KEY)).toBe("300");
+  });
+
+  it("restores an unfinished drag on collapse and resizes again after expansion", async () => {
+    await show();
+    const separator = handle();
+    await send(separator, "pointerdown", 300);
+    await send(separator, "pointermove", 380);
+    await flushFrame();
+    expect(paneWidth()).toBe("380px");
+
+    await click("fs-sidebar-collapse");
+    await click("fs-sidebar-expand");
+    expect(paneWidth()).toBe("");
+    expect(localStorage.getItem(TREE_PANE_WIDTH_KEY)).toBeNull();
+
+    const reopened = handle();
+    await send(reopened, "pointerdown", 300);
+    await send(reopened, "pointerup", 340);
+    expect(paneWidth()).toBe("340px");
+    expect(localStorage.getItem(TREE_PANE_WIDTH_KEY)).toBe("340");
   });
 });

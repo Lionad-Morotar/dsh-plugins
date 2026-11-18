@@ -8,9 +8,10 @@ import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
   type UIEvent,
 } from "react";
+
+import { attachResizeHandle, type ResizeBounds, type ResizeHandleSpec } from "dsh-resize/index.ts";
 
 import { computeWindow, graphLaneCount, HISTORY_ROW_HEIGHT, relativeTime, revealRowIndex, type ChangeGroup, type GraphRow } from "./model.ts";
 import { cursorActionOf, nearTail, pageRowCount, stepCursor } from "./cursor.ts";
@@ -30,12 +31,10 @@ import { GraphSvg } from "./graph.tsx";
 import {
   DEFAULT_HISTORY_COLUMN_WIDTHS,
   HISTORY_COLUMN_SPECS,
-  clampHistoryColumnWidth,
-  columnDragReturnedToBase,
-  columnResizeKeyAction,
   readHistoryColumnWidths,
   saveHistoryColumnWidth,
   type HistoryColumnId,
+  type HistoryColumnSpec,
   type HistoryColumnWidths,
 } from "./history-columns.ts";
 import type { PaneWidthStorage } from "./pane-width.ts";
@@ -417,6 +416,101 @@ const COLUMN_LABELS = [
   { id: "hash", key: "history.col.hash" },
 ] as const;
 
+/** One history-column separator wired to the shared resize adapter. */
+function HistoryColumnHandle({
+  spec,
+  width,
+  label,
+  hint,
+  onPreview,
+  onCommit,
+  onReset,
+}: {
+  readonly spec: HistoryColumnSpec;
+  readonly width: number;
+  readonly label: string;
+  readonly hint: string;
+  readonly onPreview: (id: HistoryColumnId, width: number) => void;
+  readonly onCommit: (id: HistoryColumnId, width: number) => void;
+  readonly onReset: (id: HistoryColumnId) => void;
+}) {
+  const handleRef = useRef<HTMLSpanElement | null>(null);
+  const specRef = useRef<{
+    readonly spec: HistoryColumnSpec;
+    readonly width: number;
+    readonly label: string;
+    readonly hint: string;
+    readonly onPreview: (id: HistoryColumnId, width: number) => void;
+    readonly onCommit: (id: HistoryColumnId, width: number) => void;
+    readonly onReset: (id: HistoryColumnId) => void;
+  }>({ spec, width, label, hint, onPreview, onCommit, onReset });
+  specRef.current = { spec, width, label, hint, onPreview, onCommit, onReset };
+  const restRef = useRef<number | undefined>(undefined);
+  const proxyRef = useRef<ResizeHandleSpec | null>(null);
+
+  if (proxyRef.current === null) {
+    const current = () => specRef.current;
+    proxyRef.current = {
+      axis: "x",
+      direction: 1,
+      bounds: (): ResizeBounds => ({ min: current().spec.min, max: current().spec.max }),
+      measure: (): number => {
+        restRef.current = current().width;
+        return current().width;
+      },
+      value: (): number => current().width,
+      preview: (value: number): void => {
+        const props = current();
+        props.onPreview(props.spec.id, value);
+      },
+      commit: (value: number): void => {
+        const props = current();
+        props.onCommit(props.spec.id, value);
+        restRef.current = undefined;
+      },
+      restore: (rest: number | null): void => {
+        const props = current();
+        // A column is always pinned, so the gesture rest is a number; the null
+        // arm only exists because the shared spec allows fluid panes.
+        props.onPreview(props.spec.id, rest ?? props.width);
+        restRef.current = undefined;
+      },
+      onReset: (): void => {
+        const props = current();
+        props.onReset(props.spec.id);
+        restRef.current = undefined;
+      },
+      limit: 8,
+      get label(): string {
+        return current().label;
+      },
+      get valuemin(): number {
+        return current().spec.min;
+      },
+      get valuemax(): number {
+        return current().spec.max;
+      },
+    };
+  }
+
+  useEffect(() => {
+    const handle = handleRef.current;
+    const proxy = proxyRef.current;
+    if (handle === null || proxy === null) return undefined;
+    return attachResizeHandle(handle, proxy);
+  }, []);
+
+  return (
+    <span
+      ref={handleRef}
+      className="gx-col-handle"
+      title={hint}
+      tabIndex={0}
+      data-testid={`gx-col-handle-${spec.id}`}
+    />
+  );
+}
+
 /**
  * The header row above the list.
  *
@@ -429,19 +523,15 @@ function ColumnHeader({
   widths,
   gutter,
   t,
-  onPointerDown,
-  onPointerMove,
-  onPointerEnd,
-  onKeyDown,
+  onPreview,
+  onCommit,
   onReset,
 }: {
   readonly widths: HistoryColumnWidths;
   readonly gutter: number;
   readonly t: Translate;
-  readonly onPointerDown: (id: HistoryColumnId, event: ReactPointerEvent<HTMLElement>) => void;
-  readonly onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void;
-  readonly onPointerEnd: (event: ReactPointerEvent<HTMLElement>) => void;
-  readonly onKeyDown: (id: HistoryColumnId, event: ReactKeyboardEvent<HTMLElement>) => void;
+  readonly onPreview: (id: HistoryColumnId, width: number) => void;
+  readonly onCommit: (id: HistoryColumnId, width: number) => void;
   readonly onReset: (id: HistoryColumnId) => void;
 }) {
   const specOf = (id: HistoryColumnId) => HISTORY_COLUMN_SPECS.find(spec => spec.id === id);
@@ -461,24 +551,14 @@ function ColumnHeader({
                 the text; this inner span does that instead. */}
             <span className="gx-colhead-label">{t(cell.key)}</span>
             {spec === undefined ? null : (
-              <span
-                className="gx-col-handle"
-                role="separator"
-                aria-orientation="vertical"
-                aria-label={`${t("history.col.resize")}: ${t(cell.key)}`}
-                aria-valuemin={spec.min}
-                aria-valuemax={spec.max}
-                aria-valuenow={widths[spec.id]}
-                title={t("history.col.resizeHint")}
-                tabIndex={0}
-                data-testid={`gx-col-handle-${spec.id}`}
-                onPointerDown={event => onPointerDown(spec.id, event)}
-                onPointerMove={onPointerMove}
-                onPointerUp={onPointerEnd}
-                onPointerCancel={onPointerEnd}
-                onLostPointerCapture={onPointerEnd}
-                onKeyDown={event => onKeyDown(spec.id, event)}
-                onDoubleClick={() => onReset(spec.id)}
+              <HistoryColumnHandle
+                spec={spec}
+                width={widths[spec.id]}
+                label={`${t("history.col.resize")}: ${t(cell.key)}`}
+                hint={t("history.col.resizeHint")}
+                onPreview={onPreview}
+                onCommit={onCommit}
+                onReset={onReset}
               />
             )}
           </span>
@@ -511,7 +591,6 @@ export function HistoryPane(props: HistoryPaneProps) {
   // One row height for the virtual window, the scroll math and the SVG graph; a
   // second source would drift the cursor off the row it highlights.
   const rowHeight = useRowHeight(HISTORY_ROW_HEIGHT);
-  const columnDrag = useRef<{ pointerId: number; startX: number; baseWidth: number; restWidth: number; id: HistoryColumnId } | null>(null);
   // The cursor is an index into `commits` and doubles as this pane's notion of
   // "which commit is under the keyboard". Moving it selects the commit, which is
   // what the detail pane follows; `selectedHash` can also change from a click or
@@ -739,58 +818,15 @@ export function HistoryPane(props: HistoryPaneProps) {
   );
   const laneCount = Math.max(1, graphLaneCount(graph));
 
-  // A pointer drag works in pixel deltas from the width the column had when the
-  // gesture began. Only the resting width is written: the moves update state so
-  // the grid follows the pointer, and a drag that lands back where it started
-  // restores the pre-drag width instead of pinning transient pixels.
-  const beginColumnDrag = useCallback(
-    (id: HistoryColumnId, event: ReactPointerEvent<HTMLElement>): void => {
-      if (event.button !== 0 || columnDrag.current !== null) return;
-      // The handle sits in the header, not in a row, but a stray click must still
-      // not read as a row selection or as a button press.
-      event.preventDefault();
-      event.stopPropagation();
-      try {
-        event.currentTarget.setPointerCapture(event.pointerId);
-      } catch {
-        return; // Without capture a pointer leaving the window strands the drag.
-      }
-      columnDrag.current = {
-        pointerId: event.pointerId,
-        startX: event.clientX,
-        baseWidth: widths[id],
-        restWidth: widths[id],
-        id,
-      };
-      document.body.classList.add("gx-col-resizing");
-    },
-    [widths],
-  );
-
-  const moveColumnDrag = useCallback((event: ReactPointerEvent<HTMLElement>): void => {
-    const drag = columnDrag.current;
-    if (drag === null || drag.pointerId !== event.pointerId) return;
-    const next = clampHistoryColumnWidth(drag.id, drag.baseWidth + event.clientX - drag.startX);
-    setWidths(current => ({ ...current, [drag.id]: next }));
+  // The adapter previews into the grid state and writes the sparse store only
+  // when a pointer gesture settles. Keyboard and reset actions use the same path.
+  const previewColumn = useCallback((id: HistoryColumnId, width: number): void => {
+    setWidths(current => ({ ...current, [id]: width }));
   }, []);
 
-  const endColumnDrag = useCallback(
-    (event: ReactPointerEvent<HTMLElement>): void => {
-      const drag = columnDrag.current;
-      if (drag === null || drag.pointerId !== event.pointerId) return;
-      columnDrag.current = null;
-      document.body.classList.remove("gx-col-resizing");
-      try {
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      } catch {
-        // Capture is already gone; pointercancel beats this handler here.
-      }
-      const width = drag.baseWidth + event.clientX - drag.startX;
-      if (columnDragReturnedToBase(width, drag.baseWidth)) {
-        setWidths(current => ({ ...current, [drag.id]: drag.restWidth }));
-        return;
-      }
-      setWidths(saveHistoryColumnWidth(widthStorage, drag.id, width));
+  const commitColumn = useCallback(
+    (id: HistoryColumnId, width: number): void => {
+      setWidths(saveHistoryColumnWidth(widthStorage, id, width));
     },
     [widthStorage],
   );
@@ -805,28 +841,6 @@ export function HistoryPane(props: HistoryPaneProps) {
       setWidths(saveHistoryColumnWidth(widthStorage, id, DEFAULT_HISTORY_COLUMN_WIDTHS[id]));
     },
     [widthStorage],
-  );
-
-  const onColumnHandleKeyDown = useCallback(
-    (id: HistoryColumnId, event: ReactKeyboardEvent<HTMLElement>): void => {
-      if (event.nativeEvent.isComposing) return;
-      const action = columnResizeKeyAction(
-        event.key,
-        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey,
-      );
-      if (action === null) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (action.kind === "reset") {
-        resetColumn(id);
-        return;
-      }
-      const spec = HISTORY_COLUMN_SPECS.find(candidate => candidate.id === id);
-      if (spec === undefined) return;
-      const base = action.kind === "nudge" ? widths[id] + action.delta : action.kind === "min" ? spec.min : spec.max;
-      setWidths(saveHistoryColumnWidth(widthStorage, id, base));
-    },
-    [resetColumn, widthStorage, widths],
   );
 
   const columnVars = useMemo(
@@ -892,10 +906,8 @@ export function HistoryPane(props: HistoryPaneProps) {
             widths={widths}
             gutter={gutter}
             t={t}
-            onPointerDown={beginColumnDrag}
-            onPointerMove={moveColumnDrag}
-            onPointerEnd={endColumnDrag}
-            onKeyDown={onColumnHandleKeyDown}
+            onPreview={previewColumn}
+            onCommit={commitColumn}
             onReset={resetColumn}
           />
           <div

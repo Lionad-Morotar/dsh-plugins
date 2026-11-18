@@ -1,5 +1,5 @@
 /**
- * The split width and the overall height: persistence, clamping and keys.
+ * The split width and the overall height: persistence and clamping.
  *
  * DOM-free rules, tested without a browser. The discipline is the terminal
  * dock's: a stored number is read as written (a width dragged on a wide panel
@@ -22,7 +22,6 @@ import {
   readOverallHeight,
   readSplitWidth,
   resetStoredPx,
-  resizeKeyAction,
   saveOverallHeight,
   saveSplitWidth,
   splitCeiling,
@@ -175,30 +174,6 @@ describe("writing and resetting", () => {
     resetStoredPx(storage, OVERALL_HEIGHT_KEY);
     expect(readSplitWidth(storage)).toBeNull();
     expect(readOverallHeight(storage)).toBeNull();
-  });
-});
-
-describe("the separator's keys", () => {
-  it("nudges along the axis and jumps to the bounds", () => {
-    expect(resizeKeyAction("ArrowRight", false, "x")).toEqual({ kind: "nudge", delta: 16 });
-    expect(resizeKeyAction("ArrowLeft", false, "x")).toEqual({ kind: "nudge", delta: -16 });
-    // The overall handle sits under the area: down grows it, up shrinks it.
-    expect(resizeKeyAction("ArrowDown", false, "y")).toEqual({ kind: "nudge", delta: 16 });
-    expect(resizeKeyAction("ArrowUp", false, "y")).toEqual({ kind: "nudge", delta: -16 });
-    expect(resizeKeyAction("Home", false, "x")).toEqual({ kind: "min" });
-    expect(resizeKeyAction("End", false, "y")).toEqual({ kind: "max" });
-  });
-
-  it("the cross-axis arrows, chords and foreign keys stay with the host", () => {
-    expect(resizeKeyAction("ArrowUp", false, "x")).toBeNull();
-    expect(resizeKeyAction("ArrowRight", false, "y")).toBeNull();
-    expect(resizeKeyAction("ArrowRight", true, "x")).toBeNull();
-    expect(resizeKeyAction("a", false, "x")).toBeNull();
-  });
-
-  it("Delete and Backspace reset on both axes", () => {
-    expect(resizeKeyAction("Delete", false, "x")).toEqual({ kind: "reset" });
-    expect(resizeKeyAction("Backspace", false, "y")).toEqual({ kind: "reset" });
   });
 });
 

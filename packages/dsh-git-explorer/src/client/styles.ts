@@ -200,9 +200,11 @@ export const GIT_STYLES = `
    the keyboard focus reuses the hover line instead. */
 .gx-pane-handle:focus-visible { outline: none; }
 .gx-pane-handle:focus-visible::before { opacity: .55; }
-/* Applied to the document body while a drag is live: no text selection under a
-   moving pointer and a stable cursor wherever it travels. */
-body.gx-pane-resizing { user-select: none; cursor: col-resize; }
+/* The shared resize adapter marks the active axis on body so every migrated
+   separator keeps text selection and cursor feedback consistent. */
+body.dsh-resize-dragging { -webkit-user-select: none; user-select: none; }
+body.dsh-resize-dragging.dsh-resize-x { cursor: col-resize; }
+body.dsh-resize-dragging.dsh-resize-y { cursor: row-resize; }
 /* The right column is history, a row separator, then the detail pane. The
    separator is the gutter itself, so the column keeps the 10px rhythm it had
    when the two panes were simply spaced, and the vertical divider above stays
@@ -231,7 +233,6 @@ body.gx-pane-resizing { user-select: none; cursor: col-resize; }
    focus reuses the hover line instead, exactly like the column divider. */
 .gx-row-handle:focus-visible { outline: none; }
 .gx-row-handle:focus-visible::before { opacity: .55; }
-body.gx-row-resizing { user-select: none; cursor: row-resize; }
 .gx-pane {
   display: flex;
   flex-direction: column;
@@ -557,9 +558,6 @@ body.gx-row-resizing { user-select: none; cursor: row-resize; }
    keyboard focus reuses the hover line instead, like the column divider. */
 .gx-col-handle:focus-visible { outline: none; }
 .gx-col-handle:focus-visible::before { opacity: .55; }
-/* Applied to the document body while a column drag is live: no text selection
-   under a moving pointer and a stable cursor wherever it travels. */
-body.gx-col-resizing { user-select: none; cursor: col-resize; }
 
 .gx-loadbar {
   display: flex;

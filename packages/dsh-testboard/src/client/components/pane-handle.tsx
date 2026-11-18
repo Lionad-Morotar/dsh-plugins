@@ -10,14 +10,13 @@
  * value, because the fluid default has no number in state at all: a drag from a
  * fresh install still has to start from what is actually on screen.
  */
-import { useCallback, useRef, type KeyboardEvent, type PointerEvent, type ReactElement } from "react";
+import { useEffect, useRef, type ReactElement } from "react";
+
+import { attachResizeHandle, type ResizeBounds, type ResizeHandleSpec } from "dsh-resize/index.ts";
 
 import {
   LEFT_PANE_MAX_WIDTH,
   LEFT_PANE_MIN_WIDTH,
-  clampLeftPaneWidth,
-  dragReturnedToBase,
-  paneResizeKeyAction,
   resetLeftPaneWidth,
   saveLeftPaneWidth,
   type PaneWidthStorage,
@@ -39,140 +38,83 @@ export interface PaneHandleProps {
   readonly onWidth: (width: number | null) => void;
 }
 
-/** What one live drag remembers. */
-interface DragState {
-  readonly pointerId: number;
-  readonly startX: number;
-  readonly baseWidth: number;
-  /** The width state at drag start, restored when the drag lands where it began. */
-  readonly restWidth: number | null;
-}
-
 /**
  * Render the divider.
  * @param props - the current width, the store and the callbacks.
  * @returns the separator element.
  */
-export function PaneHandle({ width, storage, strings, onWidth }: PaneHandleProps): ReactElement {
+export function PaneHandle(props: PaneHandleProps): ReactElement {
   const handleRef = useRef<HTMLDivElement | null>(null);
-  const dragRef = useRef<DragState | null>(null);
+  const gestureActiveRef = useRef(false);
+  const pendingGestureRef = useRef(false);
+  const specRef = useRef<PaneHandleProps>(props);
+  // Keep the rest width stable while previews update the parent's live width.
+  specRef.current = gestureActiveRef.current ? { ...props, width: specRef.current.width } : props;
 
-  /** Measure the pane this handle divides; 0 when it is not laid out. */
-  const measurePane = useCallback((): number => {
-    const pane = handleRef.current?.previousElementSibling;
-    return pane instanceof HTMLElement ? pane.getBoundingClientRect().width : 0;
+  const proxyRef = useRef<ResizeHandleSpec | null>(null);
+  if (proxyRef.current === null) {
+    const current = (): PaneHandleProps => specRef.current;
+    proxyRef.current = {
+      axis: "x",
+      direction: 1,
+      bounds: (): ResizeBounds => ({ min: LEFT_PANE_MIN_WIDTH, max: LEFT_PANE_MAX_WIDTH }),
+      measure: (): number => {
+        if (!gestureActiveRef.current) pendingGestureRef.current = true;
+        const pane = handleRef.current?.previousElementSibling;
+        const measured = pane instanceof HTMLElement ? pane.getBoundingClientRect().width : 0;
+        const spec = current();
+        return measured === 0 ? (spec.width ?? LEFT_PANE_MIN_WIDTH) : measured;
+      },
+      value: (): number | null => {
+        if (pendingGestureRef.current) {
+          pendingGestureRef.current = false;
+          gestureActiveRef.current = true;
+        }
+        return current().width;
+      },
+      preview: (value: number): void => {
+        current().onWidth(value);
+      },
+      commit: (value: number): void => {
+        pendingGestureRef.current = false;
+        gestureActiveRef.current = false;
+        const spec = current();
+        spec.onWidth(saveLeftPaneWidth(spec.storage, value));
+      },
+      restore: (rest: number | null): void => {
+        pendingGestureRef.current = false;
+        gestureActiveRef.current = false;
+        current().onWidth(rest);
+      },
+      onReset: (): void => {
+        pendingGestureRef.current = false;
+        gestureActiveRef.current = false;
+        const spec = current();
+        resetLeftPaneWidth(spec.storage);
+        spec.onWidth(null);
+      },
+      get label(): string {
+        return current().strings.paneResize;
+      },
+      valuemin: LEFT_PANE_MIN_WIDTH,
+      valuemax: LEFT_PANE_MAX_WIDTH,
+    };
+  }
+
+  useEffect(() => {
+    const handle = handleRef.current;
+    const proxy = proxyRef.current;
+    if (handle === null || proxy === null) return undefined;
+    return attachResizeHandle(handle, proxy);
   }, []);
-
-  const beginDrag = useCallback(
-    (event: PointerEvent<HTMLDivElement>): void => {
-      if (event.button !== 0 || dragRef.current !== null) return;
-      const pane = handleRef.current?.previousElementSibling;
-      if (!(pane instanceof HTMLElement)) return;
-      try {
-        event.currentTarget.setPointerCapture(event.pointerId);
-      } catch {
-        // jsdom implements no pointer capture, and a host without it would
-        // strand the drag the moment the pointer left the handle; either way
-        // the gesture is abandoned rather than half-taken.
-        return;
-      }
-      dragRef.current = {
-        pointerId: event.pointerId,
-        startX: event.clientX,
-        baseWidth: pane.getBoundingClientRect().width,
-        restWidth: width,
-      };
-      document.body.classList.add("tst-pane-resizing");
-    },
-    [width],
-  );
-
-  const moveDrag = useCallback(
-    (event: PointerEvent<HTMLDivElement>): void => {
-      const drag = dragRef.current;
-      if (drag === null || drag.pointerId !== event.pointerId) return;
-      onWidth(clampLeftPaneWidth(drag.baseWidth + event.clientX - drag.startX));
-    },
-    [onWidth],
-  );
-
-  const endDrag = useCallback(
-    (event: PointerEvent<HTMLDivElement>): void => {
-      const drag = dragRef.current;
-      if (drag === null || drag.pointerId !== event.pointerId) return;
-      dragRef.current = null;
-      document.body.classList.remove("tst-pane-resizing");
-      try {
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      } catch {
-        // Capture is already gone; pointercancel beats this handler here.
-      }
-      const landed = drag.baseWidth + event.clientX - drag.startX;
-      // The moves already pinned transient pixels into state; a drag that lands
-      // back where it began must undo that, or the fluid default stays lost for
-      // the rest of the session.
-      if (dragReturnedToBase(landed, drag.baseWidth)) {
-        onWidth(drag.restWidth);
-        return;
-      }
-      onWidth(saveLeftPaneWidth(storage, landed));
-    },
-    [onWidth, storage],
-  );
-
-  const reset = useCallback((): void => {
-    // Clearing the store is part of the gesture, not the parent's job: the
-    // handle owns the width's persistence, and a reset that only moved state
-    // would come back on the next mount.
-    resetLeftPaneWidth(storage);
-    onWidth(null);
-  }, [onWidth, storage]);
-
-  const onKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLDivElement>): void => {
-      if (event.nativeEvent.isComposing) return;
-      const action = paneResizeKeyAction(event.key, event.altKey || event.ctrlKey || event.metaKey || event.shiftKey);
-      if (action === null) return;
-      // The arrows would otherwise scroll the list the handle sits beside.
-      event.preventDefault();
-      event.stopPropagation();
-      if (action.kind === "reset") {
-        reset();
-        return;
-      }
-      if (action.kind === "min" || action.kind === "max") {
-        const bound = action.kind === "min" ? LEFT_PANE_MIN_WIDTH : LEFT_PANE_MAX_WIDTH;
-        onWidth(saveLeftPaneWidth(storage, bound));
-        return;
-      }
-      // A fluid pane has no number in state, so a nudge measures the rendered
-      // box and steps from what is on screen.
-      const current = measurePane() || (width ?? LEFT_PANE_MIN_WIDTH);
-      onWidth(saveLeftPaneWidth(storage, current + action.delta));
-    },
-    [measurePane, onWidth, reset, storage, width],
-  );
 
   return (
     <div
       ref={handleRef}
       data-testid="pane-handle"
       data-tst="pane-handle"
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={strings.paneResize}
-      aria-valuemin={LEFT_PANE_MIN_WIDTH}
-      aria-valuemax={LEFT_PANE_MAX_WIDTH}
-      aria-valuenow={width ?? undefined}
-      title={strings.paneResizeHint}
+      title={props.strings.paneResizeHint}
       tabIndex={0}
-      onPointerDown={beginDrag}
-      onPointerMove={moveDrag}
-      onPointerUp={endDrag}
-      onPointerCancel={endDrag}
-      onLostPointerCapture={endDrag}
-      onKeyDown={onKeyDown}
-      onDoubleClick={reset}
     />
   );
 }

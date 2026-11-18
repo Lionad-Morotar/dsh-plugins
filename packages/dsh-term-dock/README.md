@@ -37,9 +37,9 @@
 - 布局状态机：卡片 / 最小化 / 全屏三态，卡片高度 `clamp(120px, 32dvh, 300px)`（随窗口高度伸缩，与宿主 inspector 底部面板同一量法），全屏到 `min(72vh, 900px)`，再被 `maxHeight` 夹在 frame 顶部留白之内；`split()` 在当前面板旁新开一个终端（新 id、新 shell），上限每个作用域两栏（别的分支的面板不占本分支的名额）。此前用 `innerHeight − rect.top` 实测余量定高，但 dock 贴底、`rect.top` 编码了刚写入的高度，ResizeObserver 每轮触发都会把间隙常量再扣一次，打开后高度棘轮式压缩到下限，视口比例没有这个回路。
 - 标签栏：一个终端一个标签，点选切换、点 × 关闭；关闭后相邻面板接管选中，全部关掉时 body 为空，用头部的「新建终端」再开一个。点标签、点 `+`、分割、打开 dock 都会把焦点放进对应终端；切换会话导致的自动建面板不会（否则读者一换会话光标就被从输入框拉走）。
 - 实色且单一的表面：终端所在的皮肤可能把 `--dsw-alias-bg-base` 改成带 alpha 的颜色（ascii-rest 就是 `#rrggbbaa`），半透明面板会让壁纸在字符后面流动。dock 在挂载时与主题变化时把 `--dsw-alias-bg-layer-1` 的 alpha 去掉，写成自己的 `--dsh-dock-surface` 供根、面板、状态行和 xterm 主题共用：保留皮肤的色相，得到实色。只有这一个表面色，没有再深一层的面板色；解析不了的颜色格式原样退回 token 值，不会把面板画成黑色。
-- 顶部拖拽改高度：卡片顶边有一条 8px 的命中带（中间一颗 3px 的药丸，`role="separator"`、`data-dock-resize="top"`、`cursor: ns-resize`），按下后按 pointer 序列换算成高度，下限 160px、上限由 `frame.maxHeight` 给出，松手才落盘。只在 `docked` 态出现：最小化没有高度，全屏是另一种模式。
+- 顶部调整高度：卡片顶边有一条 8px 的命中带（中间一颗 3px 的药丸，`role="separator"`、`data-dock-resize="top"`、`cursor: ns-resize`），只在 `docked` 态出现。向上拖动增高，通常调整下限 160px、上限由 `frame.maxHeight` 给出，松手才落盘；默认流体高度低于 160px 时读屏按实际高度标注，极矮窗口按实际空间收缩且保留记忆高度。取消、失去指针捕获或拖回原处恢复原高度，不写存储。超出边界时弹性位移施加在整张卡片上，避免药丸被卡片的圆角裁切；松手回落，减少动态效果时不移动。手柄可通过键盘聚焦，按键见下表。
 - 高度记忆：`localStorage` 的 `dsh-term-dock.height`（`{ height }`），全局一份，不按工作区或分支分。读的时候不夹取，用的时候才夹：矮窗口不该覆盖读者在高窗口上选的值。缺省、损坏、过小都当「没有意见」，回落 `clamp(120px, 32dvh, 300px)`。
-- Escape 收起：浮窗在屏上时在 window 捕获阶段接 Escape，判据与外部点击同源（菜单、对话框、设置弹层占用时不抢；「占用」只认真正在屏上的那一层：节点的 `hidden`、祖先的 `hidden` 或 `aria-hidden`、`visibility: hidden` 都算没在屏上，否则宿主把设置或对话框的空壳挂在 DOM 里时，每一下 Esc 都会被这层看不见的面板吃掉）。焦点在输入框里也生效；关闭确认已武装时第一下 Escape 只解除确认。收起与点击外部共用一个实现：先写 core 的 `dockVisibility.set(false)`，没有这个 store 就退回兼容写对 `setDockVisible(false)`，再没有才退回回对话视图；任一条路都算数，不会出现「按了没反应」的死分支。面板与进程都留在台账里，再打开还是同一个终端。
+- Escape 收起：浮窗在屏上且没有拖动手柄时在 window 捕获阶段接 Escape，判据与外部点击同源（菜单、对话框、设置弹层占用时不抢；「占用」只认真正在屏上的那一层：节点的 `hidden`、祖先的 `hidden` 或 `aria-hidden`、`visibility: hidden` 都算没在屏上，否则宿主把设置或对话框的空壳挂在 DOM 里时，每一下 Esc 都会被这层看不见的面板吃掉）。焦点在输入框里也生效；关闭确认已武装时第一下 Escape 只解除确认。收起与点击外部共用一个实现：先写 core 的 `dockVisibility.set(false)`，没有这个 store 就退回兼容写对 `setDockVisible(false)`，再没有才退回回对话视图；任一条路都算数，不会出现「按了没反应」的死分支。面板与进程都留在台账里，再打开还是同一个终端。
 - 进出场与右侧栏同一套：`transform` 加 `opacity` 各 300ms、`cubic-bezier(.4, 0, .2, 1)`，与宿主给右侧栏的 `--ds-transition-duration-slow` / `--ds-ease-in-out` 对齐；退出先播完再 `display: none`，进场的头一帧从 `translateY(12px)` 与 `opacity 0` 起跳。`prefers-reduced-motion` 时直接切换。
 - 外部点击收起：卡片在屏上时挂一个 `document` 捕获阶段的 `pointerdown`，落点不在任何浮窗内就调 core 的 `dockVisibility.set(false)`，与键盘命令走同一个状态迁移，进程照旧保留。规则来自 `localStorage` 的 `dsh.float-dismiss`（`dsh-better` 的设置页写入，本包只读，缺省为开），两扇浮窗共用一条规则，点进对方不算外部；右侧栏的展开按钮也在此列，否则想同时开两扇窗时，点一下入口就把已经开着的终端收掉了。
 - 卡片渲染到 `body`：`position: fixed` 只在没有任何祖先建立包含块时才相对视口。对话区里一次 view transition 或任何 `transform` 都会把最近的那个祖先变成包含块，卡片于是按那个盒子的左边缘落位，表现为整块右移一个左栏宽、右侧被窗口切掉。这一层用宿主种下的 `react-dom` 走 `createPortal(card, document.body)` 拆掉，而不是在算完坐标后再补偿：卡片从此不在对话子树里，祖先的 transform、`filter`、`contain` 与滚动都影响不到它。宿主没种 `react-dom` 时退回原位渲染，几何只在祖先确实变形时才偏。原位留下的 `[data-dock-anchor]` 标记仍在 `[data-composer-dock]` 行里，尺寸与锚点测量都经它完成，所以 portal 不影响贴底与列宽。
@@ -64,7 +64,8 @@
 | 展开 / 收起 dock | `⌘⇧M` | `Ctrl+Shift+M` | 核心包注册；web 端由插件本地路由兜底并实时收放 |
 | 再开一个面板 | `⌘D`，别名 `⌘Insert` | `Ctrl+Shift+D` | 走 `split()`，已有两栏时静默；新面板拿到焦点，可直接打字 |
 | 关闭当前面板 | `⌘W` | `Ctrl+W` | 仅焦点在 dock 内；第一下标红 ×，两秒内再按才关 |
-| 回到对话 | `Esc` | `Esc` | dock 内生效；有弹窗时让给弹窗 |
+| 回到对话 | `Esc` | `Esc` | dock 内生效；有弹窗时让给弹窗；拖动手柄时只取消拖动 |
+| 调整高度 | `↑` / `↓` | `↑` / `↓` | 焦点在顶部手柄时生效，每次 16px；Home / End 到边界，Delete / Backspace 或双击复位 |
 | 新建 / 最小化 / 全屏 | — | — | dock 头部图标按钮，均有 `aria-label` |
 | `PageUp` / `PageDown` | — | — | 归终端里的程序：xterm 转成转义序列交给前台的 pager / 编辑器。屏幕容器带 `data-page-keys="own"`，全局翻页插件据此让出按键，不会把视口单独滚走 |
 

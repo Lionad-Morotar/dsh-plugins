@@ -114,6 +114,9 @@ describe("the row separator between history and detail", () => {
     expect(row.getAttribute("role")).toBe("separator");
     expect(row.getAttribute("aria-orientation")).toBe("horizontal");
     expect(row.getAttribute("aria-label")).toBe("detail.resize");
+    expect(row.getAttribute("aria-valuemin")).toBe("180");
+    expect(row.getAttribute("aria-valuemax")).toBe("480");
+    expect(row.getAttribute("aria-valuenow")).toBe("228");
     expect(host.querySelector('[data-testid="gx-pane-handle"]')?.getAttribute("aria-orientation")).toBe("vertical");
   });
 
@@ -143,6 +146,67 @@ describe("the row separator between history and detail", () => {
     });
     expect(storedShare()).toBe("50%");
     expect(window.localStorage.getItem(DETAIL_HEIGHT_KEY)).toBe("50");
+  });
+
+  it("refreshes the pixel bounds when the column changes size", async () => {
+    await mount();
+    const row = handle();
+    const column = row.parentElement;
+    const detail = row.nextElementSibling;
+    if (column === null || detail === null) throw new Error("column or detail missing");
+    column.getBoundingClientRect = () => ({ height: 800 }) as DOMRect;
+    detail.getBoundingClientRect = () => ({ height: 304 }) as DOMRect;
+
+    await act(async () => row.dispatchEvent(new Event("pointerenter")));
+    expect(row.getAttribute("aria-valuemin")).toBe("180");
+    expect(row.getAttribute("aria-valuemax")).toBe("680");
+    expect(row.getAttribute("aria-valuenow")).toBe("304");
+  });
+
+  it.each(["pointercancel", "lostpointercapture"])("restores the default after %s", async type => {
+    await mount();
+    const row = handle();
+    const column = row.parentElement;
+    const detail = row.nextElementSibling;
+    if (column === null || detail === null) throw new Error("column or detail missing");
+    column.getBoundingClientRect = () => ({ height: 800 }) as DOMRect;
+    detail.getBoundingClientRect = () => ({ height: 304 }) as DOMRect;
+    row.setPointerCapture = () => undefined;
+    row.releasePointerCapture = () => undefined;
+
+    await act(async () => {
+      row.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, clientY: 400, button: 0, bubbles: true }));
+      row.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, clientY: 300, bubbles: true }));
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(storedShare()).toBe("50.5%");
+    await act(async () => {
+      row.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientY: 300, bubbles: true }));
+    });
+    expect(storedShare()).toBeUndefined();
+    expect(window.localStorage.getItem(DETAIL_HEIGHT_KEY)).toBeNull();
+  });
+
+  it("restores the stored detail share after cancellation", async () => {
+    window.localStorage.setItem(DETAIL_HEIGHT_KEY, "45");
+    await mount();
+    const row = handle();
+    const column = row.parentElement;
+    const detail = row.nextElementSibling;
+    if (column === null || detail === null) throw new Error("column or detail missing");
+    column.getBoundingClientRect = () => ({ height: 800 }) as DOMRect;
+    detail.getBoundingClientRect = () => ({ height: 360 }) as DOMRect;
+    row.setPointerCapture = () => undefined;
+    row.releasePointerCapture = () => undefined;
+    await act(async () => {
+      row.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, clientY: 400, button: 0, bubbles: true }));
+      row.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, clientY: 320, bubbles: true }));
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+    });
+    expect(storedShare()).toBe("55%");
+    await act(async () => row.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1, bubbles: true })));
+    expect(storedShare()).toBe("45%");
+    expect(window.localStorage.getItem(DETAIL_HEIGHT_KEY)).toBe("45");
   });
 
   it("undoes a drag that lands back where it began instead of pinning the pixels", async () => {

@@ -16,12 +16,14 @@
  * chat through the core's view seam. Everything else, including the workbench's
  * `Cmd/Ctrl+Shift+*` family, belongs to the core and is deliberately not read here.
  */
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+
+import { attachResizeHandle, elasticLimitFor } from "dsh-resize/index.ts";
 
 import { createTerminalPanel } from "./terminal-panel.tsx";
 import { pickColumn } from "./column.ts";
 import { hasOpenPopup, isOutsideFloats, readDismissOutside } from "./dismiss.ts";
-import { clampDockHeight, readDockHeight, writeDockHeight } from "./dock-height.ts";
+import { clampDockHeight, clearDockHeight, DOCK_MIN_HEIGHT, readDockHeight, writeDockHeight, type DockHeightStorage } from "./dock-height.ts";
 import { dockFrame, type DockFrame } from "./frame.ts";
 import { resolvePortal } from "./platform.ts";
 import { createDockController, type DockVisibilitySource } from "./dock-controller.ts";
@@ -168,9 +170,9 @@ const DOCK_GRIP_PILL = { width: 40, height: 3 } as const;
  *
  * The dismissal preference is read when a press arrives rather than captured at
  * mount, so a settings switch applies to the next click without a reload. The
- * height is read once at mount, because a drag is the only writer.
+ * height is read once at mount and updated by the dock's own resize handle.
  */
-function deviceStorage(): { getItem(key: string): string | null; setItem(key: string, value: string): void } | undefined {
+function deviceStorage(): DockHeightStorage | undefined {
   try {
     return typeof localStorage === "undefined" ? undefined : localStorage;
   } catch {
@@ -824,35 +826,77 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
     const [dragHeight, setDragHeight] = useState<number | null>(null);
 
     const gripRef = useRef<HTMLDivElement | null>(null);
-    const onGripPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
-      const root = rootRef.current;
-      if (root === null) return;
-      event.preventDefault();
-      const grip = gripRef.current;
-      grip?.setPointerCapture?.(event.pointerId);
-      const startY = event.clientY;
-      const startHeight = root.getBoundingClientRect().height;
-      const ceiling = frame?.maxHeight;
-
-      const move = (moveEvent: PointerEvent): void => {
-        setDragHeight(clampDockHeight(startHeight + (startY - moveEvent.clientY), ceiling));
-      };
-      const finish = (): void => {
-        window.removeEventListener("pointermove", move);
-        window.removeEventListener("pointerup", finish);
-        window.removeEventListener("pointercancel", finish);
-        setDragHeight(current => {
-          if (current !== null) {
-            setRememberedHeight(current);
-            writeDockHeight(deviceStorage(), current);
-          }
-          return null;
-        });
-      };
-      window.addEventListener("pointermove", move);
-      window.addEventListener("pointerup", finish);
-      window.addEventListener("pointercancel", finish);
+    const resizeState = useRef({ frame, dragHeight, rememberedHeight });
+    resizeState.current = { frame, dragHeight, rememberedHeight };
+    const measureDockHeight = (): number => {
+      const height = rootRef.current?.getBoundingClientRect().height ?? 0;
+      return height > 0 ? height : resizeState.current.dragHeight ?? resizeState.current.rememberedHeight ?? DOCK_MIN_HEIGHT;
     };
+    // The fluid default may be shorter than the interactive resize floor.
+    const accessibleMinHeight = (): number => Math.min(
+      DOCK_MIN_HEIGHT,
+      resizeState.current.frame?.maxHeight ?? DOCK_MIN_HEIGHT,
+      Math.round(measureDockHeight()),
+    );
+    useEffect(() => {
+      const grip = gripRef.current;
+      if (!visible || snapshot.mode !== "docked" || grip === null) return undefined;
+      return attachResizeHandle(grip, {
+        axis: "y",
+        direction: -1,
+        bounds: () => ({
+          min: Math.min(DOCK_MIN_HEIGHT, resizeState.current.frame?.maxHeight ?? DOCK_MIN_HEIGHT),
+          max: resizeState.current.frame?.maxHeight ?? DOCK_MIN_HEIGHT + 1_000_000,
+        }),
+        measure: measureDockHeight,
+        get valuemin() { return accessibleMinHeight(); },
+        value: () => resizeState.current.dragHeight ?? resizeState.current.rememberedHeight,
+        preview: height => {
+          resizeState.current.dragHeight = height;
+          setDragHeight(height);
+        },
+        commit: height => {
+          resizeState.current.dragHeight = null;
+          setDragHeight(null);
+          // A frame shorter than the normal minimum has no adjustable range.
+          if (height < DOCK_MIN_HEIGHT) return;
+          resizeState.current.rememberedHeight = height;
+          setRememberedHeight(height);
+          writeDockHeight(deviceStorage(), height);
+        },
+        restore: () => {
+          resizeState.current.dragHeight = null;
+          setDragHeight(null);
+        },
+        onReset: () => {
+          resizeState.current.dragHeight = null;
+          resizeState.current.rememberedHeight = null;
+          setDragHeight(null);
+          setRememberedHeight(null);
+          clearDockHeight(deviceStorage());
+        },
+        onElastic: offset => {
+          const root = rootRef.current;
+          if (root === null) return;
+          root.style.setProperty("--dsh-term-dock-elastic", `${offset}px`);
+          // The shared settle already animates per frame; a second tween would lag.
+          if (offset === 0) root.style.removeProperty("--dsh-term-dock-elastic-duration");
+          else root.style.setProperty("--dsh-term-dock-elastic-duration", "0ms");
+        },
+        limit: elasticLimitFor("height"),
+        label: t("dock.resize"),
+      });
+    }, [visible, snapshot.mode, t]);
+    useLayoutEffect(() => {
+      const grip = gripRef.current;
+      const root = rootRef.current;
+      if (!visible || snapshot.mode !== "docked" || frame === undefined || grip === null || root === null) return;
+      const min = accessibleMinHeight();
+      const height = measureDockHeight();
+      grip.setAttribute("aria-valuemin", String(min));
+      grip.setAttribute("aria-valuemax", String(frame.maxHeight));
+      grip.setAttribute("aria-valuenow", String(Math.min(frame.maxHeight, Math.max(min, height))));
+    }, [visible, snapshot.mode, frame]);
     useEffect(() => {
       const root = rootRef.current;
       if (root === null) return undefined;
@@ -912,9 +956,10 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
       };
       // Same layer as the press rule: window capture is the first stop, so a
       // host that swallows Escape at its own root cannot take it from the dock.
+      // Keep the resize listener first when a mode change remounts the grip.
       window.addEventListener("keydown", onKeyDown, true);
       return () => window.removeEventListener("keydown", onKeyDown, true);
-    }, [visible, visibility, host]);
+    }, [visible, visibility, host, snapshot.mode]);
 
     useEffect(() => {
       const root = rootRef.current;
@@ -978,11 +1023,11 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
           display: presence === "closed" ? "none" : "flex",
           // The entrance and exit mirror the frame's own slide: same duration,
           // same easing, plus a fade because nothing masks this card's edge.
-          transform: presence === "open" ? "none" : `translateY(${DOCK_SLIDE_OFFSET}px)`,
+          transform: `translate3d(0, calc(${presence === "open" ? 0 : DOCK_SLIDE_OFFSET}px + var(--dsh-term-dock-elastic, 0px)), 0)`,
           opacity: presence === "open" ? 1 : 0,
           transition: motion === 0
             ? undefined
-            : `transform ${motion}ms ${DOCK_SLIDE_EASE}, opacity ${motion}ms ${DOCK_SLIDE_EASE}`,
+            : `transform var(--dsh-term-dock-elastic-duration, ${motion}ms) ${DOCK_SLIDE_EASE}, opacity ${motion}ms ${DOCK_SLIDE_EASE}`,
           pointerEvents: presence === "open" ? undefined : "none",
         }}
         onKeyDownCapture={handleKeyDown}
@@ -992,11 +1037,9 @@ export function createTermDockView({ dock, rack, host, t, visibility, scopes }: 
         {snapshot.mode === "docked" ? (
           <div
             ref={gripRef}
-            role="separator"
-            aria-orientation="horizontal"
-            aria-label={t("dock.resize")}
             data-dock-resize="top"
-            onPointerDown={onGripPointerDown}
+            data-testid="dock-resize-handle"
+            tabIndex={0}
             style={gripStyle}
           >
             <span aria-hidden="true" style={gripPillStyle} />

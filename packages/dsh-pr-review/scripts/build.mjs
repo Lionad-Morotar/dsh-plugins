@@ -63,12 +63,12 @@ const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-
  * Startup-bundle budget. `client.js` is evaluated on every page boot whether or
  * not the tab is ever opened, so growth here is a cost every user pays.
  *
- * 48KB is roughly twice what the frame plus the whole-file diff layout needs;
- * the ceiling is there to catch a dependency creeping into the startup half (a
- * renderer, a charting library, a parser), not to be approached. When a slice
- * needs more, the answer is a lazy chunk, not a bigger number.
+ * 54KB leaves room for the shared resize adapter that the first-screen
+ * separators need. The ceiling still catches an unrelated heavy dependency
+ * creeping into the startup half (a renderer, a charting library, a parser);
+ * CodeMirror and the language catalogue remain in lazy chunks.
  */
-const CLIENT_MAX_BYTES = 48 * 1024;
+const CLIENT_MAX_BYTES = 54 * 1024;
 
 /** The detail chunk's name; must match `DETAIL_CHUNK` in src/client/detail.ts. */
 const DETAIL_CHUNK = "client.detail.js";

@@ -216,7 +216,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
-  document.body.classList.remove("pr-review-resizing", "pr-review-resizing-col", "pr-review-resizing-row");
+  document.body.classList.remove("dsh-resize-dragging", "dsh-resize-x", "dsh-resize-y");
   (globalThis as { ResizeObserver?: unknown }).ResizeObserver = RealObserver;
 });
 
@@ -290,6 +290,9 @@ async function pointer(element: HTMLElement, type: string, at: { x?: number; y?:
         cancelable: true,
       }),
     );
+    if (type === "pointermove") {
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+    }
   });
 }
 
@@ -343,14 +346,14 @@ describe("the split resizer", () => {
     // Down on the handle at the queue's edge: the drag starts from the
     // rendered 380px, not from the pointer's coordinate.
     await pointer(handle, "pointerdown", { x: 380 });
-    expect(document.body.classList.contains("pr-review-resizing")).toBe(true);
-    expect(document.body.classList.contains("pr-review-resizing-col")).toBe(true);
+    expect(document.body.classList.contains("dsh-resize-dragging")).toBe(true);
+    expect(document.body.classList.contains("dsh-resize-x")).toBe(true);
 
     await pointer(handle, "pointermove", { x: 440 });
     expect(split().style.getPropertyValue("--rm-split-track")).toBe("440px");
 
     await pointer(handle, "pointerup", { x: 440 });
-    expect(document.body.classList.contains("pr-review-resizing")).toBe(false);
+    expect(document.body.classList.contains("dsh-resize-dragging")).toBe(false);
     expect(window.localStorage.getItem(SPLIT_KEY)).toBe("440");
   });
 
@@ -410,6 +413,42 @@ describe("the split resizer", () => {
     expect(split().style.getPropertyValue("--rm-split-track")).toBe("");
   });
 
+  it("cancels a drag back to the stored value without persisting the preview", async () => {
+    window.localStorage.setItem(SPLIT_KEY, "380");
+    await openPull(fakeRuntime());
+    await stubLayout();
+    const handle = el("pr-review-split-resizer");
+    stubCapture(handle);
+
+    await pointer(handle, "pointerdown", { x: 380 });
+    await pointer(handle, "pointermove", { x: 440 });
+    expect(split().style.getPropertyValue("--rm-split-track")).toBe("440px");
+
+    await pointer(handle, "pointercancel", { x: 440 });
+    expect(window.localStorage.getItem(SPLIT_KEY)).toBe("380");
+    expect(split().style.getPropertyValue("--rm-split-track")).toBe("380px");
+    expect(document.body.classList.contains("dsh-resize-dragging")).toBe(false);
+  });
+
+  it("keeps the pre-drag rest value when the gesture is cancelled mid-drag", async () => {
+    window.localStorage.setItem(SPLIT_KEY, "380");
+    await openPull(fakeRuntime());
+    await stubLayout();
+    const handle = el("pr-review-split-resizer");
+    stubCapture(handle);
+
+    await pointer(handle, "pointerdown", { x: 380 });
+    // Two frames: the second one is what used to overwrite the remembered rest.
+    await pointer(handle, "pointermove", { x: 440 });
+    await pointer(handle, "pointermove", { x: 460 });
+    await act(async () => {
+      handle.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(split().style.getPropertyValue("--rm-split-track")).toBe("380px");
+    expect(window.localStorage.getItem(SPLIT_KEY)).toBe("380");
+    await pointer(handle, "pointerup", { x: 460 });
+  });
+
   it("nudges with the arrow keys, jumps to the bounds and resets", async () => {
     await openPull(fakeRuntime());
     await stubLayout();
@@ -428,15 +467,21 @@ describe("the split resizer", () => {
     expect(split().style.getPropertyValue("--rm-split-track")).toBe("");
   });
 
-  it("a drag outlives the mount without stranding the body class", async () => {
+  it("unmounts by restoring the drag start and clearing body classes", async () => {
+    window.localStorage.setItem(SPLIT_KEY, "380");
     await openPull(fakeRuntime());
     await stubLayout();
     const handle = el("pr-review-split-resizer");
     stubCapture(handle);
     await pointer(handle, "pointerdown", { x: 380 });
-    expect(document.body.classList.contains("pr-review-resizing")).toBe(true);
+    await pointer(handle, "pointermove", { x: 440 });
+    expect(split().style.getPropertyValue("--rm-split-track")).toBe("440px");
+    expect(document.body.classList.contains("dsh-resize-dragging")).toBe(true);
+
     act(() => root.unmount());
-    expect(document.body.classList.contains("pr-review-resizing")).toBe(false);
+    expect(window.localStorage.getItem(SPLIT_KEY)).toBe("380");
+    expect(document.body.classList.contains("dsh-resize-dragging")).toBe(false);
+    expect(document.body.classList.contains("dsh-resize-x")).toBe(false);
     root = createRoot(container);
   });
 });
@@ -474,7 +519,7 @@ describe("the narrow panel", () => {
     expect(split().style.getPropertyValue("--rm-split-track")).toBe("460px");
   });
 
-  it("persists the landing when the fold unmounts the handle mid-drag", async () => {
+  it("restores the drag start when the fold unmounts the handle", async () => {
     await openPull(fakeRuntime());
     await stubLayout();
     const handle = el("pr-review-split-resizer");
@@ -488,8 +533,9 @@ describe("the narrow panel", () => {
       fireBounds?.();
     });
     expect(maybe("pr-review-split-resizer")).toBeNull();
-    expect(window.localStorage.getItem(SPLIT_KEY)).toBe("520");
-    expect(document.body.classList.contains("pr-review-resizing")).toBe(false);
+    expect(window.localStorage.getItem(SPLIT_KEY)).toBeNull();
+    expect(split().style.getPropertyValue("--rm-split-track")).toBe("");
+    expect(document.body.classList.contains("dsh-resize-dragging")).toBe(false);
   });
 });
 
@@ -532,13 +578,13 @@ describe("the overall resizer", () => {
     stubCapture(handle);
 
     await pointer(handle, "pointerdown", { y: 300 });
-    expect(document.body.classList.contains("pr-review-resizing-row")).toBe(true);
+    expect(document.body.classList.contains("dsh-resize-y")).toBe(true);
 
     await pointer(handle, "pointermove", { y: 380 });
     expect(el("general-comments").style.getPropertyValue("--rm-overall-h")).toBe("280px");
 
     await pointer(handle, "pointerup", { y: 380 });
-    expect(document.body.classList.contains("pr-review-resizing-row")).toBe(false);
+    expect(document.body.classList.contains("dsh-resize-y")).toBe(false);
     expect(window.localStorage.getItem(OVERALL_KEY)).toBe("280");
   });
 

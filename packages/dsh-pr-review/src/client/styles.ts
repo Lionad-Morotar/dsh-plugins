@@ -92,17 +92,18 @@ const STYLESHEET = `[data-testid="pr-review"] {
   transform: translateY(-1.5px);
 }
 
-/* Applied to the document body while a resizer drag is live: no text selection
-   under a moving pointer, and a stable cursor wherever it travels. These ride
-   the startup sheet because the gesture must keep its discipline even when the
-   lazy view sheet never lands; the handle's own paint is the chunk's. */
-body.pr-review-resizing {
+/* Applied to the document body while a shared resize drag is live: no text
+   selection under a moving pointer, and a stable cursor wherever it travels.
+   These ride the startup sheet because the gesture must keep its discipline
+   even when the lazy view sheet never lands; the handle's own paint is the
+   chunk's. */
+body.dsh-resize-dragging {
   user-select: none;
 }
-body.pr-review-resizing-col {
+body.dsh-resize-dragging.dsh-resize-x {
   cursor: col-resize;
 }
-body.pr-review-resizing-row {
+body.dsh-resize-dragging.dsh-resize-y {
   cursor: row-resize;
 }
 `;

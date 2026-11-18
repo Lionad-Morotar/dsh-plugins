@@ -509,9 +509,10 @@ div[role="alert"][style*="--dsh-toast-hold"] {
    the keyboard focus reuses the hover line instead. */
 .fx-pane-handle:focus-visible { outline: none; }
 .fx-pane-handle:focus-visible::before { opacity: .55; }
-/* Applied to the document body while a drag is live: no text selection under a
-   moving pointer and a stable cursor wherever it travels. */
-body.fx-pane-resizing { user-select: none; cursor: col-resize; }
+/* Shared resize state keeps selection disabled while the pointer is moving and
+   supplies the horizontal cursor outside the narrow handle hit zone. */
+body.dsh-resize-dragging { user-select: none; }
+body.dsh-resize-dragging.dsh-resize-x { cursor: col-resize; }
 .fx-editor {
   display: flex;
   flex-direction: column;

@@ -24,6 +24,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const packageRoot = join(here, "..");
 const bundle = readFileSync(join(packageRoot, "lib", "client.js"), "utf8");
 const require = createRequire(join(packageRoot, "package.json"));
+const STARTUP_BUDGET_BYTES = 54 * 1024;
 
 /** One `__ModuleLoader__.load` call, captured from the fake window. */
 interface LoadCall {
@@ -168,14 +169,9 @@ describe("the client bundle", () => {
     expect(bundle).toContain("__ModuleLoader__");
     expect(bundle).not.toContain("node:");
     expect(bundle).not.toContain("react.production.min.js");
-    expect(Buffer.byteLength(bundle)).toBeLessThan(48 * 1024);
-    // The two resizers (native pointer gesture, persistence, keyboard parity,
-    // separator a11y) added ~6.7KB over the 40781B baseline. The split handle
-    // is a startup feature — it divides the queue from the detail before any
-    // lazy chunk is fetched — so its logic cannot ride a chunk without a
-    // dead-handle failure mode. This tighter ceiling still catches creep back
-    // toward the budget; the hard ceiling above is the build's own.
-    expect(Buffer.byteLength(bundle)).toBeLessThan(48000);
+    // The shared resize adapter adds about 4.6KB to the first-screen handle;
+    // CodeMirror and the language catalogue remain deferred to their chunks.
+    expect(Buffer.byteLength(bundle)).toBeLessThan(STARTUP_BUDGET_BYTES);
   });
 
   it("keeps the catalogue and the grammars out of the boot bundle", () => {

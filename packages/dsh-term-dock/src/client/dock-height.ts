@@ -3,8 +3,8 @@
  *
  * The card's default rest height is a viewport-relative clamp: it reads well
  * until the reader has a 60-line log open, and then every open pays the same
- * "too short" tax. A drag on the top edge is the one gesture that answers
- * "how tall", so the answer is remembered.
+ * "too short" tax. The top-edge handle answers "how tall" by pointer or
+ * keyboard, so the answer is remembered.
  *
  * The document is global, not per workspace or per branch: height is a
  * property of the reader's screen and eyes, and a dock that changed size when
@@ -22,10 +22,11 @@ export const DOCK_HEIGHT_STORAGE_KEY = "dsh-term-dock.height";
 /** Shortest card that still shows a prompt and a few lines of output. */
 export const DOCK_MIN_HEIGHT = 160;
 
-/** Storage surface, narrowed to the two calls this module makes. */
+/** Storage surface for reading, writing and clearing the preference. */
 export type DockHeightStorage = {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
 };
 
 /**
@@ -61,6 +62,14 @@ export function writeDockHeight(storage: DockHeightStorage | undefined, height: 
     storage.setItem(DOCK_HEIGHT_STORAGE_KEY, JSON.stringify({ height: Math.round(height) }));
   } catch {
     // The card keeps the height it was dragged to for this session.
+  }
+}
+
+export function clearDockHeight(storage: DockHeightStorage | undefined): void {
+  try {
+    storage?.removeItem?.(DOCK_HEIGHT_STORAGE_KEY);
+  } catch {
+    // Storage can be unavailable even while the current view remains usable.
   }
 }
 

@@ -88,6 +88,8 @@ export interface RunCaseEvent {
   readonly durationMs: number;
   /** Milliseconds since the run started, which is what places it on the chart. */
   readonly atMs: number;
+  /** Keep the reporter's failure detail visible before the settled report arrives. */
+  readonly message?: string;
 }
 
 /** One second of the run: what had finished by then. */
