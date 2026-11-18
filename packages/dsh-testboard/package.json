@@ -42,6 +42,9 @@
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json"
   },
+  "dependencies": {
+    "dsh-resize": "workspace:*"
+  },
   "devDependencies": {
     "@codemirror/lang-javascript": "6.2.5",
     "@codemirror/language": "6.13.1",

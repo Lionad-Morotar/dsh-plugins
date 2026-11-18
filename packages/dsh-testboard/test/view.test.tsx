@@ -283,7 +283,7 @@ describe("testboard view", () => {
     await act(async () => root.unmount());
     host.remove();
     document.body.removeAttribute("data-ds-dark-theme");
-    document.body.classList.remove("tst-pane-resizing");
+    document.body.classList.remove("dsh-resize-dragging", "dsh-resize-x");
     window.localStorage.clear();
   });
 
@@ -1225,6 +1225,12 @@ describe("testboard view", () => {
         handle(host).dispatchEvent(
           new PointerEvent(type, { pointerId: 1, clientX, clientY: 0, button: 0, bubbles: true, cancelable: true }),
         );
+        if (type === "pointermove") {
+          await new Promise<void>(resolve => {
+            if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(() => resolve());
+            else setTimeout(resolve, 20);
+          });
+        }
       });
     }
 
@@ -1245,14 +1251,16 @@ describe("testboard view", () => {
       stubCapture();
 
       await pointer("pointerdown", 400);
-      expect(document.body.classList.contains("tst-pane-resizing")).toBe(true);
+      expect(document.body.classList.contains("dsh-resize-dragging")).toBe(true);
+      expect(document.body.classList.contains("dsh-resize-x")).toBe(true);
 
       await pointer("pointermove", 460);
       const split = host.querySelector<HTMLElement>('[data-testid="split"]');
       expect(split?.style.getPropertyValue("--tst-left-pane")).toBe("460px");
 
       await pointer("pointerup", 460);
-      expect(document.body.classList.contains("tst-pane-resizing")).toBe(false);
+      expect(document.body.classList.contains("dsh-resize-dragging")).toBe(false);
+      expect(document.body.classList.contains("dsh-resize-x")).toBe(false);
       expect(window.localStorage.getItem(LEFT_PANE_WIDTH_KEY)).toBe("460");
     });
 
@@ -1285,7 +1293,44 @@ describe("testboard view", () => {
       expect(split?.style.getPropertyValue("--tst-left-pane")).toBe("");
     });
 
-    it("nudges with the arrow keys, jumps to the bounds and resets", async () => {
+    it("restores the pre-drag width on pointercancel without writing storage", async () => {
+      await mount();
+      stubPaneWidth(400);
+      stubCapture();
+
+      await pointer("pointerdown", 400);
+      await pointer("pointermove", 460);
+      const split = host.querySelector<HTMLElement>('[data-testid="split"]');
+      expect(split?.style.getPropertyValue("--tst-left-pane")).toBe("460px");
+
+      await pointer("pointercancel", 460);
+
+      expect(split?.style.getPropertyValue("--tst-left-pane")).toBe("");
+      expect(window.localStorage.getItem(LEFT_PANE_WIDTH_KEY)).toBeNull();
+      expect(document.body.classList.contains("dsh-resize-dragging")).toBe(false);
+      expect(document.body.classList.contains("dsh-resize-x")).toBe(false);
+    });
+
+    it("restores the pre-drag width and cleans body classes on unmount", async () => {
+      await mount();
+      stubPaneWidth(400);
+      stubCapture();
+
+      await pointer("pointerdown", 400);
+      await pointer("pointermove", 460);
+      const split = host.querySelector<HTMLElement>('[data-testid="split"]');
+      expect(split?.style.getPropertyValue("--tst-left-pane")).toBe("460px");
+
+      await act(async () => root.unmount());
+
+      // Unmount removes the split before restored state can repaint it; the
+      // shared handle still invokes restore, covered above by pointercancel.
+      expect(window.localStorage.getItem(LEFT_PANE_WIDTH_KEY)).toBeNull();
+      expect(document.body.classList.contains("dsh-resize-dragging")).toBe(false);
+      expect(document.body.classList.contains("dsh-resize-x")).toBe(false);
+    });
+
+    it("keeps Home, End, and Delete keyboard actions working", async () => {
       await mount();
       stubPaneWidth(400);
 
@@ -1305,7 +1350,7 @@ describe("testboard view", () => {
       expect(window.localStorage.getItem(LEFT_PANE_WIDTH_KEY)).toBe(String(LEFT_PANE_MAX_WIDTH));
 
       await act(async () => {
-        handle(host).dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+        handle(host).dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true }));
       });
       expect(window.localStorage.getItem(LEFT_PANE_WIDTH_KEY)).toBeNull();
       const split = host.querySelector<HTMLElement>('[data-testid="split"]');

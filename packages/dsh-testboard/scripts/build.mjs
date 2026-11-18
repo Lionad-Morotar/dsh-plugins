@@ -58,13 +58,15 @@ const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-
  * menu and the reference source/writer arrived, which the composer needs
  * registered from the first paint because a draft can already hold a chip; and
  * to 76KB when the directory tree became foldable, which put the fold state, the
- * visible-row derivation and the selection migration in the first paint.
+ * visible-row derivation and the selection migration in the first paint. The
+ * latest 95KB ceiling covers the shared resize adapter, which ships in the
+ * startup bundle because the handle is live on the first paint.
  *
  * What the ceiling guards is the payload that must never be inlined: CodeMirror
  * stays in its own chunk, and the assertion below fails if it creeps in. That is
  * the megabyte; this bundle is tens of kilobytes, and gzipped it is under 21KB.
  */
-const CLIENT_MAX_BYTES = 88 * 1024;
+const CLIENT_MAX_BYTES = 95 * 1024;
 
 /** CodeMirror's view, state, language and JavaScript parser, minified. */
 const EDITOR_MAX_BYTES = 1_200_000;

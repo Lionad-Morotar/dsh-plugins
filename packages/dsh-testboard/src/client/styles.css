@@ -425,10 +425,14 @@ body[data-ds-dark-theme] [data-testid="testboard"] {
    keyboard focus reuses the hover line instead. */
 
 /* Applied to the document body while a drag is live: no text selection under a
-   moving pointer and a stable cursor wherever it travels. */
-body.tst-pane-resizing {
+   moving pointer. The shared handle adds the axis class for the cursor. */
+body.dsh-resize-dragging {
   user-select: none;
+}
+
+body.dsh-resize-dragging.dsh-resize-x {
   cursor: col-resize;
+  user-select: none;
 }
 
 /* Detail pane ------------------------------------------------------------- */
