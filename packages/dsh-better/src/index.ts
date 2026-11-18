@@ -38,8 +38,8 @@ import {
 } from "./host/image-path-route.ts";
 import { registerImeRoute } from "./host/ime-route.ts";
 import {
-  createInputSourceRound,
-  IME_SWITCH_TIMEOUT_MS,
+  createInputMethodRound,
+  IME_TOGGLE_TIMEOUT_MS,
   type ImeRunner,
 } from "./host/ime-switch.ts";
 import { registerSkillProfileRoutes, type WebServerFace } from "./host/skill-profile-routes.ts";
@@ -479,12 +479,12 @@ function registerImagePath(ctx: HostContextLike): void {
 /** Promisified at module scope so each request does not re-wrap the callback. */
 const execFileAsync = promisify(execFile);
 
-/** The one runner the ime route uses: real, time-boxed im-select processes. */
+/** The one runner the ime route uses: real, time-boxed osascript processes. */
 const imeRunner: ImeRunner = async (command, args) => {
   try {
     const { stdout } = await execFileAsync(command, args, {
       encoding: "utf8",
-      timeout: IME_SWITCH_TIMEOUT_MS,
+      timeout: IME_TOGGLE_TIMEOUT_MS,
     });
     return { ok: true, stdout };
   } catch {
@@ -514,7 +514,7 @@ const imeRunner: ImeRunner = async (command, args) => {
 function registerImeRound(ctx: HostContextLike): void {
   const mount = (webServer: WebServerFace): void => {
     ctx.effect(() => {
-      const round = createInputSourceRound(imeRunner, process.platform);
+      const round = createInputMethodRound(imeRunner, process.platform);
       const disposeRoute = registerImeRoute(webServer, { round });
       const sweep = setInterval(() => void round.sweep(), 1000);
       sweep.unref();

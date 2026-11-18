@@ -9,7 +9,7 @@ import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 
-import type { InputSourceRound } from "../src/host/ime-switch.ts";
+import type { InputMethodRound } from "../src/host/ime-switch.ts";
 import {
   createImeHandler,
   IME_BODY_LIMIT_BYTES,
@@ -74,7 +74,7 @@ function paddedBody(totalBytes: number): string {
 }
 
 /** A round stub whose two verbs answer as given, with the calls kept for assertions. */
-function stubRound(begin: boolean, end: boolean): InputSourceRound & {
+function stubRound(begin: boolean, end: boolean): InputMethodRound & {
   begin: ReturnType<typeof vi.fn>;
   end: ReturnType<typeof vi.fn>;
 } {

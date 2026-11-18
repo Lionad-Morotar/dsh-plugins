@@ -19,7 +19,7 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import type { InputSourceRound } from "./ime-switch.ts";
+import type { InputMethodRound } from "./ime-switch.ts";
 
 /** The exact route this module registers. */
 export const IME_ROUTE = "/better/api/ime";
@@ -38,7 +38,7 @@ export interface ImeRouteServer {
 
 /** Everything the route needs: the round itself. */
 export interface ImeRouteDeps {
-  readonly round: InputSourceRound;
+  readonly round: InputMethodRound;
 }
 
 /** Write one JSON response with the headers every branch shares. */

@@ -124,14 +124,14 @@ export const DICTIONARIES: Readonly<Record<string, Readonly<Record<string, strin
     "layout.expandWindowHint":
       "只在浮窗关闭时生效；需要桌面端、右侧栏以普通方式打开，且屏幕右侧有空间。",
     // The input section. The switch governs the IME round; the hint is where
-    // the trigger, the restore gestures and the macOS / im-select requirement
+    // the trigger, the restore gestures and the macOS Shift-toggle requirement
     // are written down, because none of it is visible in the conversation
     // itself.
     "input.nav": "输入",
     "input.heading": "输入",
     "input.triggerSwitch": "输入触发时切英文",
     "input.triggerSwitchHint":
-      "打出 / 或 @ 让菜单开出时，把系统输入法切到英文，选中菜单项、按 Esc、离开输入框、切换窗口或发完消息时还原。需要 macOS 与 im-select。",
+      "打出 / 或 @ 让菜单开出时把输入法切到英文，选中菜单项、按 Esc、离开输入框、切换窗口或发完消息时切回。需要 macOS，且输入法用 Shift 切换中英文（豆包、搜狗、系统拼音默认都是）。",
   },
   en: {
     "overlay.aria": "Select a model",
@@ -221,6 +221,6 @@ export const DICTIONARIES: Readonly<Record<string, Readonly<Record<string, strin
     "input.heading": "Input",
     "input.triggerSwitch": "Switch to English when a trigger opens",
     "input.triggerSwitchHint":
-      "When typing / or @ opens the trigger menu, the system input method moves to English and comes back when you pick a menu item, press Escape, leave the input box, switch windows, or finish sending a message. Needs macOS and im-select.",
+      "When typing / or @ opens the trigger menu the input method moves to English, and returns when you pick a menu item, press Escape, leave the input box, switch windows, or finish sending a message. Needs macOS and an input method that toggles Chinese/English with Shift (Doubao, Sogou and Apple Pinyin all do by default).",
   },
 });
