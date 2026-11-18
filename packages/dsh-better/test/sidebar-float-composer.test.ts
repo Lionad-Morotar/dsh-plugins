@@ -25,29 +25,28 @@ function fixture() {
     </main>`;
   const frame = document.querySelector<HTMLElement>("[data-better-floatbar]")!;
   const seat = document.querySelector<HTMLElement>("[data-composer-seat]")!;
+  const card = document.querySelector<HTMLElement>("[data-composer-card]")!;
   const panel = document.querySelector<HTMLElement>("[data-sidebar-right-panel]")!;
-  // Real geometry: the panel is flush with the frame's right edge, so a width
-  // it gives up comes off its left side. A capped width therefore has to be
-  // applied here, not only asserted on the style sheet.
-  let seatRect = new DOMRect(0, 500, 1900, 180);
-  let panelWidth = 1000;
-  let panelTop = 0;
-  let panelHeight = 800;
+  // 1200x900 window: the composer stack ends at 900, its seat starts at 700,
+  // and the card is the wide part of it.
+  let seatRect = new DOMRect(200, 700, 900, 200);
+  let cardRect = new DOMRect(260, 760, 780, 140);
+  let panelWidth = 400;
   visibleRect(seat, () => seatRect);
+  visibleRect(card, () => cardRect);
   visibleRect(panel, () => {
-    const cap = Number.parseFloat(panel.style.getPropertyValue("max-width"));
-    const width = Number.isFinite(cap) ? Math.min(panelWidth, cap) : panelWidth;
-    return new DOMRect(seatRect.right - width, panelTop, width, panelHeight);
+    const r = seatRect;
+    return new DOMRect(r.right - panelWidth + 40, 0, panelWidth, 900);
   });
   return {
-    frame, seat, panel,
-    setSeatRect: (rect: DOMRect) => { seatRect = rect; },
+    frame, seat, card, panel,
+    /** The host caps the card well under the column width and centres it. */
+    setSeatRect: (rect: DOMRect) => {
+      seatRect = rect;
+      const width = Math.min(712, rect.width - 120);
+      cardRect = new DOMRect(rect.left + (rect.width - width) / 2, rect.top + 60, width, rect.height - 60);
+    },
     setPanelWidth: (width: number) => { panelWidth = width; },
-    setPanelRect: (rect: DOMRect) => { panelWidth = rect.width; panelTop = rect.top; panelHeight = rect.height; },
-    /** A width store that behaves like the host's: the write is the new panel width. */
-    layout: (widths: number[]) => ({
-      setRightbar: (px: number) => { widths.push(px); panelWidth = px; },
-    }),
   };
 }
 
@@ -68,6 +67,7 @@ function clock() {
     observe() {}
     disconnect() {}
   });
+  Object.defineProperty(window, "innerHeight", { value: 900, configurable: true, writable: true });
   return {
     flush: () => {
       const pending = Array.from(callbacks.values());
@@ -78,10 +78,6 @@ function clock() {
   };
 }
 
-function install(layout?: { setRightbar?(px: number): void }): void {
-  disposers.push(installSidebarFloatComposer(document, layout));
-}
-
 afterEach(() => {
   for (const dispose of disposers.splice(0)) dispose();
   document.body.innerHTML = "";
@@ -90,114 +86,76 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("floating sidebar composer clearance", () => {
-  it("moves the composer clear without changing the transcript column", () => {
-    const { seat } = fixture();
+describe("floating panel clearance", () => {
+  it("ends the card above the composer block instead of narrowing either of them", () => {
+    const { panel, seat } = fixture();
     const frames = clock();
-    install();
+    disposers.push(installSidebarFloatComposer(document));
     frames.flush();
-    expect(seat.style.paddingRight).toBe("992px");
-    expect(document.querySelector<HTMLElement>("[data-conversation-content]")!.getAttribute("style")).toBeNull();
+    // The seat is the topmost box of the bottom stack, so the card ends 8px
+    // above 700, not above the input card's own top at 760.
+    expect(panel.style.getPropertyValue("--dsh-better-float-clear")).toBe("208px");
+    expect(seat.getAttribute("style")).toBeNull();
+    expect(panel.style.width).toBe("");
   });
 
-  it("keeps embedded conversations unchanged and moves the primary composer", () => {
-    const { seat } = fixture();
-    const nested = document.createElement("section");
-    nested.setAttribute("data-conversation-content", "");
-    nested.innerHTML = "<div data-composer-seat></div>";
-    seat.parentElement!.prepend(nested);
-    const embeddedSeat = nested.querySelector<HTMLElement>("[data-composer-seat]")!;
-    visibleRect(embeddedSeat, () => new DOMRect(100, 400, 800, 180));
+  it("leaves the height alone when the card sits clear of the composer", () => {
+    const { panel, setPanelWidth, setSeatRect } = fixture();
     const frames = clock();
-    install();
+    // A 1300px column centres the 712px card at 494..1206, so a 200px panel at
+    // the far right never crosses it.
+    setSeatRect(new DOMRect(200, 700, 1300, 200));
+    setPanelWidth(200);
+    disposers.push(installSidebarFloatComposer(document));
     frames.flush();
-    expect(embeddedSeat.style.paddingRight).toBe("");
-    expect(seat.style.paddingRight).toBe("992px");
+    expect(panel.style.getPropertyValue("--dsh-better-float-clear")).toBe("");
   });
 
-  it("narrows the card through the layout store instead of squeezing the composer", () => {
-    const { seat, layout, setPanelWidth } = fixture();
+  it("follows the composer growing under the card", () => {
+    const { panel, setSeatRect } = fixture();
     const frames = clock();
-    const widths: number[] = [];
-    setPanelWidth(1400);
-    install(layout(widths));
+    disposers.push(installSidebarFloatComposer(document));
     frames.flush();
-    // A 1900px column keeps the card's 680px by capping the panel at 1180: the
-    // two 16px clearances and the 8px gap are what the column cannot spend.
-    expect(widths).toEqual([1180]);
-    // The panel's new width and the composer's clearance land in one pass: the
-    // write is synchronous, the frame that draws it is not.
-    expect(seat.style.paddingRight).toBe("1172px");
-    // A card that already fits is never written again.
+    setSeatRect(new DOMRect(200, 620, 900, 280));
     frames.resize();
     frames.flush();
-    expect(widths).toEqual([1180]);
+    expect(panel.style.getPropertyValue("--dsh-better-float-clear")).toBe("288px");
   });
 
-  it("hands the panel its own width back when the composer no longer shares the row", async () => {
-    const { panel, setPanelWidth, layout } = fixture();
+  it("keeps the card clear of the terminal dock when both are open", () => {
+    const { panel } = fixture();
     const frames = clock();
-    const widths: number[] = [];
-    setPanelWidth(1400);
-    install(layout(widths));
+    const dock = document.createElement("div");
+    dock.setAttribute("data-dock-visible", "true");
+    visibleRect(dock, () => new DOMRect(300, 520, 800, 240));
+    document.body.append(dock);
+    disposers.push(installSidebarFloatComposer(document));
     frames.flush();
-    expect(widths).toEqual([1180]);
-    panel.hidden = true;
+    expect(panel.style.getPropertyValue("--dsh-better-float-clear")).toBe("388px");
+  });
+
+  it("gives the rows back on fullscreen, close, and disposal", async () => {
+    const { frame, panel } = fixture();
+    const frames = clock();
+    disposers.push(installSidebarFloatComposer(document));
+    frames.flush();
+    expect(panel.style.getPropertyValue("--dsh-better-float-clear")).toBe("208px");
+    panel.setAttribute("data-sidebar-right-panel", "fullscreen");
     await Promise.resolve();
     frames.flush();
-    expect(widths).toEqual([1180, 1400]);
+    expect(panel.style.getPropertyValue("--dsh-better-float-clear")).toBe("");
+    panel.setAttribute("data-sidebar-right-panel", "push");
+    await Promise.resolve();
+    frames.flush();
+    expect(panel.style.getPropertyValue("--dsh-better-float-clear")).toBe("208px");
+    frame.removeAttribute("data-better-floatbar");
+    await Promise.resolve();
+    frames.flush();
+    expect(panel.style.getPropertyValue("--dsh-better-float-clear")).toBe("");
   });
 
-  it("keeps the width a reader drags to, rather than handing back an older one", () => {
-    const { frame, setPanelWidth, layout } = fixture();
-    const frames = clock();
-    const widths: number[] = [];
-    const handle = document.createElement("div");
-    handle.setAttribute("data-side", "rightbar");
-    frame.append(handle);
-    setPanelWidth(1400);
-    install(layout(widths));
-    frames.flush();
-    expect(widths).toEqual([1180]);
-    handle.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
-    handle.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
-    expect(widths).toEqual([1180]);
-  });
-
-  it("follows a remaining column down to the card's own floor", () => {
-    const { seat, setPanelWidth, setSeatRect, layout } = fixture();
-    const frames = clock();
-    install(layout([]));
-    frames.flush();
-    setSeatRect(new DOMRect(0, 500, 1900, 180));
-    setPanelWidth(50);
-    frames.resize();
-    frames.flush();
-    // 50px of card beside a 1900px column only asks for the gap and clearance.
-    expect(seat.style.paddingRight).toBe("42px");
-    setPanelWidth(0);
-    frames.resize();
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("");
-  });
-
-  it("rechecks clearance when scrolling brings the composer back beside the panel", () => {
-    const { seat, setSeatRect } = fixture();
-    const frames = clock();
-    install();
-    frames.flush();
-    setSeatRect(new DOMRect(0, 850, 1900, 180));
-    document.querySelector("[data-conversation-scroll]")!.dispatchEvent(new Event("scroll"));
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("");
-    setSeatRect(new DOMRect(0, 500, 1900, 180));
-    document.querySelector("[data-conversation-scroll]")!.dispatchEvent(new Event("scroll"));
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("992px");
-  });
-
-  it("uses the visible session and restores the previous seat on session change", async () => {
-    const { frame, seat, panel } = fixture();
+  it("uses the visible session and keeps a hidden panel untouched", async () => {
+    const { panel, seat } = fixture();
     const frames = clock();
     const retained = document.createElement("div");
     retained.hidden = true;
@@ -206,149 +164,27 @@ describe("floating sidebar composer clearance", () => {
     other.setAttribute("data-sidebar-right-open", "");
     retained.append(other);
     panel.parentElement!.prepend(retained);
-    visibleRect(other, () => new DOMRect(400, 0, 500, 800));
+    visibleRect(other, () => new DOMRect(600, 0, 600, 900));
     const newContent = document.createElement("div");
     newContent.setAttribute("data-conversation-content", "");
     newContent.hidden = true;
-    newContent.innerHTML = "<div data-composer-seat></div>";
-    frame.prepend(newContent);
+    newContent.innerHTML = "<div data-composer-seat><div data-composer-card></div></div>";
+    document.querySelector<HTMLElement>("[data-better-floatbar]")!.prepend(newContent);
     const newSeat = newContent.querySelector<HTMLElement>("[data-composer-seat]")!;
-    visibleRect(newSeat, () => new DOMRect(0, 500, 1900, 180));
-    install();
+    const newCard = newContent.querySelector<HTMLElement>("[data-composer-card]")!;
+    visibleRect(newSeat, () => new DOMRect(200, 640, 900, 260));
+    visibleRect(newCard, () => new DOMRect(260, 700, 780, 200));
+    disposers.push(installSidebarFloatComposer(document));
     frames.flush();
-    expect(seat.style.paddingRight).toBe("992px");
-    expect(newSeat.style.paddingRight).toBe("");
+    expect(panel.style.getPropertyValue("--dsh-better-float-clear")).toBe("208px");
+    expect(other.style.getPropertyValue("--dsh-better-float-clear")).toBe("");
     seat.closest<HTMLElement>("[data-conversation-content]")!.hidden = true;
     panel.hidden = true;
     retained.hidden = false;
     newContent.hidden = false;
     await Promise.resolve();
     frames.flush();
-    expect(seat.style.paddingRight).toBe("");
-    expect(newSeat.style.paddingRight).toBe("1188px");
-  });
-
-  it("restores the host padding on fullscreen, close, and disposal", async () => {
-    const { frame, seat, panel } = fixture();
-    seat.style.setProperty("padding-right", "12px", "important");
-    const frames = clock();
-    install();
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("992px");
-    panel.setAttribute("data-sidebar-right-panel", "fullscreen");
-    await Promise.resolve();
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("12px");
-    expect(seat.style.getPropertyPriority("padding-right")).toBe("important");
-    panel.setAttribute("data-sidebar-right-panel", "push");
-    await Promise.resolve();
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("992px");
-    frame.removeAttribute("data-better-floatbar");
-    await Promise.resolve();
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("12px");
-    frame.setAttribute("data-better-floatbar", "");
-    await Promise.resolve();
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("992px");
-    disposers.pop()!();
-    expect(seat.style.paddingRight).toBe("12px");
-  });
-
-  it("keeps a composer control in place through the click that dismisses the panel", async () => {
-    vi.useFakeTimers();
-    const { seat, frame } = fixture();
-    const frames = clock();
-    const button = document.createElement("button");
-    seat.appendChild(button);
-    const closeOnPress = () => frame.removeAttribute("data-better-floatbar");
-    window.addEventListener("pointerdown", closeOnPress, true);
-    disposers.push(() => window.removeEventListener("pointerdown", closeOnPress, true));
-    install();
-    frames.flush();
-    let paddingAtClick = "";
-    button.addEventListener("click", () => { paddingAtClick = seat.style.paddingRight; });
-    button.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
-    await Promise.resolve();
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("992px");
-    button.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
-    window.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
-    vi.advanceTimersByTime(0);
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("992px");
-    button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
-    expect(paddingAtClick).toBe("992px");
-    vi.advanceTimersByTime(0);
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("");
-  });
-
-  it("does not move a composer control when its press opens the panel", async () => {
-    vi.useFakeTimers();
-    const { seat, frame } = fixture();
-    frame.removeAttribute("data-better-floatbar");
-    const frames = clock();
-    const button = document.createElement("button");
-    seat.appendChild(button);
-    const openOnPress = () => frame.setAttribute("data-better-floatbar", "");
-    window.addEventListener("pointerdown", openOnPress, true);
-    disposers.push(() => window.removeEventListener("pointerdown", openOnPress, true));
-    install();
-    frames.flush();
-    button.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
-    await Promise.resolve();
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("");
-    button.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
-    button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
-    vi.advanceTimersByTime(0);
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("992px");
-  });
-
-  it("recovers after pointerup without a click", async () => {
-    vi.useFakeTimers();
-    const { seat, frame } = fixture();
-    const frames = clock();
-    install();
-    frames.flush();
-    seat.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
-    frame.removeAttribute("data-better-floatbar");
-    await Promise.resolve();
-    frames.flush();
-    seat.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
-    vi.advanceTimersByTime(749);
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("992px");
-    vi.advanceTimersByTime(1);
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("");
-  });
-
-  it("releases a cancelled pointer and continues to follow resize-handle drags", async () => {
-    vi.useFakeTimers();
-    const { frame, seat, setPanelWidth, layout } = fixture();
-    const frames = clock();
-    const handle = document.createElement("div");
-    handle.setAttribute("data-side", "right");
-    frame.append(handle);
-    install(layout([]));
-    frames.flush();
-    handle.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
-    setPanelWidth(1400);
-    frames.resize();
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("1172px");
-    seat.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
-    frame.removeAttribute("data-better-floatbar");
-    await Promise.resolve();
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("1172px");
-    seat.dispatchEvent(new MouseEvent("pointercancel", { bubbles: true }));
-    vi.advanceTimersByTime(0);
-    frames.flush();
-    expect(seat.style.paddingRight).toBe("");
+    expect(panel.style.getPropertyValue("--dsh-better-float-clear")).toBe("");
+    expect(other.style.getPropertyValue("--dsh-better-float-clear")).toBe("268px");
   });
 });
