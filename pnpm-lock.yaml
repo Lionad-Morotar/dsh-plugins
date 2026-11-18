@@ -278,6 +278,9 @@ importers:
       dsh-preview-viewers:
         specifier: workspace:*
         version: link:../dsh-preview-viewers
+      dsh-resize:
+        specifier: workspace:*
+        version: link:../dsh-resize
       dsh-text-highlight:
         specifier: workspace:*
         version: link:../dsh-text-highlight
@@ -375,6 +378,9 @@ importers:
       '@lezer/highlight':
         specifier: ^1.2.5
         version: 1.2.5
+      dsh-resize:
+        specifier: workspace:*
+        version: link:../dsh-resize
       dsh-text-languages:
         specifier: workspace:*
         version: link:../dsh-text-languages
@@ -400,6 +406,9 @@ importers:
       '@deepseek-ai/schemastery':
         specifier: ^3.18.5
         version: 3.18.5
+      dsh-resize:
+        specifier: workspace:*
+        version: link:../dsh-resize
       dsh-workbench-core:
         specifier: workspace:*
         version: link:../dsh-workbench-core
@@ -657,6 +666,9 @@ importers:
 
   packages/dsh-term-dock:
     dependencies:
+      dsh-resize:
+        specifier: workspace:*
+        version: link:../dsh-resize
       dsh-workbench-core:
         specifier: workspace:*
         version: link:../dsh-workbench-core
