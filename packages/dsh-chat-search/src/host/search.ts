@@ -10,6 +10,7 @@
  * the user types into, and the corpus is an unbounded session log. A pattern is
  * allowed to be expensive; it is not allowed to be unbounded.
  */
+import { wholeWordSource } from "../pattern.ts";
 import { extractTexts, type ExtractedText, type TextKind } from "./extract.ts";
 
 /**
@@ -140,6 +141,8 @@ export interface SearchHit {
   readonly seq: number;
   readonly turn: number | null;
   readonly kind: TextKind;
+  /** Host chat node identity, when known from the source event. */
+  readonly nodeKey?: string;
   readonly start: number;
   readonly end: number;
   readonly snippet: string;
@@ -217,14 +220,14 @@ export function escapeLiteral(value: string): string {
 /**
  * Compile a request's pattern, or explain why it cannot be compiled.
  *
- * `wholeWord` wraps the pattern in `\b` only in literal mode. In regex mode the
+ * `wholeWord` applies Unicode word boundaries only in literal mode. In regex mode the
  * caller is writing the expression, and wrapping it would silently change what
  * their anchors and alternations mean; a user who wants word boundaries there
  * writes them.
  * @param pattern - the pattern as typed.
  * @param mode - literal or regex.
  * @param caseSensitive - when false the `i` flag is added.
- * @param wholeWord - when true (literal only) the pattern is wrapped in `\b`.
+ * @param wholeWord - when true (literal only) the match must have Unicode word boundaries.
  * @returns the compiled expression, or a pattern error.
  */
 export function compilePattern(
@@ -234,7 +237,7 @@ export function compilePattern(
   wholeWord: boolean,
 ): { regex: RegExp } | PatternError {
   const source = mode === "literal" ? escapeLiteral(pattern) : pattern;
-  const wrapped = wholeWord && mode === "literal" ? `\\b${source}\\b` : source;
+  const wrapped = wholeWord && mode === "literal" ? wholeWordSource(source) : source;
   const flags = caseSensitive ? "gu" : "giu";
   try {
     return { regex: new RegExp(wrapped, flags) };
@@ -362,6 +365,7 @@ function scanUnit(state: ScanState, unit: ExtractedText): void {
           seq: unit.seq,
           turn: unit.turn,
           kind: unit.kind,
+          ...(unit.nodeKey === undefined ? {} : { nodeKey: unit.nodeKey }),
           start,
           end,
           snippet: snippetOf(text, start, end),
@@ -401,10 +405,9 @@ function scanUnit(state: ScanState, unit: ExtractedText): void {
  *
  * Both budgets are checked at unit boundaries rather than inside the match loop.
  * That is the only granularity that can refuse work without corrupting it: a
- * unit is either walked whole or not at all, so `scannedChars` always describes
- * text that was really searched. The cost of the checkpoint is one subtraction
- * per unit, and a unit is a message body (typically well under 100 KB), so the
- * check is far cheaper than the scan it guards.
+ * unit's searchable slice is either walked whole or not at all, so `scannedChars`
+ * always describes text that was really searched. The cost of the checkpoint is
+ * small compared with scanning the unit.
  * @param units - text units from {@link extractTexts}.
  * @param query - the compiled pattern, the caller's hit cap and the budgets.
  * @returns totals, the capped hit list, and which bound cut the scan.
@@ -433,7 +436,8 @@ export function scanTexts(units: readonly ExtractedText[], query: CompiledQuery)
   for (const unit of units) totalChars += unit.text.length;
 
   for (const unit of units) {
-    if (state.scannedChars + unit.text.length > budget.bytes) {
+    const searchableChars = Math.min(unit.text.length, Math.trunc(state.maxUnitChars));
+    if (state.scannedChars + searchableChars > budget.bytes) {
       state.stopReason ??= "char-budget";
       break;
     }
@@ -444,7 +448,7 @@ export function scanTexts(units: readonly ExtractedText[], query: CompiledQuery)
       state.stopReason ??= "time-budget";
       break;
     }
-    state.scannedChars += unit.text.length;
+    state.scannedChars += searchableChars;
     state.scannedEvents += 1;
     scanUnit(state, unit);
   }

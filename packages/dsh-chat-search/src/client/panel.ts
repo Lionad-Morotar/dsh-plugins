@@ -24,7 +24,8 @@ import {
   type HighlightHandle,
   type HighlightSpan,
 } from "./highlight.ts";
-import { createJumper, type JumperDeps } from "./jump.ts";
+import { createJumper, type JumperDeps, type JumpOutcome } from "./jump.ts";
+import { wholeWordSource } from "../pattern.ts";
 
 /** The route the host half serves; relative because the GUI port changes per boot. */
 export const SEARCH_ROUTE = "/chat-search/api/search";
@@ -36,6 +37,8 @@ export const QUERY_DEBOUNCE_MS = 150;
 interface HostHit {
   readonly seq: number;
   readonly turn: number | null;
+  /** Host conversation-node identity, when the event has one. */
+  readonly nodeKey?: string;
   /** The matched text, used to find the same occurrence in the rendered row. */
   readonly text: string;
 }
@@ -47,6 +50,7 @@ interface HostAnswer {
   readonly scannedChars: number;
   readonly totalChars: number;
   readonly stopReason: string | null;
+  readonly unitTruncated?: boolean;
   readonly degraded?: boolean;
 }
 
@@ -199,6 +203,7 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
   let countCurrent: HTMLElement | null = null;
   let countTotal: HTMLElement | null = null;
   let highlighter: HighlightHandle | null = null;
+  let highlighterRoot: HTMLElement | null = null;
   let jumper: ReturnType<typeof createJumper> | null = null;
 
   let mode: "literal" | "regex" = "literal";
@@ -207,6 +212,7 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
 
   let debounce: TimerHandle | null = null;
   let inFlight: AbortController | null = null;
+  let navigationRevision = 0;
   /** Host-side hits for the current query, in host order. */
   let hostHits: readonly HostHit[] = [];
   /** Index into `hostHits`, which is the panel's notion of "current match". */
@@ -283,7 +289,12 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
   }
 
   function ensureHighlighter(): HighlightHandle {
-    if (highlighter === null) highlighter = createHighlighter(transcript() ?? undefined);
+    const currentRoot = transcript();
+    if (highlighter === null || highlighterRoot !== currentRoot) {
+      highlighter?.clear();
+      highlighter = createHighlighter(currentRoot ?? undefined);
+      highlighterRoot = currentRoot;
+    }
     return highlighter;
   }
 
@@ -297,7 +308,7 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     const text = input?.value ?? "";
     if (text.trim() === "") return { error: "" };
     const source = mode === "literal" ? text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&") : text;
-    const wrapped = wholeWord && mode === "literal" ? `\\b${source}\\b` : source;
+    const wrapped = wholeWord && mode === "literal" ? wholeWordSource(source) : source;
     const flags = caseSensitive ? "gu" : "giu";
     try {
       return { pattern: new RegExp(wrapped, flags) };
@@ -368,6 +379,7 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
       notes.push("Loaded messages only");
     }
     if (answer !== null) {
+      if (answer.unitTruncated === true) notes.push("Some long messages were only partly searched");
       const budgeted = answer.stopReason === "char-budget" || answer.stopReason === "time-budget";
       if (budgeted && answer.totalChars > 0) {
         const share = Math.round((answer.scannedChars / answer.totalChars) * 100);
@@ -414,6 +426,38 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     renderCounts();
   }
 
+  /** Whether a painted range still has boxes inside the transcript viewport. */
+  function rangeVisibleInTranscript(range: Range): boolean {
+    const measure = (range as { getClientRects?: () => ArrayLike<DOMRect> }).getClientRects;
+    if (typeof measure !== "function") return true;
+    const rects = Array.from(measure.call(range)).filter(rect => rect.height > 0);
+    if (rects.length === 0) return false;
+    const port = doc.querySelector<HTMLElement>("[data-conversation-scroll]");
+    if (port === null) return true;
+    const bounds = port.getBoundingClientRect();
+    return rects.some(rect => rect.bottom > bounds.top && rect.top < bounds.bottom);
+  }
+
+  /** Navigate a selected range only while it still represents the latest action. */
+  async function navigateRange(range: Range, revision: number): Promise<JumpOutcome | null> {
+    const outcome = await ensureJumper().jumpRange(range);
+    if (revision !== navigationRevision || outcome.status === "cancelled") return null;
+    if (outcome.status === "landed") {
+      errorText = "";
+      ensureHighlighter().setActiveRange(outcome.range ?? range);
+      renderCounts();
+      const painted = outcome.range ?? range;
+      await new Promise<void>(resolve => setTimeout(resolve, 350));
+      if (!rangeVisibleInTranscript(painted)) {
+        showError("This match is inside a collapsed step the host closed again");
+        return { ...outcome, status: "failed" };
+      }
+    } else {
+      showError(outcome.status === "unreachable" ? "Can't reveal this match" : "Couldn't scroll to this match");
+    }
+    return outcome;
+  }
+
   /**
    * Run one query: paint the loaded window, then ask the host for the whole log.
    *
@@ -422,6 +466,7 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
    * ordering is what keeps typing responsive on a long conversation.
    */
   async function runQuery(): Promise<void> {
+    const revision = navigationRevision;
     const built = buildPattern();
     if ("error" in built) {
       builtPatternIsInvalid = true;
@@ -457,6 +502,7 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     }
 
     const dom = ensureHighlighter().apply(built.pattern, 0);
+    hostHits = [];
     current = 0;
     domTotal = dom.total;
     hostTotal = dom.total;
@@ -511,7 +557,7 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
         hostCountUsable = false;
         lastAnswer = null;
         renderCounts();
-        return;
+          return;
       }
       if (reading.kind === "rejected") {
         showError(reading.message);
@@ -531,7 +577,7 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
         hostCountUsable = false;
         lastAnswer = null;
         renderCounts();
-        return;
+          return;
       }
       hostHits = answer.hits ?? [];
       current = 0;
@@ -539,7 +585,9 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
       lastAnswer = answer;
       hostCountUsable = true;
       renderCounts();
-      if (hostHits.length > 0) ensureHighlighter().setActive(0);
+      const first = hostHits[0];
+      if (first === undefined || typeof first.text !== "string") ensureHighlighter().setActiveRange(null);
+      else void navigateHostHit(first, 0, built.pattern, revision);
     } catch (error) {
       // An aborted fetch is the normal path when the reader keeps typing, so it
       // is not an error the panel should show.
@@ -563,6 +611,11 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
 
   /** Queue a query behind the debounce, replacing any pending one. */
   function scheduleQuery(): void {
+    navigationRevision += 1;
+    jumper?.cancel();
+    inFlight?.abort();
+    inFlight = null;
+    pendingAnswer = false;
     if (debounce !== null) cancel(debounce);
     debounce = schedule(() => {
       debounce = null;
@@ -571,30 +624,73 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
   }
 
 
-  /**
-   * Find the rendered match that corresponds to a host hit.
-   *
-   * The host counts hits across every event in the log; this layer only sees
-   * what is rendered. Indexing one list by the other's position is what made
-   * Enter paint a different occurrence than the counter promised, so a hit is
-   * identified by the Turn it points at plus the text it matched, and ties are
-   * broken by how many earlier hits share both.
-   * @param hit - the host hit being stepped to.
-   * @param index - its position in the host list.
-   * @returns the matching span, or null when that text is not rendered.
-   */
+  /** Identify the freshly scanned span that paints the same text location. */
+  function spanAtRange(spans: readonly HighlightSpan[], range: Range): HighlightSpan | null {
+    return spans.find(span =>
+      span.range.startContainer === range.startContainer
+      && span.range.startOffset === range.startOffset
+      && span.range.endContainer === range.endContainer
+      && span.range.endOffset === range.endOffset) ?? null;
+  }
+
+  /** Resolve a host hit within its own conversation node, without wrapping or crossing Turns. */
   function spanFor(hit: HostHit, index: number): HighlightSpan | null {
-    const spans = ensureHighlighter().spans();
-    if (spans.length === 0) return null;
-    const sameTurn = spans.filter(span => span.turn === hit.turn && span.text === hit.text);
-    const pool = sameTurn.length > 0 ? sameTurn : spans.filter(span => span.text === hit.text);
-    if (pool.length === 0) return null;
-    let occurrence = 0;
-    for (let prior = 0; prior < index && prior < hostHits.length; prior += 1) {
-      const other = hostHits[prior];
-      if (other !== undefined && other.turn === hit.turn && other.text === hit.text) occurrence += 1;
+    if (typeof hit.text !== "string") return null;
+    const sameIdentity = (other: HostHit): boolean =>
+      other.text === hit.text && (hit.nodeKey === undefined
+        ? hit.turn !== null && other.nodeKey === undefined && other.turn === hit.turn
+        : other.nodeKey === hit.nodeKey);
+    const pool = ensureHighlighter().spans().filter(span =>
+      span.text === hit.text && (hit.nodeKey === undefined
+        ? hit.turn !== null && span.turn === hit.turn
+        : span.nodeKey === hit.nodeKey));
+    const matchingHits = hostHits.filter(sameIdentity);
+    // Missing, extra, or unlisted matches make occurrence-order mapping ambiguous.
+    if (pool.length === 0 || pool.length !== matchingHits.length) return null;
+    if (hit.nodeKey === undefined && pool.length !== 1) return null;
+    const occurrence = hostHits.slice(0, index).filter(sameIdentity).length;
+    return pool[occurrence] ?? null;
+  }
+
+  /** Page only when needed and scroll only after the hit has an identifiable range. */
+  async function navigateHostHit(hit: HostHit, index: number, pattern: RegExp, revision: number): Promise<void> {
+    let target = spanFor(hit, index);
+    ensureHighlighter().setActiveRange(target?.range ?? null);
+    stepNote = target === null ? "Looking for this match in loaded messages" : "";
+    renderCounts();
+
+    if (target === null) {
+      const result = await ensureJumper().page(hit.seq, () => {
+        const root = transcript();
+        if (root === null || typeof hit.text !== "string") return false;
+        if (hit.nodeKey === undefined) return root.textContent?.includes(hit.text) === true;
+        return [...root.querySelectorAll<HTMLElement>("[data-chat-node-key]")].some(node =>
+          node.getAttribute("data-chat-node-key") === hit.nodeKey && node.textContent?.includes(hit.text) === true);
+      });
+      if (revision !== navigationRevision || result === "cancelled") return;
+      if (result === "ready") {
+        const refreshed = ensureHighlighter().apply(pattern, -1);
+        domTotal = refreshed.total;
+        target = spanFor(hit, index);
+      }
     }
-    return pool[occurrence % pool.length] ?? null;
+    if (revision !== navigationRevision) return;
+    if (target === null) {
+      stepNote = "Can't locate this match in the rendered conversation";
+      errorText = "";
+      renderCounts();
+      return;
+    }
+    stepNote = "";
+    ensureHighlighter().setActiveRange(target.range);
+    renderCounts();
+    const outcome = await navigateRange(target.range, revision);
+    if (outcome?.range === undefined || revision !== navigationRevision) return;
+    // The expansion replaced the preview subtree; rescan so later hits resolve
+    // against the new DOM, but keep painting the exact range that was expanded.
+    const refreshed = ensureHighlighter().apply(pattern, -1);
+    domTotal = refreshed.total;
+    if (outcome.range.startContainer.isConnected) ensureHighlighter().setActiveRange(outcome.range);
   }
 
   /**
@@ -608,53 +704,47 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
   async function step(delta: number): Promise<void> {
     const built = buildPattern();
     if ("error" in built) return;
+    const revision = ++navigationRevision;
+    if (pendingAnswer) {
+      inFlight?.abort();
+      inFlight = null;
+      pendingAnswer = false;
+      hostCountUsable = false;
+    }
 
     if (hostHits.length === 0) {
       // Whole-session search unavailable, but the loaded window still has hits.
       // Stepping those locally keeps the arrows honest instead of refusing to
-      // move while the counter shows a number.
+      // move while the counter shows a number. The Range is also handed to the
+      // jumper so Enter behaves like a real find-in-page transition instead of
+      // merely repainting a result that may still be above the viewport.
       if (domTotal === 0) return;
       current = (current + delta + domTotal) % domTotal;
-      ensureHighlighter().setActive(current);
+      const target = ensureHighlighter().spans()[current] ?? null;
+      stepNote = target === null ? "This match is inside a collapsed step" : "";
+      ensureHighlighter().setActiveRange(target?.range ?? null);
       renderCounts();
+      if (target !== null) {
+        const outcome = await navigateRange(target.range, revision);
+        if (outcome?.range !== undefined && revision === navigationRevision) {
+          const refreshed = ensureHighlighter().apply(built.pattern, -1);
+          domTotal = refreshed.total;
+          if (!hostCountUsable) hostTotal = refreshed.total;
+          const selected = spanAtRange(refreshed.spans, outcome.range);
+          current = selected === null ? current : refreshed.spans.indexOf(selected);
+          ensureHighlighter().setActiveRange(selected?.range ?? outcome.range);
+          renderCounts();
+        }
+      }
       return;
     }
 
     current = (current + delta + hostHits.length) % hostHits.length;
-    const hit = hostHits[current];
+    const index = current;
+    const hit = hostHits[index];
     if (hit === undefined) return;
 
-    // Move the active layer first so the reader sees the new match immediately,
-    // then ask the host to bring its row on screen. The host total is the one
-    // already on the counter; only the numerator changes here.
-    const target = spanFor(hit, current);
-    stepNote =
-      target === null
-        ? "This match is inside a collapsed step or an unloaded message"
-        : "";
-    ensureHighlighter().setActiveRange(target?.range ?? null);
-    renderCounts();
-
-    const outcome = await ensureJumper().jump({ seq: hit.seq, turn: hit.turn });
-    // Re-apply after paging: a row that just mounted has no ranges yet, so the
-    // active layer would otherwise point at a range that no longer exists.
-    const refreshed = ensureHighlighter().apply(built.pattern, -1);
-    domTotal = refreshed.total;
-    // Re-resolve after the rescan: paging can mount new rows, and the span list
-    // the panel held before the jump points at a previous scan.
-    ensureHighlighter().setActiveRange(spanFor(hit, current)?.range ?? null);
-    if (outcome.status === "landed") {
-      // A previous failure belongs to a previous attempt; leaving it under a
-      // match that did land would describe the wrong state.
-      errorText = "";
-    } else {
-      showError(
-        outcome.status === "unreachable"
-          ? "Can't reach this match, the message it belongs to is not loaded"
-          : "Couldn't scroll to this match",
-      );
-    }
-    renderCounts();
+    await navigateHostHit(hit, index, built.pattern, revision);
   }
 
   /**
@@ -924,6 +1014,9 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
   }
 
   function close(): void {
+    navigationRevision += 1;
+    jumper?.dispose();
+    jumper = null;
     if (debounce !== null) {
       cancel(debounce);
       debounce = null;

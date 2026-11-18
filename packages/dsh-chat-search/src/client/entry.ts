@@ -249,7 +249,9 @@ export function jumperDeps(
     loadThrough: async (seq: number): Promise<void> => {
       const sessionId = sessionIdFromDocument(doc);
       if (sessionId === null) throw new Error("dsh-chat-search: no session to page");
-      await sessions?.binding?.(sessionId)?.session?.loadThrough?.(seq);
+      const session = sessions.binding?.(sessionId)?.session;
+      if (session?.loadThrough === undefined) throw new Error("dsh-chat-search: history paging unavailable");
+      await session.loadThrough(seq);
     },
   };
 }

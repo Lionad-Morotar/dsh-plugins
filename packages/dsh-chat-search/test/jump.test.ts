@@ -1,16 +1,10 @@
 /**
  * The jump engine, driven through a real (jsdom) document.
  *
- * Every case asserts an outcome the panel acts on: which status came back, how
- * many retries it took, and whether the host seams were called in the right
- * order. Nothing asserts how the scroll is performed, because the landing
- * strategy is the part most likely to change while the contract must not.
- *
- * jsdom is constructed by hand rather than through vitest's environment: the
- * repo keeps one global window so a client bundle under test cannot resolve a
- * different `document` than the one the test built. jsdom also ships no layout,
- * so every element here supplies its own `getBoundingClientRect` and scroll
- * state; that is what makes the settling rule testable without a browser.
+ * jsdom has no layout, so the exact geometry of a Range cannot be asserted here;
+ * the real-browser acceptance covers that. What this suite owns is the contract
+ * the panel depends on: which ranges are reachable, how a superseded navigation
+ * stops, when history is paged, and how a host-owned disclosure is opened.
  */
 import { createRequire } from "node:module";
 
@@ -18,12 +12,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createJumper, isRowSettled } from "../src/client/jump.ts";
 
-/**
- * jsdom, loaded through `require` because the package ships no declarations.
- *
- * `@types/jsdom` is not installed in this repo (sibling packages carry the same
- * TS7016), and adding a dependency for one test file is not worth it.
- */
 interface JsdomInstance {
   readonly window: { readonly document: Document };
 }
@@ -32,19 +20,9 @@ type JsdomConstructor = new (html: string) => JsdomInstance;
 
 const { JSDOM } = createRequire(import.meta.url)("jsdom") as { JSDOM: JsdomConstructor };
 
-/** A viewport rectangle used by every case unless it says otherwise. */
 const VIEWPORT = { top: 0, bottom: 800, height: 800 };
 
-/**
- * Give an element a rectangle and a scroll position.
- *
- * jsdom performs no layout, so `getBoundingClientRect` returns zeros and
- * `scrollTop` is inert. A stub is the only way to express "this row is at the
- * top of the viewport" without a browser.
- * @param element - the element to instrument.
- * @param rect - what its rectangle should report.
- * @returns the element, for chaining.
- */
+/** Give an element a rectangle for the settling rule. */
 function withRect<T extends HTMLElement>(element: T, rect: { top: number; height: number }): T {
   const bottom = rect.top + rect.height;
   Object.defineProperty(element, "getBoundingClientRect", {
@@ -54,22 +32,16 @@ function withRect<T extends HTMLElement>(element: T, rect: { top: number; height
   return element;
 }
 
-/** A row that reports a fixed rectangle, so settling can be controlled per case. */
-function row(doc: Document, turn: number, rect: { top: number; height: number }): HTMLElement {
+/** A transcript row carrying a longer text node a Range can point into. */
+function row(doc: Document, turn: number, text = `turn ${turn} needle`, rect = { top: 100, height: 40 }): HTMLElement {
   const element = doc.createElement("div");
   element.setAttribute("data-chat-turn", String(turn));
-  element.textContent = `turn ${turn}`;
+  element.textContent = text;
   withRect(element, rect);
   return element;
 }
 
-/**
- * A scrollport with a controllable rectangle.
- *
- * `overflow-y: auto` is set inline because jsdom performs no layout: without a
- * declared overflow, `getComputedStyle` reports `visible` and the engine would
- * correctly decline to treat the element as scrollable.
- */
+/** A scrollport that reports geometry and records scroll writes. */
 function scrollport(doc: Document, rect = { top: 0, height: 800 }): HTMLElement {
   const element = doc.createElement("div");
   element.setAttribute("data-conversation-scroll", "");
@@ -78,7 +50,19 @@ function scrollport(doc: Document, rect = { top: 0, height: 800 }): HTMLElement 
   return element;
 }
 
-/** A frame scheduler that runs synchronously, so no case waits real time. */
+/** A Range covering the first occurrence of `needle` inside a row. */
+function rangeIn(doc: Document, element: HTMLElement, text = "needle"): Range {
+  const node = element.firstChild;
+  if (node === null || node.nodeType !== 3) throw new Error("row has no text node");
+  const at = (node.nodeValue ?? "").indexOf(text);
+  if (at < 0) throw new Error("text not found in row");
+  const range = doc.createRange();
+  range.setStart(node, at);
+  range.setEnd(node, at + text.length);
+  return range;
+}
+
+/** Frames that run synchronously, so no case waits real time. */
 function syncFrame(): { nextFrame: (run: () => void) => void; count: () => number } {
   let frames = 0;
   return {
@@ -90,7 +74,7 @@ function syncFrame(): { nextFrame: (run: () => void) => void; count: () => numbe
   };
 }
 
-/** A document with a flow root and a scrollport, both wired into the body. */
+/** A document with a flow root and scrollport, both wired into the body. */
 function surface(): { doc: Document; root: HTMLElement; port: HTMLElement } {
   const dom = new JSDOM("<!doctype html><body></body>");
   const doc = dom.window.document;
@@ -115,8 +99,6 @@ describe("the settling rule", () => {
   });
 
   it("rejects a row that is visible but in the lower half", () => {
-    // Visible is not enough: a row at the bottom is what the reader already had
-    // before the jump, so counting it as landed would report a no-op as success.
     expect(isRowSettled({ top: 600, bottom: 640, height: 40 }, VIEWPORT)).toBe(false);
   });
 
@@ -125,311 +107,186 @@ describe("the settling rule", () => {
   });
 });
 
-describe("a row that is already loaded", () => {
-  it("scrolls it into view and reports landed with no retries", async () => {
+describe("jumping to a loaded Range", () => {
+  it("scrolls the containing line and reports landed", async () => {
     const { doc, root, port } = surface();
-    const target = row(doc, 4, { top: 100, height: 40 });
+    const target = row(doc, 4);
+    const range = rangeIn(doc, target);
     root.append(target);
     const scrollIntoView = vi.fn();
     Object.defineProperty(target, "scrollIntoView", { value: scrollIntoView, configurable: true });
-    const frame = syncFrame();
 
-    const jumper = createJumper({
-      root: () => root,
-      scrollport: () => port,
-      nextFrame: frame.nextFrame,
+    const jumper = createJumper({ scrollport: () => port, nextFrame: syncFrame().nextFrame });
+    const outcome = await jumper.jumpRange(range);
+
+    expect(outcome.status).toBe("landed");
+    expect(scrollIntoView).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "center",
+      inline: "nearest",
     });
-    const outcome = await jumper.jump({ seq: 12, turn: 4 });
-
-    expect(outcome).toEqual({ status: "landed", attempts: 0 });
-    expect(scrollIntoView).toHaveBeenCalledTimes(1);
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", inline: "nearest" });
   });
 
-  it("retries once when the first landing does not take", async () => {
-    // The streaming follow animation can paint over the first scroll, so one
-    // retry is the normal path, not an error path.
+  it("reports unreachable for a Range that is no longer connected", async () => {
+    const { doc, port } = surface();
+    const target = row(doc, 4);
+    const range = rangeIn(doc, target);
+    const jumper = createJumper({ scrollport: () => port, nextFrame: syncFrame().nextFrame });
+    expect((await jumper.jumpRange(range)).status).toBe("unreachable");
+  });
+
+  it("opens every host-owned hidden ancestor before measuring", async () => {
     const { doc, root, port } = surface();
-    const target = row(doc, 4, { top: 500, height: 40 });
+    const outer = row(doc, 4, "");
+    outer.textContent = "";
+    const outerBody = doc.createElement("div");
+    outerBody.setAttribute("hidden", "until-found");
+    const innerBody = doc.createElement("div");
+    innerBody.setAttribute("hidden", "until-found");
+    const line = doc.createElement("p");
+    line.textContent = "needle";
+    withRect(line, { top: 100, height: 40 });
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(line, "scrollIntoView", { value: scrollIntoView, configurable: true });
+    innerBody.append(line);
+    outerBody.append(innerBody);
+    outer.append(outerBody);
+    root.append(outer);
+    const order: string[] = [];
+    outerBody.addEventListener("beforematch", () => {
+      order.push("outer");
+      outerBody.removeAttribute("hidden");
+    });
+    innerBody.addEventListener("beforematch", () => {
+      order.push("inner");
+      innerBody.removeAttribute("hidden");
+    });
+
+    const jumper = createJumper({ scrollport: () => port, nextFrame: syncFrame().nextFrame });
+    const outcome = await jumper.jumpRange(rangeIn(doc, line));
+
+    expect(outcome.status).toBe("landed");
+    expect(order).toEqual(["outer", "inner"]);
+  });
+
+  it("reports unreachable rather than leaving a body hidden without a host listener", async () => {
+    const { doc, root, port } = surface();
+    const target = row(doc, 4, "");
+    target.textContent = "";
+    const hidden = doc.createElement("div");
+    hidden.setAttribute("hidden", "until-found");
+    const line = doc.createElement("p");
+    line.textContent = "needle";
+    hidden.append(line);
+    target.append(hidden);
     root.append(target);
-    let calls = 0;
-    Object.defineProperty(target, "scrollIntoView", {
-      value: () => {
-        calls += 1;
-        // The second attempt is the one that sticks.
-        if (calls === 2) withRect(target, { top: 100, height: 40 });
-      },
+
+    const jumper = createJumper({ scrollport: () => port, nextFrame: syncFrame().nextFrame });
+    expect((await jumper.jumpRange(rangeIn(doc, line))).status).toBe("unreachable");
+  });
+});
+
+describe("navigation ownership", () => {
+  it("lets the later jump win when two landings overlap", async () => {
+    const { doc, root, port } = surface();
+    const first = row(doc, 1, "turn 1 needle", { top: 500, height: 40 });
+    const second = row(doc, 2, "turn 2 needle", { top: 500, height: 40 });
+    root.append(first, second);
+    Object.defineProperty(first, "scrollIntoView", {
+      value: () => withRect(first, { top: 100, height: 40 }),
       configurable: true,
     });
+    const secondScroll = vi.fn(() => withRect(second, { top: 100, height: 40 }));
+    Object.defineProperty(second, "scrollIntoView", { value: secondScroll, configurable: true });
 
-    const jumper = createJumper({
-      root: () => root,
-      scrollport: () => port,
-      nextFrame: syncFrame().nextFrame,
-    });
-    const outcome = await jumper.jump({ seq: 12, turn: 4 });
+    const jumper = createJumper({ scrollport: () => port, nextFrame: syncFrame().nextFrame });
+    const [a, b] = await Promise.all([jumper.jumpRange(rangeIn(doc, first)), jumper.jumpRange(rangeIn(doc, second))]);
 
-    expect(outcome).toEqual({ status: "landed", attempts: 1 });
-    expect(calls).toBe(2);
+    expect(a.status).toBe("cancelled");
+    expect(b.status).toBe("landed");
+    expect(secondScroll).toHaveBeenCalledTimes(1);
   });
 
-  it("gives up with failed after the retry budget instead of spinning", async () => {
+  it("stops a pending retry when the caller cancels", async () => {
     const { doc, root, port } = surface();
-    const target = row(doc, 4, { top: 500, height: 40 });
+    const target = row(doc, 4, "needle", { top: 500, height: 40 });
     root.append(target);
     const scrollIntoView = vi.fn();
     Object.defineProperty(target, "scrollIntoView", { value: scrollIntoView, configurable: true });
 
-    const jumper = createJumper({
-      root: () => root,
-      scrollport: () => port,
-      nextFrame: syncFrame().nextFrame,
-      maxRetries: 2,
-    });
-    const outcome = await jumper.jump({ seq: 12, turn: 4 });
-
-    expect(outcome).toEqual({ status: "failed", attempts: 2 });
-    // One initial attempt plus the two retries, and then it stops.
-    expect(scrollIntoView).toHaveBeenCalledTimes(3);
-  });
-
-  it("honours a maxRetries of zero", async () => {
-    const { doc, root, port } = surface();
-    const target = row(doc, 4, { top: 500, height: 40 });
-    root.append(target);
-    const scrollIntoView = vi.fn();
-    Object.defineProperty(target, "scrollIntoView", { value: scrollIntoView, configurable: true });
-
-    const jumper = createJumper({
-      root: () => root,
-      scrollport: () => port,
-      nextFrame: syncFrame().nextFrame,
-      maxRetries: 0,
-    });
-    const outcome = await jumper.jump({ seq: 12, turn: 4 });
-
-    expect(outcome).toEqual({ status: "failed", attempts: 0 });
-    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    const jumper = createJumper({ scrollport: () => port, nextFrame: syncFrame().nextFrame });
+    const pending = jumper.jumpRange(rangeIn(doc, target));
+    jumper.cancel();
+    expect((await pending).status).toBe("cancelled");
+    // The navigation had not reached its first landing yet: cancellation is
+    // stronger than letting one more scroll through.
+    expect(scrollIntoView).not.toHaveBeenCalled();
   });
 });
 
 describe("the landing flash", () => {
-  it("marks the row it landed on and clears the mark afterwards", async () => {
-    // The requirement asks for the target to flash so the reader can see where
-    // the jump went. The mark is a data attribute plus a stylesheet animation,
-    // so it cannot disturb the host's keyed nodes.
+  it("marks the row and clears the mark on dispose", async () => {
     const { doc, root, port } = surface();
-    const target = row(doc, 4, { top: 100, height: 40 });
+    const target = row(doc, 4);
     root.append(target);
     Object.defineProperty(target, "scrollIntoView", { value: () => undefined, configurable: true });
 
-    const timers: Array<() => void> = [];
     const jumper = createJumper({
-      root: () => root,
       scrollport: () => port,
       nextFrame: syncFrame().nextFrame,
-      schedule: (run) => {
-        timers.push(run);
-        return timers.length as unknown as ReturnType<typeof setTimeout>;
-      },
+      schedule: () => 1 as unknown as ReturnType<typeof setTimeout>,
       cancel: () => undefined,
     });
-    const outcome = await jumper.jump({ seq: 12, turn: 4 });
-
-    expect(outcome.status).toBe("landed");
+    expect((await jumper.jumpRange(rangeIn(doc, target))).status).toBe("landed");
     expect(target.hasAttribute("data-chat-search-landed")).toBe(true);
-
-    // The mark is temporary: leaving it on would keep the row looking selected.
-    for (const run of timers) run();
+    jumper.dispose();
     expect(target.hasAttribute("data-chat-search-landed")).toBe(false);
   });
+});
 
-  it("does not mark a row it failed to land on", async () => {
-    const { doc, root, port } = surface();
-    const target = row(doc, 4, { top: 500, height: 40 });
-    root.append(target);
-    Object.defineProperty(target, "scrollIntoView", { value: () => undefined, configurable: true });
-
+describe("paging history", () => {
+  it("reports ready once the requested content is mounted", async () => {
+    const { port } = surface();
+    const loadThrough = vi.fn(async () => undefined);
+    let mounted = false;
     const jumper = createJumper({
-      root: () => root,
       scrollport: () => port,
-      nextFrame: syncFrame().nextFrame,
-      maxRetries: 0,
-      schedule: (run) => {
+      loadThrough,
+      nextFrame: run => {
+        mounted = true;
         run();
-        return 0 as unknown as ReturnType<typeof setTimeout>;
       },
-      cancel: () => undefined,
     });
-    const outcome = await jumper.jump({ seq: 12, turn: 4 });
-
-    expect(outcome.status).toBe("failed");
-    expect(target.hasAttribute("data-chat-search-landed")).toBe(false);
-  });
-});
-
-describe("a row that is not loaded yet", () => {
-  it("pages history to the hit's seq and lands once the row mounts", async () => {
-    const { doc, root, port } = surface();
-    const loadThrough = vi.fn(async () => undefined);
-    const frame = syncFrame();
-    // The row appears on the third frame after paging, as a real paged-in row would.
-    let frames = 0;
-    const nextFrame = (run: () => void): void => {
-      frames += 1;
-      if (frames === 3) root.append(row(doc, 7, { top: 100, height: 40 }));
-      run();
-    };
-
-    const jumper = createJumper({
-      root: () => root,
-      scrollport: () => port,
-      loadThrough,
-      nextFrame,
-    });
-    const outcome = await jumper.jump({ seq: 42, turn: 7 });
-
-    expect(loadThrough).toHaveBeenCalledTimes(1);
+    expect(await jumper.page(42, () => mounted)).toBe("ready");
     expect(loadThrough).toHaveBeenCalledWith(42);
-    expect(outcome.status).toBe("landed");
-    expect(frame.count()).toBe(0);
   });
 
-  it("reports unreachable when paging throws, without scrolling anything", async () => {
-    const { doc, root, port } = surface();
-    const existing = row(doc, 1, { top: 100, height: 40 });
-    root.append(existing);
-    const scrollIntoView = vi.fn();
-    Object.defineProperty(existing, "scrollIntoView", { value: scrollIntoView, configurable: true });
-    const loadThrough = vi.fn(async () => {
-      throw new Error("history unavailable");
-    });
-
-    const jumper = createJumper({
-      root: () => root,
+  it("reports unreachable when paging is unavailable or throws", async () => {
+    const { port } = surface();
+    expect(await createJumper({ scrollport: () => port }).page(42)).toBe("unreachable");
+    const failing = createJumper({
       scrollport: () => port,
-      loadThrough,
-      nextFrame: syncFrame().nextFrame,
-    });
-    const outcome = await jumper.jump({ seq: 42, turn: 7 });
-
-    expect(outcome).toEqual({ status: "unreachable", attempts: 0 });
-    expect(scrollIntoView).not.toHaveBeenCalled();
-  });
-
-  it("reports unreachable when paging succeeds but the row never mounts", async () => {
-    const { root, port } = surface();
-    const loadThrough = vi.fn(async () => undefined);
-
-    const jumper = createJumper({
-      root: () => root,
-      scrollport: () => port,
-      loadThrough,
-      nextFrame: syncFrame().nextFrame,
-    });
-    const outcome = await jumper.jump({ seq: 42, turn: 7 });
-
-    expect(outcome).toEqual({ status: "unreachable", attempts: 0 });
-    expect(loadThrough).toHaveBeenCalledTimes(1);
-  });
-
-  it("reports unreachable when the host cannot page at all", async () => {
-    const { root, port } = surface();
-    const jumper = createJumper({
-      root: () => root,
-      scrollport: () => port,
-      nextFrame: syncFrame().nextFrame,
-    });
-    expect(await jumper.jump({ seq: 42, turn: 7 })).toEqual({ status: "unreachable", attempts: 0 });
-  });
-});
-
-describe("a hit with no Turn", () => {
-  it("reports unreachable rather than landing somewhere else", async () => {
-    // Guessing a row would move the reader to a place the hit is not, which is
-    // worse than telling them the hit cannot be located.
-    const { doc, root, port } = surface();
-    const existing = row(doc, 1, { top: 100, height: 40 });
-    root.append(existing);
-    const scrollIntoView = vi.fn();
-    Object.defineProperty(existing, "scrollIntoView", { value: scrollIntoView, configurable: true });
-    const loadThrough = vi.fn(async () => undefined);
-
-    const jumper = createJumper({
-      root: () => root,
-      scrollport: () => port,
-      loadThrough,
-      nextFrame: syncFrame().nextFrame,
-    });
-    const outcome = await jumper.jump({ seq: 42, turn: null });
-
-    expect(outcome).toEqual({ status: "unreachable", attempts: 0 });
-    expect(scrollIntoView).not.toHaveBeenCalled();
-    expect(loadThrough).not.toHaveBeenCalled();
-  });
-});
-
-describe("the scroll ancestor fallback", () => {
-  it("writes scrollTop when scrollIntoView is unavailable", async () => {
-    // Some environments (and jsdom) have no scrollIntoView; the arithmetic path
-    // is what makes the landing work there, and it is also what centres the row
-    // in the transcript scrollport rather than in some nearer scroller.
-    const { doc, root, port } = surface();
-    const target = row(doc, 4, { top: 500, height: 40 });
-    root.append(target);
-    Object.defineProperty(target, "scrollIntoView", { value: undefined, configurable: true });
-
-    // The scrollport reports a rectangle and records writes to scrollTop.
-    let scrollTop = 0;
-    Object.defineProperty(port, "scrollTop", {
-      get: () => scrollTop,
-      set: (value: number) => {
-        scrollTop = value;
+      loadThrough: async () => {
+        throw new Error("history unavailable");
       },
-      configurable: true,
-    });
-    Object.defineProperty(port, "parentElement", { value: doc.body, configurable: true });
-
-    const jumper = createJumper({
-      root: () => root,
-      scrollport: () => port,
       nextFrame: syncFrame().nextFrame,
-      maxRetries: 0,
     });
-    await jumper.jump({ seq: 12, turn: 4 });
-
-    // Row centre 520, port centre 400, so the port scrolls down by 120.
-    expect(scrollTop).toBe(120);
+    expect(await failing.page(42)).toBe("unreachable");
   });
 
-  it("leaves a non-scrollable ancestor alone", async () => {
-    const { doc, root, port } = surface();
-    const target = row(doc, 4, { top: 500, height: 40 });
-    root.append(target);
-    Object.defineProperty(target, "scrollIntoView", { value: undefined, configurable: true });
-    // `root` is between the row and the scrollport but does not scroll.
-    Object.defineProperty(root, "scrollTop", {
-      get: () => 0,
-      set: () => {
-        throw new Error("root must not be scrolled");
-      },
-      configurable: true,
-    });
-
+  it("reports unreachable when the content never mounts", async () => {
+    const { port } = surface();
     const jumper = createJumper({
-      root: () => root,
       scrollport: () => port,
+      loadThrough: async () => undefined,
       nextFrame: syncFrame().nextFrame,
-      maxRetries: 0,
     });
-    await expect(jumper.jump({ seq: 12, turn: 4 })).resolves.toBeDefined();
+    expect(await jumper.page(42, () => false)).toBe("unreachable");
   });
 });
 
 describe("the production defaults", () => {
-  it("finds the rows and the scrollport from the document alone", async () => {
-    // S5 constructs the jumper with no deps, so the attribute lookups are the
-    // path that actually ships; the rest of this suite injects seams.
+  it("finds the scrollport from the document alone", async () => {
     const dom = new JSDOM("<!doctype html><body></body>");
     const doc = dom.window.document;
     const port = scrollport(doc);
@@ -437,25 +294,20 @@ describe("the production defaults", () => {
     const flow = doc.createElement("div");
     flow.setAttribute("data-slot", "conversation.chat.flow");
     root.append(flow);
-    root.append(row(doc, 3, { top: 100, height: 40 }));
+    const target = row(doc, 3);
+    root.append(target);
     port.append(root);
     doc.body.append(port);
+    Object.defineProperty(target, "scrollIntoView", { value: () => undefined, configurable: true });
 
     const scope = globalThis as unknown as Record<string, unknown>;
     const previous = scope["document"];
     scope["document"] = doc;
     try {
       const jumper = createJumper({ nextFrame: syncFrame().nextFrame });
-      expect(await jumper.jump({ seq: 1, turn: 3 })).toEqual({ status: "landed", attempts: 0 });
+      expect((await jumper.jumpRange(rangeIn(doc, target))).status).toBe("landed");
     } finally {
       scope["document"] = previous;
     }
-  });
-});
-
-describe("missing seams", () => {
-  it("reports unreachable when there is no row root at all", async () => {
-    const jumper = createJumper({ root: () => null, nextFrame: syncFrame().nextFrame });
-    expect(await jumper.jump({ seq: 1, turn: 1 })).toEqual({ status: "unreachable", attempts: 0 });
   });
 });

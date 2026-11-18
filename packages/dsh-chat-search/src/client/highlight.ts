@@ -65,10 +65,6 @@ export const HIGHLIGHT_STYLE_VARS = {
 
 /** Attributes whose subtree never contributes searchable text. */
 const SKIP_ATTRIBUTES = [
-  // `hidden` covers `hidden="until-found"` too: the host uses that for collapsed
-  // rows, and v1 deliberately does not search inside them.
-  "hidden",
-  "data-turn-process-hidden",
   "data-text-interaction-exclude",
   // The plugin's own panel. Skipping it now keeps a future panel from searching
   // its own query text, which would make every search match itself.
@@ -142,6 +138,8 @@ export interface HighlightSpan {
   readonly range: Range;
   /** The Turn row the match belongs to, or null when the text sits outside one. */
   readonly turn: number | null;
+  /** The host's stable conversation-node key, when the row exposes one. */
+  readonly nodeKey: string | null;
   /** The matched text. */
   readonly text: string;
 }
@@ -211,12 +209,24 @@ function highlightSurface(): HighlightSurface | null {
  * @param scope - the scan root; the walk stops there.
  * @returns true when the node must be ignored.
  */
-function isExcluded(node: Node, scope: Element): boolean {
+function isExcluded(node: Node, scope: Element, cache: WeakMap<Element, boolean>): boolean {
   for (let element = node.parentElement; element !== null; element = element.parentElement) {
-    if (SKIP_TAGS.has(element.tagName)) return true;
-    for (const attribute of SKIP_ATTRIBUTES) {
-      if (element.hasAttribute(attribute)) return true;
+    let excluded = cache.get(element);
+    if (excluded === undefined) {
+      const hidden = element.getAttribute("hidden");
+      const searchableHidden = hidden === "until-found";
+      const style = element.ownerDocument.defaultView?.getComputedStyle(element);
+      excluded = SKIP_TAGS.has(element.tagName)
+        || SKIP_ATTRIBUTES.some(attribute => element.hasAttribute(attribute))
+        || (hidden !== null && !searchableHidden)
+        || (element.hasAttribute("data-turn-process-hidden") && !searchableHidden)
+        || element.matches('.sr-only, .katex-mathml, [aria-hidden="true"]:not(.katex-html)')
+        || style?.display === "none"
+        || style?.visibility === "hidden"
+        || style?.visibility === "collapse";
+      cache.set(element, excluded);
     }
+    if (excluded) return true;
     if (element === scope) break;
   }
   return false;
@@ -267,6 +277,7 @@ function collectHaystacks(scope: Element, doc: Document): Haystack[] {
   let previousLine: Element | null = null;
   let pendingBreak = false;
   let lineRoot: Element | null = null;
+  const excluded = new WeakMap<Element, boolean>();
 
   /** Close the line being accumulated, if it holds any text. */
   const flush = (): void => {
@@ -280,12 +291,12 @@ function collectHaystacks(scope: Element, doc: Document): Haystack[] {
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
     if (node.nodeType === 1) {
       const element = node as Element;
-      if (element.tagName === "BR" && !isExcluded(element, scope)) pendingBreak = true;
+      if (element.tagName === "BR" && !isExcluded(element, scope, excluded)) pendingBreak = true;
       continue;
     }
     if (node.nodeType !== 3) continue;
     const text = node as Text;
-    if (isExcluded(text, scope)) continue;
+    if (isExcluded(text, scope, excluded)) continue;
     const value = text.nodeValue ?? "";
     // An empty node carries no text and would only add a zero-width segment.
     if (value === "") continue;
@@ -479,6 +490,13 @@ export function createHighlighter(root?: HTMLElement): HighlightHandle {
   let activeRange: Range | null = null;
   let overlay: HTMLElement | null = null;
 
+  function removeOverlay(): void {
+    doc.removeEventListener("scroll", positionOverlay, true);
+    doc.defaultView?.removeEventListener("resize", positionOverlay);
+    overlay?.remove();
+    overlay = null;
+  }
+
   /**
    * The fallback rectangle, created on first use.
    *
@@ -496,6 +514,8 @@ export function createHighlighter(root?: HTMLElement): HighlightHandle {
     element.style.zIndex = OVERLAY_Z_INDEX;
     doc.body.append(element);
     overlay = element;
+    doc.addEventListener("scroll", positionOverlay, { capture: true, passive: true });
+    doc.defaultView?.addEventListener("resize", positionOverlay);
     return element;
   }
 
@@ -503,12 +523,12 @@ export function createHighlighter(root?: HTMLElement): HighlightHandle {
   function positionOverlay(): void {
     const range = activeRange ?? (activeIndex >= 0 ? ranges[activeIndex] : undefined);
     if (range === undefined) {
-      overlay?.remove();
-      overlay = null;
+      removeOverlay();
       return;
     }
     const element = ensureOverlay();
     const rect = firstRect(range);
+    element.hidden = rect === undefined;
     if (rect === undefined) return;
     element.style.left = `${rect.left}px`;
     element.style.top = `${rect.top}px`;
@@ -523,7 +543,7 @@ export function createHighlighter(root?: HTMLElement): HighlightHandle {
       positionOverlay();
       return;
     }
-    const range = activeIndex >= 0 ? ranges[activeIndex] : undefined;
+    const range = activeRange ?? (activeIndex >= 0 ? ranges[activeIndex] : undefined);
     if (range === undefined) {
       surface.registry.delete(HIGHLIGHT_ACTIVE);
       return;
@@ -553,10 +573,11 @@ export function createHighlighter(root?: HTMLElement): HighlightHandle {
       // the order the reader sees them.
       for (const haystack of collectHaystacks(scope, doc)) {
         const turn = turnOf(haystack.root);
+        const nodeKey = haystack.root.closest("[data-chat-node-key]")?.getAttribute("data-chat-node-key") ?? null;
         for (const [start, end] of matchOffsets(haystack.text, regex)) {
           const range = rangeFor(doc, haystack.segments, start, end);
           if (range === undefined) continue;
-          built.push({ range, turn, text: haystack.text.slice(start, end) });
+          built.push({ range, turn, nodeKey, text: haystack.text.slice(start, end) });
         }
       }
       spans = built;
@@ -593,10 +614,10 @@ export function createHighlighter(root?: HTMLElement): HighlightHandle {
         surface.registry.delete(HIGHLIGHT_ALL);
         surface.registry.delete(HIGHLIGHT_ACTIVE);
       }
-      overlay?.remove();
-      overlay = null;
+      removeOverlay();
       ranges = [];
       spans = [];
+      activeRange = null;
       activeIndex = -1;
     },
   };

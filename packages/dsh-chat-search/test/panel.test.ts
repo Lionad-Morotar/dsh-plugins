@@ -15,6 +15,7 @@ import { createRequire } from "node:module";
 import { describe, expect, it, vi } from "vitest";
 
 import { createPanel, readAnswer, type TimerHandle } from "../src/client/panel.ts";
+import type { JumperDeps } from "../src/client/jump.ts";
 
 /** jsdom, loaded through `require` because the package ships no declarations. */
 interface JsdomInstance {
@@ -95,7 +96,11 @@ function answer(fields: Partial<Record<string, unknown>> = {}, status = 200): Re
 }
 
 /** One panel over a fresh document, with the seams a test needs to observe. */
-function surface(options: { fetch?: typeof fetch; transcript?: () => HTMLElement } = {}): {
+function surface(options: {
+  fetch?: typeof fetch;
+  transcript?: () => HTMLElement;
+  jumper?: JumperDeps;
+} = {}): {
   doc: Document;
   panel: ReturnType<typeof createPanel>;
   scheduler: ReturnType<typeof manualScheduler>;
@@ -115,6 +120,7 @@ function surface(options: { fetch?: typeof fetch; transcript?: () => HTMLElement
     fetch: fetchSpy as unknown as typeof fetch,
     sessionId: () => "session-1",
     transcript: options.transcript ?? (() => doc.body),
+    jumper: options.jumper,
   });
   // The panel reads `document` at construction; restore so suites stay isolated.
   scope["document"] = previous;
@@ -493,6 +499,68 @@ describe("stepping without the host", () => {
     (doc.querySelector("[data-chat-search-nav=\"previous\"]") as HTMLElement).click();
     await settle();
     expect(doc.querySelector("[data-chat-search-count]")?.textContent).toBe("2/2");
+  });
+
+  it("smoothly scrolls the next loaded-only match into view", async () => {
+    let docRef: Document | null = null;
+    let host: HTMLElement | null = null;
+    let port: HTMLElement | null = null;
+    const firstScroll = vi.fn();
+    const secondScroll = vi.fn();
+    const page = surface({
+      fetch: (async () => response("", 405)) as unknown as typeof fetch,
+      transcript: () => {
+        if (host !== null) return host;
+        host = docRef!.createElement("div");
+        port = docRef!.createElement("div");
+        Object.defineProperty(port, "getBoundingClientRect", {
+          value: () => ({ top: 0, bottom: 800, height: 800 }),
+        });
+        const first = docRef!.createElement("p");
+        first.setAttribute("data-chat-turn", "1");
+        first.textContent = "alpha one";
+        Object.defineProperty(first, "getBoundingClientRect", {
+          value: () => ({ top: 100, bottom: 140, height: 40 }),
+        });
+        Object.defineProperty(first, "scrollIntoView", { value: firstScroll });
+        const second = docRef!.createElement("p");
+        second.setAttribute("data-chat-turn", "2");
+        second.textContent = "alpha two";
+        Object.defineProperty(second, "getBoundingClientRect", {
+          value: () => ({ top: 100, bottom: 140, height: 40 }),
+        });
+        Object.defineProperty(second, "scrollIntoView", { value: secondScroll });
+        host.append(first, second);
+        docRef!.body.append(port, host);
+        return host;
+      },
+      jumper: {
+        scrollport: () => port,
+        nextFrame: run => run(),
+        maxRetries: 0,
+      },
+    });
+    docRef = page.doc;
+    page.panel.open();
+    typeInto(page.doc, page.scheduler, "alpha");
+    await settle();
+
+    (page.doc.querySelector("[data-chat-search-nav=\"next\"]") as HTMLElement).click();
+    await settle();
+
+    expect(secondScroll).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "center",
+      inline: "nearest",
+    });
+
+    (page.doc.querySelector("[data-chat-search-nav=\"previous\"]") as HTMLElement).click();
+    await settle();
+    expect(firstScroll).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "center",
+      inline: "nearest",
+    });
   });
 });
 

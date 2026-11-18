@@ -22,6 +22,7 @@ import {
   resolveScanBudget,
   resolveUnitCeiling,
   scanTexts,
+  searchEvents,
   snippetOf,
   type CompiledQuery,
 } from "../src/host/search.ts";
@@ -69,6 +70,114 @@ function query(pattern: string, mode: "literal" | "regex" = "literal", maxHits =
 }
 
 describe("text extraction", () => {
+  it("returns exact chat node keys for identifiable search hits and omits unknown identities", () => {
+    const events: unknown[] = [
+      turnStartEvent(1, 12),
+      { type: "user/message", seq: 2, data: { id: "user-1", content: [{ type: "text", text: "needle" }] } },
+      { type: "assistant/message", seq: 3, data: { turn: 12, step: 3, message: { content: [
+        { type: "text", text: "needle" }, { type: "reasoning", text: "needle" },
+      ] } } },
+      { type: "tool/call", seq: 4, data: { callId: "call-1", name: "needle" } },
+      { type: "tool/result", seq: 5, data: { message: {
+        source: { callId: "call-1" }, toolCallId: "other-call", content: [{ type: "text", text: "needle" }],
+      } } },
+      { type: "command/run", seq: 6, data: { commandId: "cmd-1", name: "needle" } },
+      userEvent(7, "needle"),
+      { type: "assistant/message", seq: 8, data: { step: 3, message: { content: [{ type: "text", text: "needle" }] } } },
+      { type: "assistant/message", seq: 9, data: { turn: 12, message: { content: [{ type: "text", text: "needle" }] } } },
+      { type: "tool/call", seq: 10, data: { name: "needle" } },
+      { type: "tool/result", seq: 11, data: { message: {
+        toolCallId: "call-1", content: [{ type: "text", text: "needle" }],
+      } } },
+      { type: "command/run", seq: 12, data: { name: "needle" } },
+    ];
+    const expected = [
+      [2, "13:input-messageuser-1"],
+      [3, "14:assistant-step12:3"],
+      [3, "14:assistant-step12:3"],
+      [4, "9:tool-callcall-1"],
+      [5, "9:tool-callcall-1"],
+      [6, "7:commandcmd-1"],
+      [7, undefined], [8, undefined], [9, undefined], [10, undefined], [11, undefined], [12, undefined],
+    ];
+    const units = extractTexts(events);
+    const hits = searchEvents(events, query("needle")).hits;
+    expect(units.map(unit => [unit.seq, unit.nodeKey])).toEqual(expected);
+    expect(hits.map(hit => [hit.seq, hit.nodeKey])).toEqual(expected);
+    expect(units[6]).not.toHaveProperty("nodeKey");
+    expect(hits[6]).not.toHaveProperty("nodeKey");
+  });
+
+  it("omits node keys for malformed identity fields while retaining zero coordinates", () => {
+    const events: unknown[] = [
+      turnStartEvent(1, 7),
+      { type: "user/message", seq: 2, data: { id: "", content: [{ type: "text", text: "needle" }] } },
+      { type: "user/message", seq: 3, data: { id: 10, content: [{ type: "text", text: "needle" }] } },
+      { type: "assistant/message", seq: 4, data: { turn: "7", step: 1, message: { content: [{ type: "text", text: "needle" }] } } },
+      { type: "assistant/message", seq: 5, data: { turn: 7, step: null, message: { content: [{ type: "text", text: "needle" }] } } },
+      { type: "tool/call", seq: 6, data: { callId: 42, name: "needle" } },
+      { type: "tool/result", seq: 7, data: { message: { source: { callId: null }, content: [{ type: "text", text: "needle" }] } } },
+      { type: "command/run", seq: 8, data: { commandId: {}, name: "needle" } },
+      { type: "assistant/message", seq: 9, data: { turn: 0, step: 0, message: { content: [{ type: "text", text: "needle" }] } } },
+    ];
+    const hits = searchEvents(events, query("needle")).hits;
+    expect(hits).toHaveLength(8);
+    for (const hit of hits.slice(0, -1)) expect(hit).not.toHaveProperty("nodeKey");
+    expect(hits[7]).toHaveProperty("nodeKey", "14:assistant-step0:0");
+  });
+
+  it("counts append and unmarked message events but skips replacement surface events", () => {
+    const messages = [
+      { type: "user/message", data: { content: [{ type: "text", text: "needle" }] } },
+      { type: "assistant/message", data: { message: { content: [{ type: "text", text: "needle" }] } } },
+      { type: "tool/result", data: { message: { content: [{ type: "text", text: "needle" }] } } },
+    ];
+    const events = [
+      ...messages.map((event, index) => ({ ...event, seq: index + 1, surfaceOp: "append" })),
+      ...messages.map((event, index) => ({ ...event, seq: index + 4, surfaceOp: { op: "replace" } })),
+      ...messages.map((event, index) => ({ ...event, seq: index + 7 })),
+      ...messages.map((event, index) => ({ ...event, seq: index + 10, surfaceOp: null })),
+      { type: "tool/call", seq: 13, surfaceOp: { op: "replace" }, data: { name: "needle" } },
+    ];
+    const result = searchEvents(events, query("needle"));
+    expect(result.total).toBe(7);
+    expect(result.hits.map(hit => hit.seq)).toEqual([1, 2, 3, 7, 8, 9, 13]);
+  });
+
+  it("clears ended turns and respects an explicit null turn", () => {
+    const units = extractTexts([
+      turnStartEvent(1, 7),
+      userEvent(2, "first"),
+      { type: "user/message", seq: 3, data: { turn: null, content: [{ type: "text", text: "outside" }] } },
+      userEvent(4, "still inside"),
+      { type: "assistant/message", seq: 5, data: { turn: null, step: 1, message: { content: [{ type: "text", text: "outside" }] } } },
+      { type: "turn/end", seq: 6, data: { turn: 7 } },
+      userEvent(7, "after end"),
+      turnStartEvent(8, 9),
+      userEvent(9, "new turn"),
+      { type: "turn/start", seq: 10, data: { turn: null } },
+      userEvent(11, "unknown turn"),
+    ]);
+    expect(units.map(unit => [unit.seq, unit.turn])).toEqual([
+      [2, 7], [3, null], [4, 7], [5, null], [7, null], [9, 9], [11, null],
+    ]);
+    expect(units[3]).not.toHaveProperty("nodeKey");
+  });
+
+  it("finds text across adjacent user blocks as the host renders it", () => {
+    const events = [{ type: "user/message", seq: 1, data: { id: "u", content: [
+      { type: "text", text: "nee" },
+      { type: "image", attachment: "image" },
+      { type: "text", text: "dle" },
+      { type: "text", text: "\nother" },
+    ] } }];
+    const units = extractTexts(events);
+    const result = searchEvents(events, query("^needle$", "regex"));
+    expect(units[0]?.text).toBe("needle\nother");
+    expect(result.total).toBe(1);
+    expect(result.hits[0]).toMatchObject({ start: 0, end: 6, text: "needle", nodeKey: "13:input-messageu" });
+  });
+
   it("attributes user messages to the turn that opened before them", () => {
     // `user/message` carries no turn field of its own, so this is the fold that
     // makes the client able to label a hit at all.
@@ -143,6 +252,17 @@ describe("pattern compilation", () => {
   it("reports an uncompilable regex instead of throwing", () => {
     const compiled = compilePattern("(", "regex", false, false);
     expect(compiled).toMatchObject({ error: "invalid-pattern" });
+  });
+
+  it("recognizes Unicode words when whole-word matching is enabled", () => {
+    const compiled = compilePattern("数学", "literal", false, true);
+    if ("error" in compiled) throw new Error("literal did not compile");
+    const hits = scanTexts(extractTexts([userEvent(1, "学数学；数学、数学家")]), {
+      regex: compiled.regex,
+      maxHits: DEFAULT_MAX_HITS,
+    });
+    expect(hits.total).toBe(1);
+    expect(hits.hits[0]?.text).toBe("数学");
   });
 
   it("wraps whole-word only in literal mode", () => {
@@ -287,7 +407,10 @@ describe("scan budgets", () => {
     // Two units of 17 MiB exceed the 32 MiB default, so the second is never
     // walked. The pattern matches nothing, keeping the cost to the scan itself.
     const half = "x".repeat(17 * 1024 * 1024);
-    const result = scanTexts(extractTexts([userEvent(1, half), userEvent(2, half)]), query("needle"));
+    const result = scanTexts(extractTexts([userEvent(1, half), userEvent(2, half)]), {
+      ...query("needle"),
+      maxUnitChars: half.length,
+    });
     expect(result.truncated).toBe(true);
     expect(result.stopReason).toBe("char-budget");
     expect(result.scannedEvents).toBe(1);
@@ -419,6 +542,19 @@ describe("the per-event hit cap", () => {
 });
 
 describe("the per-unit text ceiling", () => {
+  it("counts only scanned characters against coverage and the character budget", () => {
+    const units = extractTexts([userEvent(1, "match0123456789"), userEvent(2, "match")]);
+    const result = scanTexts(units, { ...query("match"), maxUnitChars: 5, budget: { bytes: 10 } });
+    expect(result).toMatchObject({
+      total: 2,
+      totalChars: 20,
+      scannedChars: 10,
+      scannedEvents: 2,
+      unitTruncated: true,
+      stopReason: null,
+    });
+  });
+
   it("scans only the first slice of an oversized unit and says so", () => {
     // One `exec` on a huge input can block the event loop for minutes, and the
     // wall clock cannot interrupt it. The only bound that works is on the input

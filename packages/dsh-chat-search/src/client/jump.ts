@@ -32,27 +32,19 @@ export interface SettleRect {
   readonly height: number;
 }
 
-/** Where a jump should land. */
-export interface JumpTarget {
-  /** Session event sequence, used to page history to an unloaded region. */
-  readonly seq: number;
-  /** Turn the hit belongs to; null when it could not be attributed. */
-  readonly turn: number | null;
-}
-
 /** How a jump ended, so the caller can pick its wording. */
 export interface JumpOutcome {
-  readonly status: "landed" | "unreachable" | "failed";
+  readonly status: "landed" | "unreachable" | "failed" | "cancelled";
   /** Retries spent after the first landing attempt, for diagnosis. */
   readonly attempts: number;
+  /** The range to paint when a collapsed disclosure had to be expanded first. */
+  readonly range?: Range;
 }
 
 /** Everything the engine touches outside its own logic; all injectable. */
 export interface JumperDeps {
   /** The element that actually scrolls the transcript; defaults to the host attribute. */
   readonly scrollport?: () => HTMLElement | null;
-  /** Root holding the rows; defaults to the parent of the chat flow slot. */
-  readonly root?: () => ParentNode | null;
   /**
    * Page history through `seq` so an unloaded row can mount.
    *
@@ -81,6 +73,9 @@ export interface JumperDeps {
  * row that was about to appear. Forty frames stays bounded at roughly 0.7s.
  */
 const MOUNT_FRAMES = 40;
+
+/** Frames to wait for a smooth landing to settle before spending a retry. */
+const SETTLE_FRAMES = 40;
 
 /** Ancestors to inspect when centring by hand. */
 const MAX_SCROLL_ANCESTORS = 8;
@@ -131,9 +126,22 @@ export function isRowSettled(rowRect: SettleRect, viewportRect: SettleRect): boo
 }
 
 /** Read `scrollIntoView` without assuming the platform implements it. */
-function scrollIntoViewOf(row: HTMLElement): ((options?: ScrollIntoViewOptions) => void) | null {
-  const candidate = (row as { scrollIntoView?: unknown }).scrollIntoView;
-  return typeof candidate === "function" ? (candidate as (options?: ScrollIntoViewOptions) => void) : null;
+function scrollIntoViewOf(
+  row: HTMLElement,
+): ((options?: ScrollIntoViewOptions) => void | PromiseLike<void>) | null {
+  const candidate = (row as HTMLElement & {
+    scrollIntoView?: (options?: ScrollIntoViewOptions) => void | PromiseLike<void>;
+  }).scrollIntoView;
+  return typeof candidate === "function" ? candidate : null;
+}
+
+/** Pick the platform's motion policy for a programmatic landing. */
+function scrollBehavior(row: HTMLElement): ScrollBehavior {
+  const view = row.ownerDocument.defaultView;
+  return view !== null && typeof view.matchMedia === "function"
+    && view.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ? "auto"
+    : "smooth";
 }
 
 /**
@@ -170,15 +178,33 @@ function centreInScrollAncestors(row: HTMLElement): void {
   }
 }
 
-/** One landing attempt: the preferred API plus the explicit ancestor arithmetic. */
-function performScroll(row: HTMLElement): void {
-  scrollIntoViewOf(row)?.call(row, { block: "center", inline: "nearest" });
-  centreInScrollAncestors(row);
+/** One landing attempt: smooth native scrolling, with arithmetic only as a fallback. */
+async function performScroll(row: HTMLElement): Promise<void> {
+  const scrollIntoView = scrollIntoViewOf(row);
+  if (scrollIntoView === null) {
+    centreInScrollAncestors(row);
+    return;
+  }
+  const completion = scrollIntoView.call(row, {
+    behavior: scrollBehavior(row),
+    block: "center",
+    inline: "nearest",
+  });
+  if (completion !== undefined) await completion;
 }
 
-/** Find the first row belonging to a Turn. */
-function findRow(root: ParentNode, turn: number): HTMLElement | null {
-  return root.querySelector<HTMLElement>(`[${TURN_ATTRIBUTE}="${turn}"]`);
+/** A line-like element is a better landing target than the whole message row. */
+const LINE_SELECTOR = "p,li,pre,td,th,blockquote,h1,h2,h3,h4,h5,h6";
+
+/** Find the smallest useful scroll target for a Range. */
+function elementForRange(range: Range): HTMLElement | null {
+  const parent = range.startContainer.nodeType === 1
+    ? range.startContainer as Element
+    : range.startContainer.parentElement;
+  if (parent === null) return null;
+  return parent.closest<HTMLElement>(LINE_SELECTOR)
+    ?? parent.closest<HTMLElement>(`[${TURN_ATTRIBUTE}]`)
+    ?? (parent.namespaceURI === "http://www.w3.org/1999/xhtml" ? parent as HTMLElement : null);
 }
 
 /**
@@ -187,7 +213,12 @@ function findRow(root: ParentNode, turn: number): HTMLElement | null {
  * @returns the handle the panel drives.
  */
 export function createJumper(deps: JumperDeps = {}): {
-  jump(target: JumpTarget): Promise<JumpOutcome>;
+  /** Reveal and centre a match that is already represented by a DOM Range. */
+  jumpRange(range: Range): Promise<JumpOutcome>;
+  /** Ask the session to load the event, without guessing a row to scroll to. */
+  page(seq: number, ready?: () => boolean): Promise<"ready" | "unreachable" | "cancelled">;
+  /** Cancel any in-progress navigation without disposing the jumper. */
+  cancel(): void;
   /** Drop pending flash timers; the panel calls this on teardown. */
   dispose(): void;
 } {
@@ -195,8 +226,24 @@ export function createJumper(deps: JumperDeps = {}): {
   const nextFrame = deps.nextFrame ?? ((run: () => void) => void requestAnimationFrame(run));
   const schedule = deps.schedule ?? ((run: () => void, ms: number) => setTimeout(run, ms));
   const cancel = deps.cancel ?? ((handle: ReturnType<typeof setTimeout>) => clearTimeout(handle));
-  /** Pending flash timers, cleared on teardown so a disposed jumper leaves none. */
-  const flashTimers = new Set<ReturnType<typeof setTimeout>>();
+  /** Pending flashes, keyed by their owner so teardown can remove each mark. */
+  const flashTimers = new Map<HTMLElement, ReturnType<typeof setTimeout>>();
+  // A later navigation owns the viewport; an earlier asynchronous landing must
+  // not retry over it when the user presses Enter repeatedly.
+  let generation = 0;
+  const activeScrollports = new Map<HTMLElement, number>();
+
+  function stopScroll(port: HTMLElement): void {
+    if (typeof port.scrollTo === "function") {
+      port.scrollTo({ top: port.scrollTop, behavior: "instant" });
+    }
+  }
+
+  function cancelNavigation(): void {
+    generation += 1;
+    for (const port of activeScrollports.keys()) stopScroll(port);
+    activeScrollports.clear();
+  }
 
   /**
    * Mark a row as the landing target for a moment.
@@ -207,17 +254,22 @@ export function createJumper(deps: JumperDeps = {}): {
    * @param row - the row that was landed on.
    */
   function flash(row: HTMLElement): void {
+    const previous = flashTimers.get(row);
+    if (previous !== undefined) cancel(previous);
     row.setAttribute(LANDED_ATTRIBUTE, "");
     const handle = schedule(() => {
-      flashTimers.delete(handle);
+      flashTimers.delete(row);
       row.removeAttribute(LANDED_ATTRIBUTE);
     }, LANDED_FLASH_MS);
-    flashTimers.add(handle);
+    flashTimers.set(row, handle);
   }
 
   /** Drop every pending flash timer and the marks they would have removed. */
   function clearFlashes(): void {
-    for (const handle of flashTimers) cancel(handle);
+    for (const [row, handle] of flashTimers) {
+      cancel(handle);
+      row.removeAttribute(LANDED_ATTRIBUTE);
+    }
     flashTimers.clear();
   }
 
@@ -231,14 +283,6 @@ export function createJumper(deps: JumperDeps = {}): {
    */
   function documentOf(): Document | undefined {
     return (globalThis as { document?: Document }).document;
-  }
-
-  function resolveRoot(): ParentNode | null {
-    if (deps.root !== undefined) return deps.root();
-    const doc = documentOf();
-    if (doc === undefined) return null;
-    const flow = doc.querySelector(FLOW_SELECTOR);
-    return flow?.parentElement ?? null;
   }
 
   function resolveScrollport(): HTMLElement | null {
@@ -262,6 +306,15 @@ export function createJumper(deps: JumperDeps = {}): {
     });
   }
 
+  /** Wait for a smooth landing to settle, or stop at the bounded frame budget. */
+  async function waitForSettled(row: HTMLElement, ticket: number): Promise<boolean> {
+    for (let frames = 0; frames < SETTLE_FRAMES && ticket === generation; frames += 1) {
+      await frame();
+      if (ticket === generation && isRowSettled(row.getBoundingClientRect(), viewportRect())) return true;
+    }
+    return ticket === generation && isRowSettled(row.getBoundingClientRect(), viewportRect());
+  }
+
   /**
    * Land on a row and verify it took.
    *
@@ -272,67 +325,378 @@ export function createJumper(deps: JumperDeps = {}): {
    * @param row - the row to land on.
    * @returns whether it settled, and how many retries that took.
    */
-  async function reveal(row: HTMLElement): Promise<{ landed: boolean; attempts: number }> {
+  async function reveal(row: HTMLElement, ticket: number): Promise<{ landed: boolean; attempts: number }> {
     let attempts = 0;
-    for (;;) {
-      performScroll(row);
-      await frame();
-      if (isRowSettled(row.getBoundingClientRect(), viewportRect())) {
-        return { landed: true, attempts };
-      }
-      if (attempts >= maxRetries) return { landed: false, attempts };
+    while (ticket === generation) {
+      await performScroll(row);
+      if (ticket !== generation) break;
+      if (await waitForSettled(row, ticket)) return { landed: true, attempts };
+      if (attempts >= maxRetries) break;
       attempts += 1;
     }
+    return { landed: false, attempts };
+  }
+
+  /** Ask each searchable hidden ancestor to open through its owning host. */
+  async function openRangeAncestors(range: Range, ticket: number): Promise<boolean> {
+    const hidden: HTMLElement[] = [];
+    let parent = range.startContainer.parentElement;
+    while (parent !== null) {
+      if (parent.hasAttribute("hidden")) {
+        if (parent.getAttribute("hidden") !== "until-found") return false;
+        hidden.push(parent);
+      }
+      parent = parent.parentElement;
+    }
+    hidden.reverse();
+    for (const element of hidden) {
+      if (ticket !== generation || !element.isConnected) return false;
+      const EventCtor = element.ownerDocument.defaultView?.Event ?? Event;
+      element.dispatchEvent(new EventCtor("beforematch"));
+      for (let i = 0; i < SETTLE_FRAMES && element.hasAttribute("hidden") && ticket === generation; i += 1) {
+        await frame();
+      }
+      if (element.hasAttribute("hidden") || ticket !== generation) return false;
+      // The outer disclosure can reset an inner one after its own render.
+      await frame();
+    }
+    return range.startContainer.isConnected;
+  }
+
+  /** First visible fragment locates the start of a match that wraps across lines. */
+  function rangeRect(range: Range): DOMRect | null {
+    if (typeof range.getClientRects !== "function") return null;
+    for (const rect of Array.from(range.getClientRects())) {
+      if (rect.height > 0 && Number.isFinite(rect.top)) return rect;
+    }
+    return null;
+  }
+
+  /** The scrollable ancestors of a range, from the inside out. */
+  function rangeScrollports(range: Range): Array<{ port: HTMLElement; x: boolean; y: boolean }> {
+    const result: Array<{ port: HTMLElement; x: boolean; y: boolean }> = [];
+    const stop = resolveScrollport();
+    const view = range.startContainer.ownerDocument?.defaultView;
+    if (view === null || view === undefined) return result;
+    let parent = range.startContainer.parentElement;
+    while (parent !== null) {
+      const style = view.getComputedStyle(parent);
+      const x = [style.overflowX, style.overflow].some(value => value === "auto" || value === "scroll")
+        && parent.scrollWidth > parent.clientWidth + 1;
+      const y = [style.overflowY, style.overflow].some(value => value === "auto" || value === "scroll")
+        && parent.scrollHeight > parent.clientHeight + 1;
+      if (x || y || (parent === stop && (parent.scrollWidth > parent.clientWidth + 1
+        || parent.scrollHeight > parent.clientHeight + 1))) result.push({ port: parent, x, y });
+      if (parent === stop) break;
+      parent = parent.parentElement;
+    }
+    return result;
+  }
+
+  /** A horizontal clipping wrapper that makes the matched text impossible to see. */
+  function clippingAncestor(range: Range): HTMLElement | null {
+    const rect = rangeRect(range);
+    const view = range.startContainer.ownerDocument?.defaultView;
+    if (rect === null || view === null || view === undefined) return null;
+    const stop = resolveScrollport();
+    let parent = range.startContainer.parentElement;
+    while (parent !== null) {
+      const style = view.getComputedStyle(parent);
+      if (["hidden", "clip"].includes(style.overflowX) && parent.scrollWidth > parent.clientWidth + 1) {
+        const bounds = parent.getBoundingClientRect();
+        if (rect.right > bounds.right + 1 || rect.left < bounds.left - 1) return parent;
+      }
+      if (parent === stop) break;
+      parent = parent.parentElement;
+    }
+    return null;
+  }
+
+  /** The host's own disclosure row that can expand a clipped preview. */
+  function collapsedDisclosure(range: Range): HTMLElement | null {
+    const stop = resolveScrollport();
+    let parent = range.startContainer.parentElement;
+    while (parent !== null) {
+      if (parent.matches('[role="button"][aria-expanded="false"][data-disclosure-row],'
+        + ' [role="button"][aria-expanded="false"][data-expandable]')) return parent;
+      if (parent === stop) break;
+      parent = parent.parentElement;
+    }
+    return null;
+  }
+
+  /** Read a node's character offset inside a container, across nested text nodes. */
+  function textOffsetWithin(container: Element, node: Node, offset: number): number {
+    const walker = container.ownerDocument.createTreeWalker(container, 4);
+    let total = 0;
+    for (let current = walker.nextNode(); current !== null; current = walker.nextNode()) {
+      if (current === node) return total + offset;
+      total += (current.nodeValue ?? "").length;
+    }
+    return -1;
+  }
+
+  /** Find the same text after a disclosure replaces the preview DOM. */
+  function rangeForText(container: Element, text: string, preferredOffset: number): Range | null {
+    const walker = container.ownerDocument.createTreeWalker(container, 4);
+    let total = 0;
+    let best: { range: Range; distance: number; clipped: boolean } | null = null;
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const value = node.nodeValue ?? "";
+      for (let at = value.indexOf(text); at >= 0; at = value.indexOf(text, at + 1)) {
+        const distance = preferredOffset < 0 ? 0 : Math.abs(total + at - preferredOffset);
+        const range = container.ownerDocument.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + text.length);
+        const clipped = clippingAncestor(range) !== null || node.parentElement?.closest("[hidden]") !== null;
+        const candidate = { range, distance, clipped };
+        if (best === null || (candidate.clipped === false && best.clipped)
+          || (candidate.clipped === best.clipped && candidate.distance < best.distance)) best = candidate;
+        if (preferredOffset < 0 && !clipped) return candidate.range;
+      }
+      total += value.length;
+    }
+    return best?.clipped === true ? null : best?.range ?? null;
+  }
+
+  /** Re-find a live node after React replaces the disclosure subtree. */
+  function liveContainer(original: Element): Element | null {
+    const anchor = original.getAttribute("data-chat-anchor-key");
+    if (anchor !== null) {
+      for (const candidate of original.ownerDocument.querySelectorAll("[data-chat-anchor-key]")) {
+        if (candidate.getAttribute("data-chat-anchor-key") === anchor) return candidate;
+      }
+    }
+    const key = original.getAttribute("data-chat-node-key");
+    const part = original.getAttribute("data-chat-group-part");
+    if (key === null) return null;
+    for (const candidate of original.ownerDocument.querySelectorAll("[data-chat-node-key]")) {
+      if (candidate.getAttribute("data-chat-node-key") === key
+        && candidate.getAttribute("data-chat-group-part") === part) return candidate;
+    }
+    return null;
+  }
+
+  /** Host disclosure and fold animations still moving inside the transcript. */
+  function hostAnimationsRunning(range: Range): boolean {
+    const view = range.startContainer.ownerDocument?.defaultView;
+    const root = resolveScrollport() ?? range.startContainer.parentElement;
+    if (view === null || view === undefined || root === null) return false;
+    const target = root as Element & { getAnimations?: (options?: { subtree?: boolean }) => Animation[] };
+    if (typeof target.getAnimations !== "function") return false;
+    return target.getAnimations({ subtree: true }).some(animation => animation.playState === "running");
+  }
+
+  /** Wait until a range, its scroll dimensions, and the host's own motion stop moving. */
+  async function waitForLayoutStable(range: Range, ticket: number): Promise<boolean> {
+    let previous = "";
+    let stable = 0;
+    for (let i = 0; i < SETTLE_FRAMES && ticket === generation; i += 1) {
+      if (!range.startContainer.isConnected) return false;
+      const rect = rangeRect(range);
+      const ports = rangeScrollports(range).map(({ port }) =>
+        [port.scrollTop, port.scrollHeight, port.clientHeight, port.scrollWidth, port.clientWidth].join(":"));
+      const current = [rect?.top, rect?.left, rect?.width, rect?.height, ...ports].join("|");
+      const quiet = !hostAnimationsRunning(range);
+      stable = quiet && current === previous ? stable + 1 : 0;
+      if (stable >= 3) return true;
+      previous = current;
+      await frame();
+    }
+    // A continuously animating host surface must not turn a reachable match into
+    // a failure: the caller can still scroll to its current position and verify.
+    return range.startContainer.isConnected;
+  }
+
+  /** Expand a host disclosure whose one-line preview clips the match. */
+  async function expandClippedRange(range: Range, ticket: number): Promise<Range | null> {
+    if (clippingAncestor(range) === null) return range;
+    const disclosure = collapsedDisclosure(range);
+    if (disclosure === null) return null;
+    const container = disclosure.closest("[data-chat-node-key]") ?? disclosure.parentElement;
+    if (container === null) return null;
+    const text = range.toString();
+    if (text === "") return null;
+    const preferred = textOffsetWithin(container, range.startContainer, range.startOffset);
+    disclosure.click();
+    for (let i = 0; i < SETTLE_FRAMES && ticket === generation; i += 1) {
+      await frame();
+      const live = liveContainer(container);
+      if (live === null) continue;
+      const liveDisclosure = live.querySelector<HTMLElement>(
+        '[role="button"][data-disclosure-row], [role="button"][data-expandable]',
+      );
+      if (liveDisclosure?.getAttribute("aria-expanded") === "true" || liveDisclosure === null) break;
+    }
+    if (ticket !== generation) return null;
+    for (let i = 0; i < SETTLE_FRAMES && ticket === generation; i += 1) {
+      const live = liveContainer(container);
+      if (live !== null) {
+        const next = rangeForText(live, text, preferred);
+        if (next !== null && next.startContainer.isConnected) {
+          if (!(await waitForLayoutStable(next, ticket))) continue;
+          if (next.startContainer.isConnected) return next;
+        }
+      }
+      await frame();
+    }
+    return null;
+  }
+
+  /** Cubic ease-in-out, the same curve the host's own page scrolling uses. */
+  function easeInOut(t: number): number {
+    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
   }
 
   /**
-   * Wait for a paged-in row to mount.
+   * Animate a scrollport by writing one step per frame.
    *
-   * Polled frame by frame rather than observed with a `MutationObserver` because
-   * the wait is already bounded and short, and a frame poll cannot leak an
-   * observer if the caller abandons the jump.
-   * @param root - the row container.
-   * @param turn - the Turn to look for.
-   * @returns the row, or null when it never appeared.
+   * Native `scrollTo({behavior:"smooth"})` is not usable here: Chromium drops a
+   * new smooth request made while another one is in flight, which left repeated
+   * Enter presses stuck at the previous target. Writing `scrollTop` each frame is
+   * what the host's own paging does as well, and it stays cancellable because
+   * every step re-checks the generation.
    */
-  async function waitForRow(root: ParentNode, turn: number): Promise<HTMLElement | null> {
-    for (let frames = 0; frames < MOUNT_FRAMES; frames += 1) {
-      const row = findRow(root, turn);
-      if (row !== null) return row;
+  async function animateScroll(port: HTMLElement, top: number, left: number, ticket: number): Promise<void> {
+    const view = port.ownerDocument.defaultView;
+    const fromTop = port.scrollTop;
+    const fromLeft = port.scrollLeft;
+    const dTop = top - fromTop;
+    const dLeft = left - fromLeft;
+    if (Math.abs(dTop) <= 1 && Math.abs(dLeft) <= 1) return;
+    const reduced = typeof view?.matchMedia === "function"
+      && view.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced || view === null) {
+      port.scrollTop = top;
+      port.scrollLeft = left;
+      return;
+    }
+    const began = view.performance.now();
+    const duration = 220;
+    for (;;) {
+      if (ticket !== generation) return;
+      const progress = Math.min(1, (view.performance.now() - began) / duration);
+      const eased = easeInOut(progress);
+      port.scrollTop = fromTop + dTop * eased;
+      port.scrollLeft = fromLeft + dLeft * eased;
+      if (progress >= 1) return;
       await frame();
     }
-    return findRow(root, turn);
+  }
+
+  /** Whether a range is both inside every scrollport and outside every clipping box. */
+  function rangeIsVisible(range: Range): boolean {
+    const rect = rangeRect(range);
+    if (rect === null) return false;
+    for (const { port, x, y } of rangeScrollports(range)) {
+      const bounds = port.getBoundingClientRect();
+      if (y && (rect.bottom <= bounds.top || rect.top >= bounds.bottom)) return false;
+      if (x && (rect.right <= bounds.left || rect.left >= bounds.right)) return false;
+    }
+    const clip = clippingAncestor(range);
+    if (clip !== null) {
+      const bounds = clip.getBoundingClientRect();
+      if (rect.right > bounds.right + 1 || rect.left < bounds.left - 1) return false;
+    }
+    return true;
+  }
+
+  /** Centre the actual text, not its potentially much taller paragraph or code block. */
+  async function revealRange(range: Range, target: HTMLElement, ticket: number): Promise<boolean> {
+    for (let attempt = 0; attempt < 3 && ticket === generation; attempt += 1) {
+      if (!(await waitForLayoutStable(range, ticket))) return false;
+      const ports = rangeScrollports(range);
+      for (const port of activeScrollports.keys()) {
+        if (!ports.some(item => item.port === port)) {
+          stopScroll(port);
+          activeScrollports.delete(port);
+        }
+      }
+      for (const { port, x, y } of ports) {
+        if (ticket !== generation) return false;
+        // Tell the host this movement is the reader's, not a layout clamp it
+        // should write back. The same non-bubbling keydown convention the
+        // page-key plugin uses; without it the host's reading anchor wins.
+        const EventCtor = port.ownerDocument.defaultView?.KeyboardEvent ?? KeyboardEvent;
+        port.dispatchEvent(new EventCtor("keydown", { key: "PageDown", bubbles: false }));
+        const rect = rangeRect(range);
+        if (rect === null) return false;
+        const bounds = port.getBoundingClientRect();
+        const top = y
+          ? Math.min(
+              Math.max(0, port.scrollTop + rect.top + rect.height / 2 - bounds.top - port.clientHeight / 2),
+              port.scrollHeight - port.clientHeight,
+            )
+          : port.scrollTop;
+        const left = x
+          ? Math.min(
+              Math.max(0, port.scrollLeft + rect.left + rect.width / 2 - bounds.left - port.clientWidth / 2),
+              port.scrollWidth - port.clientWidth,
+            )
+          : port.scrollLeft;
+        if (Math.abs(top - port.scrollTop) > 1 || Math.abs(left - port.scrollLeft) > 1) {
+          activeScrollports.set(port, ticket);
+          await animateScroll(port, top, left, ticket);
+          if (activeScrollports.get(port) === ticket) activeScrollports.delete(port);
+        } else if (activeScrollports.has(port)) {
+          stopScroll(port);
+          activeScrollports.delete(port);
+        }
+      }
+      if (ticket !== generation) return false;
+      if (rangeIsVisible(range)) return true;
+    }
+    return false;
   }
 
   return {
-    async jump(target: JumpTarget): Promise<JumpOutcome> {
-      const root = resolveRoot();
-      if (root === null) return { status: "unreachable", attempts: 0 };
+    async jumpRange(range: Range): Promise<JumpOutcome> {
+      const ticket = ++generation;
+      const opened = await openRangeAncestors(range, ticket);
+      if (ticket !== generation) return { status: "cancelled", attempts: 0 };
+      if (!opened) return { status: "unreachable", attempts: 0 };
+      const expanded = await expandClippedRange(range, ticket);
+      if (ticket !== generation) return { status: "cancelled", attempts: 0 };
+      if (expanded === null) return { status: "unreachable", attempts: 0 };
+      const landingRange = expanded;
+      if (!landingRange.startContainer.isConnected) return { status: "unreachable", attempts: 0 };
+      const target = elementForRange(landingRange);
+      if (target === null || !target.isConnected) return { status: "unreachable", attempts: 0 };
+      const measured = rangeRect(landingRange) !== null;
+      const result = measured
+        ? { landed: await revealRange(landingRange, target, ticket), attempts: 0 }
+        : await reveal(target, ticket);
+      if (ticket !== generation) return { status: "cancelled", attempts: result.attempts };
+      if (result.landed) flash(target);
+      return {
+        status: result.landed ? "landed" : "failed",
+        attempts: result.attempts,
+        ...(landingRange === range ? {} : { range: landingRange }),
+      };
+    },
 
-      // Without a Turn there is no way to tell which row holds the hit. Paging
-      // history would not answer that question, and landing on a guessed row
-      // would move the reader somewhere the hit is not, which is worse than
-      // saying so plainly.
-      if (target.turn === null) return { status: "unreachable", attempts: 0 };
-
-      let row = findRow(root, target.turn);
-      if (row === null) {
-        if (deps.loadThrough === undefined) return { status: "unreachable", attempts: 0 };
-        try {
-          await deps.loadThrough(target.seq);
-        } catch {
-          return { status: "unreachable", attempts: 0 };
-        }
-        row = await waitForRow(root, target.turn);
-        if (row === null) return { status: "unreachable", attempts: 0 };
+    async page(seq: number, ready?: () => boolean): Promise<"ready" | "unreachable" | "cancelled"> {
+      cancelNavigation();
+      const ticket = generation;
+      if (deps.loadThrough === undefined) return "unreachable";
+      try {
+        await deps.loadThrough(seq);
+      } catch {
+        return ticket === generation ? "unreachable" : "cancelled";
       }
+      for (let i = 0; i < MOUNT_FRAMES && ticket === generation; i += 1) {
+        await frame();
+        if (ready?.() ?? i >= 1) return "ready";
+      }
+      return ticket === generation ? "unreachable" : "cancelled";
+    },
 
-      const result = await reveal(row);
-      if (result.landed) flash(row);
-      return { status: result.landed ? "landed" : "failed", attempts: result.attempts };
+    cancel(): void {
+      cancelNavigation();
     },
 
     dispose(): void {
+      cancelNavigation();
       clearFlashes();
     },
   };
