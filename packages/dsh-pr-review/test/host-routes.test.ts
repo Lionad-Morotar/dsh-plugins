@@ -29,6 +29,7 @@ import type {
   PullDetailResult,
   PullListResult,
   PullSummary,
+  RepoDefaultResult,
 } from "../src/shared.ts";
 
 const STATUS: CredentialStatus = { configured: true, writable: true };
@@ -80,9 +81,11 @@ const COMMENTS: CommentsResult = {
   ],
 };
 
+const REPO_DEFAULT: RepoDefaultResult = { ok: true, owner: "acme", repo: "widget" };
+
 /** One recorded call into the data layer. */
 interface Call {
-  readonly kind: "credential" | "pulls" | "pull" | "files" | "diff" | "comments";
+  readonly kind: "credential" | "pulls" | "pull" | "files" | "diff" | "comments" | "repo-default";
   readonly query?: Record<string, string | number | boolean>;
 }
 
@@ -92,6 +95,10 @@ function deps(overrides: Partial<PrReviewRouteDeps> = {}) {
     async describeCredential() {
       calls.push({ kind: "credential" });
       return STATUS;
+    },
+    async loadRepoDefault(sessionId) {
+      calls.push({ kind: "repo-default", query: { sessionId } });
+      return REPO_DEFAULT;
     },
     async loadPulls(query) {
       calls.push({ kind: "pulls", query: { ...query } });
@@ -405,7 +412,7 @@ describe("the comments route", () => {
     expect(response.body).toEqual({ ok: false, error: "unreadable" });
   });
 
-  it("refuses a non-GET method with 405", async () => {
+  it("does not hard-reject a write method on a claimed route", async () => {
     const { deps: d, calls } = deps();
 
     const response = await handlePrReviewRequest(
@@ -413,26 +420,86 @@ describe("the comments route", () => {
       get(`${ROUTE_PREFIX}/comments?owner=acme&repo=widget&number=51`, "POST"),
     );
 
-    expect(response.status).toBe(405);
+    // Write methods are allowed in principle: the method gate is gone, and a
+    // claimed route answers its read until the write endpoints arrive.
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([{ kind: "comments", query: { owner: "acme", repo: "widget", number: 51 } }]);
+  });
+});
+
+describe("the repo-default route", () => {
+  it("answers the workspace's default repository for the session", async () => {
+    const { deps: d, calls } = deps();
+
+    const response = await handlePrReviewRequest(d, get(`${ROUTE_PREFIX}/repo-default?sessionId=s1`));
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual(REPO_DEFAULT);
+    expect(calls).toEqual([{ kind: "repo-default", query: { sessionId: "s1" } }]);
+  });
+
+  it("rejects a missing, empty or overlong sessionId with 400", async () => {
+    const { deps: d, calls } = deps();
+    const bad = [
+      `${ROUTE_PREFIX}/repo-default`,
+      `${ROUTE_PREFIX}/repo-default?sessionId=`,
+      `${ROUTE_PREFIX}/repo-default?sessionId=${"x".repeat(257)}`,
+    ];
+    for (const url of bad) {
+      const response = await handlePrReviewRequest(d, get(url));
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ ok: false, error: "bad-request" });
+    }
     expect(calls).toEqual([]);
+  });
+
+  it("passes a domain failure through as a 200 state, keeping manual input", async () => {
+    const { deps: d } = deps({
+      async loadRepoDefault() {
+        return { ok: false, error: "no-remote" };
+      },
+    });
+
+    const response = await handlePrReviewRequest(d, get(`${ROUTE_PREFIX}/repo-default?sessionId=s1`));
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ ok: false, error: "no-remote" });
+  });
+
+  it("answers a dependency throw with 500 and a code, not the message", async () => {
+    const { deps: d } = deps({
+      async loadRepoDefault() {
+        throw new Error("git quoted access_token=pat-secret in its message");
+      },
+    });
+
+    const response = await handlePrReviewRequest(d, get(`${ROUTE_PREFIX}/repo-default?sessionId=s1`));
+
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ ok: false, error: "unreadable" });
+    expect(JSON.stringify(response.body)).not.toContain("pat-secret");
   });
 });
 
 describe("dispatch", () => {
-  it("refuses a non-GET method with 405", async () => {
+  it("does not hard-reject write methods: a claimed route still answers", async () => {
     const { deps: d, calls } = deps();
 
-    const response = await handlePrReviewRequest(d, get(`${ROUTE_PREFIX}/pulls?owner=acme&repo=widget`, "POST"));
-
-    expect(response.status).toBe(405);
-    expect(calls).toEqual([]);
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      const response = await handlePrReviewRequest(d, get(`${ROUTE_PREFIX}/pulls?owner=acme&repo=widget`, method));
+      expect(response.status, method).toBe(200);
+    }
+    expect(calls.filter(call => call.kind === "pulls")).toHaveLength(4);
   });
 
-  it("answers an unknown suffix and a foreign path with 404", async () => {
-    const { deps: d } = deps();
+  it("answers an unknown suffix and a foreign path with 404, whatever the method", async () => {
+    const { deps: d, calls } = deps();
 
-    expect((await handlePrReviewRequest(d, get(`${ROUTE_PREFIX}/nope`))).status).toBe(404);
-    expect((await handlePrReviewRequest(d, get("/elsewhere"))).status).toBe(404);
+    for (const method of ["GET", "POST", "PUT", "DELETE"]) {
+      expect((await handlePrReviewRequest(d, get(`${ROUTE_PREFIX}/nope`, method))).status, method).toBe(404);
+      expect((await handlePrReviewRequest(d, get("/elsewhere", method))).status, method).toBe(404);
+    }
+    expect(calls).toEqual([]);
   });
 });
 

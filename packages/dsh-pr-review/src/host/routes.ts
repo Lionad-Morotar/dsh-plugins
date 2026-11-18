@@ -8,21 +8,27 @@
  *
  * Route map (the host registers one prefix, so the suffix is dispatched here):
  *   GET /pr-review/api/credential                          presence and writability, never a value
+ *   GET /pr-review/api/repo-default?sessionId=             the session workspace's default Gitee repository
  *   GET /pr-review/api/pulls?owner=&repo=&state=           the pull list projection
  *   GET /pr-review/api/pull?owner=&repo=&number=           one pull's detail projection
  *   GET /pr-review/api/files?owner=&repo=&number=          the pull's three-dot file list
  *   GET /pr-review/api/diff?owner=&repo=&number=&path=     one changed file's whole-file diff
  *   GET /pr-review/api/comments?owner=&repo=&number=       the pull's review comments, flat
  *
- * Two conventions run through all of them and are worth stating once.
+ * Three conventions run through all of them and are worth stating once.
+ *
+ * Write methods are allowed in principle: there is no method gate, and a path
+ * no route claims is a 404 whatever the method. This slice registers read
+ * routes only; the comment and approval endpoints arrive with a later slice,
+ * after Gitee's position semantics are verified live.
  *
  * A domain failure is a 200 carrying an error code. "No token configured",
  * "that repository is not visible to this token", "the platform is rate
- * limiting" are all things the client renders as states, and a 4xx would make
- * it treat them as broken requests. Only a malformed request is a 4xx, and
- * only a dependency that threw is a 500. The 500 body is a code, never the
- * thrown message: an upstream error can quote the request URL, which carries
- * the token.
+ * limiting", "the workspace has no gitee remote" are all things the client
+ * renders as states, and a 4xx would make it treat them as broken requests.
+ * Only a malformed request is a 4xx, and only a dependency that threw is a
+ * 500. The 500 body is a code, never the thrown message: an upstream error can
+ * quote the request URL, which carries the token.
  *
  * Every path is same-origin relative. The GUI port changes on every host boot,
  * so nothing here may compose an absolute URL.
@@ -42,6 +48,7 @@ import {
   type PullDetailResult,
   type PullListResult,
   type PullState,
+  type RepoDefaultResult,
 } from "../shared.ts";
 
 /** Structural slice of the webServer service. */
@@ -86,6 +93,8 @@ export interface PullDiffQuery extends PullSpineQuery {
 export interface PrReviewRouteDeps {
   /** The credential's configuration surface; never carries a value. */
   describeCredential(): Promise<CredentialStatus>;
+  /** The session workspace's default Gitee repository; failures keep manual input. */
+  loadRepoDefault(sessionId: string): Promise<RepoDefaultResult>;
   /** The repository's pull list; an unconfigured token is a domain failure here. */
   loadPulls(query: PullListQuery, signal?: AbortSignal): Promise<PullListResult>;
   /** One pull's detail. */
@@ -137,12 +146,17 @@ export async function handlePrReviewRequest(
   // and the query are read.
   const url = new URL(request.url, "http://dsh.local");
   if (!url.pathname.startsWith(`${ROUTE_PREFIX}/`)) return { status: 404, body: { ok: false, error: "bad-request" } };
-  if (request.method !== "GET") return { status: 405, body: { ok: false, error: "bad-request" } };
 
   const suffix = url.pathname.slice(ROUTE_PREFIX.length + 1);
   try {
     if (suffix === "credential") {
       return { status: 200, body: await deps.describeCredential() };
+    }
+
+    if (suffix === "repo-default") {
+      const sessionId = url.searchParams.get("sessionId");
+      if (sessionId === null || sessionId.trim() === "" || sessionId.length > 256) return badRequest();
+      return { status: 200, body: await deps.loadRepoDefault(sessionId) };
     }
 
     if (suffix === "pulls") {

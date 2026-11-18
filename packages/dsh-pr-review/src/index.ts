@@ -1,9 +1,11 @@
 /**
- * Host half: `/pr-review/api` — the Gitee read layer, mounted on the host.
+ * Host half: `/pr-review/api` — the Gitee data layer, mounted on the host.
  *
  * This module is the only place in the package that knows about Cordis. The
- * credential service is declared in `inject` because it is a host guarantee:
- * a host missing it should keep this row pending rather than let it half-work.
+ * services declared in `inject` are host guarantees: a host missing one should
+ * keep this row pending rather than let it half-work. The workspace service
+ * trio is the same bargain the PR explorer makes; the default-repository read
+ * is materially useless without it.
  *
  * `webServer` is the exception, and it is NOT declared. It arrives after this
  * row activates in the desktop composition, and a declaration would keep the
@@ -22,6 +24,13 @@ import type { Context } from "@deepseek-ai/cordis";
 import { describeGiteeCredential, readGiteeToken, type CredentialsFace } from "./host/contract.ts";
 import { createGiteeClient } from "./host/gitee.ts";
 import { registerPrReviewRoutes, type PrReviewRouteDeps, type WebServerFace } from "./host/routes.ts";
+import {
+  createRemoteGitRunner,
+  readRepoDefault,
+  type SessionsFace,
+  type SessionPersistenceFace,
+  type SubprocessLike,
+} from "./host/workspace.ts";
 import { PACKAGE_NAME } from "./shared.ts";
 
 export { PACKAGE_NAME };
@@ -30,7 +39,7 @@ export { PACKAGE_NAME };
 export const name = PACKAGE_NAME;
 
 /** Services the host half needs before it can answer a request. */
-export const inject = ["credentials"];
+export const inject = ["credentials", "subprocess", "sessions", "sessionPersistence"];
 
 /** Structural slice of the Cordis context this package reads. */
 interface HostContext {
@@ -89,19 +98,29 @@ function whenWebServer(ctx: HostContext, onReady: (webServer: WebServerFace) => 
 }
 
 /**
- * Mount the host half: the Gitee data layer behind six read routes.
+ * Mount the host half: the Gitee data layer behind seven routes.
  * @param ctx - the Cordis context the Loader provides.
  */
 export function apply(ctx: Context): void {
   const host = ctx as unknown as HostContext;
   const credentials = readService(host, "credentials") as CredentialsFace | undefined;
+  const sessions = readService(host, "sessions") as SessionsFace | undefined;
+  const persistence = readService(host, "sessionPersistence") as SessionPersistenceFace | undefined;
+  const subprocess = readService(host, "subprocess") as SubprocessLike | undefined;
   const client = createGiteeClient();
+  // One runner for the whole plugin: it carries the deadline and the output
+  // budget and takes a per-call cwd, so one instance serves every workspace.
+  const git = createRemoteGitRunner({ subprocess });
 
   const deps: PrReviewRouteDeps = {
     async describeCredential() {
       // A host without the service still answers: unconfigured, not broken.
       if (credentials === undefined) return { configured: false, writable: false };
       return describeGiteeCredential(credentials);
+    },
+
+    async loadRepoDefault(sessionId) {
+      return readRepoDefault(sessionId, { git, sessions, persistence });
     },
 
     async loadPulls(query, signal) {

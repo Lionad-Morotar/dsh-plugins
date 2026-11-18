@@ -35,7 +35,7 @@ const STRINGS: PrReviewViewStrings = {
   credentialMissing: "未配置凭据",
   loading: "加载中",
   idleTitle: "输入 Gitee 仓库开始评审",
-  idleHint: "形如 owner/repo。只读开放 PR，不做任何写操作。",
+  idleHint: "形如 owner/repo；默认取当前工作区的 Gitee 远端。",
   listEmpty: "没有开放的 PR",
   listEmptyHint: "这个仓库当前没有开放的拉取请求。",
   pullsCount: "{count} 个开放 PR",
@@ -111,6 +111,9 @@ function fakeRuntime(state: { list: PullListResult }) {
   const runtime: PrReviewRuntime = {
     async loadCredential() {
       return { configured: true, writable: true };
+    },
+    async loadRepoDefault() {
+      return { ok: false, error: "no-remote" };
     },
     async loadPulls() {
       return state.list;

@@ -133,7 +133,7 @@ const STRINGS: PrReviewViewStrings = {
 
 /** Which static state the page should show. */
 type PreviewState =
-  | "list" | "diff" | "comments" | "focus" | "select" | "empty" | "no-credential" | "error" | "loading" | "idle"
+  | "list" | "default" | "diff" | "comments" | "focus" | "select" | "empty" | "no-credential" | "error" | "loading" | "idle"
   | "detail" | "conflict" | "detail-failed" | "unread";
 
 /** The focus the focus state arrives with: the fixture pull's StatCard, lines 4-8. */
@@ -146,7 +146,8 @@ const FOCUS_PREVIEW = "pr:gitee:acme/widget:51:src/dashboard/StatCard.ts#L4-L8";
  */
 function requestedState(search: string): PreviewState {
   const value = new URLSearchParams(search).get("state");
-  return value === "diff" ||
+  return value === "default" ||
+    value === "diff" ||
     value === "comments" ||
     value === "focus" ||
     value === "select" ||
@@ -189,6 +190,11 @@ function wireThemeToggle(): void {
 
 /** The runtime for one requested state, built from the fixture seam. */
 function runtimeFor(state: PreviewState): PrReviewRuntime {
+  if (state === "default") {
+    // The workspace answers with the fixture repository: the view must prefill
+    // the input and load the list on its own, with no scripted click.
+    return createFixtureRuntime({ repoDefault: { ok: true, owner: "acme", repo: "widget" } });
+  }
   if (state === "no-credential") {
     return createFixtureRuntime({ credential: { configured: false, writable: true }, listError: "no-credential" });
   }
@@ -409,7 +415,9 @@ function mount(host: HTMLElement, state: PreviewState): void {
   });
   createRoot(host).render(<View sessionId="preview" />);
 
-  if (state === "idle" || state === "focus") return;
+  // The default state is the view's own mount behaviour: the workspace answer
+  // prefills and loads, so scripting a click here would hide what it shows.
+  if (state === "idle" || state === "focus" || state === "default") return;
   if (state === "select") {
     whenPresent('[data-testid="quote-lines"]', () => dragFocusRange());
     return;

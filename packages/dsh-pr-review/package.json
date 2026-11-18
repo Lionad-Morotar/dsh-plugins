@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "DeepSeek Harness PR review tab: a read-only Gitee pull request review spine",
+  "description": "DeepSeek Harness PR review tab: a Gitee pull request review spine, defaulting to the workspace's remote",
   "license": "MIT",
   "author": "Lionad <1806234223@qq.com>",
   "homepage": "https://github.com/Lionad-Morotar/dsh-plugins/tree/main/packages/dsh-pr-review#readme",

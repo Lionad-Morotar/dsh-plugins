@@ -80,6 +80,21 @@ export interface CredentialStatus {
   readonly writable: boolean;
 }
 
+/**
+ * Why the workspace could not name a default repository.
+ *
+ * Domain states, not broken requests: each keeps the panel's manual input
+ * alive without an error sentence. `no-session` and `no-cwd` are about the
+ * conversation, `no-repo` and `no-remote` about its workspace, `unreadable`
+ * about the git read itself.
+ */
+export type RepoDefaultErrorCode = "no-session" | "no-cwd" | "no-repo" | "no-remote" | "unreadable";
+
+/** The session workspace's default Gitee repository, or a domain failure. */
+export type RepoDefaultResult =
+  | { readonly ok: true; readonly owner: string; readonly repo: string }
+  | { readonly ok: false; readonly error: RepoDefaultErrorCode };
+
 /** One end of a pull request: the branch and the commit it is pinned at. */
 export interface PullRef {
   readonly ref: string;

@@ -306,7 +306,7 @@ describe("the host bundle", () => {
       apply: unknown;
     };
     expect(module.name).toBe("dsh-pr-review");
-    expect(module.inject).toEqual(["credentials"]);
+    expect(module.inject).toEqual(["credentials", "subprocess", "sessions", "sessionPersistence"]);
     expect(typeof module.apply).toBe("function");
   });
 });

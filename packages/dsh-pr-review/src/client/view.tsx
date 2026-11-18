@@ -405,6 +405,7 @@ export function createPrReviewView({
     // from.
     const listRequest = useRef(0);
     const credentialRequest = useRef(0);
+    const repoDefaultRequest = useRef(0);
     const filesRequest = useRef(0);
     const diffRequest = useRef(0);
     const commentsRequest = useRef(0);
@@ -486,9 +487,11 @@ export function createPrReviewView({
     );
 
     // Mount and session change: read the credential badge, then the remembered
-    // repository. The reset and the load share one effect so a session switch
-    // cannot load the previous session's repository against the new memory.
+    // repository, then the workspace default. The reset and the load share one
+    // effect so a session switch cannot load the previous session's repository
+    // against the new memory.
     useEffect(() => {
+      let live = true;
       if (lastSession.current !== sessionId) {
         lastSession.current = sessionId;
         const next = memoryRegistry.forSession(sessionId);
@@ -504,6 +507,8 @@ export function createPrReviewView({
         pendingFocus.current = undefined;
         handledRequest.current = undefined;
         appliedRefreshTick.current = refreshTick;
+        // A default still in flight for the old session must not land on this one.
+        repoDefaultRequest.current += 1;
       }
       const id = ++credentialRequest.current;
       runtime
@@ -515,7 +520,32 @@ export function createPrReviewView({
           if (id === credentialRequest.current) setCredential(undefined);
         });
       const remembered = memoryRegistry.forSession(sessionId).repo;
-      if (remembered !== undefined) load(remembered);
+      if (remembered !== undefined) {
+        load(remembered);
+      } else if (sessionId !== undefined && sessionId !== "") {
+        // No memory yet: the workspace's gitee remote prefills the input and
+        // loads the list, so the reader reviews the repository they are
+        // already working in without typing it. A failure keeps manual input.
+        const defaultId = ++repoDefaultRequest.current;
+        runtime
+          .loadRepoDefault(sessionId)
+          .then(result => {
+            if (!live || defaultId !== repoDefaultRequest.current || !result.ok) return;
+            // A manual load or a focus arrival while the read was in flight is
+            // the newer statement of what to review; the default yields to it.
+            if (memoryRegistry.forSession(sessionId).repo !== undefined) return;
+            const repo = `${result.owner}/${result.repo}`;
+            setRepoInput(repo);
+            load(repo);
+          })
+          .catch(() => {
+            // No default is silence, not an error state: the idle invitation
+            // stays and the reader can type a repository themselves.
+          });
+      }
+      return () => {
+        live = false;
+      };
     }, [sessionId, runtime, memoryRegistry, load]);
 
     // The panel's polish rides a lazy chunk: fetch it on mount and install it

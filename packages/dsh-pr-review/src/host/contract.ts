@@ -1,13 +1,13 @@
 /**
- * The read-only contract: the only upstream paths this package can build,
- * and the credential read that feeds them.
+ * The read contract: the upstream paths this slice builds, and the credential
+ * read that feeds them.
  *
  * Two things live here because they are the same decision seen twice. Building
  * a request decides which endpoint is read; the path builders decide which
- * endpoints exist at all. A review panel reads a repository it does not own,
- * so "this package cannot write" has to be a property of the code rather than
- * of the callers' discipline: there is no function here that builds a POST,
- * and the HTTP client pins the method to GET.
+ * endpoints exist at all. Write operations are allowed in principle, but this
+ * slice ships read endpoints only: the builders here name reads, and the HTTP
+ * client pins its reads to GET. The comment and approval builders arrive with
+ * the write slice, after Gitee's position semantics are verified live.
  *
  * The credential half reads the PAT into host memory only. `describeRecord`
  * answers the configuration surface without a value; `readRecord` answers the
@@ -33,8 +33,8 @@ export const PER_PAGE = 100;
  *
  * The key is the seam's branded string; the brand is nominal, so a plain
  * string is the same value at runtime and this package never imports the
- * seam's code. Only the two record reads are listed: a write path does not
- * exist in this slice, and listing one here would invite a caller to use it.
+ * seam's code. Only the two record reads are listed: the credential write
+ * path belongs to the host's configuration face, not to this panel.
  */
 export interface CredentialsFace {
   readRecord(key: string): Promise<CredentialRecordLike | undefined>;

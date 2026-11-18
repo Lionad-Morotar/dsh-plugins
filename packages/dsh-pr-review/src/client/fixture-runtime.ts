@@ -26,7 +26,7 @@ import contentsRenamed from "../../test/fixtures/gitee-contents-renamed.raw.json
 import contentsLogo from "../../test/fixtures/gitee-contents-logo.raw.json" with { type: "json" };
 import { createGiteeClient, projectPull, projectPullDetail } from "../host/gitee.ts";
 import type { PrReviewRuntime } from "./runtime.ts";
-import type { CredentialStatus, PrReviewErrorCode, PullDetail, PullSummary } from "../shared.ts";
+import type { CredentialStatus, PrReviewErrorCode, PullDetail, PullSummary, RepoDefaultResult } from "../shared.ts";
 
 /**
  * The token the fixture client rides. It never leaves the page: the fetch
@@ -78,6 +78,11 @@ const fixtureClient = createGiteeClient({ fetchImpl: fixtureFetch as typeof fetc
 export interface FixtureOptions {
   /** The credential badge's reading; defaults to configured. */
   readonly credential?: CredentialStatus;
+  /**
+   * The workspace default's answer; defaults to no gitee remote so the
+   * scripted states stay driven by their own input, not an automatic load.
+   */
+  readonly repoDefault?: RepoDefaultResult;
   /** A domain failure the list read should answer with, instead of the list. */
   readonly listError?: PrReviewErrorCode;
   /** A domain failure the detail read should answer with. */
@@ -124,6 +129,11 @@ export function createFixtureRuntime(options: FixtureOptions = {}): PrReviewRunt
     async loadCredential() {
       await wait();
       return credential;
+    },
+
+    async loadRepoDefault() {
+      await wait();
+      return options.repoDefault ?? { ok: false, error: "no-remote" };
     },
 
     async loadPulls() {

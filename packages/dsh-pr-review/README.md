@@ -1,16 +1,16 @@
 # dsh-pr-review
 
-会话顶栏的「Gitee PR」标签：把一个 Gitee 仓库的开放 pull request 读成一个评审队列，选中一个 PR 即铺开它的改动文件、整文件 diff 与行评论线程。宿主只读数据层读 Gitee 的 compare、contents 与 comments 接口，客户端把补丁拼进新侧全文，按语言懒加载着色，评论按新侧行号锚在对应代码行下。PR、文件与拖选的行区间能以引用 chip 插进会话输入框；外部以 `pr:gitee:` focus 到达时本视图加载仓库、选中 PR、打开文件并定位行区间。队列有阅读状态：没读过的开放 PR 与读后又有新活动的 PR 算未读，标签右上角以红色数量徽标透出（盒整体自角点向左下偏 0.5em，数字在盒内上移 1.5px），选中即清除。
+会话顶栏的「Gitee PR」标签：把一个 Gitee 仓库的开放 pull request 读成一个评审队列，选中一个 PR 即铺开它的改动文件、整文件 diff 与行评论线程。仓库默认取会话工作区的 Gitee 远端：挂载时按会话记忆优先，否则读工作区 git remote 预填输入框并自动加载列表，无远端时保留手动输入。宿主数据层读 Gitee 的 compare、contents 与 comments 接口，客户端把补丁拼进新侧全文，按语言懒加载着色，评论按新侧行号锚在对应代码行下。PR、文件与拖选的行区间能以引用 chip 插进会话输入框；外部以 `pr:gitee:` focus 到达时本视图加载仓库、选中 PR、打开文件并定位行区间。队列有阅读状态：没读过的开放 PR 与读后又有新活动的 PR 算未读，标签右上角以红色数量徽标透出（盒整体自角点向左下偏 0.5em，数字在盒内上移 1.5px），选中即清除。
 
 与 `dsh-pr-explorer` 的分工：那个读本地 git 的 x...y 区间，这个读远端 Gitee 平台的 PR。两者都是 `conversation.view` 标签，order 116 排在分支对比 115 之后。
 
-## 只读是代码性质
+## 读写口径
 
-宿主半只注册 GET 路由，Gitee 客户端把方法钉死在 GET，路径来自契约的两个构造器，token 只随查询串发往唯一 origin。没有任何写入口：不创建评论、不改 PR 状态、不触发合并。凭据值只在宿主内存里流动，响应体、日志与客户端 bundle 都不携带它。
+写方法原则上允许：宿主不以 405 硬拒非 GET 请求，未知路径无论方法一律 404。本切片只注册读路由，发评论与批准在下一切片（需先实证 Gitee 的 position 语义）；Gitee 客户端的读路径仍钉在 GET，路径来自契约的构造器，token 只随查询串发往唯一 origin。工作区 git 取数只跑白名单内的只读命令（`remote` 与 `remote get-url <name>` 两种形状），argv 直达 spawn，固定只读环境，不拼 shell，不写 git。凭据值只在宿主内存里流动，响应体、日志与客户端 bundle 都不携带它。
 
 ## 界面
 
-- 头部：标题、凭据徽章（已配置 / 未配置）、仓库输入框（`owner/repo`）、加载与重新读取。
+- 头部：标题、凭据徽章（已配置 / 未配置）、仓库输入框（`owner/repo`）、加载与重新读取。挂载时按会话记忆优先，否则取会话工作区的 Gitee 远端（`repo-default`）预填输入框并自动加载列表；无远端保留手动输入，idle 提示中性不报错。输入框随时可覆盖手动加载，在途的默认答案让位于手动加载与 focus 到达。
 - 读数：开放 PR 数量；满页时提示列表已截断（Gitee 不下发总数，满页是唯一诚实的截断信号）。
 - 左栏评审队列：按最近更新倒序（同刻按编号大的在前），每行显示编号、标题、作者、源 → 目标分支、状态与草稿标记。列表是一个 tab 停靠点，上下键移动、PageUp/PageDown 移十行、Home/End 到两端。
 - 右栏元信息头：编号、标题、状态、作者、源 → 目标分支、评审人及其接受态（已接受 / 待评审）。
@@ -34,20 +34,23 @@
 { "kind": "api-key", "key": "<Gitee 私人令牌>" }
 ```
 
-读取走 `readRecord`（取 token，仅宿主内存），状态走 `describeRecord`（只回 `{configured, writable}`，永不回值）。token 按请求读取而非启动时缓存，轮换存储的密钥下一次读取即生效。S1 只读不写，配置入口由宿主凭据面提供。
+读取走 `readRecord`（取 token，仅宿主内存），状态走 `describeRecord`（只回 `{configured, writable}`，永不回值）。token 按请求读取而非启动时缓存，轮换存储的密钥下一次读取即生效。配置入口由宿主凭据面提供。
 
 ## 路由
 
-前缀 `/pr-review/api`，全部 GET，`no-store`，同源相对路径：
+前缀 `/pr-review/api`，读路由 GET；写方法原则上允许，写入口后续切片。`no-store`，同源相对路径：
 
 | 路由 | 答案 |
 | --- | --- |
 | `GET /credential` | `{configured, writable}`，永不带值 |
+| `GET /repo-default?sessionId=` | 会话工作区的默认 Gitee 仓库 `{ok, owner, repo}`；无会话/无 cwd/非仓库/无 gitee 远端/git 读失败是 200 域失败 `{ok:false, error}`，sessionId 缺失或超长是 400 |
 | `GET /pulls?owner=&repo=&state=` | 列表投影 `{ok, pulls, truncated}`；state 默认 open |
 | `GET /pull?owner=&repo=&number=` | 详情投影 `{ok, pull}`（含 body，供后续切片） |
 | `GET /files?owner=&repo=&number=` | 三点比较的文件清单 `{ok, files, mergeBaseSha, truncated}` |
 | `GET /diff?owner=&repo=&number=&path=` | 单文件 diff `{ok, diff}`；path 是仓库相对路径，越界即 400 |
 | `GET /comments?owner=&repo=&number=` | 评论投影 `{ok, comments}`；锚点字段缺失归一为 null，坏条目丢弃 |
+
+`repo-default` 先解析会话 cwd（活会话头优先，持久化兜底，realpath 归一），再跑白名单 git 只读命令：`git remote` 列名，`git remote get-url <name>` 取地址，origin 优先、再任一 gitee 远端；从 `gitee.com[:/]owner/repo(.git)` 解析两段，https/http/ssh/git URL 与 scp 拼写都认，深路径与非 gitee 主机拒绝。答案只带 owner/repo，远端 URL 可能嵌 userinfo，永不回传。
 
 `files` 与 `diff` 都先读 PR 详情拿 base/head sha，再读 `compare/{base}...{head}`；`diff` 另按 ref 读 contents 拿整侧全文（删除文件读 base 侧）。base64 解码失败（二进制）只报大小，不猜文本。`comments` 读 `pulls/{n}/comments`（单页 100 条），投影只留渲染所需字段：id、path、new_line、body、作者名与登录名、创建时间、in_reply_to_id。
 
@@ -73,7 +76,7 @@ profile 的 `package.json` 里用 `link:` 指向本包：
       name: 'dsh-pr-review'
 ```
 
-宿主按包名同时挂载两半：宿主半 `lib/index.js` 注册六条只读路由，客户端半 `lib/client.js` 注册 `conversation.view` 的「Gitee PR」标签（order 116）。`dsh.client.inject` 声明 `dsh-workbench-core`，focus 队列与 chip 回跳经它；触发器 source 经 `inputTriggers` 的软探针注册，缺席时引用退化为纯文本。装完要重启宿主。
+宿主按包名同时挂载两半：宿主半 `lib/index.js` 注册七条路由（读路由 GET），客户端半 `lib/client.js` 注册 `conversation.view` 的「Gitee PR」标签（order 116）。宿主半 `inject` 声明 `credentials`、`subprocess`、`sessions`、`sessionPersistence`（工作区默认仓库读数的宿主保证，与 PR 对比同一口径），`webServer` 仍走轮询不声明。`dsh.client.inject` 声明 `dsh-workbench-core`，focus 队列与 chip 回跳经它；触发器 source 经 `inputTriggers` 的软探针注册，缺席时引用退化为纯文本。装完要重启宿主。
 
 ## 开发
 
@@ -97,8 +100,8 @@ node scripts/preview.mjs                  # 产出 ../../temp/pr-review-preview�
 node scripts/serve-preview.mjs            # 构建并起 http://127.0.0.1:5853/
 ```
 
-`?state=` 直达各态：`list`（默认，自动选中首行；阅读状态全已读，标签条 replica 无徽标）、`unread`（#37 已读、#51 与 #42 未读，标签条 replica 右上角徽标读 2，不自动选中）、`diff`（选中 fixture PR，自动打开最大改动并落在第一处变化）、`comments`（同 diff，另渲染 fixture 评论：行 4 双线程含孤儿根、行 8 单线程、总评区一问一答）、`focus`（经队列交付 `pr:gitee:acme/widget:51:src/dashboard/StatCard.ts#L4-L8`，无脚本点击，自动加载并标记行区间）、`select`（focus 之上再模拟拖选 L2-L5，展示选中标记与启用的引用行按钮）、`empty`、`no-credential`、`error`、`loading`、`idle`；`?theme=dark` 切暗色。`unread` 与 `list` 两态渲染宿主标签条的同构 replica（`data-conversation-tabs` + `role="tab"` + 语义 `tabLabel` span，几何照宿主 `.tab` 规则），跑的是出厂同一份徽标注入代码；阅读状态用内存存储双替身保证静态态跨刷新确定。页面也可从 `file://` 打开。端口 5853 是本 worktree 的唯一端口（`npx -y @lionad/port-key gitee-pr-review`）。
+`?state=` 直达各态：`list`（默认，自动选中首行；阅读状态全已读，标签条 replica 无徽标）、`default`（fixture 模拟 repo-default 命中 `acme/widget`，无脚本点击，输入框自动预填并加载列表）、`unread`（#37 已读、#51 与 #42 未读，标签条 replica 右上角徽标读 2，不自动选中）、`diff`（选中 fixture PR，自动打开最大改动并落在第一处变化）、`comments`（同 diff，另渲染 fixture 评论：行 4 双线程含孤儿根、行 8 单线程、总评区一问一答）、`focus`（经队列交付 `pr:gitee:acme/widget:51:src/dashboard/StatCard.ts#L4-L8`，无脚本点击，自动加载并标记行区间）、`select`（focus 之上再模拟拖选 L2-L5，展示选中标记与启用的引用行按钮）、`empty`、`no-credential`、`error`、`loading`、`idle`（无远端的手动态，中性提示）；`?theme=dark` 切暗色。`unread` 与 `list` 两态渲染宿主标签条的同构 replica（`data-conversation-tabs` + `role="tab"` + 语义 `tabLabel` span，几何照宿主 `.tab` 规则），跑的是出厂同一份徽标注入代码；阅读状态用内存存储双替身保证静态态跨刷新确定。页面也可从 `file://` 打开。端口 5853 是本 worktree 的唯一端口（`npx -y @lionad/port-key gitee-pr-review`）。
 
 ## 当前范围
 
-已交付列表与详情投影、凭据状态、三点文件清单、整文件 diff 与懒加载语法高亮、行评论线程与总评、引用 chip（PR / 文件 / 行区间三级，两次被拒退纯文本）、focus 入站双路径与行定位、会话记忆、阅读状态与标签未读徽标、预览。当前范围不含：评论写回（只读是代码性质）、resolved 态（Gitee 不下发）、跨 PR 的引用候选菜单（source 只给 chip 身份，不产 `@` 候选行）、未读的自动轮询（启动拉一次，视图动作重算）。fixture 为合成数据（`acme/widget`），不含真实仓库数据或真实 token。
+已交付工作区默认仓库（repo-default 自动预填加载，记忆优先）、列表与详情投影、凭据状态、三点文件清单、整文件 diff 与懒加载语法高亮、行评论线程与总评、引用 chip（PR / 文件 / 行区间三级，两次被拒退纯文本）、focus 入站双路径与行定位、会话记忆、阅读状态与标签未读徽标、预览。当前范围不含：评论写回与批准（下一切片，需先实证 Gitee position 语义）、resolved 态（Gitee 不下发）、跨 PR 的引用候选菜单（source 只给 chip 身份，不产 `@` 候选行）、未读的自动轮询（启动拉一次，视图动作重算）。fixture 为合成数据（`acme/widget`），不含真实仓库数据或真实 token。

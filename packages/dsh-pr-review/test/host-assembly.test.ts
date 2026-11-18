@@ -29,6 +29,9 @@ interface ContextOptions {
   readonly webServerAfter?: number;
   readonly credentials?: unknown;
   readonly withEffect?: boolean;
+  readonly subprocess?: unknown;
+  readonly sessions?: unknown;
+  readonly sessionPersistence?: unknown;
 }
 
 function createContext(options: ContextOptions = {}) {
@@ -49,7 +52,13 @@ function createContext(options: ContextOptions = {}) {
           },
         };
 
-  const services: Record<string, unknown> = { webServer, credentials: options.credentials };
+  const services: Record<string, unknown> = {
+    webServer,
+    credentials: options.credentials,
+    subprocess: options.subprocess,
+    sessions: options.sessions,
+    sessionPersistence: options.sessionPersistence,
+  };
 
   const ctx = {
     get(serviceName: string): unknown {
@@ -116,11 +125,12 @@ describe("the plugin object", () => {
     expect(plugin.inject).toBe(inject);
   });
 
-  it("declares the credential service and deliberately not the web server", () => {
+  it("declares the host guarantees and deliberately not the web server", () => {
     // `webServer` arrives after this row activates; declaring it would keep the
     // whole plugin pending on a host that never provides one, taking the tab
-    // down with it. `credentials` is a host guarantee worth waiting for.
-    expect(inject).toEqual(["credentials"]);
+    // down with it. The credential and workspace reads are host guarantees
+    // worth waiting for, the same bargain the PR explorer makes.
+    expect(inject).toEqual(["credentials", "subprocess", "sessions", "sessionPersistence"]);
     expect(inject).not.toContain("webServer");
   });
 });
@@ -289,5 +299,73 @@ describe("the comments chain, end to end", () => {
     expect(urls[0]).toContain("/repos/acme/widget/pulls/51/comments?");
     expect(urls[0]).toContain("access_token=pat-secret");
     expect(JSON.stringify(body)).not.toContain("pat-secret");
+  });
+});
+
+describe("the workspace default chain, end to end", () => {
+  /** A subprocess double answering the two whitelisted git remote reads. */
+  function gitSubprocess(remoteUrl: string) {
+    const argvs: string[][] = [];
+    return {
+      argvs,
+      service: {
+        spawn(spec: { argv: readonly string[] }) {
+          argvs.push([...spec.argv]);
+          const isList = spec.argv.length === 2;
+          const text = isList ? "origin\n" : `${remoteUrl}\n`;
+          return {
+            done: Promise.resolve({ exitCode: 0 }),
+            collected: { stdout: { readFrom: () => ({ text, lossy: false }) } },
+          };
+        },
+      },
+    };
+  }
+
+  it("prefills from the session workspace's gitee remote without any upstream request", async () => {
+    const fetchSpy = vi.fn(() => {
+      throw new Error("the workspace default must not spend a Gitee request");
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    const git = gitSubprocess("git@gitee.com:acme/widget.git");
+    const { ctx, registrations } = createContext({
+      webServer: {},
+      credentials: credentialsService(undefined),
+      subprocess: git.service,
+      sessions: { get: (id: string) => (id === "s1" ? { header: { cwd: process.cwd() } } : undefined) },
+    });
+    apply(ctx as never);
+
+    const body = await callHandler(handlerOf(registrations), `${ROUTE_PREFIX}/repo-default?sessionId=s1`);
+
+    expect(body).toEqual({ ok: true, owner: "acme", repo: "widget" });
+    expect(git.argvs).toEqual([["git", "remote"], ["git", "remote", "get-url", "origin"]]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("answers no-session for an unknown session, and no-remote without a gitee address", async () => {
+    const git = gitSubprocess("git@github.com:acme/widget.git");
+    const { ctx, registrations } = createContext({
+      webServer: {},
+      credentials: credentialsService(undefined),
+      subprocess: git.service,
+      sessions: { get: (id: string) => (id === "s1" ? { header: { cwd: process.cwd() } } : undefined) },
+    });
+    apply(ctx as never);
+
+    const ghost = await callHandler(handlerOf(registrations), `${ROUTE_PREFIX}/repo-default?sessionId=ghost`);
+    const github = await callHandler(handlerOf(registrations), `${ROUTE_PREFIX}/repo-default?sessionId=s1`);
+
+    expect(ghost).toEqual({ ok: false, error: "no-session" });
+    expect(github).toEqual({ ok: false, error: "no-remote" });
+  });
+
+  it("still answers when the host provides no workspace services at all", async () => {
+    const { ctx, registrations } = createContext({ webServer: {}, credentials: credentialsService(undefined) });
+    apply(ctx as never);
+
+    const body = await callHandler(handlerOf(registrations), `${ROUTE_PREFIX}/repo-default?sessionId=s1`);
+
+    expect(body).toEqual({ ok: false, error: "no-session" });
   });
 });

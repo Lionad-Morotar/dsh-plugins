@@ -128,6 +128,37 @@ describe("the answers", () => {
     await expect(runtime.loadCredential()).rejects.toThrow();
   });
 });
+describe("the repo-default url", () => {
+  it("asks for the session's workspace default, same-origin relative", async () => {
+    const { fetchImpl, urls } = answering({ ok: true, owner: "acme", repo: "widget" });
+    const runtime = createHttpRuntime(fetchImpl);
+
+    const result = await runtime.loadRepoDefault("s1");
+
+    expect(result).toEqual({ ok: true, owner: "acme", repo: "widget" });
+    expect(urls).toEqual([`${ROUTE_PREFIX}/repo-default?sessionId=s1`]);
+  });
+
+  it("encodes a session id that is not query-safe", async () => {
+    const { fetchImpl, urls } = answering({ ok: false, error: "no-session" });
+    const runtime = createHttpRuntime(fetchImpl);
+
+    await runtime.loadRepoDefault("s 1&x=2");
+
+    const url = new URL(urls[0] ?? "", "http://dsh.local");
+    expect(url.pathname).toBe(`${ROUTE_PREFIX}/repo-default`);
+    expect(url.searchParams.get("sessionId")).toBe("s 1&x=2");
+  });
+
+  it("passes a domain failure through untouched and throws on a broken answer", async () => {
+    const missing = answering({ ok: false, error: "no-remote" });
+    expect(await createHttpRuntime(missing.fetchImpl).loadRepoDefault("s1")).toEqual({ ok: false, error: "no-remote" });
+
+    const broken = answering({ ok: false, error: "unreadable" }, 500);
+    await expect(createHttpRuntime(broken.fetchImpl).loadRepoDefault("s1")).rejects.toThrow();
+  });
+});
+
 describe("the comments url", () => {
   it("asks for one pull's comments by number, same-origin relative", async () => {
     const { fetchImpl, urls } = answering({ ok: true, comments: [] });

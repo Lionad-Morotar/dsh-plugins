@@ -20,12 +20,15 @@ import {
   type PullDetailResult,
   type PullListResult,
   type PullState,
+  type RepoDefaultResult,
 } from "../shared.ts";
 
 /** What the view asks of the host. */
 export interface PrReviewRuntime {
   /** The credential's configuration surface; never carries a value. */
   loadCredential(): Promise<CredentialStatus>;
+  /** The session workspace's default Gitee repository; a failure keeps manual input. */
+  loadRepoDefault(sessionId: string): Promise<RepoDefaultResult>;
   /** The repository's pull list. */
   loadPulls(owner: string, repo: string, state?: PullState): Promise<PullListResult>;
   /** One pull's detail. */
@@ -65,6 +68,14 @@ export function createHttpRuntime(fetchImpl: typeof fetch = fetch): PrReviewRunt
     async loadCredential() {
       const body = await requestJson(fetchImpl, `${ROUTE_PREFIX}/credential`);
       return body as CredentialStatus;
+    },
+
+    async loadRepoDefault(sessionId) {
+      const query = new URLSearchParams({ sessionId });
+      const body = await requestJson(fetchImpl, `${ROUTE_PREFIX}/repo-default?${query.toString()}`);
+      // A domain failure (200 + ok:false) passes through untouched: the view
+      // reads it as "keep manual input", never as an error state.
+      return body as RepoDefaultResult;
     },
 
     async loadPulls(owner, repo, state = "open") {

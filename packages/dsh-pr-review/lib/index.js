@@ -608,11 +608,15 @@ function refreshFlag(url) {
 async function handlePrReviewRequest(deps, request) {
   const url = new URL(request.url, "http://dsh.local");
   if (!url.pathname.startsWith(`${ROUTE_PREFIX}/`)) return { status: 404, body: { ok: false, error: "bad-request" } };
-  if (request.method !== "GET") return { status: 405, body: { ok: false, error: "bad-request" } };
   const suffix = url.pathname.slice(ROUTE_PREFIX.length + 1);
   try {
     if (suffix === "credential") {
       return { status: 200, body: await deps.describeCredential() };
+    }
+    if (suffix === "repo-default") {
+      const sessionId = url.searchParams.get("sessionId");
+      if (sessionId === null || sessionId.trim() === "" || sessionId.length > 256) return badRequest();
+      return { status: 200, body: await deps.loadRepoDefault(sessionId) };
     }
     if (suffix === "pulls") {
       const owner = repoSegment(url.searchParams.get("owner") ?? "");
@@ -678,9 +682,153 @@ function sendJson(res, status, body) {
   res.end(text);
 }
 
+// src/host/workspace.ts
+import { realpath } from "node:fs/promises";
+var DEFAULT_TIMEOUT_MS = 5e3;
+var DEFAULT_MAX_BYTES = 64 * 1024;
+var READ_ONLY_ENV = {
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_PAGER: "cat",
+  GIT_EXTERNAL_DIFF: ""
+};
+function createRemoteGitRunner(input) {
+  const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxBytes = input.maxBytes ?? DEFAULT_MAX_BYTES;
+  return {
+    async run(args, cwd) {
+      const subprocess = input.subprocess;
+      if (subprocess === void 0) return { argv: args, exitCode: null, stdout: "", timedOut: false };
+      for (const arg of args) {
+        if (typeof arg !== "string" || arg.includes("\0")) {
+          throw new TypeError("pr-review git runner: argv entries must be NUL-free strings");
+        }
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const handle = subprocess.spawn({
+          argv: ["git", ...args],
+          cwd,
+          env: READ_ONLY_ENV,
+          graceMs: 500,
+          signal: controller.signal,
+          stdio: {
+            stdin: "ignore",
+            stdout: { collect: { maxBytes } },
+            stderr: { collect: { maxBytes } }
+          }
+        });
+        const { exitCode } = await handle.done;
+        const stdout = handle.collected.stdout?.readFrom(0).text ?? "";
+        return {
+          argv: args,
+          exitCode: controller.signal.aborted ? null : exitCode,
+          stdout,
+          timedOut: controller.signal.aborted
+        };
+      } catch {
+        return { argv: args, exitCode: null, stdout: "", timedOut: false };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  };
+}
+var REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
+function remoteQueryViolation(args) {
+  for (const arg of args) {
+    if (typeof arg !== "string" || arg.includes("\0")) return "argv entries must be NUL-free strings";
+  }
+  if (args[0] !== "remote") return "only git remote queries are whitelisted";
+  if (args.length === 1) return null;
+  if (args.length === 3 && args[1] === "get-url" && REMOTE_NAME.test(args[2] ?? "")) return null;
+  return "only `remote` and `remote get-url <name>` are whitelisted";
+}
+function parseGiteeRemote(raw) {
+  const text = raw.trim();
+  if (text === "") return void 0;
+  if (/\/\.\.?(?:\/|$)/u.test(text)) return void 0;
+  let host;
+  let path;
+  if (text.includes("://")) {
+    let url;
+    try {
+      url = new URL(text);
+    } catch {
+      return void 0;
+    }
+    if (url.protocol !== "https:" && url.protocol !== "http:" && url.protocol !== "ssh:" && url.protocol !== "git:") {
+      return void 0;
+    }
+    host = url.hostname;
+    path = url.pathname;
+  } else {
+    const scp = /^(?:[A-Za-z0-9._-]+@)?([A-Za-z0-9.-]+):(.+)$/u.exec(text);
+    if (scp === null) return void 0;
+    host = scp[1] ?? "";
+    path = `/${scp[2] ?? ""}`;
+  }
+  if (host.toLowerCase() !== "gitee.com") return void 0;
+  let trimmed = path.replace(/\/+$/u, "");
+  if (trimmed.endsWith(".git")) trimmed = trimmed.slice(0, -4);
+  const parts = trimmed.split("/");
+  if (parts.length !== 3 || parts[0] !== "") return void 0;
+  const owner = repoSegment(parts[1] ?? "");
+  const repo = repoSegment(parts[2] ?? "");
+  if (owner === void 0 || repo === void 0) return void 0;
+  return { owner, repo };
+}
+async function canonicalPath(dir) {
+  try {
+    return await realpath(dir);
+  } catch {
+    return dir;
+  }
+}
+async function readRepoDefault(sessionId, input) {
+  const live = input.sessions?.get(sessionId);
+  let cwd = live?.header?.cwd;
+  let known = live !== void 0;
+  if (typeof cwd !== "string" || cwd === "") {
+    try {
+      const persisted = await input.persistence?.stat(sessionId);
+      if (persisted !== void 0) {
+        known = true;
+        const persistedCwd = persisted.header?.cwd;
+        if (typeof persistedCwd === "string" && persistedCwd !== "") cwd = persistedCwd;
+      }
+    } catch {
+    }
+  }
+  if (!known) return { ok: false, error: "no-session" };
+  if (typeof cwd !== "string" || cwd === "") return { ok: false, error: "no-cwd" };
+  const workspace = await canonicalPath(cwd);
+  const query = async (args) => {
+    if (remoteQueryViolation(args) !== null) return void 0;
+    try {
+      return await input.git.run(args, workspace);
+    } catch {
+      return void 0;
+    }
+  };
+  const listed = await query(["remote"]);
+  if (listed === void 0 || listed.timedOut || listed.exitCode === null) return { ok: false, error: "unreadable" };
+  if (listed.exitCode !== 0) return { ok: false, error: "no-repo" };
+  const names = listed.stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  const ordered = names.includes("origin") ? ["origin", ...names.filter((name2) => name2 !== "origin")] : names;
+  for (const name2 of ordered) {
+    const answer = await query(["remote", "get-url", name2]);
+    if (answer === void 0 || answer.timedOut || answer.exitCode !== 0) continue;
+    const firstLine = answer.stdout.trim().split("\n")[0] ?? "";
+    const parsed = parseGiteeRemote(firstLine);
+    if (parsed !== void 0) return { ok: true, owner: parsed.owner, repo: parsed.repo };
+  }
+  return { ok: false, error: "no-remote" };
+}
+
 // src/index.ts
 var name = PACKAGE_NAME;
-var inject = ["credentials"];
+var inject = ["credentials", "subprocess", "sessions", "sessionPersistence"];
 var WEB_SERVER_POLL_MS = 250;
 var WEB_SERVER_WAIT_MS = 15e3;
 function readService(ctx, serviceName) {
@@ -708,11 +856,18 @@ function whenWebServer(ctx, onReady) {
 function apply(ctx) {
   const host = ctx;
   const credentials = readService(host, "credentials");
+  const sessions = readService(host, "sessions");
+  const persistence = readService(host, "sessionPersistence");
+  const subprocess = readService(host, "subprocess");
   const client = createGiteeClient();
+  const git = createRemoteGitRunner({ subprocess });
   const deps = {
     async describeCredential() {
       if (credentials === void 0) return { configured: false, writable: false };
       return describeGiteeCredential(credentials);
+    },
+    async loadRepoDefault(sessionId) {
+      return readRepoDefault(sessionId, { git, sessions, persistence });
     },
     async loadPulls(query, signal) {
       const token = credentials === void 0 ? void 0 : await readGiteeToken(credentials);

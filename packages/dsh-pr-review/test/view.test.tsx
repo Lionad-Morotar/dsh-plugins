@@ -36,6 +36,7 @@ import type {
   PullDetailResult,
   PullListResult,
   PullSummary,
+  RepoDefaultResult,
 } from "../src/shared.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -51,7 +52,7 @@ const STRINGS: PrReviewViewStrings = {
   credentialMissing: "未配置凭据",
   loading: "加载中",
   idleTitle: "输入 Gitee 仓库开始评审",
-  idleHint: "形如 owner/repo。只读开放 PR，不做任何写操作。",
+  idleHint: "形如 owner/repo；默认取当前工作区的 Gitee 远端。",
   listEmpty: "没有开放的 PR",
   listEmptyHint: "这个仓库当前没有开放的拉取请求。",
   pullsCount: "{count} 个开放 PR",
@@ -217,13 +218,28 @@ function fakeRuntime(
     diffs?: Record<string, FileDiffResult>;
     comments?: CommentsResult;
     detailPatch?: Partial<PullDetail>;
+    repoDefault?: RepoDefaultResult | ((sessionId: string) => Promise<RepoDefaultResult>);
   } = {},
 ) {
-  const calls: { kind: string; owner?: string; repo?: string; number?: number; path?: string; refresh?: boolean }[] = [];
+  const calls: {
+    kind: string;
+    owner?: string;
+    repo?: string;
+    number?: number;
+    path?: string;
+    refresh?: boolean;
+    sessionId?: string;
+  }[] = [];
   const runtime: PrReviewRuntime = {
     async loadCredential() {
       calls.push({ kind: "credential" });
       return answers.credential ?? { configured: true, writable: true };
+    },
+    async loadRepoDefault(sessionId) {
+      calls.push({ kind: "repo-default", sessionId });
+      const answer = answers.repoDefault;
+      if (typeof answer === "function") return answer(sessionId);
+      return answer ?? { ok: false, error: "no-remote" };
     },
     async loadPulls(owner, repo) {
       calls.push({ kind: "pulls", owner, repo });
@@ -795,6 +811,9 @@ describe("answers that arrive out of order", () => {
       async loadCredential() {
         return { configured: true, writable: true };
       },
+      async loadRepoDefault() {
+        return { ok: false, error: "no-remote" };
+      },
       loadPulls(owner) {
         call += 1;
         return new Promise<PullListResult>(resolve => {
@@ -932,6 +951,142 @@ describe("returning to the tab", () => {
       "export const panel = 1;",
       "export default panel;",
     ]);
+  });
+});
+
+describe("the workspace default repository", () => {
+  /** Let the mount effects and their promise chains settle. */
+  async function settle() {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+  }
+
+  it("prefills the input and loads the list from the workspace's gitee remote, without a click", async () => {
+    const { runtime, calls } = fakeRuntime({ repoDefault: { ok: true, owner: "acme", repo: "widget" } });
+
+    await mount(runtime, "s1");
+    await settle();
+
+    expect(input().value).toBe("acme/widget");
+    expect(rows()).toHaveLength(2);
+    expect(calls).toContainEqual({ kind: "repo-default", sessionId: "s1" });
+    expect(calls).toContainEqual({ kind: "pulls", owner: "acme", repo: "widget" });
+    expect(container.querySelector('[data-rm="empty"]')).toBeNull();
+  });
+
+  it("keeps manual input without an error when the workspace has no gitee remote", async () => {
+    const { runtime, calls } = fakeRuntime({ repoDefault: { ok: false, error: "no-remote" } });
+
+    await mount(runtime, "s1");
+    await settle();
+
+    expect(input().value).toBe("");
+    expect(container.textContent).toContain(STRINGS.idleTitle);
+    expect(container.textContent).toContain(STRINGS.idleHint);
+    expect(container.querySelector('[data-rm="error"]')).toBeNull();
+    expect(calls.filter(call => call.kind === "pulls")).toHaveLength(0);
+  });
+
+  it("stays manual and silent when the default read itself fails", async () => {
+    const { runtime } = fakeRuntime({
+      repoDefault: () => Promise.reject(new Error("host route missing")),
+    });
+
+    await mount(runtime, "s1");
+    await settle();
+
+    expect(input().value).toBe("");
+    expect(container.querySelector('[data-rm="error"]')).toBeNull();
+    expect(container.textContent).toContain(STRINGS.idleHint);
+  });
+
+  it("does not ask for a default without a session, and stays manual", async () => {
+    const { runtime, calls } = fakeRuntime({ repoDefault: { ok: true, owner: "acme", repo: "widget" } });
+    const View = createPrReviewView({ strings: STRINGS, runtime, detail: TEST_DETAIL });
+
+    await act(async () => {
+      root.render(createElement(View, {}));
+    });
+    await settle();
+
+    expect(calls.filter(call => call.kind === "repo-default")).toHaveLength(0);
+    expect(input().value).toBe("");
+  });
+
+  it("lets a manual load win over a default still in flight, and remembers it across remounts", async () => {
+    let resolveDefault: ((result: RepoDefaultResult) => void) | undefined;
+    const { runtime, calls } = fakeRuntime({
+      repoDefault: () =>
+        new Promise<RepoDefaultResult>(resolve => {
+          resolveDefault = resolve;
+        }),
+    });
+    const View = createPrReviewView({ strings: STRINGS, runtime, detail: TEST_DETAIL });
+
+    await act(async () => {
+      root.render(createElement(View, { sessionId: "s1" }));
+    });
+    // The reader types their own repository before the workspace answer lands.
+    await typeRepo("other/repo");
+    await act(async () => {
+      button("load").click();
+    });
+    await act(async () => {
+      resolveDefault?.({ ok: true, owner: "acme", repo: "widget" });
+    });
+    await settle();
+
+    expect(input().value).toBe("other/repo");
+    expect(calls.filter(call => call.kind === "pulls" && call.repo === "widget")).toHaveLength(0);
+
+    // A remount reads the remembered repository, not the workspace default.
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    const before = calls.filter(call => call.kind === "repo-default").length;
+    await act(async () => {
+      root.render(createElement(View, { sessionId: "s1" }));
+    });
+    await settle();
+
+    expect(input().value).toBe("other/repo");
+    expect(calls.filter(call => call.kind === "repo-default")).toHaveLength(before);
+    expect(calls.filter(call => call.kind === "pulls").every(call => call.repo === "repo")).toBe(true);
+  });
+
+  it("loads the new session's default on a switch, and a late old answer cannot repaint it", async () => {
+    let resolveOld: ((result: RepoDefaultResult) => void) | undefined;
+    const { runtime, calls } = fakeRuntime({
+      repoDefault: sessionId => {
+        if (sessionId === "s1") {
+          return new Promise<RepoDefaultResult>(resolve => {
+            resolveOld = resolve;
+          });
+        }
+        return Promise.resolve({ ok: true, owner: "acme", repo: "widget" });
+      },
+    });
+    const View = createPrReviewView({ strings: STRINGS, runtime, detail: TEST_DETAIL });
+
+    await act(async () => {
+      root.render(createElement(View, { sessionId: "s1" }));
+    });
+    await act(async () => {
+      root.render(createElement(View, { sessionId: "s2" }));
+    });
+    await settle();
+
+    expect(input().value).toBe("acme/widget");
+
+    await act(async () => {
+      resolveOld?.({ ok: true, owner: "old", repo: "repo" });
+    });
+    await settle();
+
+    expect(input().value).toBe("acme/widget");
+    expect(calls.filter(call => call.kind === "pulls" && call.owner === "old")).toHaveLength(0);
   });
 });
 
