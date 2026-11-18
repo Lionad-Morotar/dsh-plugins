@@ -59,6 +59,57 @@ export const SETTLE_MS = 200;
  */
 export const TOUCH_INTERVAL_MS = 20_000;
 
+const WORD_CHAR = /[\p{L}\p{N}_]/u;
+const WHITESPACE = /\s/u;
+
+/**
+ * Whether a trigger char at `index` opens a token: start of draft, after
+ * whitespace, or after punctuation. The two URL carve-outs are the host's own
+ * (a scheme separator is punctuation, not a trigger).
+ */
+function boundaryOk(draft: string, index: number, char: string): boolean {
+  if (index === 0) return true;
+  const prev = draft.charAt(index - 1);
+  if (WHITESPACE.test(prev)) return true;
+  if (WORD_CHAR.test(prev)) return false;
+  if (char === "/") {
+    if (prev === "/") return false;
+    if (prev === ":" && index >= 2 && !WHITESPACE.test(draft.charAt(index - 2))) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether the draft still ends inside a trigger token the menu owns.
+ *
+ * The slash token runs to the next whitespace, so `/flow-agent,staddf` is one
+ * live token even though the menu has already closed on the empty result set.
+ * Restoring the input source there would hand the user a Chinese IME at a
+ * caret that can only accept command text: the composition has nowhere to go
+ * and the keystrokes vanish. English is the honest layout for a live token,
+ * and the space that ends it comes through as an ordinary publish.
+ *
+ * Mirrors the host's own scan (`detectTrigger` walks back to the first
+ * whitespace; the boundary rule above is copied from it) because the
+ * controller keeps its authoritative hit private. The copy is asymmetric on
+ * purpose: it can only *delay* a restore, never open a menu, so a rule that
+ * drifts from the host costs a late switch rather than a wrong one. The caret
+ * is taken as the draft end because the input store publishes text without
+ * one, and typing is what moves a trigger token.
+ * @param draft - the published draft.
+ * @returns true while the draft's last token is a live trigger.
+ */
+export function liveTriggerAt(draft: string): boolean {
+  for (let i = draft.length - 1; i >= 0; i--) {
+    const ch = draft.charAt(i);
+    if (WHITESPACE.test(ch)) return false;
+    if (ch !== "/" && ch !== "@") continue;
+    if (!boundaryOk(draft, i, ch)) continue;
+    return true;
+  }
+  return false;
+}
+
 /** The two ops the host route understands; the old `switch` is gone. */
 export type ImePhase = "begin" | "end";
 
@@ -511,11 +562,12 @@ export function createImeSwitchWatcher(deps: ImeSwitchWatcherDeps): ComponentTyp
           // close.
           if (menuOpen) {
             menuOpen = false;
-            // The wait lives in the round: this session's close only arms it
-            // when the round is this session's own, and a mid-window session
-            // switch kills it through the newcomer's begin instead of a
-            // timer left running in an unmounted composer.
-            deps.settleRound?.(sessionId);
+            // A token the menu owns can outlive the menu itself: an empty
+            // result set closes it while the slash token runs on to the next
+            // whitespace. No restore there — see `liveTriggerAt`. The space
+            // that ends the token reaches the input subscription below and
+            // settles from that publish instead.
+            if (!liveTriggerAt(input.getSnapshot().draft)) deps.settleRound?.(sessionId);
           }
           fedToken = undefined;
           return;
@@ -545,7 +597,14 @@ export function createImeSwitchWatcher(deps: ImeSwitchWatcherDeps): ComponentTyp
         // on each one. The round refuses everything but the owner's own live
         // round and spaces the POSTs itself, so this stays a no-op check per
         // keystroke.
-        if (snapshot.phase === "plain") deps.touchRound?.(sessionId);
+        if (snapshot.phase === "plain") {
+          deps.touchRound?.(sessionId);
+          // The token ended while the menu was already closed (the space
+          // that closes a slash token leaves `open` at false): nothing else
+          // would ever hand the round its settle, and the layout would stay
+          // English until the host's sweep.
+          if (!menuOpen && !liveTriggerAt(snapshot.draft)) deps.settleRound?.(sessionId);
+        }
       });
       return () => {
         disposed = true;

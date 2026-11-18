@@ -22,6 +22,7 @@ import {
   createImeSwitchWatcher,
   createSwitchGate,
   IME_ROUTE,
+  liveTriggerAt,
   notifyInputSource,
   SETTLE_MS,
   shouldCloseOnPhase,
@@ -555,6 +556,40 @@ describe("createImeRound", () => {
   });
 });
 
+describe("liveTriggerAt", () => {
+  // The slash token runs to the next whitespace; the menu closing on an empty
+  // result set does not end it. Restoring Chinese there hands the user an IME
+  // whose composition has nowhere to land (the reported "输入法已回中文但打不出字").
+  it("keeps a comma-joined slash token live", () => {
+    expect(liveTriggerAt("/flow-agent,staddf")).toBe(true);
+    expect(liveTriggerAt("/flow-agent")).toBe(true);
+    expect(liveTriggerAt("/")).toBe(true);
+  });
+
+  it("ends the token at the first whitespace", () => {
+    expect(liveTriggerAt("/flow-agent ")).toBe(false);
+    expect(liveTriggerAt("/flow-agent staddf")).toBe(false);
+    expect(liveTriggerAt("中文 /flow ")).toBe(false);
+  });
+
+  it("leaves URLs and inline mentions alone", () => {
+    expect(liveTriggerAt("https://example.com")).toBe(false);
+    expect(liveTriggerAt("https:/x")).toBe(false);
+    expect(liveTriggerAt("user@host")).toBe(false);
+    expect(liveTriggerAt("mail me: a@b")).toBe(false);
+  });
+
+  it("reads a leading or line-start trigger as live", () => {
+    expect(liveTriggerAt("hello\n/flow")).toBe(true);
+    expect(liveTriggerAt("@file")).toBe(true);
+  });
+
+  it("treats an ordinary sentence as no trigger", () => {
+    expect(liveTriggerAt("")).toBe(false);
+    expect(liveTriggerAt("普通的一句话")).toBe(false);
+  });
+});
+
 describe("shouldCloseOnPhase", () => {
   it("sees the send window end as plain-after-not-plain", () => {
     expect(shouldCloseOnPhase("sending", "plain")).toBe(true);
@@ -951,7 +986,9 @@ describe("createImeSwitchWatcher", () => {
 
     it("collects the round when the watcher unmounts inside the settle window", () => {
       const wired = mountWired("session-1");
-      openMenu(wired.input, wired.menu, "/");
+      // A picked command carries its separator, so the token is already over
+      // when the menu closes; a still-open token is covered by liveTriggerAt.
+      openMenu(wired.input, wired.menu, "/flow-agent ");
       expect(wired.round.isOpen()).toBe(true);
 
       // Menu closed: the wait hands over to the round and counts against
@@ -970,6 +1007,30 @@ describe("createImeSwitchWatcher", () => {
       expect(wired.closeRound).toHaveBeenCalledWith("session-1");
       expect(wired.round.isOpen()).toBe(false);
       // The settle never fires after the collect: begin, end, nothing else.
+      vi.advanceTimersByTime(SETTLE_MS * 2);
+      expect(wired.notify).toHaveBeenCalledTimes(2);
+      expect(wired.notify).toHaveBeenNthCalledWith(2, "end");
+    });
+
+    it("holds the round open while the slash token is still live", () => {
+      const wired = mountWired("session-1");
+      // An empty result set closes the menu, but `/flow-agent,staddf` is one
+      // token until a whitespace: restoring here is the reported bug.
+      openMenu(wired.input, wired.menu, "/flow-agent");
+      expect(wired.round.isOpen()).toBe(true);
+      act(() => {
+        wired.input.set({ draft: "/flow-agent,staddf", draftRev: 2, phase: "plain" });
+        wired.menu.set({ open: false, hit: null });
+      });
+      expect(wired.settleRound).not.toHaveBeenCalled();
+      expect(wired.round.isOpen()).toBe(true);
+
+      // The space that ends the token arrives as an ordinary publish with the
+      // menu already closed: that publish is the one that settles.
+      act(() => {
+        wired.input.set({ draft: "/flow-agent,staddf ", draftRev: 3, phase: "plain" });
+      });
+      expect(wired.settleRound).toHaveBeenCalledWith("session-1");
       vi.advanceTimersByTime(SETTLE_MS * 2);
       expect(wired.notify).toHaveBeenCalledTimes(2);
       expect(wired.notify).toHaveBeenNthCalledWith(2, "end");
@@ -994,8 +1055,8 @@ describe("createImeSwitchWatcher", () => {
       const unmountA = mountWatcher({ ...watcherArgs, input: inputA, controller: { menu: menuA }, sessionId: "session-a" });
       const unmountB = mountWatcher({ ...watcherArgs, input: inputB, controller: { menu: menuB }, sessionId: "session-b" });
 
-      // A types "/" and the round opens on A's behalf.
-      openMenu(inputA, menuA, "/");
+      // A picks a command and the round opens on A's behalf.
+      openMenu(inputA, menuA, "/flow-agent ");
       expect(round.isOpen()).toBe(true);
       expect(round.ownerOf()).toBe("session-a");
 
