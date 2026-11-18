@@ -408,10 +408,8 @@ function TreePaneHandle(props: TreePaneHandleProps) {
         spec.onWidth(saveTreePaneWidth(spec.paneStorage, value));
         restWidthRef.current = undefined;
       },
-      restore: (): void => {
-        const spec = current();
-        const rest = restWidthRef.current;
-        spec.onWidth(rest === undefined ? spec.width : rest);
+      restore: (rest: number | null): void => {
+        current().onWidth(rest);
         restWidthRef.current = undefined;
       },
       onReset: (): void => {

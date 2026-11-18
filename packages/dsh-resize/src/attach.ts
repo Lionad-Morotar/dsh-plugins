@@ -17,8 +17,8 @@ export interface ResizeHandleSpec {
   preview: (value: number) => void;
   /** 有真实位移的落定（写存储）。 */
   commit: (value: number) => void;
-  /** 恢复手势开始前的休止状态（null 或原值），不写存储。 */
-  restore: () => void;
+  /** 恢复手势开始前的休止状态（null 或原值），不写存储。参数是手势开始时的休止值。 */
+  restore: (rest: number | null) => void;
   /** 双击 / Delete / Backspace 复位；缺省时复位键不动作。 */
   onReset?: () => void;
   /** 弹性上限，默认 elasticLimitFor("pane")。 */
@@ -46,6 +46,8 @@ interface Gesture {
   axis: ResizeAxis;
   session: ResizeSession;
   previewValue: number | null;
+  /** What the caller called the resting value when the gesture started. */
+  rest: number | null;
 }
 
 interface BodyActivity {
@@ -273,7 +275,7 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
       spec.commit(outcome.value);
       refreshAriaValue(outcome.value);
     } else {
-      spec.restore();
+      spec.restore(gesture.rest);
       refreshAriaValue();
     }
     refreshAriaNextFrame();
@@ -289,7 +291,7 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
     gesture.session.cancel();
     removeBodyActivity(document, gesture.axis);
     releasePointer(gesture);
-    spec.restore();
+    spec.restore(gesture.rest);
     refreshAriaValue();
     refreshAriaNextFrame();
     if (animateElastic) settleElastic();
@@ -320,6 +322,7 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
       direction: spec.direction ?? 1,
       axis: spec.axis,
       previewValue: null,
+      rest,
       session: beginResize({
         base,
         rest,

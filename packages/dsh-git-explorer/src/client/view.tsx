@@ -454,9 +454,8 @@ function PaneResizeHandle(props: PaneResizeProps) {
         spec.onWidth(saveLeftColumnWidth(spec.storage, value));
         restRef.current = undefined;
       },
-      restore: () => {
-        const rest = restRef.current;
-        current().onWidth(rest === undefined ? current().width : rest);
+      restore: (rest: number | null) => {
+        current().onWidth(rest);
         restRef.current = undefined;
       },
       onReset: () => {
@@ -530,8 +529,9 @@ function DetailResizeHandle(props: DetailResizeProps) {
         gestureColumnRef.current = undefined;
       },
       restore: () => {
-        const rest = restRef.current;
-        current().onHeight(rest === undefined ? current().height : rest);
+        // The detail share is stored as a percentage, while the shared spec
+        // speaks pixels: the pre-drag share is remembered here, not passed in.
+        current().onHeight(restRef.current === undefined ? current().height : restRef.current);
         restRef.current = undefined;
         gestureColumnRef.current = undefined;
       },

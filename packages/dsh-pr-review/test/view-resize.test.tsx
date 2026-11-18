@@ -430,6 +430,25 @@ describe("the split resizer", () => {
     expect(document.body.classList.contains("dsh-resize-dragging")).toBe(false);
   });
 
+  it("keeps the pre-drag rest value when the gesture is cancelled mid-drag", async () => {
+    window.localStorage.setItem(SPLIT_KEY, "380");
+    await openPull(fakeRuntime());
+    await stubLayout();
+    const handle = el("pr-review-split-resizer");
+    stubCapture(handle);
+
+    await pointer(handle, "pointerdown", { x: 380 });
+    // Two frames: the second one is what used to overwrite the remembered rest.
+    await pointer(handle, "pointermove", { x: 440 });
+    await pointer(handle, "pointermove", { x: 460 });
+    await act(async () => {
+      handle.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(split().style.getPropertyValue("--rm-split-track")).toBe("380px");
+    expect(window.localStorage.getItem(SPLIT_KEY)).toBe("380");
+    await pointer(handle, "pointerup", { x: 460 });
+  });
+
   it("nudges with the arrow keys, jumps to the bounds and resets", async () => {
     await openPull(fakeRuntime());
     await stubLayout();

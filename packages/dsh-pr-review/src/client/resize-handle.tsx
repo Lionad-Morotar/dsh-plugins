@@ -21,8 +21,6 @@ export interface ResizeHandleProps {
 export function ResizeHandle(props: ResizeHandleProps): ReactElement {
   const nodeRef = useRef<HTMLDivElement | null>(null);
   const specRef = useRef<ResizeHandleProps>(props);
-  // Preview updates the parent props, so cancellation keeps its own rest value.
-  const restRef = useRef<number | null | undefined>(undefined);
   specRef.current = props;
 
   const proxyRef = useRef<ResizeHandleSpec | null>(null);
@@ -42,7 +40,6 @@ export function ResizeHandle(props: ResizeHandleProps): ReactElement {
       },
       measure: (): number => {
         const spec = current();
-        restRef.current = spec.value;
         const measured = spec.measure();
         return measured.base === 0 ? (spec.value ?? spec.min) : measured.base;
       },
@@ -53,16 +50,12 @@ export function ResizeHandle(props: ResizeHandleProps): ReactElement {
       commit: (value: number): void => {
         const spec = current();
         spec.onValue(spec.onSave(value));
-        restRef.current = undefined;
       },
-      restore: (): void => {
-        const spec = current();
-        spec.onValue(restRef.current === undefined ? spec.value : restRef.current);
-        restRef.current = undefined;
+      restore: (rest: number | null): void => {
+        current().onValue(rest);
       },
       onReset: (): void => {
         current().onReset();
-        restRef.current = undefined;
       },
       get limit() {
         const spec = current();

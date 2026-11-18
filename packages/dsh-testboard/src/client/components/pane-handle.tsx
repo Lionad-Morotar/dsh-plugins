@@ -81,11 +81,10 @@ export function PaneHandle(props: PaneHandleProps): ReactElement {
         const spec = current();
         spec.onWidth(saveLeftPaneWidth(spec.storage, value));
       },
-      restore: (): void => {
+      restore: (rest: number | null): void => {
         pendingGestureRef.current = false;
         gestureActiveRef.current = false;
-        const spec = current();
-        spec.onWidth(spec.width);
+        current().onWidth(rest);
       },
       onReset: (): void => {
         pendingGestureRef.current = false;

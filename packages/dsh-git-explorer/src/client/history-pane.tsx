@@ -468,9 +468,11 @@ function HistoryColumnHandle({
         props.onCommit(props.spec.id, value);
         restRef.current = undefined;
       },
-      restore: (): void => {
+      restore: (rest: number | null): void => {
         const props = current();
-        props.onPreview(props.spec.id, restRef.current === undefined ? props.width : restRef.current);
+        // A column is always pinned, so the gesture rest is a number; the null
+        // arm only exists because the shared spec allows fluid panes.
+        props.onPreview(props.spec.id, rest ?? props.width);
         restRef.current = undefined;
       },
       onReset: (): void => {
