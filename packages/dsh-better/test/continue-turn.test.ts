@@ -24,6 +24,7 @@ import {
   quotaRetrySeconds,
   shouldOfferContinue,
   suggestedRetrySeconds,
+  suggestedRetrySecondsFromFailure,
   type ContinueOfferInput,
 } from "../src/client/continue-turn.ts";
 import { DICTIONARIES } from "../src/client/dictionaries.ts";
@@ -255,5 +256,43 @@ describe("suggestedRetrySeconds", () => {
   it("has nothing to suggest without a chain", () => {
     expect(suggestedRetrySeconds([], NOW)).toBeNull();
     expect(suggestedRetrySeconds([chain()], NOW)).toBeNull();
+  });
+});
+
+describe("suggestedRetrySecondsFromFailure", () => {
+  /** The Codex allowance notice, which names a wall-clock time and an offset. */
+  const CODEX =
+    '429: {"code":null,"message":"Codex: The usage limit has been reached (out of its allowance: not asked again before 04:17 UTC+8)",' +
+    '"param":null,"type":"rate_limit_error"}';
+
+  /** An instant written in this machine's zone, which is also UTC+8 here. */
+  function at(hour: number, minute: number): number {
+    return new Date(2026, 10, 18, hour, minute, 0).getTime();
+  }
+
+  it("rolls a bare clock time to its next occurrence", () => {
+    // 10:57 -> next 04:17 is tomorrow morning: 17h20m.
+    expect(suggestedRetrySecondsFromFailure({ code: "RATE_LIMIT", message: CODEX }, at(10, 57))).toBe(62_400);
+  });
+
+  it("keeps a clock time that has not passed yet on the same day", () => {
+    // 03:00 -> 04:17 today is 1h17m.
+    expect(suggestedRetrySecondsFromFailure({ code: "RATE_LIMIT", message: CODEX }, at(3, 0))).toBe(4_620);
+  });
+
+  it("reads the offset in the notice rather than assuming this machine's zone", () => {
+    // 04:17 at UTC+8 is 20:17 the previous day at UTC+0.
+    const notice = "not asked again before 04:17 UTC+8";
+    const nowUtc = Date.UTC(2026, 10, 17, 20, 0, 0);
+    expect(suggestedRetrySecondsFromFailure({ code: "RATE_LIMIT", message: notice }, nowUtc)).toBe(1_020);
+  });
+
+  it("still refuses to answer for a code that is not an allowance failure", () => {
+    expect(suggestedRetrySecondsFromFailure({ code: "AUTH", message: CODEX }, at(10, 57))).toBeNull();
+    expect(suggestedRetrySecondsFromFailure(undefined, at(10, 57))).toBeNull();
+  });
+
+  it("prefers the provider's millisecond hint over any prose", () => {
+    expect(suggestedRetrySecondsFromFailure({ code: "QUOTA", message: CODEX, providerRetryAfterMs: 90_000 }, at(10, 57))).toBe(120);
   });
 });

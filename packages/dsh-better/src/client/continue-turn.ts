@@ -78,9 +78,12 @@ export interface ContinueOfferInput {
           | {
               readonly kind?: string;
               readonly reason?: { readonly kind?: string } | undefined;
-              readonly error?:
-                | { readonly code?: string; readonly providerRetryAfterMs?: number }
-                | undefined;
+              /**
+               * The failure the step ended on. The message is carried because
+               * some providers name their allowance reset only in prose, and
+               * this is the only place a turn-ending failure survives.
+               */
+              readonly error?: ContinueFailureLike | undefined;
             }
           | undefined;
       }
@@ -163,6 +166,15 @@ function wholeMinuteSeconds(ms: number): number {
 const RESET_INSTANT = /(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/u;
 
 /**
+ * A bare clock time with a UTC offset, the shape some providers write instead.
+ *
+ * Codex states its allowance this way: `not asked again before 04:17 UTC+8`.
+ * There is no date, so it can only mean the next time that clock reads that
+ * value, which the caller resolves against now.
+ */
+const RESET_CLOCK_WITH_OFFSET = /before\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*UTC([+-]\d{1,2})(?::?(\d{2}))?/iu;
+
+/**
  * The instant a failure message names, read as this machine's local time.
  *
  * Providers that replenish an allowance on a clock write the reset moment into
@@ -176,8 +188,39 @@ const RESET_INSTANT = /(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/u
  * @param message - the failure's human-readable text.
  * @returns epoch milliseconds, or null when the text names no usable instant.
  */
-function resetInstantOf(message: string | undefined): number | null {
+/**
+ * The next instant one offset's wall clock reads the given time.
+ *
+ * Offsets are fixed-width (`UTC+8`), so the current calendar date is read in
+ * that offset and the candidate is built from it directly. A time already
+ * passed today belongs to tomorrow, which is the only reading that matches
+ * "not asked again before".
+ * @param now - the instant to resolve against.
+ * @param match - the offset pattern's groups.
+ * @returns epoch milliseconds, or null when the groups are unusable.
+ */
+function nextClockInstant(now: number, match: RegExpExecArray): number | null {
+  const [, hour, minute, second, offsetHour, offsetMinute] = match;
+  if (hour === undefined || minute === undefined || offsetHour === undefined) return null;
+  const h = Number(hour);
+  const mi = Number(minute);
+  const s = Number(second ?? "0");
+  const sign = offsetHour.startsWith("-") ? -1 : 1;
+  const offset = sign * (Math.abs(Number(offsetHour)) * 60 + Number(offsetMinute ?? "0"));
+  if (h > 23 || mi > 59 || s > 59 || Math.abs(offset) > 14 * 60) return null;
+  const shifted = new Date(now + offset * 60_000);
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth();
+  const day = shifted.getUTCDate();
+  const candidate = Date.UTC(year, month, day, h, mi, s) - offset * 60_000;
+  return candidate > now ? candidate : candidate + 24 * 60 * 60 * 1_000;
+}
+
+/** The instant a failure names, in whichever of the two shapes it uses. */
+function resetInstantOf(message: string | undefined, now: number): number | null {
   if (typeof message !== "string") return null;
+  const clock = RESET_CLOCK_WITH_OFFSET.exec(message);
+  if (clock !== null) return nextClockInstant(now, clock);
   const match = RESET_INSTANT.exec(message);
   if (match === null) return null;
   const [, year, month, day, hour, minute, second] = match;
@@ -233,6 +276,39 @@ function lastAttemptOf(chains: readonly ContinueRetryChainLike[] | undefined): C
   return undefined;
 }
 
+/** The failure facts both sources expose: a code, a message, an optional hint. */
+export interface ContinueFailureLike {
+  readonly code?: string | undefined;
+  readonly message?: string | undefined;
+  readonly providerRetryAfterMs?: number | undefined;
+}
+
+/**
+ * How long to wait before a turn that failed on an allowance can resume.
+ *
+ * The decision to offer a continue is code-based; this only answers how far
+ * ahead to prefill the delay. It reads the provider's hint first, then the
+ * instant its prose names, and gives up rather than guessing when neither is
+ * usable. A code that is not an allowance failure has nothing to wait for.
+ * @param failure - the failed request's code, message, and optional hint.
+ * @param now - the instant to measure a reset notice against.
+ * @returns whole seconds, or null when the failure offers no usable wait.
+ */
+export function suggestedRetrySecondsFromFailure(
+  failure: ContinueFailureLike | undefined,
+  now: number,
+): number | null {
+  const code = failure?.code;
+  if (typeof code !== "string" || !CONTINUE_QUOTA_CODES.has(code)) return null;
+  const hint = failure?.providerRetryAfterMs;
+  if (typeof hint === "number" && Number.isFinite(hint)) return wholeMinuteSeconds(hint);
+  const reset = resetInstantOf(failure?.message, now);
+  if (reset === null) return null;
+  const wait = reset - now;
+  if (wait <= 0 || wait > MAX_SUGGESTED_HORIZON_MS) return null;
+  return wholeMinuteSeconds(wait);
+}
+
 /**
  * How long to wait before a stopped turn can resume, read from its retries.
  *
@@ -249,14 +325,5 @@ export function suggestedRetrySeconds(
   chains: readonly ContinueRetryChainLike[] | undefined,
   now: number,
 ): number | null {
-  const failure = lastAttemptOf(chains)?.failure;
-  const code = failure?.code;
-  if (typeof code !== "string" || !CONTINUE_QUOTA_CODES.has(code)) return null;
-  const hint = failure?.providerRetryAfterMs;
-  if (typeof hint === "number" && Number.isFinite(hint)) return wholeMinuteSeconds(hint);
-  const reset = resetInstantOf(failure?.message);
-  if (reset === null) return null;
-  const wait = reset - now;
-  if (wait <= 0 || wait > MAX_SUGGESTED_HORIZON_MS) return null;
-  return wholeMinuteSeconds(wait);
+  return suggestedRetrySecondsFromFailure(lastAttemptOf(chains)?.failure, now);
 }

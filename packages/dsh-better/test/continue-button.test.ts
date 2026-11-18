@@ -382,6 +382,30 @@ describe("ContinueButton dropdown gestures", () => {
     expect(byTestId<HTMLInputElement>("better-continue-minutes").value).toBe("2");
   });
 
+  it("offers continue on a turn the allowance killed, with its notice as the delay", () => {
+    const reset = providerStamp(Date.now() + 90 * 60_000);
+    mount({
+      scheduleContinue: async () => {},
+      turn: {
+        turn: 2,
+        end: {
+          data: {
+            reason: {
+              kind: "error",
+              error: { code: "RATE_LIMIT", message: `429: {"code":null,"message":"Codex: The usage limit has been reached (out of its allowance: not asked again before ${reset})"}` },
+            },
+          },
+        },
+      },
+    });
+    // The row itself is the product promise: an allowance failure is resumable.
+    expect(document.querySelector('[data-testid="better-continue"]')).not.toBeNull();
+    click(byTestId("better-continue-menu"));
+    click(byTestId("better-continue-retry-after"));
+    expect(byTestId<HTMLInputElement>("better-continue-hours").value).toBe("1");
+    expect(byTestId<HTMLInputElement>("better-continue-minutes").value).toBe("30");
+  });
+
   it("offers no suggested wait when the retry chain did not end on a quota failure", () => {
     open({
       turn: { turn: 2, end: { data: { reason: { kind: "aborted", reason: { kind: "user" } } } } },

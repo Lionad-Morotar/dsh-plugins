@@ -22,6 +22,7 @@ import {
   quotaRetrySeconds,
   shouldOfferContinue,
   suggestedRetrySeconds,
+  suggestedRetrySecondsFromFailure,
   type ContinueOfferInput,
   type ContinueRetryChainLike,
 } from "./continue-turn.ts";
@@ -346,8 +347,16 @@ export function ContinueButton({
   // The owner's turn reaches this component directly, while the registration's
   // inject sees only the session id. Deriving here keeps the provider's wait
   // visible on hosts that pass no owner-shaped argument to the injection.
+  // Three sources, freshest first. The closing event's own failure covers a
+  // turn the allowance killed; the retry chain covers a turn the user stopped
+  // while a retry was pending, which ends as `aborted` with no failure on it.
+  const now = Date.now();
+  const endFailure = turn.end?.data?.reason?.error;
   const waiting =
-    retryAfterSeconds ?? quotaRetrySeconds(turn.end?.data) ?? suggestedRetrySeconds(retryChains, Date.now());
+    retryAfterSeconds ??
+    quotaRetrySeconds(turn.end?.data) ??
+    suggestedRetrySecondsFromFailure(endFailure, now) ??
+    suggestedRetrySeconds(retryChains, now);
   const suggested = typeof waiting === "number" && Number.isFinite(waiting) && waiting > 0 ? waiting : null;
   const schedule = scheduleContinue;
   // The arrow joins the main button into one control; without it the main
