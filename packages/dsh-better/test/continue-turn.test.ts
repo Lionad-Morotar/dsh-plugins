@@ -29,18 +29,16 @@ import {
 } from "../src/client/continue-turn.ts";
 import { DICTIONARIES } from "../src/client/dictionaries.ts";
 
-/** A turn that was interrupted, is the last one, and has nothing in flight. */
+/** A turn that was interrupted and is the last one. */
 const OFFER: ContinueOfferInput = {
   end: { reason: { kind: "interrupted" } },
   latest: true,
-  pending: false,
 };
 
 /** A turn the user stopped: the other ending the host paints as 已停止. */
 const ABORTED: ContinueOfferInput = {
   end: { reason: { kind: "aborted", reason: { kind: "user" } } },
   latest: true,
-  pending: false,
 };
 
 /** A turn that reached its own conclusion. */
@@ -117,11 +115,8 @@ describe("shouldOfferContinue", () => {
     caseOf("the turn was closed by a fork", ended("forked"), false),
     caseOf("the reason kind is one this host never emits", ended("unknown"), false),
     caseOf("the turn is not the last one", { ...OFFER, latest: false }, false),
-    caseOf("a submission is still in flight", { ...OFFER, pending: true }, false),
     caseOf("a stopped turn is no longer the last one", { ...ABORTED, latest: false }, false),
-    caseOf("a stopped turn already has a submission queued", { ...ABORTED, pending: true }, false),
     caseOf("a quota turn is no longer the last one", { ...failed("RATE_LIMIT"), latest: false }, false),
-    caseOf("a quota turn already has a submission queued", { ...failed("RATE_LIMIT"), pending: true }, false),
   ])("stays silent when $name", ({ input, expected }) => {
     expect(shouldOfferContinue(input)).toBe(expected);
   });

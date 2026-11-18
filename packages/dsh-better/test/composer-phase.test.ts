@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { composerBusy } from "../src/client/composer-phase.ts";
+import { composerBusy, messageInFlight } from "../src/client/composer-phase.ts";
 import { DICTIONARIES } from "../src/client/dictionaries.ts";
 
 describe("composerBusy", () => {
@@ -18,14 +18,22 @@ describe("composerBusy", () => {
     expect(composerBusy("plain")).toBe(false);
   });
 
-  it.each(["adjudicating", "claimed", "submitting", "sending"])(
+  it.each(["adjudicating", "submitting", "sending"])(
     "treats %s as mid-submit",
     phase => {
-      // Every one of these freezes the editor and the attachment intake; a
-      // writer that assumed otherwise would fail without a trace.
+      // These three freeze the editor and the attachment intake; a writer that
+      // assumed otherwise would fail without a trace.
       expect(composerBusy(phase)).toBe(true);
     },
   );
+
+  it("treats a claimed command as writable", () => {
+    // `claimed` is where a command token sits in the draft waiting for its
+    // arguments. The host keeps the editor open there, so nothing is in flight;
+    // reading it as busy leaves every surface that asks inert until the token
+    // goes away — the continue button among them.
+    expect(composerBusy("claimed")).toBe(false);
+  });
 
   it("treats an unpublished phase as writable", () => {
     // A host older than 0.2.2 freezes nothing this package writes, and a missing
@@ -38,6 +46,21 @@ describe("composerBusy", () => {
     // The safe direction: a new frozen phase must not be mistaken for idle.
     expect(composerBusy("recovering")).toBe(true);
   });
+});
+
+describe("messageInFlight", () => {
+  it("covers only the window before the host accepts a message", () => {
+    expect(messageInFlight("sending")).toBe(true);
+  });
+
+  it.each(["plain", "claimed", "adjudicating", "submitting", undefined])(
+    "leaves %s to the command plane",
+    phase => {
+      // The continue row must not read a running command as a duplicate of its
+      // own prompt; only the message window can produce one.
+      expect(messageInFlight(phase)).toBe(false);
+    },
+  );
 });
 
 describe("paste notice copy", () => {

@@ -218,12 +218,9 @@ describe("ContinueButton", () => {
     ["the turn was closed by a fork", { turn: { turn: 2, end: { data: { reason: { kind: "forked" } } } } }],
     ["the turn ended in a non-quota error", { turn: { turn: 2, end: { data: { reason: { kind: "error", error: { code: "AUTH" } } } } } }],
     ["the turn has not ended", { turn: { turn: 2 } }],
-    ["a submission is still in flight", { useSession: sessionWithPending(1) }],
     // 0.2.2 publishes the echo only after acceptance, so the phase is what
     // covers the window in between; without it the button lingers long enough
     // to be pressed twice.
-    ["a message is still being accepted", { useInput: composerAt("sending") }],
-    ["the composer is adjudicating a command", { useInput: composerAt("submitting") }],
     ["the host handed over no send action", { submitContinue: undefined }],
     ["the host handed over no translator", { t: undefined }],
     ["the host handed over no session", { sessionId: undefined }],
@@ -244,6 +241,35 @@ describe("ContinueButton", () => {
     expect(html).toContain('aria-expanded="false"');
     expect(html).toContain('aria-haspopup="dialog"');
     expect(html).toContain('aria-label="设定定时继续"');
+  });
+
+  it.each([
+    ["an accepted submission is still unsettled", { useSession: sessionWithPending(1) }],
+    ["a message is still being accepted", { useInput: composerAt("sending") }],
+  ])("keeps the row visible but inert while %s", (_name, overrides) => {
+    // The stop is still the last thing that happened, so hiding the row would
+    // take the affordance away exactly when the user is looking at it. Dimming
+    // it is enough to stop a second send.
+    const html = render(overrides as Partial<ContinueButtonProps>);
+    expect(html).toContain('data-testid="better-continue"');
+    expect(html).toContain("disabled");
+  });
+
+  it.each(["claimed", "adjudicating", "submitting"])(
+    "stays live while the command plane holds %s",
+    phase => {
+      // A command in the composer or in flight is not a duplicate of this row's
+      // own message. Treating it as one left the button inert for as long as the
+      // command token or run lived, which read as a missing feature.
+      expect(render({ useInput: composerAt(phase) })).not.toContain("disabled");
+    },
+  );
+
+  it("stays live while a command token waits for its arguments", () => {
+    // `claimed` is a resting state: the host keeps the editor usable while the
+    // token sits in the draft. Reading it as a submit in flight left the row
+    // inert for as long as the command was in the composer.
+    expect(render({ useInput: composerAt("claimed") })).not.toContain("disabled");
   });
 
   it("still offers when the host hands over no session selector", () => {

@@ -88,46 +88,49 @@ export interface ContinueOfferInput {
           | undefined;
       }
     | undefined;
-  /** 这一轮是否是当前对话的最后一轮。 */
-  readonly latest: boolean;
   /**
-   * 当前是否还有未落定的用户提交。
+   * 这一轮是不是会话的最后一轮。
    *
-   * 包含宿主已接受的待处理提交（0.2.2 在**接受之后**才发布）与仍在发送窗口
-   * 里的那一次（由 composer 的 phase 判定），两者都不该再给「继续」。
+   * 早先的轮次也有收尾事件，但「继续」总是把消息发到会话末尾，所以历史行不画。
    */
-  readonly pending: boolean;
+  readonly latest: boolean;
 }
 
 /**
- * Whether the turn tail should offer to continue.
+ * The two endings a person can resume.
  *
- * Two endings are resumable, and the same three conditions apply to both:
+ * - a reason the host itself paints as 已停止 (`aborted` or `interrupted`), so
+ *   the button and that row can never disagree;
+ * - a failure on an allowance code (`RATE_LIMIT` / `QUOTA` / `ACCOUNT_QUOTA`),
+ *   which the host does not label as a stop but which recovers on its own.
  *
- * - the turn ended with a reason the host paints as 已停止 (`aborted` or
- *   `interrupted`), which is the same test the host uses for that row, so the
- *   button and the row can never disagree; or it failed on a quota code, an
- *   ending the host does not label as a stop but whose allowance recovers;
- * - it is the last turn, because continuing an older one would append to a
- *   conversation the user has already moved past;
- * - nothing is pending, because a submission being sent or queued means the user
- *   has already answered the stop themselves.
+ * Every other reason (`completed`, `blocked`, `max-tokens`, `forked`, or an
+ * error whose code is not one of those) is a turn that reached its own
+ * conclusion; continuing it would be a new request, not a resume.
+ * @param end - the turn's closing event data, absent while it still runs.
+ * @returns true when the ending is one the user can pick up again.
+ */
+export function isResumableEnd(end: ContinueOfferInput["end"]): boolean {
+  const reason = end?.reason;
+  const kind = reason?.kind;
+  if (kind !== undefined && STOPPED_REASON_KINDS.has(kind)) return true;
+  const code = reason?.error?.code;
+  return kind === "error" && typeof code === "string" && CONTINUE_QUOTA_CODES.has(code);
+}
+
+/**
+ * Whether the row should be drawn at all.
  *
- * Any other reason (`completed`, `blocked`, `max-tokens`, `forked`, or an error
- * whose code is not a quota one) is a turn that reached its own conclusion.
- * Continuing those is a new request, not a resume, and guessing at it would put
- * a button on every finished turn.
- * @param input - the turn's closing state and the conversation's position.
- * @returns true only when the ending is resumable and all three conditions hold.
+ * Two questions and only two: is this ending one a person can resume, and is
+ * this the turn the conversation ends on. A queued or in-flight submission is
+ * not a reason to hide the row — the surface disables it instead, because a
+ * button that vanishes while the user is looking at a failed turn reads as a
+ * missing feature and nothing on screen explains it.
+ * @param input - the closing event and the row's position in the timeline.
+ * @returns true when the row belongs under this turn.
  */
 export function shouldOfferContinue(input: ContinueOfferInput): boolean {
-  const reason = input.end?.reason;
-  const kind = reason?.kind;
-  const stopped = kind !== undefined && STOPPED_REASON_KINDS.has(kind);
-  const code = reason?.error?.code;
-  const quota = kind === "error" && typeof code === "string" && CONTINUE_QUOTA_CODES.has(code);
-  if (!stopped && !quota) return false;
-  return input.latest && !input.pending;
+  return isResumableEnd(input.end) && input.latest;
 }
 
 /**
