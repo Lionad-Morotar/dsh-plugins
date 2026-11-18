@@ -68,6 +68,27 @@ function snapshotOf<T>(initial: T): { getSnapshot(): T; subscribe(listener: () =
   };
 }
 
+/** A snapshot store a case can republish, mimicking the catalogue arriving late. */
+function mutableSnapshotOf<T>(initial: T): {
+  getSnapshot(): T;
+  subscribe(listener: () => void): () => void;
+  publish(next: T): void;
+} {
+  let value = initial;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => value,
+    subscribe: listener => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    publish: next => {
+      value = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 /** The file candidates the fake host answers with, mimicking its own rules. */
 function candidatesFor(query: string): readonly FileReferenceCandidate[] {
   const directory = query.replace(/[^/]*$/u, "");
@@ -140,6 +161,12 @@ interface HarnessOptions {
    * the key let go once the holder's override is cleared.
    */
   readonly recentHolds?: number;
+  /** Replaces the whole shortcuts catalogue, for cases that publish it late. */
+  readonly catalogStore?: {
+    getSnapshot(): readonly ShortcutCatalogEntry[];
+    subscribe(listener: () => void): () => void;
+    publish(next: readonly ShortcutCatalogEntry[]): void;
+  };
 }
 
 interface Harness {
@@ -261,30 +288,32 @@ function harness(options: HarnessOptions = {}): Harness {
     "remote.fileReferences": files,
     "remote.commands": { list: vi.fn(async () => ({ ok: true as const, value: HOST_COMMANDS })), execute: vi.fn() },
     shortcuts: {
-      catalog: snapshotOf([
-        { id: "command-panel.navigate", binding: null, keys: [] },
-        {
-          id: "command-panel.commands",
-          binding: { code: "KeyP", modifiers: ["primary", "shift"] as const },
-          keys: ["⇧", "⌘", "P"],
-        },
-        { id: "command-panel.switch", binding: null, keys: [] },
-        {
-          id: "command-panel.recent",
-          binding: null,
-          keys: [],
-          ...options.recentShortcut,
-        },
-        {
-          id: "session.new",
-          label: "新建会话",
-          binding: { code: "KeyN", modifiers: ["meta", "alt"] as const },
-          keys: ["⌘", "⌥", "N"],
-          issue: null,
-          conflicts: [],
-          ...options.sessionNewShortcut,
-        },
-      ]),
+      catalog:
+        options.catalogStore
+        ?? snapshotOf([
+          { id: "command-panel.navigate", binding: null, keys: [] },
+          {
+            id: "command-panel.commands",
+            binding: { code: "KeyP", modifiers: ["primary", "shift"] as const },
+            keys: ["⇧", "⌘", "P"],
+          },
+          { id: "command-panel.switch", binding: null, keys: [] },
+          {
+            id: "command-panel.recent",
+            binding: null,
+            keys: [],
+            ...options.recentShortcut,
+          },
+          {
+            id: "session.new",
+            label: "新建会话",
+            binding: { code: "KeyN", modifiers: ["meta", "alt"] as const },
+            keys: ["⌘", "⌥", "N"],
+            issue: null,
+            conflicts: [],
+            ...options.sessionNewShortcut,
+          },
+        ]),
       runtime: "web" as const,
       platform: "macos" as const,
       registry: { invoke },
@@ -525,10 +554,11 @@ describe("runtime assembly", () => {
 
   it("claims ⌘P and ⌘O once the shortcut config is ready", async () => {
     const h = harness();
-    expect(h.shortcuts.describeBinding).toHaveBeenCalled();
-    expect(h.shortcuts.edit).toHaveBeenCalledWith(
-      { type: "set", id: "command-panel.navigate", binding: { code: "KeyP", modifiers: ["primary"] } },
-      4,
+    await vi.waitFor(() =>
+      expect(h.shortcuts.edit).toHaveBeenCalledWith(
+        { type: "set", id: "command-panel.navigate", binding: { code: "KeyP", modifiers: ["primary"] } },
+        4,
+      ),
     );
     // The second target is claimed after the first edit settles.
     await vi.waitFor(() =>
@@ -539,9 +569,10 @@ describe("runtime assembly", () => {
     );
   });
 
-  it("leaves a binding alone when the reader's own choice is in the way", () => {
+  it("leaves a binding alone when the reader's own choice is in the way", async () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
     const h = harness({ claimBlocked: true });
+    await new Promise(resolve => setTimeout(resolve, 0));
     expect(h.shortcuts.edit).not.toHaveBeenCalled();
     expect(info).toHaveBeenCalled();
     info.mockRestore();
@@ -583,6 +614,75 @@ describe("runtime assembly", () => {
     expect(h.shortcuts.edit.mock.calls.filter(([call]) => call.id === "command-panel.recent")).toEqual([]);
     expect(h.shortcuts.edit.mock.calls.filter(([call]) => call.binding === null)).toEqual([]);
     info.mockRestore();
+  });
+
+  it("claims ⌘⇧O when the catalogue publishes recent after the first attempt", async () => {
+    // Real hosts publish the catalogue after the config goes ready, so the
+    // first pass sees "not registered". The watch must stay armed and claim
+    // on the publish instead of latching on that first empty pass.
+    const rows = (withRecent: boolean): readonly ShortcutCatalogEntry[] => [
+      {
+        id: "command-panel.navigate",
+        label: "命令面板",
+        keys: [],
+        binding: null,
+        modified: false,
+        conflicts: [],
+        issue: null,
+      },
+      {
+        id: "command-panel.commands",
+        label: "命令面板",
+        keys: ["⇧", "⌘", "P"],
+        binding: { code: "KeyP", modifiers: ["meta", "shift"] },
+        modified: false,
+        conflicts: [],
+        issue: null,
+      },
+      {
+        id: "command-panel.switch",
+        label: "命令面板",
+        keys: [],
+        binding: null,
+        modified: false,
+        conflicts: [],
+        issue: null,
+      },
+      ...(withRecent
+        ? [
+            {
+              id: "command-panel.recent",
+              label: "命令面板",
+              keys: [],
+              binding: null,
+              modified: false,
+              conflicts: [],
+              issue: null,
+            } satisfies ShortcutCatalogEntry,
+          ]
+        : []),
+      {
+        id: "session.new",
+        label: "新建会话",
+        keys: ["⌘", "⌥", "N"],
+        binding: { code: "KeyN", modifiers: ["meta", "alt"] },
+        modified: false,
+        conflicts: [],
+        issue: null,
+      },
+    ];
+    const catalog = mutableSnapshotOf(rows(false));
+    const h = harness({ catalogStore: catalog });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(h.shortcuts.edit.mock.calls.filter(([call]) => call.id === "command-panel.recent")).toEqual([]);
+
+    catalog.publish(rows(true));
+    await vi.waitFor(() =>
+      expect(h.shortcuts.edit).toHaveBeenCalledWith(
+        { type: "set", id: "command-panel.recent", binding: { code: "KeyO", modifiers: ["primary", "shift"] } },
+        4,
+      ),
+    );
   });
 
   it("does not rewrite ⌘⇧O when it is already the panel's own binding", async () => {

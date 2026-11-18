@@ -176,6 +176,23 @@ const ID_BY_MODE: Readonly<Record<BuiltinPanelMode, string>> = {
   recent: COMMAND_IDS.recent,
 };
 
+/** The key combinations the claim pass writes into the user's own table. */
+const CLAIM_TARGETS: readonly ClaimTarget[] = [
+  { id: COMMAND_IDS.navigate, binding: { code: "KeyP", modifiers: ["primary"] } },
+  { id: COMMAND_IDS.switch, binding: { code: "KeyO", modifiers: ["primary"] } },
+  { id: COMMAND_IDS.recent, binding: { code: "KeyO", modifiers: ["primary", "shift"] } },
+];
+
+/** Bound consecutive claim runs that contained a failed edit. */
+const CLAIM_EDIT_CAP = 8;
+
+/** The claim pass reports a failure once, however often a trigger reruns it. */
+function reportOnce(reported: Set<string>, notice: string): void {
+  if (reported.has(notice)) return;
+  reported.add(notice);
+  console.info("[dsh-command-panel]", notice);
+}
+
 /** Device platform; the host's `primary` expands by it. */
 export type PanelPlatform = "macos" | "windows" | "linux";
 
@@ -1830,27 +1847,36 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     };
   }
 
-  /** Claim the two keys the host's default table already names. */
+  /** Claim the keys the host's default table already names. */
   function watchClaims(shortcuts: ShortcutsService): Unsubscribe {
-    let claimed = false;
+    // The catalogue can publish after the config goes ready, so the first
+    // pass may see "not registered". There is no one-shot latch: every
+    // trigger reruns the idempotent pass, and consecutive runs that made a
+    // failed edit are capped so a permanent conflict cannot loop forever.
+    let queued = false;
+    let failedRuns = 0;
+    const reported = new Set<string>();
     const attempt = (): void => {
-      if (claimed) return;
+      if (queued || failedRuns >= CLAIM_EDIT_CAP) return;
       if (shortcuts.config.getSnapshot().status !== "ready") return;
-      claimed = true;
-      void claimAll(shortcuts);
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        void claimAll(shortcuts, reported).then(failedEdits => {
+          failedRuns = failedEdits > 0 ? failedRuns + 1 : 0;
+        });
+      });
     };
+    const stops = [shortcuts.config.subscribe(attempt), shortcuts.catalog.subscribe(attempt)];
     attempt();
-    return shortcuts.config.subscribe(attempt);
+    return () => {
+      for (const stop of stops) stop();
+    };
   }
 
-  async function claimAll(shortcuts: ShortcutsService): Promise<void> {
-    const targets: readonly ClaimTarget[] = [
-      { id: COMMAND_IDS.navigate, binding: { code: "KeyP", modifiers: ["primary"] } },
-      { id: COMMAND_IDS.switch, binding: { code: "KeyO", modifiers: ["primary"] } },
-      { id: COMMAND_IDS.recent, binding: { code: "KeyO", modifiers: ["primary", "shift"] } },
-    ];
-
-    for (const target of targets) {
+  async function claimAll(shortcuts: ShortcutsService, reported: Set<string>): Promise<number> {
+    let failedEdits = 0;
+    for (const target of CLAIM_TARGETS) {
       const catalog = new Map(shortcuts.catalog.getSnapshot().map(row => [row.id, row]));
       const probe: ClaimProbe = {
         current: id => catalog.get(id)?.binding,
@@ -1873,7 +1899,7 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
 
       if (plan.kind === "blocked") {
         // Reported rather than displaced: a key the reader chose is theirs.
-        console.info("[dsh-command-panel]", copy().noticeClaimFailed(plan.keys));
+        reportOnce(reported, copy().noticeClaimFailed(plan.keys));
         continue;
       }
       if (plan.kind !== "claim") continue;
@@ -1883,9 +1909,11 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
         shortcuts.config.getSnapshot().revision,
       );
       if (result.status !== "saved") {
-        console.info("[dsh-command-panel]", copy().noticeClaimFailed(plan.binding.code));
+        failedEdits += 1;
+        reportOnce(reported, copy().noticeClaimFailed(plan.binding.code));
       }
     }
+    return failedEdits;
   }
 
   // ── slots ───────────────────────────────────────────────────────────────
