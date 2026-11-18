@@ -131,7 +131,7 @@ export const DICTIONARIES: Readonly<Record<string, Readonly<Record<string, strin
     "input.heading": "输入",
     "input.triggerSwitch": "输入触发时切英文",
     "input.triggerSwitchHint":
-      "打出 / 或 @ 让菜单开出时，把系统输入法切到英文，按 Esc、离开输入框、切换窗口或发完消息时还原。需要 macOS 与 im-select。",
+      "打出 / 或 @ 让菜单开出时，把系统输入法切到英文，选中菜单项、按 Esc、离开输入框、切换窗口或发完消息时还原。需要 macOS 与 im-select。",
   },
   en: {
     "overlay.aria": "Select a model",
@@ -221,6 +221,6 @@ export const DICTIONARIES: Readonly<Record<string, Readonly<Record<string, strin
     "input.heading": "Input",
     "input.triggerSwitch": "Switch to English when a trigger opens",
     "input.triggerSwitchHint":
-      "When typing / or @ opens the trigger menu, the system input method moves to English and comes back when you press Escape, leave the input box, switch windows, or finish sending a message. Needs macOS and im-select.",
+      "When typing / or @ opens the trigger menu, the system input method moves to English and comes back when you pick a menu item, press Escape, leave the input box, switch windows, or finish sending a message. Needs macOS and im-select.",
   },
 });

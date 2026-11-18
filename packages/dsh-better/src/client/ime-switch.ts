@@ -12,17 +12,18 @@
  *
  * Two concerns keep the traffic honest, and they live apart on purpose. The
  * gate keeps `begin` sparse while typing bursts open and close the menu; the
- * round owns the reverse promise: whichever gesture ends the typing (Escape,
- * leaving the composer, hiding the page, sending the message) restores the
- * layout exactly once, regardless of the settings switch — a round already
- * open must be given back even if the user turned the feature off mid-round.
+ * round owns the reverse promise: whichever gesture ends the typing (a menu
+ * close that survives its settle window, Escape, leaving the composer,
+ * hiding the page, sending the message) restores the layout exactly once,
+ * regardless of the settings switch — a round already open must be given
+ * back even if the user turned the feature off mid-round.
  *
  * The machine's input source is one, but sessions are many: the composer
  * overlay mounts per session and every session's watcher feeds the same
  * plugin-level round. The round therefore carries an owner — the session that
  * opened it — and a close either names that owner (a session's own phase
- * falling back, its own draft clearing) or names nothing (a document fact
- * like Escape or the page hiding). Only the owner's own signals close the
+ * falling back, its own menu settling closed) or names nothing (a document
+ * fact like Escape or the page hiding). Only the owner's own signals close the
  * round; unnamed ones are page-level facts any holder obeys. Without that
  * split, session B's submit would reclaim the layout out from under session
  * A's mid-typing parameters.
@@ -34,6 +35,19 @@ export const IME_ROUTE = "/better/api/ime";
 
 /** Window (milliseconds) after one pass during which every signal is dropped. */
 export const SWITCH_THROTTLE_MS = 400;
+
+/**
+ * How long (milliseconds) a closed menu must stay closed before the round
+ * closes with it.
+ *
+ * The host's slash menu does not only close because the typing ended: after
+ * an alias or a skill pick lands, it closes and gets reopened — dsh-better's
+ * own alias watcher reopens it 80ms later. Closing the round on the first
+ * close would restore the input source and switch it back to English within
+ * that gap, which the user sees as a flicker; the settle treats such a flap
+ * as one continuous open instead.
+ */
+export const SETTLE_MS = 200;
 
 /**
  * Minimum spacing (milliseconds) between two host clock renewals.
@@ -396,10 +410,10 @@ export interface ImeSwitchWatcherProps {
  * close and would mistake the next open for an already-open menu. The input
  * store is read at the moment the menu moves — `track()` runs after the draft
  * publish, in the same task — so that read always pairs this open with the
- * revision and phase that produced it. The input store gets its own
- * subscription for closes: the send window ends as a phase transition there,
- * and the menu-close-with-empty-draft case reads the draft at the moment the
- * menu reports closed.
+ * revision and phase that produced it. The close is a menu fact as well: an
+ * open→closed transition starts the `SETTLE_MS` wait (see the constant), and
+ * a reopen inside the window cancels it, so the input store keeps its own
+ * subscription only for the send window, which is a phase transition there.
  * @param deps - the gate, the round close and touch, and the two session
  *   resolvers.
  * @returns the slot component; it renders nothing.
@@ -417,13 +431,50 @@ export function createImeSwitchWatcher(deps: ImeSwitchWatcherDeps): ComponentTyp
       // menu republishes one open several times (group reseeds, highlight
       // moves), and each publish must not become a fresh offer to the gate.
       let fedToken: string | undefined;
+      // The menu-close settle. A menu that closed may close for good (the
+      // token was deleted, an item was picked) or only for a moment: after a
+      // pick the host's slash menu closes and gets reopened — dsh-better's
+      // own alias watcher reopens it 80ms later — so an immediate close would
+      // restore the input source and re-switch it within that gap, a flicker
+      // the user sees twice per pick. The settle waits SETTLE_MS of stayed-
+      // closed before it closes the round, and any reopen in the window
+      // cancels the wait, making the flap one continuous open.
+      let menuOpen = controller.menu.getSnapshot().open;
+      let settleTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearSettle = (): void => {
+        if (settleTimer === undefined) return;
+        clearTimeout(settleTimer);
+        settleTimer = undefined;
+      };
+      const scheduleSettle = (): void => {
+        clearSettle();
+        settleTimer = setTimeout(() => {
+          settleTimer = undefined;
+          // A reopen was supposed to cancel this tick; the re-read keeps a
+          // stray late tick from closing over a menu that is open again.
+          if (disposed || controller.menu.getSnapshot().open) return;
+          // Ownership lives in the round: closeRound refuses a signal from
+          // a session that does not own it, so this stays a plain offer.
+          deps.closeRound(sessionId);
+        }, SETTLE_MS);
+      };
       const unsubscribeMenu = controller.menu.subscribe(() => {
         if (disposed) return;
         const snapshot = controller.menu.getSnapshot();
         if (!snapshot.open) {
+          // Only a true open→closed transition starts (or re-anchors) the
+          // countdown; repeated closed publishes describe the same close.
+          if (menuOpen) {
+            menuOpen = false;
+            scheduleSettle();
+          }
           fedToken = undefined;
           return;
         }
+        // An open publish cancels a pending settle: whatever closed the menu
+        // a moment ago, the menu is back and the typing is not over.
+        clearSettle();
+        menuOpen = true;
         const hit = snapshot.hit;
         // track() seeds the groups with a hitless snapshot before the hit
         // reduce lands, so open-without-hit is mid-flight, not a handled
@@ -439,31 +490,6 @@ export function createImeSwitchWatcher(deps: ImeSwitchWatcherDeps): ComponentTyp
       // The send window: the phase transition announces it, and the close
       // rides the same funnel every other restore point uses.
       let previousPhase = input.getSnapshot().phase;
-      // The abandoned trigger: a menu that closes over an emptied draft means
-      // the user deleted the token and went on in their own layout — neither
-      // Escape nor a focus loss will ever fire for that. A non-empty draft is
-      // a picked trigger still being typed (a skill name awaiting its
-      // parameters), and its round lives on until that send or gesture ends.
-      // The two publish orders both occur — the draft clear can land before
-      // or after the menu close — so the check straddles both stores: the
-      // close is taken at once when the draft is already empty, otherwise the
-      // armed flag waits for the input publish that empties it. Trim, not
-      // length: the truth this tests is "is there a command left", and a lone
-      // space is no command.
-      let menuWasOpen = controller.menu.getSnapshot().open;
-      let armedForEmptyDraft = false;
-      const unsubscribeAbandoned = controller.menu.subscribe(() => {
-        if (disposed) return;
-        const open = controller.menu.getSnapshot().open;
-        if (open) {
-          menuWasOpen = true;
-          armedForEmptyDraft = false;
-        } else if (menuWasOpen) {
-          menuWasOpen = false;
-          if (input.getSnapshot().draft.trim() === "") deps.closeRound(sessionId);
-          else armedForEmptyDraft = true;
-        }
-      });
       const unsubscribeInput = input.subscribe(() => {
         if (disposed) return;
         const snapshot = input.getSnapshot();
@@ -474,19 +500,14 @@ export function createImeSwitchWatcher(deps: ImeSwitchWatcherDeps): ComponentTyp
         // round and spaces the POSTs itself, so this stays a no-op check per
         // keystroke.
         if (snapshot.phase === "plain") deps.touchRound?.(sessionId);
-        // The half-closed case: the menu already went down over a draft that
-        // still held the picked trigger, and this publish is the one that
-        // finally empties it.
-        if (armedForEmptyDraft && snapshot.draft.trim() === "") {
-          armedForEmptyDraft = false;
-          deps.closeRound(sessionId);
-        }
       });
       return () => {
         disposed = true;
+        // A settle left running past unmount would close a round on behalf
+        // of a composer that is already gone.
+        clearSettle();
         unsubscribeMenu();
         unsubscribeInput();
-        unsubscribeAbandoned();
       };
     }, [props.sessionId, deps.gate, deps.closeRound, deps.inputStoreFor, deps.controllerFor]);
     return null;

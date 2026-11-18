@@ -23,6 +23,7 @@ import {
   createSwitchGate,
   IME_ROUTE,
   notifyInputSource,
+  SETTLE_MS,
   shouldCloseOnPhase,
   SWITCH_THROTTLE_MS,
   TOUCH_INTERVAL_MS,
@@ -581,14 +582,14 @@ afterEach(() => {
   globals.IS_REACT_ACT_ENVIRONMENT = false;
 });
 
-/** Mount one watcher session over the given stores. */
+/** Mount one watcher session over the given stores; returns its unmounter. */
 function mountWatcher(args: {
   gate: SwitchGate;
   closeRound: (owner: string) => void;
   touchRound?: (owner: string) => void;
   input: ImeInputStoreLike;
   controller: ImeTriggerControllerLike;
-}): void {
+}): () => void {
   const Watcher = createImeSwitchWatcher({
     gate: args.gate,
     closeRound: args.closeRound,
@@ -599,8 +600,16 @@ function mountWatcher(args: {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  // A case that unmounts early takes the root back out of the shared list,
+  // so the afterEach sweep never unmounts the same root twice.
+  const unmount = (): void => {
+    const index = roots.indexOf(root);
+    if (index !== -1) roots.splice(index, 1);
+    act(() => root.unmount());
+  };
   roots.push(root);
   act(() => root.render(createElement(Watcher, { sessionId: "session-1" })));
+  return unmount;
 }
 
 /** Let any deferred read the watcher scheduled settle inside act. */
@@ -754,94 +763,142 @@ describe("createImeSwitchWatcher", () => {
     expect(touchRound).toHaveBeenCalledTimes(2);
   });
 
-  it("closes the round when the menu closes and the draft is empty again", () => {
-    const closeRound = vi.fn();
-    const gate = createSwitchGate({ notify: () => undefined });
-    const input = createInputStore({ draft: "", draftRev: 0, phase: "plain" });
-    const menu = createMenuStore({ open: false, hit: null });
-    mountWatcher({ gate, closeRound, input, controller: { menu } });
+  /**
+   * The menu-close settle runs on real `setTimeout`, so the settle cases
+   * advance fake timers instead of sleeping the 200ms. Fake `Date` never
+   * matters here: no case in this group reads the clock.
+   */
+  describe("menu-close settle", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
 
-    // Opening the menu on a trigger holds the round; deleting the "/" and
-    // going on in Chinese is neither Escape nor a focus loss, so the menu
-    // close over an emptied draft is the only gesture that announces it.
-    act(() => {
-      input.set({ draft: "/", draftRev: 1, phase: "plain" });
-      menu.set({ open: true, hit: null });
-      menu.set({ open: true, hit: hit() });
+    afterEach(() => {
+      vi.useRealTimers();
     });
-    expect(closeRound).not.toHaveBeenCalled();
-    act(() => {
-      menu.set({ open: false, hit: null });
-      input.set({ draft: "", draftRev: 2, phase: "plain" });
-    });
-    expect(closeRound).toHaveBeenCalledTimes(1);
-    // The abandoned-token close names the session too, like every other
-    // state-signal close.
-    expect(closeRound).toHaveBeenCalledWith("session-1");
-  });
 
-  it("closes on whitespace-only drafts left by the same close", () => {
-    const closeRound = vi.fn();
-    const gate = createSwitchGate({ notify: () => undefined });
-    const input = createInputStore({ draft: "", draftRev: 0, phase: "plain" });
-    const menu = createMenuStore({ open: false, hit: null });
-    mountWatcher({ gate, closeRound, input, controller: { menu } });
+    function mountSettle(args: { closeRound: (owner: string) => void }): {
+      unmount: () => void;
+      input: ReturnType<typeof createInputStore>;
+      menu: ReturnType<typeof createMenuStore>;
+    } {
+      const input = createInputStore({ draft: "", draftRev: 0, phase: "plain" });
+      const menu = createMenuStore({ open: false, hit: null });
+      const unmount = mountWatcher({
+        gate: createSwitchGate({ notify: () => undefined }),
+        closeRound: args.closeRound,
+        input,
+        controller: { menu },
+      });
+      return { unmount, input, menu };
+    }
 
-    act(() => {
-      input.set({ draft: "/ ", draftRev: 1, phase: "plain" });
-      menu.set({ open: true, hit: null });
-      menu.set({ open: true, hit: hit() });
-    });
-    act(() => {
-      menu.set({ open: false, hit: null });
-      input.set({ draft: " ", draftRev: 2, phase: "plain" });
-    });
-    expect(closeRound).toHaveBeenCalledTimes(1);
-  });
+    /** Open on a trigger, the way the host publishes the pair of snapshots. */
+    function openMenu(
+      input: ReturnType<typeof createInputStore>,
+      menu: ReturnType<typeof createMenuStore>,
+      draft: string,
+    ): void {
+      act(() => {
+        input.set({ draft, draftRev: 1, phase: "plain" });
+        menu.set({ open: true, hit: null });
+        menu.set({ open: true, hit: hit() });
+      });
+    }
 
-  it("also closes when the menu closes first and the draft clears after", () => {
-    const closeRound = vi.fn();
-    const gate = createSwitchGate({ notify: () => undefined });
-    const input = createInputStore({ draft: "", draftRev: 0, phase: "plain" });
-    const menu = createMenuStore({ open: false, hit: null });
-    mountWatcher({ gate, closeRound, input, controller: { menu } });
+    it("closes the round once the menu has stayed closed for the settle window", () => {
+      const closeRound = vi.fn();
+      const { input, menu } = mountSettle({ closeRound });
+      openMenu(input, menu, "/");
 
-    act(() => {
-      input.set({ draft: "/", draftRev: 1, phase: "plain" });
-      menu.set({ open: true, hit: null });
-      menu.set({ open: true, hit: hit() });
-    });
-    // The reversed order: the menu reports closed while the draft still holds
-    // the trigger — the round must wait, not close — and the draft publish
-    // that empties it is the one that finally closes.
-    act(() => {
-      menu.set({ open: false, hit: null });
-    });
-    expect(closeRound).not.toHaveBeenCalled();
-    act(() => {
-      input.set({ draft: "", draftRev: 2, phase: "plain" });
-    });
-    expect(closeRound).toHaveBeenCalledTimes(1);
-  });
+      // Deleting the "/" and going on in Chinese is neither Escape nor a
+      // focus loss, so the menu close itself is the only gesture that
+      // announces the typing ended.
+      act(() => {
+        menu.set({ open: false, hit: null });
+      });
+      expect(closeRound).not.toHaveBeenCalled();
 
-  it("keeps the round when the menu closes but a picked draft remains", () => {
-    const closeRound = vi.fn();
-    const gate = createSwitchGate({ notify: () => undefined });
-    const input = createInputStore({ draft: "", draftRev: 0, phase: "plain" });
-    const menu = createMenuStore({ open: false, hit: null });
-    mountWatcher({ gate, closeRound, input, controller: { menu } });
+      // One tick short of the window: not settled yet.
+      vi.advanceTimersByTime(SETTLE_MS - 1);
+      expect(closeRound).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(closeRound).toHaveBeenCalledTimes(1);
+      expect(closeRound).toHaveBeenCalledWith("session-1");
+    });
 
-    // Picking a skill leaves "/flow " in the draft: the user is mid-command
-    // and still needs the latin layout for the parameters they are about to
-    // type, so this close is not the end of anything.
-    act(() => {
-      input.set({ draft: "/flow ", draftRev: 1, phase: "plain" });
-      menu.set({ open: true, hit: null });
-      menu.set({ open: true, hit: hit() });
+    it("closes over a picked draft too, instead of holding on until the send", () => {
+      const closeRound = vi.fn();
+      const { input, menu } = mountSettle({ closeRound });
+      openMenu(input, menu, "/flow-workflow ");
+
+      // Picking a skill leaves the command in the draft and closes the menu;
+      // the user said "this token is picked" and the layout goes back at
+      // once, not after they finish typing the parameters.
+      act(() => {
+        menu.set({ open: false, hit: null });
+      });
+      vi.advanceTimersByTime(SETTLE_MS);
+      expect(closeRound).toHaveBeenCalledTimes(1);
     });
-    act(() => {
-      menu.set({ open: false, hit: null });
+
+    it("keeps the round when the menu reopens inside the settle window", () => {
+      const closeRound = vi.fn();
+      const { input, menu } = mountSettle({ closeRound });
+      openMenu(input, menu, "/wf ");
+
+      act(() => {
+        menu.set({ open: false, hit: null });
+      });
+      // dsh-better's own alias watcher reopens the menu 80ms after a pick:
+      // a reopen in this neighborhood cancels the settle, or the input
+      // method flashes off and back on between the two toggles.
+      vi.advanceTimersByTime(80);
+      act(() => {
+        menu.set({ open: true, hit: hit() });
+      });
+      vi.advanceTimersByTime(SETTLE_MS);
+      expect(closeRound).not.toHaveBeenCalled();
     });
-    expect(closeRound).not.toHaveBeenCalled();
+
+    it("settles once across a close-reopen-close flap", () => {
+      const closeRound = vi.fn();
+      const { input, menu } = mountSettle({ closeRound });
+      openMenu(input, menu, "/wf ");
+
+      // First close, then a quick reopen: the first settle dies unborn.
+      act(() => {
+        menu.set({ open: false, hit: null });
+      });
+      vi.advanceTimersByTime(50);
+      act(() => {
+        menu.set({ open: true, hit: hit() });
+      });
+      vi.advanceTimersByTime(SETTLE_MS * 4);
+      expect(closeRound).not.toHaveBeenCalled();
+
+      // The second close starts a fresh settle and it fires exactly once,
+      // never replaying for a menu that is already long settled.
+      act(() => {
+        menu.set({ open: false, hit: null });
+      });
+      vi.advanceTimersByTime(SETTLE_MS);
+      expect(closeRound).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(SETTLE_MS * 5);
+      expect(closeRound).toHaveBeenCalledTimes(1);
+    });
+
+    it("drops a pending settle when the watcher unmounts", () => {
+      const closeRound = vi.fn();
+      const { unmount, input, menu } = mountSettle({ closeRound });
+      openMenu(input, menu, "/");
+
+      act(() => {
+        menu.set({ open: false, hit: null });
+      });
+      unmount();
+      vi.advanceTimersByTime(SETTLE_MS * 2);
+      expect(closeRound).not.toHaveBeenCalled();
+    });
   });
 });
