@@ -447,7 +447,7 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
       ensureHighlighter().setActiveRange(outcome.range ?? range);
       renderCounts();
       const painted = outcome.range ?? range;
-      await new Promise<void>(resolve => setTimeout(resolve, 350));
+      await new Promise<void>(resolve => setTimeout(resolve, 600));
       if (!rangeVisibleInTranscript(painted)) {
         showError("This match is inside a collapsed step the host closed again");
         return { ...outcome, status: "failed" };

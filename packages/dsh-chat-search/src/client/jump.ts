@@ -509,8 +509,8 @@ export function createJumper(deps: JumperDeps = {}): {
   }
 
   /** Expand a host disclosure whose one-line preview clips the match. */
-  async function expandClippedRange(range: Range, ticket: number): Promise<Range | null> {
-    if (clippingAncestor(range) === null) return range;
+  async function expandClippedRange(range: Range, ticket: number): Promise<{ range: Range; container: Element | null } | null> {
+    if (clippingAncestor(range) === null) return { range, container: null };
     const disclosure = collapsedDisclosure(range);
     if (disclosure === null) return null;
     const container = disclosure.closest("[data-chat-node-key]") ?? disclosure.parentElement;
@@ -535,7 +535,7 @@ export function createJumper(deps: JumperDeps = {}): {
         const next = rangeForText(live, text, preferred);
         if (next !== null && next.startContainer.isConnected) {
           if (!(await waitForLayoutStable(next, ticket))) continue;
-          if (next.startContainer.isConnected) return next;
+          if (next.startContainer.isConnected) return { range: next, container };
         }
       }
       await frame();
@@ -582,6 +582,22 @@ export function createJumper(deps: JumperDeps = {}): {
       if (progress >= 1) return;
       await frame();
     }
+  }
+
+  /** Keep a landed match visible through the host's own fold and anchor changes. */
+  async function holdVisible(range: Range, target: HTMLElement, ticket: number): Promise<boolean> {
+    let corrections = 0;
+    for (let sample = 0; sample < 10 && ticket === generation; sample += 1) {
+      await frame();
+      await frame();
+      if (ticket !== generation) return false;
+      if (!range.startContainer.isConnected) return false;
+      if (rangeIsVisible(range)) continue;
+      if (corrections >= 2) return false;
+      corrections += 1;
+      if (!(await revealRange(range, target, ticket))) return false;
+    }
+    return ticket === generation && range.startContainer.isConnected && rangeIsVisible(range);
   }
 
   /** Whether a range is both inside every scrollport and outside every clipping box. */
@@ -658,7 +674,8 @@ export function createJumper(deps: JumperDeps = {}): {
       const expanded = await expandClippedRange(range, ticket);
       if (ticket !== generation) return { status: "cancelled", attempts: 0 };
       if (expanded === null) return { status: "unreachable", attempts: 0 };
-      const landingRange = expanded;
+      const landingRange = expanded.range;
+      const container = expanded.container;
       if (!landingRange.startContainer.isConnected) return { status: "unreachable", attempts: 0 };
       const target = elementForRange(landingRange);
       if (target === null || !target.isConnected) return { status: "unreachable", attempts: 0 };
@@ -667,11 +684,33 @@ export function createJumper(deps: JumperDeps = {}): {
         ? { landed: await revealRange(landingRange, target, ticket), attempts: 0 }
         : await reveal(target, ticket);
       if (ticket !== generation) return { status: "cancelled", attempts: result.attempts };
-      if (result.landed) flash(target);
+      let held = result.landed && measured ? await holdVisible(landingRange, target, ticket) : result.landed;
+      if (ticket !== generation) return { status: "cancelled", attempts: result.attempts };
+      // The expanded body replaces its own text nodes on every React render, so
+      // the range found before the expansion is often stale by now. Locate the
+      // same text again in the live subtree before painting it.
+      let finalRange = landingRange;
+      if (container !== null) {
+        const live = liveContainer(container);
+        const text = range.toString();
+        if (live !== null && text !== "") {
+          const again = rangeForText(live, text, textOffsetWithin(live, landingRange.startContainer, landingRange.startOffset));
+          if (again !== null && again.startContainer.isConnected) finalRange = again;
+        }
+        const row = live?.querySelector<HTMLElement>('[role="button"][data-disclosure-row], [role="button"][data-expandable]');
+        if (row?.getAttribute("aria-expanded") !== "true") held = false;
+        if (held && !rangeIsVisible(finalRange)) held = await revealRange(finalRange, target, ticket);
+      }
+      if (held && measured) {
+        await frame();
+        await new Promise<void>(resolve => setTimeout(resolve, 250));
+        held = finalRange.startContainer.isConnected && rangeIsVisible(finalRange);
+      }
+      if (held) flash(target);
       return {
-        status: result.landed ? "landed" : "failed",
+        status: held ? "landed" : container === null ? "failed" : "unreachable",
         attempts: result.attempts,
-        ...(landingRange === range ? {} : { range: landingRange }),
+        ...(finalRange === range ? {} : { range: finalRange }),
       };
     },
 
