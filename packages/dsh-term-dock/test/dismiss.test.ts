@@ -53,6 +53,7 @@ describe("terminal dismissal preference", () => {
   it("treats another float and any popup as inside", () => {
     expect(isOutsideFloats(target(["[data-dsh-float-surface]"]))).toBe(false);
     expect(isOutsideFloats(target(["[role=\"menu\"]"]))).toBe(false);
+    expect(isOutsideFloats(target(["[data-sidebar-right-expand]"]))).toBe(false);
     expect(isOutsideFloats(target([]))).toBe(true);
     expect(isOutsideFloats(null)).toBe(false);
     expect(FLOAT_SURFACE_SELECTOR).toContain("[data-dsh-float-surface]");
@@ -77,6 +78,14 @@ describe("escape ownership", () => {
     expect(hasOpenPopup(doc([{ hidden: true }]))).toBe(false);
     expect(hasOpenPopup(doc([{ ariaHidden: "true" }]))).toBe(false);
     expect(hasOpenPopup(doc([{ clientRects: 0 }]))).toBe(false);
+  });
+
+  it("ignores a popup hidden by an ancestor or CSS visibility", () => {
+    const underHiddenAncestor = { closest: () => ({}), checkVisibility: () => true };
+    const cssHidden = { closest: () => null, checkVisibility: (options?: { visibilityProperty?: boolean }) => options?.visibilityProperty !== true };
+    for (const layer of [underHiddenAncestor, cssHidden]) {
+      expect(hasOpenPopup({ querySelector: () => layer, querySelectorAll: () => [layer] })).toBe(false);
+    }
   });
 
   it("yields Escape to a layer that is on screen", () => {

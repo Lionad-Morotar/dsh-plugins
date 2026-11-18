@@ -58,6 +58,8 @@ export function readDismissOutside(storage: DismissStorage | undefined): boolean
  */
 export const FLOAT_SURFACE_SELECTOR = [
   "[data-dsh-float-surface]",
+  "[data-better-floatbar] [data-sidebar-right-panel][data-sidebar-right-open]",
+  "[data-sidebar-right-expand]",
   "[data-side]",
   '[role="menu"]',
   '[role="listbox"]',
@@ -99,13 +101,15 @@ export function isLayerOnScreen(node: unknown): boolean {
   const el = node as {
     hidden?: unknown;
     getAttribute?(name: string): string | null;
-    checkVisibility?(): boolean;
+    closest?(selector: string): unknown;
+    checkVisibility?(options?: { visibilityProperty?: boolean }): boolean;
     getClientRects?(): { readonly length: number };
   } | null;
   if (el === null || typeof el !== "object") return false;
   if (el.hidden === true) return false;
   if (typeof el.getAttribute === "function" && el.getAttribute("aria-hidden") === "true") return false;
-  if (typeof el.checkVisibility === "function") return el.checkVisibility();
+  if (el.closest?.('[hidden], [aria-hidden="true"]') != null) return false;
+  if (typeof el.checkVisibility === "function") return el.checkVisibility({ visibilityProperty: true });
   if (typeof el.getClientRects === "function") return el.getClientRects().length > 0;
   return true;
 }
