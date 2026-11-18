@@ -162,6 +162,35 @@ describe("attachResizeHandle", () => {
     return { handle, spec, state, dispose };
   }
 
+  it.each([
+    { axis: "x" as const, direction: 1 as const, x: 200, y: 0, sign: 1 },
+    { axis: "y" as const, direction: -1 as const, x: 0, y: -200, sign: -1 },
+  ])("moves the $axis handle in the pointer's screen direction", ({ axis, direction, x, y, sign }) => {
+    const { handle, dispose } = mount({ axis, direction, onElastic: undefined });
+
+    expect(handle.hasAttribute("data-dsh-resize-handle")).toBe(true);
+    expect(handle.getAttribute("data-dsh-resize-axis")).toBe(axis);
+    handle.dispatchEvent(pointerEvent("pointerdown"));
+    handle.dispatchEvent(pointerEvent("pointermove", { clientX: x, clientY: y }));
+    flushAnimationFrame();
+    expect(sign * parseFloat(handle.style.getPropertyValue("--dsh-resize-elastic"))).toBeGreaterThan(0);
+
+    dispose();
+    expect(handle.hasAttribute("data-dsh-resize-handle")).toBe(false);
+    expect(handle.hasAttribute("data-dsh-resize-axis")).toBe(false);
+    expect(handle.style.getPropertyValue("--dsh-resize-elastic")).toBe("0px");
+  });
+
+  it("reports the same screen direction to a custom elastic callback", () => {
+    const { handle, state, dispose } = mount({ axis: "y", direction: -1 });
+
+    handle.dispatchEvent(pointerEvent("pointerdown"));
+    handle.dispatchEvent(pointerEvent("pointermove", { clientY: -200 }));
+    flushAnimationFrame();
+    expect(state.elastics.at(-1)).toBeLessThan(0);
+    dispose();
+  });
+
   it("previews each animation frame and commits the final in-range size", () => {
     const { handle, state, dispose } = mount();
 
@@ -243,7 +272,7 @@ describe("attachResizeHandle", () => {
     expect(state.restores).toBe(1);
     expect(document.body.classList.contains("dsh-resize-dragging")).toBe(false);
     expect(document.body.classList.contains("dsh-resize-x")).toBe(false);
-    expect(handle.style.getPropertyValue("--dsh-resize-elastic")).toBe("");
+    expect(handle.style.getPropertyValue("--dsh-resize-elastic")).toBe("0px");
   });
 
   it("keeps body classes until the last active handle ends", () => {
@@ -256,8 +285,11 @@ describe("attachResizeHandle", () => {
     expect(document.body.classList.contains("dsh-resize-dragging")).toBe(true);
     second.handle.dispatchEvent(pointerEvent("pointercancel", { pointerId: 2 }));
     expect(document.body.classList.contains("dsh-resize-dragging")).toBe(false);
+    expect(document.head.querySelectorAll("style[data-dsh-resize-style]")).toHaveLength(1);
     first.dispose();
+    expect(document.head.querySelectorAll("style[data-dsh-resize-style]")).toHaveLength(1);
     second.dispose();
+    expect(document.head.querySelectorAll("style[data-dsh-resize-style]")).toHaveLength(0);
   });
 
   it("handles keyboard nudge, bounds, reset, and ignores composing input", () => {
@@ -355,8 +387,91 @@ describe("attachResizeHandle", () => {
 
     handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     expect(state.resets).toBe(1);
-    expect(handle.hasAttribute("aria-valuenow")).toBe(false);
+    expect(handle.getAttribute("aria-valuenow")).toBe("300");
     dispose();
+  });
+
+  it("updates the accessible value on every drag preview before committing", () => {
+    const { handle, state, dispose } = mount({ bounds: () => ({ min: 200, max: 368 }) });
+
+    handle.dispatchEvent(pointerEvent("pointerdown"));
+    handle.dispatchEvent(pointerEvent("pointermove", { clientX: 20 }));
+    flushAnimationFrame();
+    expect(handle.getAttribute("aria-valuenow")).toBe("320");
+    expect(state.stored).toBe(300);
+    window.dispatchEvent(new Event("resize"));
+    expect(handle.getAttribute("aria-valuenow")).toBe("320");
+
+    handle.dispatchEvent(pointerEvent("pointermove", { clientX: 200 }));
+    flushAnimationFrame();
+    expect(handle.getAttribute("aria-valuenow")).toBe("368");
+    expect(state.stored).toBe(300);
+
+    handle.dispatchEvent(pointerEvent("pointerup", { clientX: 200 }));
+    expect(state.stored).toBe(368);
+    dispose();
+  });
+
+  it("reports the clamped measured size for a fluid rest value", () => {
+    const fluid = { value: null as number | null, measured: 500 };
+    const { handle, dispose } = mount({
+      bounds: () => ({ min: 200, max: 368 }),
+      value: () => fluid.value,
+      measure: () => fluid.measured,
+      preview: (value) => { fluid.measured = value; },
+      restore: () => { fluid.measured = 320; },
+    });
+
+    expect(handle.getAttribute("aria-valuenow")).toBe("368");
+    fluid.measured = 100;
+    handle.dispatchEvent(new Event("focus"));
+    expect(handle.getAttribute("aria-valuenow")).toBe("200");
+    fluid.measured = 320;
+    handle.dispatchEvent(new Event("focus"));
+    expect(handle.getAttribute("aria-valuenow")).toBe("320");
+
+    handle.dispatchEvent(pointerEvent("pointerdown"));
+    handle.dispatchEvent(pointerEvent("pointermove", { clientX: 30 }));
+    flushAnimationFrame();
+    handle.dispatchEvent(pointerEvent("pointercancel"));
+    expect(fluid.value).toBeNull();
+    expect(handle.getAttribute("aria-valuenow")).toBe("320");
+    dispose();
+  });
+
+  it("reports stored sizes within the current bounds without changing the stored value", () => {
+    let value = 500;
+    const bounds = { min: 200, max: 368 };
+    const { handle, dispose } = mount({ bounds: () => bounds, value: () => value });
+
+    expect(handle.getAttribute("aria-valuenow")).toBe("368");
+    expect(value).toBe(500);
+    bounds.max = 350;
+    handle.dispatchEvent(new Event("focus"));
+    expect(handle.getAttribute("aria-valuenow")).toBe("350");
+    value = 100;
+    handle.dispatchEvent(new Event("focus"));
+    expect(handle.getAttribute("aria-valuenow")).toBe("200");
+    expect(value).toBe(100);
+    dispose();
+  });
+
+  it("refreshes accessible bounds and value when the window resizes", () => {
+    const bounds = { min: 200, max: 500 };
+    const { handle, dispose } = mount({ bounds: () => bounds, value: () => 500 });
+
+    bounds.min = 220;
+    bounds.max = 368;
+    window.dispatchEvent(new Event("resize"));
+    expect(handle.getAttribute("aria-valuemin")).toBe("220");
+    expect(handle.getAttribute("aria-valuemax")).toBe("368");
+    expect(handle.getAttribute("aria-valuenow")).toBe("368");
+
+    dispose();
+    bounds.max = 400;
+    window.dispatchEvent(new Event("resize"));
+    expect(handle.getAttribute("aria-valuemax")).toBe("368");
+    expect(handle.getAttribute("aria-valuenow")).toBe("368");
   });
 
   it.each(["focus", "pointerenter"])("refreshes dynamic aria values on %s and stops after disposal", (eventType) => {
@@ -374,14 +489,107 @@ describe("attachResizeHandle", () => {
 
     value = null;
     handle.dispatchEvent(new Event(eventType));
-    expect(handle.hasAttribute("aria-valuenow")).toBe(false);
+    expect(handle.getAttribute("aria-valuenow")).toBe("300");
 
     dispose();
     bounds.max = 600;
     value = 400;
     handle.dispatchEvent(new Event(eventType));
     expect(handle.getAttribute("aria-valuemax")).toBe("550");
-    expect(handle.hasAttribute("aria-valuenow")).toBe(false);
+    expect(handle.getAttribute("aria-valuenow")).toBe("300");
+  });
+
+  it.each([
+    "pointer commit",
+    "pointer restore",
+    "pointer cancel",
+    "keyboard commit",
+    "keyboard reset",
+    "double-click reset",
+  ])("refreshes settled aria state on the next frame after %s", (action) => {
+    let value: number | null = 300;
+    const bounds = { min: 200, max: 400 };
+    const { handle, dispose } = mount({
+      bounds: () => bounds,
+      value: () => value,
+      commit: () => undefined,
+      restore: () => undefined,
+      onReset: () => undefined,
+    });
+
+    if (action.startsWith("pointer")) {
+      handle.dispatchEvent(pointerEvent("pointerdown"));
+      if (action === "pointer cancel") handle.dispatchEvent(pointerEvent("pointercancel"));
+      else handle.dispatchEvent(pointerEvent("pointerup", { clientX: action === "pointer commit" ? 20 : 0 }));
+    } else if (action === "keyboard commit") {
+      handle.dispatchEvent(keyboardEvent("ArrowRight"));
+    } else if (action === "keyboard reset") {
+      handle.dispatchEvent(keyboardEvent("Delete"));
+    } else {
+      handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    }
+
+    value = 350;
+    bounds.max = 550;
+    flushAnimationFrame();
+    expect(handle.getAttribute("aria-valuenow")).toBe("350");
+    expect(handle.getAttribute("aria-valuemax")).toBe("550");
+    dispose();
+  });
+
+  it("does not refresh queued aria state after disposal", () => {
+    let value = 300;
+    const { handle, dispose } = mount({ value: () => value, commit: () => undefined });
+    handle.dispatchEvent(keyboardEvent("ArrowRight"));
+    const settledValue = handle.getAttribute("aria-valuenow");
+
+    dispose();
+    value = 350;
+    flushAnimationFrame();
+    expect(handle.getAttribute("aria-valuenow")).toBe(settledValue);
+  });
+
+  it("refreshes settled aria state with a zero-delay timer when animation frames are unavailable", () => {
+    vi.useFakeTimers();
+    try {
+      window.requestAnimationFrame = undefined as unknown as typeof window.requestAnimationFrame;
+      let value = 300;
+      const { handle, dispose } = mount({ value: () => value, commit: () => undefined });
+
+      handle.dispatchEvent(keyboardEvent("ArrowRight"));
+      value = 350;
+      vi.advanceTimersByTime(0);
+      expect(handle.getAttribute("aria-valuenow")).toBe("350");
+      dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses explicit accessible bounds for measured and preview values", () => {
+    let value: number | null = null;
+    let measured = 145;
+    const { handle, dispose } = mount({
+      bounds: () => ({ min: 160, max: 400 }),
+      valuemin: 120,
+      valuemax: 380,
+      value: () => value,
+      measure: () => measured,
+    });
+
+    expect(handle.getAttribute("aria-valuemin")).toBe("120");
+    expect(handle.getAttribute("aria-valuenow")).toBe("145");
+
+    value = 200;
+    measured = 200;
+    handle.dispatchEvent(new Event("focus"));
+    handle.dispatchEvent(pointerEvent("pointerdown"));
+    handle.dispatchEvent(pointerEvent("pointermove", { clientX: 200 }));
+    flushAnimationFrame();
+    expect(handle.getAttribute("aria-valuemax")).toBe("380");
+    expect(handle.getAttribute("aria-valuenow")).toBe("380");
+    handle.dispatchEvent(pointerEvent("pointercancel"));
+    dispose();
   });
 
   it("preserves static aria bounds when refreshing dynamic state", () => {

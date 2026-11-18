@@ -1,6 +1,7 @@
 import { elasticLimitFor, type ResizeAxis } from "./elastic.ts";
 import { beginResize, type ResizeBounds, type ResizeSession } from "./session.ts";
 import { resizeKeyAction } from "./keys.ts";
+import { installResizeStyle, RESIZE_STYLE_ATTRIBUTE } from "./style.ts";
 
 export interface ResizeHandleSpec {
   axis: ResizeAxis;
@@ -22,7 +23,7 @@ export interface ResizeHandleSpec {
   onReset?: () => void;
   /** 弹性上限，默认 elasticLimitFor("pane")。 */
   limit?: number;
-  /** 自绘弹性时接管，默认写 CSS 变量。 */
+  /** 自绘弹性时接管；偏移为屏幕坐标像素，向右或向下为正。默认写 CSS 变量。 */
   onElastic?: (offset: number) => void;
   /** 返回 true 时忽略手势（窄窗、折叠等）。 */
   disabled?: () => boolean;
@@ -44,6 +45,7 @@ interface Gesture {
   direction: 1 | -1;
   axis: ResizeAxis;
   session: ResizeSession;
+  previewValue: number | null;
 }
 
 interface BodyActivity {
@@ -70,7 +72,7 @@ function coordinateOf(event: PointerEvent, axis: ResizeAxis): number {
   return axis === "x" ? event.clientX : event.clientY;
 }
 
-function scheduleFrame(view: Window | null, callback: (time: number) => void): ScheduledFrame {
+function scheduleFrame(view: Window | null, callback: (time: number) => void, fallbackDelay = 16): ScheduledFrame {
   if (view !== null && typeof view.requestAnimationFrame === "function") {
     const frame = view.requestAnimationFrame(callback);
     return {
@@ -80,7 +82,7 @@ function scheduleFrame(view: Window | null, callback: (time: number) => void): S
     };
   }
 
-  const timer = setTimeout(() => callback(currentTime(view)), 16);
+  const timer = setTimeout(() => callback(currentTime(view)), fallbackDelay);
   return { cancel: () => clearTimeout(timer) };
 }
 
@@ -118,13 +120,17 @@ function removeBodyActivity(document: Document, axis: ResizeAxis): void {
 export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec): () => void {
   const document = handle.ownerDocument;
   const view = document.defaultView;
+  const disposeStyle = installResizeStyle(document);
   let active: Gesture | null = null;
   let pendingPosition: number | null = null;
   let moveFrame: ScheduledFrame | null = null;
   let settleFrame: ScheduledFrame | null = null;
+  let ariaFrame: ScheduledFrame | null = null;
   let lastElastic = 0;
   let disposed = false;
 
+  handle.setAttribute(RESIZE_STYLE_ATTRIBUTE, "");
+  handle.setAttribute("data-dsh-resize-axis", spec.axis);
   handle.setAttribute("role", "separator");
   handle.setAttribute("aria-orientation", spec.axis === "x" ? "vertical" : "horizontal");
   handle.setAttribute("aria-label", spec.label);
@@ -154,7 +160,7 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
     settleFrame = null;
     lastElastic = 0;
     spec.onElastic?.(0);
-    handle.style.removeProperty(ELASTIC_PROPERTY);
+    handle.style.setProperty(ELASTIC_PROPERTY, "0px");
   }
 
   function stopSettle(): void {
@@ -190,20 +196,29 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
     settleFrame = scheduled;
   }
 
-  function refreshAria(): void {
+  function ariaBounds(): ResizeBounds {
     const bounds = spec.bounds();
-    handle.setAttribute("aria-valuemin", String(spec.valuemin ?? bounds.min));
-    handle.setAttribute("aria-valuemax", String(spec.valuemax ?? bounds.max));
-    refreshAriaValue();
+    return { min: spec.valuemin ?? bounds.min, max: spec.valuemax ?? bounds.max };
   }
 
-  function refreshAriaValue(override?: number | null): void {
-    const value = override === undefined ? spec.value() : override;
-    if (value === null) {
-      handle.removeAttribute("aria-valuenow");
-      return;
-    }
-    handle.setAttribute("aria-valuenow", String(value));
+  function refreshAria(): void {
+    const bounds = ariaBounds();
+    handle.setAttribute("aria-valuemin", String(bounds.min));
+    handle.setAttribute("aria-valuemax", String(bounds.max));
+    refreshAriaValue(undefined, bounds);
+  }
+
+  function refreshAriaNextFrame(): void {
+    if (disposed || ariaFrame !== null) return;
+    ariaFrame = scheduleFrame(view, () => {
+      ariaFrame = null;
+      if (!disposed) refreshAria();
+    }, 0);
+  }
+
+  function refreshAriaValue(override?: number | null, bounds = ariaBounds()): void {
+    const value = override === undefined ? active?.previewValue ?? spec.value() : override;
+    handle.setAttribute("aria-valuenow", String(clamp(value ?? spec.measure(), bounds)));
   }
 
   function desiredFor(gesture: Gesture, position: number): number {
@@ -213,8 +228,10 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
   function applyPosition(gesture: Gesture, position: number): void {
     const desired = desiredFor(gesture, position);
     const frame = gesture.session.move(desired);
+    gesture.previewValue = frame.value;
+    refreshAriaValue(frame.value);
     spec.preview(frame.value);
-    setElastic(frame.elastic);
+    setElastic(frame.elastic * gesture.direction);
   }
 
   function cancelMoveFrame(): void {
@@ -259,6 +276,7 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
       spec.restore();
       refreshAriaValue();
     }
+    refreshAriaNextFrame();
     settleElastic();
   }
 
@@ -273,6 +291,7 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
     releasePointer(gesture);
     spec.restore();
     refreshAriaValue();
+    refreshAriaNextFrame();
     if (animateElastic) settleElastic();
   }
 
@@ -300,6 +319,7 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
       base,
       direction: spec.direction ?? 1,
       axis: spec.axis,
+      previewValue: null,
       session: beginResize({
         base,
         rest,
@@ -359,6 +379,7 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
     if (action.kind === "reset") {
       spec.onReset?.();
       refreshAriaValue();
+      refreshAriaNextFrame();
       return;
     }
 
@@ -371,12 +392,14 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
         : clamp(spec.measure() + action.delta * direction, bounds);
     spec.commit(target);
     refreshAriaValue(target);
+    refreshAriaNextFrame();
   }
 
   function onDoubleClick(): void {
     if (disposed) return;
     spec.onReset?.();
     refreshAriaValue();
+    refreshAriaNextFrame();
   }
 
   handle.addEventListener("pointerenter", refreshAria);
@@ -389,6 +412,7 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
   handle.addEventListener("keydown", onKeydown);
   handle.addEventListener("dblclick", onDoubleClick);
   view?.addEventListener("keydown", onWindowKeydown, true);
+  view?.addEventListener("resize", refreshAria);
 
   return () => {
     if (disposed) return;
@@ -403,10 +427,16 @@ export function attachResizeHandle(handle: HTMLElement, spec: ResizeHandleSpec):
     handle.removeEventListener("keydown", onKeydown);
     handle.removeEventListener("dblclick", onDoubleClick);
     view?.removeEventListener("keydown", onWindowKeydown, true);
+    view?.removeEventListener("resize", refreshAria);
 
+    ariaFrame?.cancel();
+    ariaFrame = null;
     cancelMoveFrame();
     if (active !== null) cancelGesture(false);
     stopSettle();
     clearElastic();
+    handle.removeAttribute(RESIZE_STYLE_ATTRIBUTE);
+    handle.removeAttribute("data-dsh-resize-axis");
+    disposeStyle();
   };
 }
