@@ -16,9 +16,9 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
 } from "react";
+
+import { attachResizeHandle, type ResizeBounds, type ResizeHandleSpec } from "dsh-resize/index.ts";
 
 import type { Translate } from "./copy.ts";
 import {
@@ -78,9 +78,6 @@ import {
 import {
   TREE_PANE_MAX_WIDTH,
   TREE_PANE_MIN_WIDTH,
-  clampTreePaneWidth,
-  dragReturnedToBase,
-  paneResizeKeyAction,
   readTreePaneWidth,
   resetTreePaneWidth,
   saveTreePaneWidth,
@@ -369,6 +366,84 @@ export function writeShowIgnored(value: boolean, storage?: PaneWidthStorage | nu
 // The query must stay in sync with the media query in styles.ts.
 const stackedLayout = (): boolean =>
   typeof window === "undefined" || window.matchMedia("(max-width: 760px)").matches;
+
+interface TreePaneHandleProps {
+  readonly width: number | null;
+  readonly paneStorage: PaneWidthStorage | null;
+  readonly t: Translate;
+  readonly onWidth: (width: number | null) => void;
+  readonly onReset: () => void;
+}
+
+/**
+ * The tree divider owns only the DOM gesture; width state and persistence stay
+ * with the view so collapse and remount keep the existing preference semantics.
+ */
+function TreePaneHandle(props: TreePaneHandleProps) {
+  const handleRef = useRef<HTMLDivElement | null>(null);
+  const specRef = useRef<TreePaneHandleProps>(props);
+  specRef.current = props;
+  const restWidthRef = useRef<number | null | undefined>(undefined);
+  const proxyRef = useRef<ResizeHandleSpec | null>(null);
+
+  if (proxyRef.current === null) {
+    const current = (): TreePaneHandleProps => specRef.current;
+    proxyRef.current = {
+      axis: "x",
+      direction: 1,
+      bounds: (): ResizeBounds => ({ min: TREE_PANE_MIN_WIDTH, max: TREE_PANE_MAX_WIDTH }),
+      measure: (): number => {
+        const spec = current();
+        restWidthRef.current = spec.width;
+        const pane = handleRef.current?.previousElementSibling;
+        const measured = pane instanceof HTMLElement ? pane.getBoundingClientRect().width : 0;
+        return measured === 0 ? (spec.width ?? TREE_PANE_MIN_WIDTH) : measured;
+      },
+      value: (): number | null => current().width,
+      preview: (value: number): void => {
+        current().onWidth(value);
+      },
+      commit: (value: number): void => {
+        const spec = current();
+        spec.onWidth(saveTreePaneWidth(spec.paneStorage, value));
+        restWidthRef.current = undefined;
+      },
+      restore: (): void => {
+        const spec = current();
+        const rest = restWidthRef.current;
+        spec.onWidth(rest === undefined ? spec.width : rest);
+        restWidthRef.current = undefined;
+      },
+      onReset: (): void => {
+        restWidthRef.current = undefined;
+        current().onReset();
+      },
+      disabled: (): boolean => stackedLayout(),
+      get label(): string {
+        return current().t("pane.resize");
+      },
+      valuemin: TREE_PANE_MIN_WIDTH,
+      valuemax: TREE_PANE_MAX_WIDTH,
+    };
+  }
+
+  useEffect(() => {
+    const handle = handleRef.current;
+    const proxy = proxyRef.current;
+    if (handle === null || proxy === null) return undefined;
+    return attachResizeHandle(handle, proxy);
+  }, []);
+
+  return (
+    <div
+      ref={handleRef}
+      className="fx-pane-handle"
+      title={props.t("pane.resizeHint")}
+      tabIndex={0}
+      data-testid="fs-pane-handle"
+    />
+  );
+}
 
 /** The identity map's empty singleton, so a reset never re-renders the tree. */
 const EMPTY_TAGS: ReadonlyMap<string, WorkspaceTag> = new Map();
@@ -724,13 +799,10 @@ export function createFsExplorerView({
     // is written once at drag rest.
     const paneStorage = useMemo(() => paneWidthStorage(), []);
     const [treeWidth, setTreeWidth] = useState<number | null>(() => readTreePaneWidth(paneStorage));
-    const handleRef = useRef<HTMLDivElement | null>(null);
-    // `restWidth` is the width state at drag start: what a drag that lands
-    // back where it began must restore, so a persisted pixel count survives
-    // its own no-op drag and an unpinned session stays fluid.
-    const dragRef = useRef<{ pointerId: number; startX: number; baseWidth: number; restWidth: number | null } | null>(
-      null,
-    );
+    const resetPaneWidth = useCallback((): void => {
+      resetTreePaneWidth(paneStorage);
+      setTreeWidth(null);
+    }, [paneStorage]);
 
     // The tree column's collapse, remembered per workspace. The workspace key
     // is the repository root the status snapshot reports; until that snapshot
@@ -1486,104 +1558,6 @@ export function createFsExplorerView({
       input.focus();
       return true;
     }, []);
-
-    // The tree column's divider. The pane left of the handle is the baseline:
-    // the fluid default has no number in state, so a drag measures the
-    // rendered box and works in pixel deltas from there.
-    const beginPaneDrag = useCallback(
-      (event: ReactPointerEvent<HTMLDivElement>): void => {
-        if (event.button !== 0 || dragRef.current !== null || stackedLayout()) return;
-        const pane = handleRef.current?.previousElementSibling;
-        if (!(pane instanceof HTMLElement)) return;
-        try {
-          event.currentTarget.setPointerCapture(event.pointerId);
-        } catch {
-          return; // Without capture a pointer leaving the window strands the drag.
-        }
-        dragRef.current = {
-          pointerId: event.pointerId,
-          startX: event.clientX,
-          baseWidth: pane.getBoundingClientRect().width,
-          restWidth: treeWidth,
-        };
-        document.body.classList.add("fx-pane-resizing");
-      },
-      [treeWidth],
-    );
-
-    const movePaneDrag = useCallback((event: ReactPointerEvent<HTMLDivElement>): void => {
-      const drag = dragRef.current;
-      if (drag === null || drag.pointerId !== event.pointerId) return;
-      setTreeWidth(clampTreePaneWidth(drag.baseWidth + event.clientX - drag.startX));
-    }, []);
-
-    const endPaneDrag = useCallback(
-      (event: ReactPointerEvent<HTMLDivElement>): void => {
-        const drag = dragRef.current;
-        if (drag === null || drag.pointerId !== event.pointerId) return;
-        dragRef.current = null;
-        document.body.classList.remove("fx-pane-resizing");
-        try {
-          event.currentTarget.releasePointerCapture(event.pointerId);
-        } catch {
-          // Capture is already gone; pointercancel beats this handler here.
-        }
-        const width = drag.baseWidth + event.clientX - drag.startX;
-        // The moves already pinned transient pixels into state; a drag that
-        // lands back where it began must undo that, or the fluid default
-        // stays lost for the rest of the session.
-        if (dragReturnedToBase(width, drag.baseWidth)) {
-          setTreeWidth(drag.restWidth);
-          return;
-        }
-        setTreeWidth(saveTreePaneWidth(paneStorage, width));
-      },
-      [paneStorage],
-    );
-
-    const resetPaneWidth = useCallback((): void => {
-      resetTreePaneWidth(paneStorage);
-      setTreeWidth(null);
-    }, [paneStorage]);
-
-    // Keyboard parity for the separator. A fluid pane has no number in
-    // state, so a nudge measures the rendered box and steps from what is on
-    // screen; preventDefault keeps the arrows from scrolling the tree.
-    const onPaneHandleKeyDown = useCallback(
-      (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-        if (event.nativeEvent.isComposing) return;
-        const action = paneResizeKeyAction(
-          event.key,
-          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey,
-        );
-        if (action === null) return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (action.kind === "reset") {
-          resetPaneWidth();
-          return;
-        }
-        if (action.kind === "min" || action.kind === "max") {
-          const bound = action.kind === "min" ? TREE_PANE_MIN_WIDTH : TREE_PANE_MAX_WIDTH;
-          setTreeWidth(saveTreePaneWidth(paneStorage, bound));
-          return;
-        }
-        const pane = handleRef.current?.previousElementSibling;
-        const current =
-          pane instanceof HTMLElement ? pane.getBoundingClientRect().width : (treeWidth ?? TREE_PANE_MIN_WIDTH);
-        setTreeWidth(saveTreePaneWidth(paneStorage, current + action.delta));
-      },
-      [paneStorage, resetPaneWidth, treeWidth],
-    );
-
-    // A drag that outlives this mount (view switched mid-gesture) must not
-    // leave the document-level resizing class behind.
-    useEffect(
-      () => () => {
-        if (dragRef.current !== null) document.body.classList.remove("fx-pane-resizing");
-      },
-      [],
-    );
 
     // Panel chords are captured before the conversation's own handlers: ⌘⌥↓
     // turns the editor column, not the transcript, and Ctrl+W must win over
@@ -2812,25 +2786,12 @@ export function createFsExplorerView({
                 </div>
               )}
               {sidebarCollapsed ? null : (
-                <div
-                  ref={handleRef}
-                  className="fx-pane-handle"
-                  role="separator"
-                  aria-orientation="vertical"
-                  aria-label={t("pane.resize")}
-                  aria-valuemin={TREE_PANE_MIN_WIDTH}
-                  aria-valuemax={TREE_PANE_MAX_WIDTH}
-                  aria-valuenow={treeWidth ?? undefined}
-                  title={t("pane.resizeHint")}
-                  tabIndex={0}
-                  data-testid="fs-pane-handle"
-                  onPointerDown={beginPaneDrag}
-                  onPointerMove={movePaneDrag}
-                  onPointerUp={endPaneDrag}
-                  onPointerCancel={endPaneDrag}
-                  onLostPointerCapture={endPaneDrag}
-                  onKeyDown={onPaneHandleKeyDown}
-                  onDoubleClick={resetPaneWidth}
+                <TreePaneHandle
+                  width={treeWidth}
+                  paneStorage={paneStorage}
+                  t={t}
+                  onWidth={setTreeWidth}
+                  onReset={resetPaneWidth}
                 />
               )}
               <div className="fx-editor">
