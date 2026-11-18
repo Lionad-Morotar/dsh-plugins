@@ -484,7 +484,8 @@ export function createJumper(deps: JumperDeps = {}): {
     if (view === null || view === undefined || root === null) return false;
     const target = root as Element & { getAnimations?: (options?: { subtree?: boolean }) => Animation[] };
     if (typeof target.getAnimations !== "function") return false;
-    return target.getAnimations({ subtree: true }).some(animation => animation.playState === "running");
+    return target.getAnimations({ subtree: true }).some(animation => animation.playState === "running"
+      && animation.effect?.getTiming().iterations !== Infinity);
   }
 
   /** Wait until a range, its scroll dimensions, and the host's own motion stop moving. */
@@ -499,7 +500,7 @@ export function createJumper(deps: JumperDeps = {}): {
       const current = [rect?.top, rect?.left, rect?.width, rect?.height, ...ports].join("|");
       const quiet = !hostAnimationsRunning(range);
       stable = quiet && current === previous ? stable + 1 : 0;
-      if (stable >= 3) return true;
+      if (stable >= 2) return true;
       previous = current;
       await frame();
     }
@@ -572,7 +573,7 @@ export function createJumper(deps: JumperDeps = {}): {
       return;
     }
     const began = view.performance.now();
-    const duration = 220;
+    const duration = 200;
     for (;;) {
       if (ticket !== generation) return;
       const progress = Math.min(1, (view.performance.now() - began) / duration);
@@ -587,7 +588,7 @@ export function createJumper(deps: JumperDeps = {}): {
   /** Keep a landed match visible through the host's own fold and anchor changes. */
   async function holdVisible(range: Range, target: HTMLElement, ticket: number): Promise<boolean> {
     let corrections = 0;
-    for (let sample = 0; sample < 10 && ticket === generation; sample += 1) {
+    for (let sample = 0; sample < 4 && ticket === generation; sample += 1) {
       await frame();
       await frame();
       if (ticket !== generation) return false;
@@ -703,7 +704,7 @@ export function createJumper(deps: JumperDeps = {}): {
       }
       if (held && measured) {
         await frame();
-        await new Promise<void>(resolve => setTimeout(resolve, 250));
+        await frame();
         held = finalRange.startContainer.isConnected && rangeIsVisible(finalRange);
       }
       if (held) flash(target);

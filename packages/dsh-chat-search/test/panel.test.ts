@@ -548,6 +548,15 @@ describe("stepping without the host", () => {
     (page.doc.querySelector("[data-chat-search-nav=\"next\"]") as HTMLElement).click();
     await settle();
 
+    // The first press lands on the first hit rather than skipping it.
+    expect(firstScroll).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "center",
+      inline: "nearest",
+    });
+
+    (page.doc.querySelector("[data-chat-search-nav=\"next\"]") as HTMLElement).click();
+    await settle();
     expect(secondScroll).toHaveBeenCalledWith({
       behavior: "smooth",
       block: "center",
@@ -556,11 +565,7 @@ describe("stepping without the host", () => {
 
     (page.doc.querySelector("[data-chat-search-nav=\"previous\"]") as HTMLElement).click();
     await settle();
-    expect(firstScroll).toHaveBeenCalledWith({
-      behavior: "smooth",
-      block: "center",
-      inline: "nearest",
-    });
+    expect(firstScroll).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -686,6 +691,12 @@ describe("stepping between hits", () => {
     const input = doc.querySelector<HTMLInputElement>("[data-chat-search-input]");
     const view = doc.defaultView!;
 
+    // The first press lands on the first hit: nothing is painted when the
+    // query settles, so advancing before painting would skip hit one entirely.
+    input!.dispatchEvent(new view.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
+    expect(doc.querySelector("[data-chat-search-count]")?.textContent).toBe("1/3");
+
     input!.dispatchEvent(new view.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await settle();
     expect(doc.querySelector("[data-chat-search-count]")?.textContent).toBe("2/3");
@@ -703,7 +714,8 @@ describe("stepping between hits", () => {
     const input = doc.querySelector<HTMLInputElement>("[data-chat-search-input]");
     const view = doc.defaultView!;
 
-    for (let step = 0; step < 3; step += 1) {
+    // Three hits, starting unpainted: four presses visit 1, 2, 3 and wrap to 1.
+    for (let step = 0; step < 4; step += 1) {
       input!.dispatchEvent(new view.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       await settle();
     }

@@ -249,6 +249,11 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
   // apart from `errorText` because nothing failed: the text is simply not on
   // screen, and the reader needs to know that rather than see a silent no-op.
   let stepNote = "";
+  // The painted match, named by identity instead of list index: expanding a
+  // collapsed step adds matches around it, which would shift an index.
+  let localAnchor: { nodeKey: string | null; text: string; occurrence: number } | null = null;
+  // Whether the host-hit list has already been painted once for this query.
+  let hostVisited = false;
   // Where focus was when the panel opened, so closing can hand it back.
   let restoreFocusTo: HTMLElement | null = null;
   // Set while the pattern the reader typed does not compile, which is what
@@ -426,18 +431,6 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     renderCounts();
   }
 
-  /** Whether a painted range still has boxes inside the transcript viewport. */
-  function rangeVisibleInTranscript(range: Range): boolean {
-    const measure = (range as { getClientRects?: () => ArrayLike<DOMRect> }).getClientRects;
-    if (typeof measure !== "function") return true;
-    const rects = Array.from(measure.call(range)).filter(rect => rect.height > 0);
-    if (rects.length === 0) return false;
-    const port = doc.querySelector<HTMLElement>("[data-conversation-scroll]");
-    if (port === null) return true;
-    const bounds = port.getBoundingClientRect();
-    return rects.some(rect => rect.bottom > bounds.top && rect.top < bounds.bottom);
-  }
-
   /** Navigate a selected range only while it still represents the latest action. */
   async function navigateRange(range: Range, revision: number): Promise<JumpOutcome | null> {
     const outcome = await ensureJumper().jumpRange(range);
@@ -446,12 +439,6 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
       errorText = "";
       ensureHighlighter().setActiveRange(outcome.range ?? range);
       renderCounts();
-      const painted = outcome.range ?? range;
-      await new Promise<void>(resolve => setTimeout(resolve, 600));
-      if (!rangeVisibleInTranscript(painted)) {
-        showError("This match is inside a collapsed step the host closed again");
-        return { ...outcome, status: "failed" };
-      }
     } else {
       showError(outcome.status === "unreachable" ? "Can't reveal this match" : "Couldn't scroll to this match");
     }
@@ -504,6 +491,8 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
     const dom = ensureHighlighter().apply(built.pattern, 0);
     hostHits = [];
     current = 0;
+    localAnchor = null;
+    hostVisited = false;
     domTotal = dom.total;
     hostTotal = dom.total;
     lastAnswer = null;
@@ -625,6 +614,19 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
 
 
   /** Identify the freshly scanned span that paints the same text location. */
+  /** Name a painted span by node, text, and its occurrence inside that node. */
+  function anchorOf(span: HighlightSpan, spans: readonly HighlightSpan[]): { nodeKey: string | null; text: string; occurrence: number } {
+    const same = spans.filter(candidate => candidate.nodeKey === span.nodeKey && candidate.text === span.text);
+    return { nodeKey: span.nodeKey, text: span.text, occurrence: Math.max(0, same.indexOf(span)) };
+  }
+
+  /** Find the span a saved anchor names in a freshly scanned list. */
+  function spanOfAnchor(spans: readonly HighlightSpan[]): HighlightSpan | null {
+    if (localAnchor === null) return null;
+    const same = spans.filter(span => span.nodeKey === localAnchor!.nodeKey && span.text === localAnchor!.text);
+    return same[localAnchor.occurrence] ?? null;
+  }
+
   function spanAtRange(spans: readonly HighlightSpan[], range: Range): HighlightSpan | null {
     return spans.find(span =>
       span.range.startContainer === range.startContainer
@@ -718,33 +720,59 @@ export function createPanel(deps: PanelDeps = {}): PanelHandle {
       // move while the counter shows a number. The Range is also handed to the
       // jumper so Enter behaves like a real find-in-page transition instead of
       // merely repainting a result that may still be above the viewport.
-      if (domTotal === 0) return;
-      current = (current + delta + domTotal) % domTotal;
-      const target = ensureHighlighter().spans()[current] ?? null;
+      const spans = ensureHighlighter().spans();
+      if (spans.length === 0) {
+        // The transcript was rebuilt under the panel; keep the counter honest
+        // even though there is no Range left to scroll to.
+        if (domTotal === 0) return;
+        current = (current + delta + domTotal) % domTotal;
+        renderCounts();
+        return;
+      }
+      // Nothing is painted yet after a new query: the first press lands on the
+      // first match (or the last, going backwards) instead of skipping it.
+      const painted = spanOfAnchor(spans);
+      const base = painted === null ? (delta > 0 ? -1 : 0) : spans.indexOf(painted);
+      current = (base + delta + spans.length) % spans.length;
+      const target = spans[current] ?? null;
+      // Record the intended match before the jump resolves: a second Enter
+      // during the animation must advance from here, not restart at the top.
+      if (target !== null) localAnchor = anchorOf(target, spans);
       stepNote = target === null ? "This match is inside a collapsed step" : "";
       ensureHighlighter().setActiveRange(target?.range ?? null);
       renderCounts();
       if (target !== null) {
         const outcome = await navigateRange(target.range, revision);
-        if (outcome?.range !== undefined && revision === navigationRevision) {
-          const refreshed = ensureHighlighter().apply(built.pattern, -1);
-          domTotal = refreshed.total;
-          if (!hostCountUsable) hostTotal = refreshed.total;
-          const selected = spanAtRange(refreshed.spans, outcome.range);
-          current = selected === null ? current : refreshed.spans.indexOf(selected);
-          ensureHighlighter().setActiveRange(selected?.range ?? outcome.range);
-          renderCounts();
+        if (outcome?.status !== "landed" || revision !== navigationRevision) return;
+        // The host may have expanded a body around this match, which replaces
+        // nodes and adds matches. Rescan, then name the landed match by identity
+        // so the next press advances from it instead of from a stale index.
+        const landedRange = outcome.range ?? target.range;
+        const refreshed = ensureHighlighter().apply(built.pattern, -1);
+        domTotal = refreshed.total;
+        if (!hostCountUsable) hostTotal = refreshed.total;
+        const selected = spanAtRange(refreshed.spans, landedRange) ?? spanOfAnchor(refreshed.spans);
+        if (selected !== null && selected.range.startContainer.isConnected) {
+          localAnchor = anchorOf(selected, refreshed.spans);
+          current = refreshed.spans.indexOf(selected);
+          ensureHighlighter().setActiveRange(selected.range);
+        } else {
+          localAnchor = null;
+          ensureHighlighter().setActiveRange(landedRange.startContainer.isConnected ? landedRange : null);
         }
+        renderCounts();
       }
       return;
     }
 
-    current = (current + delta + hostHits.length) % hostHits.length;
+    const base = !hostVisited ? (delta > 0 ? -1 : 0) : current;
+    current = (base + delta + hostHits.length) % hostHits.length;
     const index = current;
     const hit = hostHits[index];
     if (hit === undefined) return;
 
     await navigateHostHit(hit, index, built.pattern, revision);
+    hostVisited = true;
   }
 
   /**
