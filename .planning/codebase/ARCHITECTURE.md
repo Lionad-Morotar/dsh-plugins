@@ -132,6 +132,10 @@ DSH 宿主（Cordis 上下文 + 模块加载器）
 **客户端行为层：** 皮肤包、`dsh-jump`、`dsh-better-keybindings` 与 `dsh-slash-commands` 的 `src/client/`；依赖 DOM 与（皮肤侧的）loader；模块作用域禁止调 `getLoader()`（bundle 顶层先于 boot 运行）。`dsh-jump` 只经 `boot(require)` 拿 React（平台种子，不是依赖），`entry.ts` 只做交接（require、平台、React 三样）、`runtime.ts` 才是组装点并负责等 slots 就绪；`dsh-slash-commands` 的客户端半边读四个宿主服务（命令 UI、会话目录、归档集、会话导航），把它们当注入的协作者而非全局
 **宿主半边：** 皮肤包、`dsh-jump` 与 `dsh-better-keybindings` 的 `src/index.ts` 刻意为空，但 Loader 双侧挂载要求 main 可解析；`dsh-slash-commands` 的 `src/index.ts` 反过来是宿主行为所在（apply 本体、端别分派、进程副作用）
 
+## 共享交互内核
+
+`packages/dsh-resize/` 是共享 resize 核心（越界阻尼、会话结算、键盘动作、DOM 接入器），与本仓其它内部源码包同类：无 `lib`、不挂 Loader、不发行。它是源码包而不是客户端服务，因为宿主 chunk 契约下每个 chunk 是独立 bundle，运行期共享服务反而要求跨 bundle 单副本协商（React 单副本纪律同理）；源码在构建期打进各消费包自己的 chunk，零运行期依赖，接入器随首帧手柄进启动包（约 5KB）。核心（`elastic.ts` / `session.ts` / `keys.ts`）刻意 DOM-free，数值映射与会话结局可脱离浏览器断言，DOM 与样式副作用只留在可选的接入层（`attach.ts` / `style.ts`）。消费方接线一句话：在手柄元素上显式调 `attachResizeHandle(handle, spec)`，自己实现 `preview` / `commit` / `restore` / `onReset` 决定布局与存储如何落定。六个消费包：PR 评审（栏宽 + 总评高）、测试看板（分栏）、Git 面板（左栏宽 + 详情高 + 历史三列）、文件面板（树栏）、终端 dock（高度，自绘弹性位移整张卡片）、Markdown 编辑器（表格每列）。
+
 ## 两种半边形态
 
 | 维度 | web 半边（皮肤、`dsh-jump`、`dsh-better-keybindings`、`dsh-slash-commands/src/client`） | host 半边（`dsh-slash-commands/src`） |
