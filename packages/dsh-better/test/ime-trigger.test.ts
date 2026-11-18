@@ -127,7 +127,7 @@ describe("createSwitchGate", () => {
     expect(gate.consider(signal(3), sessionId)).toBe(true);
   });
 
-  it("passes a fresh token inside the window once the round has closed", () => {
+  it("passes any token, even the spent one, once the round has closed", () => {
     let now = 0;
     let open = false;
     const notify = vi.fn(() => {
@@ -136,16 +136,17 @@ describe("createSwitchGate", () => {
     const gate = createSwitchGate({ notify, now: () => now, isOpen: () => open });
     expect(gate.consider(signal(1), sessionId)).toBe(true);
     // The round closed again (Esc, or the send window); the window it opened
-    // dies with it. Retyping another trigger inside the old window is the
-    // user opening a new round on purpose, and the gate must not eat it —
-    // otherwise the menu stands open with no round and the next latin
-    // keystrokes surface Chinese candidates.
+    // dies with it, and so does the token memory. Reopening the very token
+    // the user just deleted is the user opening a new round on purpose, and
+    // the gate must not eat it — otherwise the menu stands open with no
+    // round and the next latin keystrokes surface Chinese candidates.
     open = false;
     now = 100;
-    // Token identity survives the close: the very token the user deleted
-    // stays spent, only a fresh token counts as a new intent.
+    expect(gate.consider(signal(1), sessionId)).toBe(true);
+    expect(notify).toHaveBeenCalledTimes(2);
+    // The pass refreshed both memories for the round it reopened: inside
+    // that live round the same token is granted exactly once again.
     expect(gate.consider(signal(1), sessionId)).toBe(false);
-    expect(gate.consider(signal(2), sessionId)).toBe(true);
     expect(notify).toHaveBeenCalledTimes(2);
   });
 
@@ -232,7 +233,7 @@ describe("createImeRound", () => {
     setHidden("visible");
   });
 
-  it("sends begin once and stays quiet on a repeated begin", () => {
+  it("sends begin once and hands the round over on a second session's begin", () => {
     const { round, notify, detach } = makeRound();
     round.begin(owner);
     expect(round.isOpen()).toBe(true);
@@ -243,12 +244,13 @@ describe("createImeRound", () => {
     // request restating what is already true.
     round.begin(owner);
     expect(notify).toHaveBeenCalledTimes(1);
-    // A second session's begin is equally a restatement, and it must not
-    // steal the ownership: whoever opened the round is whose state signals
-    // may later close it.
+    // A second session's begin is no request either — the machine's input
+    // source is one and global, the saved source carries over — but it does
+    // move the round to whichever composer is live now, so the old owner's
+    // pending settle cannot close it out from under the newcomer's menu.
     round.begin(stranger);
     expect(notify).toHaveBeenCalledTimes(1);
-    expect(round.ownerOf()).toBe(owner);
+    expect(round.ownerOf()).toBe(stranger);
     detach();
   });
 
@@ -422,6 +424,124 @@ describe("createImeRound", () => {
     detach();
   });
 
+  /**
+   * The menu-close settle runs on a real `setTimeout` inside the round, so
+   * these cases advance fake timers instead of sleeping the 200ms. The timer
+   * lives here rather than in the session watcher because it must also die
+   * when a foreign session takes the round over mid-window: a watcher-local
+   * timer would outlive its composer and close a round the newcomer is
+   * already typing into.
+   */
+  describe("settle", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("closes the round once the settle window has fully passed", () => {
+      const { round, notify, detach } = makeRound();
+      round.begin(owner);
+      round.settle(owner);
+      // One tick short of the window: not settled yet.
+      vi.advanceTimersByTime(SETTLE_MS - 1);
+      expect(round.isOpen()).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(round.isOpen()).toBe(false);
+      expect(round.ownerOf()).toBeNull();
+      expect(notify).toHaveBeenNthCalledWith(2, "end");
+      detach();
+    });
+
+    it("re-anchors the countdown when settle is called again mid-window", () => {
+      const { round, notify, detach } = makeRound();
+      round.begin(owner);
+      round.settle(owner);
+      vi.advanceTimersByTime(SETTLE_MS - 100);
+      // A second settle restarts the wait: only the latest close counts.
+      round.settle(owner);
+      vi.advanceTimersByTime(SETTLE_MS - 1);
+      expect(round.isOpen()).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(round.isOpen()).toBe(false);
+      expect(notify).toHaveBeenCalledTimes(2);
+      detach();
+    });
+
+    it("keeps the round when the owner's menu reopens inside the window", () => {
+      const { round, notify, detach } = makeRound();
+      round.begin(owner);
+      round.settle(owner);
+      // The reopen reaches the round as a begin (watcher → gate → begin):
+      // the restatement itself is what cancels the countdown.
+      vi.advanceTimersByTime(80);
+      round.begin(owner);
+      vi.advanceTimersByTime(SETTLE_MS * 4);
+      expect(round.isOpen()).toBe(true);
+      expect(notify).toHaveBeenCalledTimes(1);
+      detach();
+    });
+
+    it("survives a newcomer's begin with the old owner's settle pending", () => {
+      const { round, notify, detach } = makeRound();
+      round.begin(owner);
+      round.settle(owner);
+      // Session B opens its menu while A's settle is still counting: the
+      // handover must cancel A's countdown, or B's typing would be cut off
+      // 200ms after A's menu closed, with the layout restored under it.
+      round.begin(stranger);
+      vi.advanceTimersByTime(SETTLE_MS + 50);
+      expect(round.isOpen()).toBe(true);
+      expect(round.ownerOf()).toBe(stranger);
+      expect(notify).toHaveBeenCalledTimes(1);
+      detach();
+    });
+
+    it("ignores a foreign session's settle", () => {
+      const { round, notify, detach } = makeRound();
+      round.begin(owner);
+      // B's menu closing says nothing about A's typing.
+      round.settle(stranger);
+      vi.advanceTimersByTime(SETTLE_MS * 4);
+      expect(round.isOpen()).toBe(true);
+      expect(notify).toHaveBeenCalledTimes(1);
+      detach();
+    });
+
+    it("settles once across a close-reopen-close flap", () => {
+      const { round, notify, detach } = makeRound();
+      round.begin(owner);
+      // First close, then a quick reopen: the first settle dies unborn.
+      round.settle(owner);
+      vi.advanceTimersByTime(50);
+      round.begin(owner);
+      vi.advanceTimersByTime(SETTLE_MS * 4);
+      expect(round.isOpen()).toBe(true);
+
+      // The second close starts a fresh settle and it fires exactly once,
+      // never replaying for a round that is already long settled.
+      round.settle(owner);
+      vi.advanceTimersByTime(SETTLE_MS);
+      expect(round.isOpen()).toBe(false);
+      expect(notify).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(SETTLE_MS * 5);
+      expect(notify).toHaveBeenCalledTimes(2);
+      detach();
+    });
+
+    it("is silent when a settle arrives for a closed round", () => {
+      const { round, notify, detach } = makeRound();
+      round.begin(owner);
+      round.close(owner);
+      round.settle(owner);
+      vi.advanceTimersByTime(SETTLE_MS * 4);
+      expect(notify).toHaveBeenCalledTimes(2);
+      detach();
+    });
+  });
+
   it("routes through notifyInputSource with the phase as the op", () => {
     const fetchImpl = vi.fn<CapturedFetch>(async () => ({ ok: true, status: 204 }));
     const round = createImeRound({ notify: phase => notifyInputSource(phase, fetchImpl), doc: document, win: window });
@@ -586,13 +706,17 @@ afterEach(() => {
 function mountWatcher(args: {
   gate: SwitchGate;
   closeRound: (owner: string) => void;
+  settleRound?: (owner: string) => void;
   touchRound?: (owner: string) => void;
   input: ImeInputStoreLike;
   controller: ImeTriggerControllerLike;
+  /** Defaults to session-1; a second watcher takes its own id. */
+  sessionId?: string;
 }): () => void {
   const Watcher = createImeSwitchWatcher({
     gate: args.gate,
     closeRound: args.closeRound,
+    settleRound: args.settleRound,
     touchRound: args.touchRound,
     inputStoreFor: () => args.input,
     controllerFor: () => args.controller,
@@ -608,7 +732,7 @@ function mountWatcher(args: {
     act(() => root.unmount());
   };
   roots.push(root);
-  act(() => root.render(createElement(Watcher, { sessionId: "session-1" })));
+  act(() => root.render(createElement(Watcher, { sessionId: args.sessionId ?? "session-1" })));
   return unmount;
 }
 
@@ -679,7 +803,8 @@ describe("createImeSwitchWatcher", () => {
 
   it("feeds one open's token once, however often the menu republishes it", async () => {
     const notify = vi.fn();
-    const gate = createSwitchGate({ notify, now: () => 0 });
+    const round = createImeRound({ notify });
+    const gate = createSwitchGate({ notify: owner => round.begin(owner), now: () => 0, isOpen: () => round.isOpen() });
     const input = createInputStore({ draft: "", draftRev: 0, phase: "plain" });
     const menu = createMenuStore({ open: false, hit: null });
     mountWatcher({ gate, closeRound: () => undefined, input, controller: { menu } });
@@ -695,9 +820,10 @@ describe("createImeSwitchWatcher", () => {
     await settle();
     expect(notify).toHaveBeenCalledTimes(1);
 
-    // Close and reopen the very same token: the watcher may feed it again,
-    // but token identity lives in the gate, so the user is not switched
-    // twice for one token.
+    // Close and reopen the very same token while the round is still open
+    // (no settle dep here, so nothing closed it): the watcher may feed it
+    // again, but token identity lives in the gate for a live round, so the
+    // user is not switched twice for one token.
     act(() => {
       menu.set({ open: false, hit: null });
       menu.set({ open: true, hit: null });
@@ -764,11 +890,11 @@ describe("createImeSwitchWatcher", () => {
   });
 
   /**
-   * The menu-close settle runs on real `setTimeout`, so the settle cases
-   * advance fake timers instead of sleeping the 200ms. Fake `Date` never
-   * matters here: no case in this group reads the clock.
+   * The menu-close wait and the unmount close run on a real `setTimeout`
+   * inside the round, so these cases advance fake timers instead of sleeping
+   * the 200ms.
    */
-  describe("menu-close settle", () => {
+  describe("unmount close and settle handoff", () => {
     beforeEach(() => {
       vi.useFakeTimers();
     });
@@ -777,20 +903,36 @@ describe("createImeSwitchWatcher", () => {
       vi.useRealTimers();
     });
 
-    function mountSettle(args: { closeRound: (owner: string) => void }): {
+    /**
+     * The production wiring in miniature: one round at plugin scope, the
+     * gate opening it, and the watcher driving close and settle on its
+     * session's behalf. No doc/win on the round: these cases need the
+     * ledger, not the document restore points.
+     */
+    function mountWired(sessionId: string): {
       unmount: () => void;
+      round: ImeRound;
+      notify: ReturnType<typeof vi.fn>;
+      closeRound: ReturnType<typeof vi.fn>;
+      settleRound: ReturnType<typeof vi.fn>;
       input: ReturnType<typeof createInputStore>;
       menu: ReturnType<typeof createMenuStore>;
     } {
+      const notify = vi.fn();
+      const round = createImeRound({ notify });
+      const closeRound = vi.fn((owner: string) => round.close(owner));
+      const settleRound = vi.fn((owner: string) => round.settle(owner));
       const input = createInputStore({ draft: "", draftRev: 0, phase: "plain" });
       const menu = createMenuStore({ open: false, hit: null });
       const unmount = mountWatcher({
-        gate: createSwitchGate({ notify: () => undefined }),
-        closeRound: args.closeRound,
+        gate: createSwitchGate({ notify: owner => round.begin(owner), isOpen: () => round.isOpen() }),
+        closeRound: owner => closeRound(owner),
+        settleRound: owner => settleRound(owner),
         input,
         controller: { menu },
+        sessionId,
       });
-      return { unmount, input, menu };
+      return { unmount, round, notify, closeRound, settleRound, input, menu };
     }
 
     /** Open on a trigger, the way the host publishes the pair of snapshots. */
@@ -798,107 +940,92 @@ describe("createImeSwitchWatcher", () => {
       input: ReturnType<typeof createInputStore>,
       menu: ReturnType<typeof createMenuStore>,
       draft: string,
+      draftRev = 1,
     ): void {
       act(() => {
-        input.set({ draft, draftRev: 1, phase: "plain" });
+        input.set({ draft, draftRev, phase: "plain" });
         menu.set({ open: true, hit: null });
         menu.set({ open: true, hit: hit() });
       });
     }
 
-    it("closes the round once the menu has stayed closed for the settle window", () => {
-      const closeRound = vi.fn();
-      const { input, menu } = mountSettle({ closeRound });
-      openMenu(input, menu, "/");
+    it("collects the round when the watcher unmounts inside the settle window", () => {
+      const wired = mountWired("session-1");
+      openMenu(wired.input, wired.menu, "/");
+      expect(wired.round.isOpen()).toBe(true);
 
-      // Deleting the "/" and going on in Chinese is neither Escape nor a
-      // focus loss, so the menu close itself is the only gesture that
-      // announces the typing ended.
+      // Menu closed: the wait hands over to the round and counts against
+      // this session.
       act(() => {
-        menu.set({ open: false, hit: null });
+        wired.menu.set({ open: false, hit: null });
       });
-      expect(closeRound).not.toHaveBeenCalled();
+      expect(wired.settleRound).toHaveBeenCalledWith("session-1");
+      expect(wired.round.isOpen()).toBe(true);
 
-      // One tick short of the window: not settled yet.
-      vi.advanceTimersByTime(SETTLE_MS - 1);
-      expect(closeRound).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(1);
-      expect(closeRound).toHaveBeenCalledTimes(1);
-      expect(closeRound).toHaveBeenCalledWith("session-1");
-    });
-
-    it("closes over a picked draft too, instead of holding on until the send", () => {
-      const closeRound = vi.fn();
-      const { input, menu } = mountSettle({ closeRound });
-      openMenu(input, menu, "/flow-workflow ");
-
-      // Picking a skill leaves the command in the draft and closes the menu;
-      // the user said "this token is picked" and the layout goes back at
-      // once, not after they finish typing the parameters.
-      act(() => {
-        menu.set({ open: false, hit: null });
-      });
-      vi.advanceTimersByTime(SETTLE_MS);
-      expect(closeRound).toHaveBeenCalledTimes(1);
-    });
-
-    it("keeps the round when the menu reopens inside the settle window", () => {
-      const closeRound = vi.fn();
-      const { input, menu } = mountSettle({ closeRound });
-      openMenu(input, menu, "/wf ");
-
-      act(() => {
-        menu.set({ open: false, hit: null });
-      });
-      // dsh-better's own alias watcher reopens the menu 80ms after a pick:
-      // a reopen in this neighborhood cancels the settle, or the input
-      // method flashes off and back on between the two toggles.
-      vi.advanceTimersByTime(80);
-      act(() => {
-        menu.set({ open: true, hit: hit() });
-      });
-      vi.advanceTimersByTime(SETTLE_MS);
-      expect(closeRound).not.toHaveBeenCalled();
-    });
-
-    it("settles once across a close-reopen-close flap", () => {
-      const closeRound = vi.fn();
-      const { input, menu } = mountSettle({ closeRound });
-      openMenu(input, menu, "/wf ");
-
-      // First close, then a quick reopen: the first settle dies unborn.
-      act(() => {
-        menu.set({ open: false, hit: null });
-      });
-      vi.advanceTimersByTime(50);
-      act(() => {
-        menu.set({ open: true, hit: hit() });
-      });
-      vi.advanceTimersByTime(SETTLE_MS * 4);
-      expect(closeRound).not.toHaveBeenCalled();
-
-      // The second close starts a fresh settle and it fires exactly once,
-      // never replaying for a menu that is already long settled.
-      act(() => {
-        menu.set({ open: false, hit: null });
-      });
-      vi.advanceTimersByTime(SETTLE_MS);
-      expect(closeRound).toHaveBeenCalledTimes(1);
-      vi.advanceTimersByTime(SETTLE_MS * 5);
-      expect(closeRound).toHaveBeenCalledTimes(1);
-    });
-
-    it("drops a pending settle when the watcher unmounts", () => {
-      const closeRound = vi.fn();
-      const { unmount, input, menu } = mountSettle({ closeRound });
-      openMenu(input, menu, "/");
-
-      act(() => {
-        menu.set({ open: false, hit: null });
-      });
-      unmount();
+      // The composer goes away before the wait fires (a session switch):
+      // the unmount speaks for its own session instead of leaving an
+      // ownerless round to the host's 120s sweep with the layout switched.
+      wired.unmount();
+      expect(wired.closeRound).toHaveBeenCalledTimes(1);
+      expect(wired.closeRound).toHaveBeenCalledWith("session-1");
+      expect(wired.round.isOpen()).toBe(false);
+      // The settle never fires after the collect: begin, end, nothing else.
       vi.advanceTimersByTime(SETTLE_MS * 2);
-      expect(closeRound).not.toHaveBeenCalled();
+      expect(wired.notify).toHaveBeenCalledTimes(2);
+      expect(wired.notify).toHaveBeenNthCalledWith(2, "end");
+    });
+
+    it("keeps the round open when a newcomer's menu opens over a pending settle", () => {
+      const notify = vi.fn();
+      const round = createImeRound({ notify });
+      const closeRound = vi.fn((owner: string) => round.close(owner));
+      const settleRound = vi.fn((owner: string) => round.settle(owner));
+      // Separate stores per session, the way the host scopes them.
+      const inputA = createInputStore({ draft: "", draftRev: 0, phase: "plain" });
+      const menuA = createMenuStore({ open: false, hit: null });
+      const inputB = createInputStore({ draft: "", draftRev: 0, phase: "plain" });
+      const menuB = createMenuStore({ open: false, hit: null });
+      const gate = createSwitchGate({ notify: owner => round.begin(owner), isOpen: () => round.isOpen() });
+      const watcherArgs = {
+        gate,
+        closeRound: (owner: string) => closeRound(owner),
+        settleRound: (owner: string) => settleRound(owner),
+      };
+      const unmountA = mountWatcher({ ...watcherArgs, input: inputA, controller: { menu: menuA }, sessionId: "session-a" });
+      const unmountB = mountWatcher({ ...watcherArgs, input: inputB, controller: { menu: menuB }, sessionId: "session-b" });
+
+      // A types "/" and the round opens on A's behalf.
+      openMenu(inputA, menuA, "/");
+      expect(round.isOpen()).toBe(true);
+      expect(round.ownerOf()).toBe("session-a");
+
+      // The user reads the menu for a while: A's grant goes stale well past
+      // the throttle window, the way a real pick does.
+      vi.advanceTimersByTime(1000);
+
+      // A's menu closes: the settle moves into the round, counting on A.
+      act(() => {
+        menuA.set({ open: false, hit: null });
+      });
+      expect(settleRound).toHaveBeenCalledWith("session-a");
+
+      // The user switches to B and opens B's menu inside A's settle window
+      // but long past the throttle window: begin hands the round over, and
+      // A's countdown must die with the handover instead of firing into B's
+      // typing.
+      vi.advanceTimersByTime(50);
+      openMenu(inputB, menuB, "/wf ", 2);
+      expect(round.ownerOf()).toBe("session-b");
+
+      // Well past A's original settle window: still open, still B's.
+      vi.advanceTimersByTime(SETTLE_MS + 50);
+      expect(round.isOpen()).toBe(true);
+      expect(round.ownerOf()).toBe("session-b");
+      // One begin for A; the handover restated nothing and no end fired.
+      expect(notify).toHaveBeenCalledTimes(1);
+
+      unmountA();
+      unmountB();
     });
   });
 });

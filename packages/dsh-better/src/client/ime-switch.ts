@@ -130,12 +130,14 @@ export interface SwitchGate {
  * gate, keeps the begin/end ledger balanced.
  *
  * The window budgets one thing only: restating a begin for a round that is
- * already open. With the round closed there is nothing to restate — a pass
- * inside the old window is the user opening a new round on purpose — so the
- * `isOpen` seam short-circuits the window in that case. The gate cannot read
- * the round itself (it is built before it), hence the seam rather than an
- * import. Dropped stays dropped, not queued: a notification for a menu that
- * has since moved on describes a keystroke the user no longer means.
+ * already open. With the round closed neither memory means anything — a pass
+ * is the user opening a new round on purpose, whether it restates the token
+ * they just deleted or lands inside the old window — so the `isOpen` seam
+ * short-circuits both, and the pass refreshes them for the round it reopens.
+ * The gate cannot read the round itself (it is built before it), hence the
+ * seam rather than an import. Dropped stays dropped, not queued: a
+ * notification for a menu that has since moved on describes a keystroke the
+ * user no longer means.
  * @param deps - the notify action, the persisted switch, an open probe, an
  *   injectable clock, and the window length.
  * @returns the gate.
@@ -160,11 +162,16 @@ export function createSwitchGate(deps: {
       // on admits the very next open instead of silently eating it.
       if (deps.enabled?.() === false) return false;
       const token = JSON.stringify([signal.draftRev, signal.start, signal.trigger]);
-      if (token === grantedToken) return false;
+      // Both memories budget refreshes of a live round only. A closed round
+      // leaves them talking about a round that no longer exists: re-granting
+      // the very token the user just deleted is them opening a new round on
+      // purpose, and refusing it would stand the menu open with no round and
+      // the layout already restored. The pass refreshes both memories, so a
+      // reopened round starts its bookkeeping afresh.
+      const live = deps.isOpen?.() === true;
+      if (live && token === grantedToken) return false;
       const at = now();
-      // Only a live round makes this pass a pointless refresh; a closed one
-      // makes it new intent, which no window may veto.
-      if (deps.isOpen?.() === true && at - grantedAt < throttleMs) return false;
+      if (live && at - grantedAt < throttleMs) return false;
       grantedToken = token;
       grantedAt = at;
       deps.notify(owner);
@@ -211,6 +218,15 @@ export interface ImeRound {
    */
   close(owner?: string): void;
   /**
+   * Arm (or restart) the settle countdown that closes the round once the
+   * owner's menu has stayed closed for `SETTLE_MS`. The wait lives in the
+   * round rather than in the session watcher: the round can change hands
+   * mid-window, and a watcher-local timer would keep firing for a composer
+   * that no longer owns the round. Foreign or closed-round calls are
+   * silent, like everything else here.
+   */
+  settle(owner: string): void;
+  /**
    * Renew the host's clock on the owner's behalf; throttled and foreign-owner
    * and closed-round calls are silent.
    */
@@ -229,8 +245,12 @@ export interface ImeRound {
  * because the menu republishes one open several times; the host's `begin` is
  * idempotent, but the page has no reason to spend a request restating what is
  * already true. A second session's begin while the round is open is that same
- * restatement, and it does not steal the ownership: whoever opened the round
- * is whose typing the round is keeping the layout for.
+ * restatement in traffic terms — the machine's input source is one, the host
+ * keeps the saved one, so nothing is re-read or re-switched — but it does
+ * move the round to the newcomer: that session's composer is the live one,
+ * its menu is the open one, and a countdown armed by the previous owner's
+ * menu close must die with the handover rather than fire into the newcomer's
+ * typing. Whoever began last is whose state signals may later close it.
  * @param deps - the notify action plus the document and window to listen on;
  *   both optional because the entry mounts in a browser or not at all.
  * @returns the round.
@@ -242,8 +262,31 @@ export function createImeRound(deps: ImeRoundDeps): ImeRound {
   // Seed at -Infinity so the first touch of a fresh round is never swallowed
   // by a stale interval from a previous round's typing.
   let lastTouchAt = -Infinity;
+  // The settle countdown, armed by the owner's menu closing and killed by
+  // every other state change below. Keeping the timer here (not in the
+  // session watcher) is what makes a mid-window session switch safe: the
+  // newcomer's begin kills the countdown, where a watcher-local timer would
+  // outlive its composer and close a round the newcomer is typing into.
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearSettle = (): void => {
+    if (settleTimer === undefined) return;
+    clearTimeout(settleTimer);
+    settleTimer = undefined;
+  };
   const begin = (nextOwner: string): void => {
-    if (open) return;
+    // The wait dies on any begin, restatement or handover: a menu opening
+    // again (the alias watcher's 80ms reopen after a pick) means the typing
+    // is not over, whatever the timer was counting down to.
+    clearSettle();
+    if (open) {
+      // The machine's input source is one and the host already holds the
+      // saved one, so a second session's begin needs no source read and no
+      // re-switch. It does move the round: the newcomer's composer is the
+      // live one, and from here on it is whose state signals may close the
+      // round and whose settles count.
+      owner = nextOwner;
+      return;
+    }
     open = true;
     owner = nextOwner;
     // The host restarts its 120s budget at this begin, so the touch clock
@@ -262,9 +305,25 @@ export function createImeRound(deps: ImeRoundDeps): ImeRound {
     // page hiding, the tab going away — and the machine's single input
     // source must follow it whatever the owner was.
     if (closer !== undefined && owner !== closer) return;
+    // Cancelled only once the close is real: a refused close speaks nothing
+    // about the owner's typing, and eating its pending settle there would
+    // leave the round straying past the wait to the host's 120s sweep.
+    clearSettle();
     open = false;
     owner = null;
     deps.notify("end");
+  };
+  const settle = (settler: string): void => {
+    if (!open || owner !== settler) return;
+    clearSettle();
+    settleTimer = setTimeout(() => {
+      settleTimer = undefined;
+      // Re-check at fire time: every begin and close was supposed to cancel
+      // this tick already, so the re-read only keeps a stray late tick from
+      // closing over a round that moved on without cancelling.
+      if (!open || owner !== settler) return;
+      close(settler);
+    }, SETTLE_MS);
   };
   const touch = (toucher: string): void => {
     if (!open || owner !== toucher) return;
@@ -315,7 +374,7 @@ export function createImeRound(deps: ImeRoundDeps): ImeRound {
       win.removeEventListener("pagehide", onPagehide);
     };
   };
-  return { attach, isOpen: () => open, ownerOf: () => owner, begin, close, touch };
+  return { attach, isOpen: () => open, ownerOf: () => owner, begin, close, settle, touch };
 }
 
 /**
@@ -378,6 +437,16 @@ export interface ImeSwitchWatcherDeps {
    */
   readonly closeRound: (owner: string) => void;
   /**
+   * Hand the round the menu-close settle: an open→closed transition arms the
+   * round's `SETTLE_MS` wait (see the constant), and the round closes when
+   * the menu has stayed closed past it. The wait lives in the round rather
+   * than here because it must also die when a foreign session takes the
+   * round over mid-window — a timer in this effect would keep firing after
+   * its composer is gone and close a round the newcomer is typing into.
+   * Optional so bare mounts (tests without a round) skip it.
+   */
+  readonly settleRound?: (owner: string) => void;
+  /**
    * Renew the plugin-level round's host clock on this session's behalf.
    * Optional so bare mounts (tests without a round) skip it; the round
    * itself throttles and ignores foreign or closed rounds, so the watcher
@@ -411,9 +480,10 @@ export interface ImeSwitchWatcherProps {
  * store is read at the moment the menu moves — `track()` runs after the draft
  * publish, in the same task — so that read always pairs this open with the
  * revision and phase that produced it. The close is a menu fact as well: an
- * open→closed transition starts the `SETTLE_MS` wait (see the constant), and
- * a reopen inside the window cancels it, so the input store keeps its own
- * subscription only for the send window, which is a phase transition there.
+ * open→closed transition hands the round the settle wait (see the constant),
+ * and a reopen re-feeds the gate, whose granted offer reaches `begin` and
+ * cancels the round's wait, so the input store keeps its own subscription
+ * only for the send window, which is a phase transition there.
  * @param deps - the gate, the round close and touch, and the two session
  *   resolvers.
  * @returns the slot component; it renders nothing.
@@ -431,49 +501,25 @@ export function createImeSwitchWatcher(deps: ImeSwitchWatcherDeps): ComponentTyp
       // menu republishes one open several times (group reseeds, highlight
       // moves), and each publish must not become a fresh offer to the gate.
       let fedToken: string | undefined;
-      // The menu-close settle. A menu that closed may close for good (the
-      // token was deleted, an item was picked) or only for a moment: after a
-      // pick the host's slash menu closes and gets reopened — dsh-better's
-      // own alias watcher reopens it 80ms later — so an immediate close would
-      // restore the input source and re-switch it within that gap, a flicker
-      // the user sees twice per pick. The settle waits SETTLE_MS of stayed-
-      // closed before it closes the round, and any reopen in the window
-      // cancels the wait, making the flap one continuous open.
       let menuOpen = controller.menu.getSnapshot().open;
-      let settleTimer: ReturnType<typeof setTimeout> | undefined;
-      const clearSettle = (): void => {
-        if (settleTimer === undefined) return;
-        clearTimeout(settleTimer);
-        settleTimer = undefined;
-      };
-      const scheduleSettle = (): void => {
-        clearSettle();
-        settleTimer = setTimeout(() => {
-          settleTimer = undefined;
-          // A reopen was supposed to cancel this tick; the re-read keeps a
-          // stray late tick from closing over a menu that is open again.
-          if (disposed || controller.menu.getSnapshot().open) return;
-          // Ownership lives in the round: closeRound refuses a signal from
-          // a session that does not own it, so this stays a plain offer.
-          deps.closeRound(sessionId);
-        }, SETTLE_MS);
-      };
       const unsubscribeMenu = controller.menu.subscribe(() => {
         if (disposed) return;
         const snapshot = controller.menu.getSnapshot();
         if (!snapshot.open) {
           // Only a true open→closed transition starts (or re-anchors) the
-          // countdown; repeated closed publishes describe the same close.
+          // round's countdown; repeated closed publishes describe the same
+          // close.
           if (menuOpen) {
             menuOpen = false;
-            scheduleSettle();
+            // The wait lives in the round: this session's close only arms it
+            // when the round is this session's own, and a mid-window session
+            // switch kills it through the newcomer's begin instead of a
+            // timer left running in an unmounted composer.
+            deps.settleRound?.(sessionId);
           }
           fedToken = undefined;
           return;
         }
-        // An open publish cancels a pending settle: whatever closed the menu
-        // a moment ago, the menu is back and the typing is not over.
-        clearSettle();
         menuOpen = true;
         const hit = snapshot.hit;
         // track() seeds the groups with a hitless snapshot before the hit
@@ -503,13 +549,18 @@ export function createImeSwitchWatcher(deps: ImeSwitchWatcherDeps): ComponentTyp
       });
       return () => {
         disposed = true;
-        // A settle left running past unmount would close a round on behalf
-        // of a composer that is already gone.
-        clearSettle();
         unsubscribeMenu();
         unsubscribeInput();
+        // The composer is going away, and only its own session can close a
+        // round it owns — a stranger's close is refused inside the round — so
+        // the unmount speaks for itself. Skipping this would leave a round
+        // whose owner is gone (and whose pending settle died with this
+        // effect) sitting open until the host's 120s sweep, with the layout
+        // still switched. No-op when this session does not own the round or
+        // none is open.
+        deps.closeRound(sessionId);
       };
-    }, [props.sessionId, deps.gate, deps.closeRound, deps.inputStoreFor, deps.controllerFor]);
+    }, [props.sessionId, deps.gate, deps.closeRound, deps.settleRound, deps.inputStoreFor, deps.controllerFor]);
     return null;
   };
 }

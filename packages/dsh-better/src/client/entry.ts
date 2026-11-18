@@ -1035,6 +1035,11 @@ export const clientPlugin = {
             // idempotence inside the round still lets every channel here
             // call without anyone counting.
             closeRound: owner => imeRound.close(owner),
+            // The menu-close wait lives in the round, not in a watcher: a
+            // mid-window session switch hands the round to the newcomer's
+            // begin, which kills the countdown a watcher-local timer would
+            // have kept firing after its composer unmounted.
+            settleRound: owner => imeRound.settle(owner),
             // Long parameter typing outlives the host's 120s sweep from one
             // begin; the round spaces these into one POST per 20s itself.
             touchRound: owner => imeRound.touch(owner),
