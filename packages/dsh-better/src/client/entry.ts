@@ -61,7 +61,7 @@ import {
   type ShortcutRegistryLike,
 } from "./focus.ts";
 import { insertStyles } from "./styles.ts";
-import { createWidthWatcher, restoreLayoutWidths, type LayoutScopeLike } from "./layout-adapter.ts";
+import { createWidthWatcher, layoutActionSink, restoreLayoutWidths, type LayoutScopeLike } from "./layout-adapter.ts";
 import { readLayoutWidths } from "./layout-widths.ts";
 import { readPanelGrow, writePanelGrow } from "./panel-grow.ts";
 import { insertLayoutPageStyles, LayoutSettingsPage } from "./layout-page.tsx";
@@ -665,10 +665,22 @@ export const clientPlugin = {
       };
     }, "dsh-better: right panel presentation");
 
-    ctx.effect(
-      () => doc === undefined ? () => {} : installSidebarFloatComposer(doc),
-      "dsh-better: floating composer clearance",
-    );
+    ctx.effect(() => {
+      if (doc === undefined) return () => {};
+      let remove: (() => void) | undefined;
+      let disposed = false;
+      const stop = ctx.inject?.<LayoutScopeLike>(["layout"], scope => {
+        const installed = installSidebarFloatComposer(doc, layoutActionSink(scope));
+        if (disposed) installed();
+        else remove = installed;
+      });
+      return () => {
+        disposed = true;
+        remove?.();
+        remove = undefined;
+        if (typeof stop === "function") stop();
+      };
+    }, "dsh-better: floating composer clearance");
 
     // The compression count beside the context meter. Nothing is injected: the
     // slot hands every entry `useProjection` and a namespace-bound `t`, which is
