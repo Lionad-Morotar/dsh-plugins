@@ -263,11 +263,37 @@ describe("paramKeyAction", () => {
     expect(paramKeyAction("ArrowLeft", PARAMS, "--s", false)).toBe("delete");
   });
 
-  it("leaves every key to the host when nothing matches", () => {
+  it("leaves the movement and take keys to the host when nothing matches", () => {
     // An invisible panel owns no keys: the composer keeps its caret moves and
-    // its submit, exactly as if the panel had never opened.
-    for (const key of ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "Tab", "a", "Escape"]) {
+    // its submit, exactly as if the panel had never opened. Left is not in this
+    // list — it edits the token, which exists with or without rows.
+    for (const key of ["ArrowUp", "ArrowDown", "ArrowRight", "Enter", "Tab", "a", "Escape"]) {
       expect(paramKeyAction(key, PARAMS, "--zzz", false)).toBe("pass");
+    }
+  });
+
+  it("keeps Left as the way back from a prefix that matches nothing", () => {
+    // `--zzz` paints no rows, so there is nothing to select; deleting one
+    // character is still the only gesture that walks back to a prefix that does
+    // match. Passing it to the composer would move the caret and leave the list
+    // exactly as empty as before.
+    expect(paramKeyAction("ArrowLeft", PARAMS, "--zzz", false)).toBe("delete");
+  });
+
+  it("keeps Left after the list was dismissed or completed away", () => {
+    // Escape, a click elsewhere, and the trailing space a completion inserts all
+    // close the list without ending the token. Left must survive all three, or
+    // the token can only be undone by typing it a different way.
+    expect(paramKeyAction("ArrowLeft", PARAMS, "--s", false, false)).toBe("delete");
+    expect(paramKeyAction("ArrowLeft", PARAMS, "--zzz", false, false)).toBe("delete");
+  });
+
+  it("gives the row gestures back while the list is closed", () => {
+    // Movement and acceptance belong to rows that are on screen. With the list
+    // closed they are the composer's, including Up and Down for the caret and
+    // Right for a plain caret move.
+    for (const key of ["ArrowUp", "ArrowDown", "ArrowRight"]) {
+      expect(paramKeyAction(key, PARAMS, "--s", false, false)).toBe("pass");
     }
   });
 
@@ -285,10 +311,12 @@ describe("paramKeyAction", () => {
     expect(paramKeyAction("Tab", PARAMS, "--s", false)).toBe("pass");
   });
 
-  it("claims nothing for an empty parameter list", () => {
+  it("claims nothing for the rows of an empty parameter list", () => {
     expect(paramKeyAction("ArrowDown", [], "--", false)).toBe("pass");
     expect(paramKeyAction("ArrowRight", [], "--", false)).toBe("pass");
-    expect(paramKeyAction("ArrowLeft", [], "--", false)).toBe("pass");
+    // Left still unwinds the token itself: a skill with no declared parameters
+    // is a skill whose flag list is empty, not a draft with no token being typed.
+    expect(paramKeyAction("ArrowLeft", [], "--", false)).toBe("delete");
   });
 });
 

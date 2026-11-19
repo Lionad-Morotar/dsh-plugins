@@ -166,10 +166,18 @@ export function paramCompletionText(flag: string): string {
 /**
  * What the parameter panel does with a key.
  *
- * `pass` means the host keeps the key. A panel with no matching row has nothing
- * to choose and nothing to unwind, so it must not claim a key: the arrows would
- * then stop moving the composer's caret even though the list on screen says
- * nothing can be selected.
+ * `pass` means the host keeps the key. The movement keys belong to the rows: a
+ * list with no matching row has nothing to move to or take, so Up, Down and
+ * Right must not stop the composer's own caret work while the screen says there
+ * is nothing to select.
+ *
+ * Left is the exception, because it edits the token rather than the list: the
+ * token is there whether or not any row matches it, and a prefix such as
+ * `--zzz` that matches nothing is exactly the state a user unwinds by deleting.
+ * Claiming it only while rows exist would leave that state with no way back
+ * except typing, which is the complaint this split answers. It stays claimed
+ * when the list is closed too: dismissing the panel is how a user says "not
+ * this list", not "stop editing this token".
  *
  * The choice gesture is Right alone. Enter keeps submitting the draft and Tab
  * keeps moving focus: a flag left half-typed must stay a draft the user can
@@ -181,6 +189,7 @@ export function paramCompletionText(flag: string): string {
  * @param params - the skill's parameters, unfiltered.
  * @param query - the token being typed.
  * @param composing - whether an input method is composing.
+ * @param listOpen - whether the candidate list is on screen; row gestures need it.
  * @returns `insert` for Right with a row to take, `move` for an arrow with a
  *   row to move to, `delete` for the Left backtrack, `pass` for everything the
  *   host should keep.
@@ -190,12 +199,14 @@ export function paramKeyAction(
   params: readonly SkillParam[],
   query: string,
   composing: boolean,
+  listOpen = true,
 ): "insert" | "move" | "delete" | "pass" {
   if (composing) return "pass";
   if (key !== "ArrowUp" && key !== "ArrowDown" && key !== "ArrowLeft" && key !== "ArrowRight") return "pass";
+  if (key === "ArrowLeft") return "delete";
+  if (!listOpen) return "pass";
   if (filterParams(params, query).length === 0) return "pass";
   if (key === "ArrowRight") return "insert";
-  if (key === "ArrowLeft") return "delete";
   return "move";
 }
 

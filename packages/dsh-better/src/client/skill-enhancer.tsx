@@ -420,43 +420,115 @@ function viewportHeight(doc: Document): number {
   return doc.defaultView?.innerHeight ?? 0;
 }
 
+/** The composer's editing root. Everything the list may anchor to lives inside it. */
+const COMPOSER_EDITOR = "[data-composer-input]";
+
+/** The element a node belongs to, for the `closest` walk. */
+function elementOf(node: Node | null | undefined): Element | undefined {
+  if (node === null || node === undefined) return undefined;
+  if (node.nodeType === 1) return node as Element;
+  return node.parentElement ?? undefined;
+}
+
+/** Whether a node sits inside the composer's editing root. */
+function inComposer(node: Node | null | undefined): boolean {
+  const element = elementOf(node);
+  return element !== undefined && element.closest(COMPOSER_EDITOR) !== null;
+}
+
+/** One measured rect as an anchor box, at the given x. */
+function pointBox(rect: { readonly top: number; readonly height: number } | undefined, x: number): TokenBox | undefined {
+  if (rect === undefined || !(rect.height > 0)) return undefined;
+  return { left: x, right: x, top: rect.top, bottom: rect.top + rect.height };
+}
+
+/** Measure a range of characters in one text node and take one of its edges. */
+function probeBox(doc: Document, text: Text, from: number, to: number, edge: "start" | "end"): TokenBox | undefined {
+  if (from < 0 || to > text.length || from >= to) return undefined;
+  const measured = doc.createRange();
+  measured.setStart(text, from);
+  measured.setEnd(text, to);
+  const rect = measured.getBoundingClientRect();
+  return pointBox(rect, edge === "start" ? rect.left : rect.right);
+}
+
+/**
+ * The caret's own box.
+ *
+ * A collapsed range normally reports its line box, but an engine that reports a
+ * zero-height rect for it would leave the list with no anchor at all. The
+ * character behind the caret — or before it, at the start of a run — is the
+ * second opinion: still the caret's line, and its own x.
+ * @param doc - owning document.
+ * @param range - the caret's range.
+ * @returns the caret box, or undefined when neither the range nor a neighbour reports one.
+ */
+function caretBox(doc: Document, range: Range): TokenBox | undefined {
+  const rect = range.getBoundingClientRect();
+  const direct = pointBox(rect, rect.left);
+  if (direct !== undefined) return direct;
+  if (!range.collapsed) return undefined;
+  const node = range.startContainer;
+  if (node.nodeType !== 3) return undefined;
+  const text = node as Text;
+  const offset = range.startOffset;
+  return probeBox(doc, text, offset - 1, offset, "end") ?? probeBox(doc, text, offset, offset + 1, "start");
+}
+
+/**
+ * The editor's last visual line.
+ *
+ * The draft ends on it, so when the caret itself cannot be read — the host clears
+ * the selection while it reconciles the editor — this is the closest honest
+ * answer. A block reports one client rect per visual line, so a wrapped
+ * paragraph still yields its last line instead of its first.
+ * @param doc - owning document.
+ * @returns the box, or undefined when the editor is not in the page.
+ */
+function lastLineBox(doc: Document): TokenBox | undefined {
+  const editor = doc.querySelector(COMPOSER_EDITOR);
+  if (editor === null || editor === undefined) return undefined;
+  const last = editor.lastElementChild ?? editor;
+  const rects = typeof last.getClientRects === "function" ? last.getClientRects() : undefined;
+  const tail = rects !== undefined && rects.length > 0 ? rects[rects.length - 1] : undefined;
+  const line = tail ?? last.getBoundingClientRect();
+  const box = pointBox(line, line.left);
+  if (box !== undefined) return box;
+  const whole = editor.getBoundingClientRect();
+  return pointBox(whole, whole.left);
+}
+
+/** The last skill/reference token rendered in the composer, as a last resort. */
+function lastTokenBox(doc: Document): TokenBox | undefined {
+  const nodes = doc.querySelectorAll("[data-composer-text-ref]");
+  const last = nodes[nodes.length - 1];
+  if (last === undefined) return undefined;
+  const rect = last.getBoundingClientRect();
+  return pointBox(rect, rect.left);
+}
+
 /**
  * The box the parameter panel hangs from: the caret, not the skill token.
  *
- * The candidate list belongs under the cursor because that is where the user is
- * looking while typing a flag, and the token may be far to the left by then. The
- * caret is read from the selection rather than derived from a draft offset on
- * purpose: the host's text projection and the DOM disagree whenever a chip or a
- * soft wrap is involved, and an offset-to-DOM guess lands the panel in the wrong
- * place with no way to notice. When the selection is not inside the composer the
- * fallback is the last text ref, which is still the right line on a single-line
- * composer and merely approximate on a wrapped one.
+ * `[data-composer-text-ref]` marks a rendered token — the `/skill` itself, a
+ * `@file` reference — and not the editor's text. A caret in ordinary words is
+ * therefore inside no such element, and keying the anchor on it dropped the list
+ * back to the last token in the document: the `/skill` at the top of the draft,
+ * however far away the user is typing. The editing root is the right container,
+ * and the caret inside it is the right point.
  * @param doc - owning document.
  * @returns the anchor box, or undefined when nothing in the composer can be measured.
  */
 export function paramAnchorBox(doc: Document): TokenBox | undefined {
   const selection = typeof doc.getSelection === "function" ? doc.getSelection() : null;
-  const anchor = selection?.anchorNode;
-  if (anchor !== null && anchor !== undefined) {
-    const parent = anchor.nodeType === 1 ? (anchor as Element) : anchor.parentElement;
-    const host = parent?.closest("[data-composer-text-ref]");
-    if (host !== null && host !== undefined) {
-      const rect = selection?.getRangeAt === undefined || selection.rangeCount === 0
-        ? undefined
-        : selection.getRangeAt(0).getBoundingClientRect();
-      // A collapsed caret at the very start of an empty line reports a zero-height
-      // rect; anchoring to it would put the panel at the top of the window.
-      if (rect !== undefined && rect.height > 0) {
-        return { left: rect.left, right: rect.left, top: rect.top, bottom: rect.bottom };
-      }
+  if (selection !== null && selection.rangeCount > 0) {
+    const range = selection.getRangeAt(0);
+    if (inComposer(range.startContainer) && inComposer(range.endContainer)) {
+      const caret = caretBox(doc, range);
+      if (caret !== undefined) return caret;
     }
   }
-  const nodes = doc.querySelectorAll("[data-composer-text-ref]");
-  const last = nodes[nodes.length - 1];
-  if (last === undefined) return undefined;
-  const rect = last.getBoundingClientRect();
-  if (rect.width === 0 && rect.height === 0) return undefined;
-  return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+  return lastLineBox(doc) ?? lastTokenBox(doc);
 }
 
 /** What the parameter candidate panel renders for one typed token. */
@@ -832,6 +904,11 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
     // caret and two overlays there would fight for the same space.
     const paramMatch = matchParamDraft(draft, name => names.has(name));
     const paramOpen = paramMatch !== undefined && !composerBusy(phase) && paramDismissed !== draft;
+    // Editing a parameter is a wider state than showing its list: the token is
+    // still being typed after the list was dismissed, and Left has to keep
+    // unwinding it then. Everything that moves or takes a row still needs the
+    // open list, which is what `paramOpen` continues to gate.
+    const paramEditing = paramMatch !== undefined && !composerBusy(phase);
 
     // The catalogue panel is the same gesture with a declared slot instead of a
     // flag: the skill said one of its words is filled from a list, and the host
@@ -1032,6 +1109,10 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
       // An empty list is not worth a panel: it would cover the composer to say
       // "nothing matches" when the user can already see that nothing matched.
       if (candidates.length === 0) return undefined;
+      // A box-level node with no anchor gets the CSS static position, which is
+      // the end of the document: the list would be mounted but invisible. The
+      // measure effect re-runs on the next draft, so skipping here loses nothing.
+      if (paramBox === undefined) return undefined;
       const node = renderParamPanel(doc, {
         name: paramMatch.name,
         match: paramMatch,
@@ -1077,10 +1158,15 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
     // that slid back into the text would be a caret the panel cannot anchor to
     // anyway. Claimed keys are cancelled in the capture phase so the composer
     // does not also move its caret or hand them to a shortcut underneath.
+    //
+    // Left survives a closed list: dismissing the panel (Escape, a click
+    // elsewhere, or the trailing space a completion leaves behind) must not
+    // take away the only gesture that walks a token back to a prefix that
+    // matches, which is exactly the state a user closes the list to escape.
     useEffect(() => {
-      if (doc === undefined || !paramOpen || paramMatch === undefined) return;
+      if (doc === undefined || !paramEditing || paramMatch === undefined) return;
       const onKey = (event: KeyboardEvent): void => {
-        const action = paramKeyAction(event.key, profile?.params ?? [], paramMatch.query, event.isComposing);
+        const action = paramKeyAction(event.key, profile?.params ?? [], paramMatch.query, event.isComposing, paramOpen);
         if (action === "pass") return;
         event.preventDefault();
         event.stopPropagation();
@@ -1115,7 +1201,7 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
       };
       doc.addEventListener("keydown", onKey, true);
       return () => doc.removeEventListener("keydown", onKey, true);
-    }, [doc, paramOpen, paramMatch, profile, paramIndex]);
+    }, [doc, paramEditing, paramOpen, paramMatch, profile, paramIndex]);
 
     // A pointerdown outside the list closes it. Capture phase, because the row's
     // own handler cancels the event's default action and a bubble-phase listener
