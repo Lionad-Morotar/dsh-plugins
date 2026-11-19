@@ -105,6 +105,21 @@ describe("matchParamDraft", () => {
   it("rejects a flag-looking token when the draft does not open with a skill", () => {
     expect(match("hello /flow --s")).toBeUndefined();
   });
+
+  it("rejects Chinese prose that follows a flag with no space", () => {
+    // Chinese is written without spaces, so scanning back to the last whitespace
+    // turns `--create，所有产物…` into one enormous token that starts with two
+    // dashes. Left would then mean "delete one character" over ordinary prose,
+    // which is how a draft loses a character nobody asked it to lose.
+    expect(match("/flow --think 优化 --create，所有产物以及产物运行时的产物")).toBeUndefined();
+    expect(match("/flow --create、flow-workflow --create，以便结构清晰方便")).toBeUndefined();
+  });
+
+  it("rejects a flag that runs straight into Chinese punctuation", () => {
+    expect(match("/flow --create，")).toBeUndefined();
+    expect(match("/flow --create。")).toBeUndefined();
+    expect(match("/flow --create、")).toBeUndefined();
+  });
 });
 
 describe("filterParams", () => {

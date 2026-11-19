@@ -54,6 +54,14 @@ export interface ParamCompletionSpan {
 const WHITESPACE = /\s/u;
 
 /**
+ * The characters a flag is made of. A parameter token ends at the first one that
+ * is not, which is what keeps `--create，所有产物…` from reading as a single flag:
+ * Chinese prose has no spaces, so a whitespace-only boundary would make the whole
+ * clause after the last flag one token, and the panel's Left would delete prose.
+ */
+const FLAG_CHAR = /[A-Za-z0-9_-]/u;
+
+/**
  * Find the parameter token at the end of the draft.
  *
  * Only the last token is considered, because that is the one the caret is in
@@ -73,7 +81,7 @@ export function matchParamDraft(
   if (skill === undefined) return undefined;
 
   let index = draft.length - 1;
-  while (index >= 0 && !WHITESPACE.test(draft.charAt(index))) index -= 1;
+  while (index >= 0 && FLAG_CHAR.test(draft.charAt(index))) index -= 1;
 
   const start = index + 1;
   const query = draft.slice(start);
@@ -81,6 +89,9 @@ export function matchParamDraft(
   // being typed toward one, and offering the whole list on it would flash the
   // panel for a keystroke the user may be about to delete.
   if (query.length < 2 || !query.startsWith("--")) return undefined;
+  // A token starts a word. A flag glued onto the character before it is part of
+  // that run of text, not a flag being typed.
+  if (start > 0 && !WHITESPACE.test(draft.charAt(start - 1))) return undefined;
   return { name: skill.name, query, start };
 }
 
