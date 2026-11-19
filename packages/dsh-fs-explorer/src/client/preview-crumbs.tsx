@@ -203,6 +203,13 @@ export function PreviewCrumbs(props: PreviewCrumbsProps): ReactElement {
           settle(readyPeers(dir, outcome.listing));
           return;
         }
+        if (outcome.error.code === "inside-workspace" && files !== undefined && sessionId !== undefined) {
+          // The path is written in full but sits under the workspace root, so
+          // the workspace listing owns this directory and the external refusal
+          // is the channel telling us we asked the wrong one.
+          settle(peersFromListing(dir, normalizeListing(await Promise.resolve(files.list(sessionId, dir)))));
+          return;
+        }
         settle(
           outcome.error.code === "needs-authorization"
             ? needsAuthorization(dir, outcome.error.message, outcome.target)

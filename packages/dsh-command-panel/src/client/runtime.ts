@@ -83,7 +83,7 @@ import {
 import { GIT_VIEW_ID, GIT_VIEW_SLOT, gitViewPresent, installCommitLinks } from "./commit-ref.ts";
 import { createReferenceResolver, installReferenceLinks, type ReferenceProbeAnswer, type ResolvedReference } from "./reference-link.ts";
 import { createCommandPanelRegistry, type CommandPanelCommandContext } from "./service.ts";
-import { composeInsertion } from "./paths.ts";
+import { composeInsertion, fromAbsolutePath } from "./paths.ts";
 import { rankRows } from "./ranking.ts";
 import type { PanelDomSlice, PanelPrimitives, ReactSlice } from "./react.ts";
 import { catalogRows, newestSession, shortcutRows, withConfirmLabel, withShortcutHints, workspaceRowKey, type PanelRow } from "./rows.ts";
@@ -513,6 +513,20 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
       if ((snapshot.byId[id]?.retainedBy?.mainView ?? 0) > 0) return id;
     }
     return null;
+  }
+
+  /**
+   * The working directory of the session on screen.
+   *
+   * Empty when no session is known, which reads as "no workspace to spell
+   * against" rather than as the process directory: a path must never be
+   * rewritten from a directory the reader is not in.
+   */
+  function currentSessionCwd(): string {
+    const id = currentSessionId();
+    const sessions = services.sessions();
+    if (id === null || sessions === undefined) return "";
+    return sessions.list.getSnapshot().byId[id]?.cwd ?? "";
   }
 
   /** The live composer facade for a session, or null when it is not mounted. */
@@ -1478,6 +1492,13 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     const link = row.action.kind === "insert-path" ? row.action.link : undefined;
     if (row.origin === "filesystem" && row.action.kind === "insert-path") {
       const absolute = row.action.absolutePath;
+      // A filesystem hit can still sit under the session's own directory: the
+      // palette lists it in full, but the file view addresses it from the
+      // workspace root, and one file must not become two tabs.
+      const relative = fromAbsolutePath(currentSessionCwd(), absolute);
+      if (relative !== undefined) {
+        return { focus: `path:${relative}`, absolutePath: absolute, addressPath: relative, link };
+      }
       return { focus: `abs:${absolute}`, absolutePath: absolute, addressPath: absolute, link };
     }
     const path = focusPath(row);

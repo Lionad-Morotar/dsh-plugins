@@ -1558,7 +1558,9 @@ describe("external modes", () => {
     h.verbs.treeInto();
     await vi.waitFor(() => expect(h.store.getSnapshot().rows.map(row => row.key)).toEqual([file.key]));
     h.verbs.revealActive();
-    expect(h.workbench.viewFocus.request).toHaveBeenCalledWith("fs-explorer", `abs:${SESSION_A.cwd}/docs/todo.md`);
+    // The favorite sits under the session cwd, so it opens as the workspace
+    // path: the same file the tree lists, not a second absolute-spelt tab.
+    expect(h.workbench.viewFocus.request).toHaveBeenCalledWith("fs-explorer", "path:docs/todo.md");
     expect(h.store.getSnapshot().open).toBe(false);
 
     expect(commandPanel(h).open("fav")).toBe(true);
@@ -1570,7 +1572,7 @@ describe("external modes", () => {
     await vi.waitFor(() => expect(h.store.getSnapshot().rows.map(row => row.key)).toEqual([file.key]));
     h.verbs.openInSidebar();
     await vi.waitFor(() => expect(h.sidebar.openResource).toHaveBeenCalledWith(
-      `dsh-resource://file/session/${SESSION_A.id}/${SESSION_A.cwd}/docs/todo.md`,
+      `dsh-resource://file/session/${SESSION_A.id}/docs/todo.md`,
       { kind: "text" },
     ));
     expect(commandPanel(h).open("fav")).toBe(true);

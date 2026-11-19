@@ -286,6 +286,15 @@ export interface WorkspaceCapabilities {
 export interface WorkspacePathInfo {
   /** Canonical absolute path in the session's execution world. */
   readonly absolutePath: string;
+  /**
+   * The same path spelled from the workspace root, with `/` separators.
+   *
+   * Present exactly when the path resolves inside the workspace, which is a
+   * different question from how the caller wrote it: a file under the root can
+   * arrive in full and still belongs to the workspace channel, where a listing
+   * and a tree row exist for it. The root itself spells as the empty string.
+   */
+  readonly relativePath?: string;
   readonly type: "file" | "directory" | "other";
   readonly exists: boolean;
 }

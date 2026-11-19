@@ -9,6 +9,7 @@ import {
   isTypedAbsolutePath,
   separatorOf,
   tildeForm,
+  fromAbsolutePath,
   toAbsolutePath,
 } from "../src/client/paths.ts";
 
@@ -179,5 +180,24 @@ describe("escapesWorkspace", () => {
     expect(escapesWorkspace("./src")).toBe(false);
     expect(escapesWorkspace("src")).toBe(false);
     expect(escapesWorkspace("")).toBe(false);
+  });
+});
+
+describe("fromAbsolutePath", () => {
+  const cwd = "/Users/lionad/Github/86Links/86links-2027";
+
+  it("answers the workspace spelling of a file written in full", () => {
+    expect(fromAbsolutePath(cwd, `${cwd}/.planning/wayfinder/map.md`)).toBe(".planning/wayfinder/map.md");
+  });
+
+  it("answers undefined outside the workspace, so the caller keeps the absolute spelling", () => {
+    expect(fromAbsolutePath(cwd, "/Users/lionad/.claude/skills/x.md")).toBeUndefined();
+    // A sibling whose name merely starts with the same letters is not inside.
+    expect(fromAbsolutePath(cwd, `${cwd}-old/map.md`)).toBeUndefined();
+  });
+
+  it("answers undefined for the workspace root itself, which no file row names", () => {
+    expect(fromAbsolutePath(cwd, cwd)).toBeUndefined();
+    expect(fromAbsolutePath(cwd, `${cwd}/`)).toBeUndefined();
   });
 });

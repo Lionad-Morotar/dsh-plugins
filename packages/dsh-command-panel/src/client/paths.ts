@@ -100,6 +100,34 @@ export function toAbsolutePath(cwd: string, target: string): string {
   return joined === "" ? `${root}${separator}` : `${root}${separator}${joined}`;
 }
 
+/**
+ * Spell an absolute path from the session's working directory when it sits
+ * underneath it.
+ *
+ * Two spellings of one file must not become two tabs: the palette lists a
+ * filesystem hit with its full path, while the tree and the file view address
+ * the same file from the workspace root. This is the inverse of
+ * {@link toAbsolutePath} and uses the same separator folding.
+ *
+ * @param cwd - absolute working directory of the session, or an empty string.
+ * @param target - an absolute path, as the filesystem listing wrote it.
+ * @returns the workspace-relative spelling, or undefined when the target is the
+ *   cwd itself or lies outside it.
+ */
+export function fromAbsolutePath(cwd: string, target: string): string | undefined {
+  if (cwd === "") return undefined;
+  const slash = (value: string): string => value.replace(/\\/gu, "/").replace(/\/+$/u, "");
+  const root = slash(cwd);
+  const path = slash(target);
+  if (root === "" || path === root) return undefined;
+  // Case-insensitive only where the platform is: a POSIX root that differs in
+  // case is a different directory, so folding it here would invent a match.
+  const compared = separatorOf(cwd) === "\\" ? path.toLowerCase() : path;
+  const prefix = separatorOf(cwd) === "\\" ? root.toLowerCase() : root;
+  if (!compared.startsWith(`${prefix}/`)) return undefined;
+  return path.slice(root.length + 1);
+}
+
 /** Characters that already separate a path from prose, so no padding is needed. */
 const OPENERS = "(（[{【「『\"'`";
 const CLOSERS = ")]}）】」』\"'`";

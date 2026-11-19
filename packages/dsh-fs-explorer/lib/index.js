@@ -288,13 +288,26 @@ async function resolveInside(deps, requestPath, signal) {
     return failureOf2(error);
   }
 }
+function relativeInside(rootAbsolute, absolutePath) {
+  const slashed = (value) => value.replace(/\\/gu, "/").replace(/\/+$/u, "");
+  const root = slashed(rootAbsolute);
+  const target = slashed(absolutePath);
+  if (target === root) return "";
+  if (root === "") return target.replace(/^\/+/u, "");
+  return target.startsWith(`${root}/`) ? target.slice(root.length + 1) : void 0;
+}
 async function describeWorkspacePath(deps, request, signal) {
   const resolved = await resolveInside(deps, request?.path, signal);
   if ("ok" in resolved) return resolved;
   try {
     const info = await deps.fs.stat(resolved.target, signal);
+    const relative = relativeInside(
+      deps.fs.processPath?.(resolved.root) ?? resolved.root.displayPath,
+      resolved.absolutePath
+    );
     const described = {
       absolutePath: resolved.absolutePath,
+      ...relative === void 0 ? {} : { relativePath: relative },
       type: info?.type ?? "other",
       exists: info !== void 0
     };

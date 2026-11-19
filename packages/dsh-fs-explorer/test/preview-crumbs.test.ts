@@ -327,6 +327,34 @@ describe("PreviewCrumbs", () => {
       expect(host.querySelector('[data-testid="fs-preview-crumb-head"]')?.textContent).toBe(OUTSIDE_DIR);
     });
 
+    it("lists an inside-the-workspace path through the workspace channel, not the external one", async () => {
+      // A file under the root can still arrive spelt in full. The external
+      // channel refuses to list it because there is nothing external about it,
+      // and that refusal is not a dead end: the workspace listing already owns
+      // this directory.
+      const external = channelFor(() => ({
+        ok: false as const,
+        error: { code: "inside-workspace", message: `${OUTSIDE_DIR} resolves inside the session workspace` },
+      }));
+      const files = {
+        list: vi.fn(async () => ({
+          path: OUTSIDE_DIR,
+          entries: [entry("create-pelican-test", "directory")],
+          truncated: false,
+        })),
+      };
+      await mount({
+        path: OUTSIDE,
+        sessionId: "s1",
+        external,
+        files: files as unknown as PreviewCrumbsProps["files"],
+      });
+      await click(crumbs()[4] as HTMLElement);
+      expect(files.list).toHaveBeenCalledWith("s1", OUTSIDE_DIR);
+      expect(names()).toEqual(["create-pelican-test"]);
+      expect(host.querySelector('[data-testid="fs-preview-crumb-error"]')).toBeNull();
+    });
+
     it("offers the grant button when the host answers needs-authorization", async () => {
       const external = channelFor(() => ({
         ok: false as const,

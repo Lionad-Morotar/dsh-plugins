@@ -860,7 +860,8 @@ export function createFsExplorerView({
       (editable ?? body).focus({ preventScroll: true });
     }, []);
 
-    const openRequest = useCallback(
+    /** Put one resolved target on the panel stack and take the arriving gesture. */
+    const openResolved = useCallback(
       (path: string, line: number, absolute: boolean, revision?: string, lineEnd?: number): void => {
         stack.open(path, line, absolute, revision, lineEnd);
         if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => focusOpenedPanel());
@@ -874,6 +875,45 @@ export function createFsExplorerView({
         setQuoteRequest({ key, from: line, to: lineEnd ?? line, nonce: quoteNonce.current });
       },
       [stack, focusOpenedPanel],
+    );
+
+    /**
+     * Open a file, spelling an absolute path the way this workspace spells it.
+     *
+     * A caller outside the tree hands the path it was given, and a file under
+     * the workspace root can arrive in full: the palette row carries its own
+     * absolute path, and prose links may quote one. Opening that spelling puts
+     * a second tab beside the same file, points the toolbar at a directory the
+     * external channel refuses to list, and loses the row the tree could have
+     * selected. So an absolute target asks the workspace channel where it
+     * actually sits and accepts the relative answer; outside the workspace the
+     * refusal leaves the path as written.
+     * @param path - the path the caller asked for.
+     * @param line - first line to reveal.
+     * @param absolute - whether the caller spelt a filesystem path.
+     * @param revision - commit object id when the request names a commit version.
+     * @param lineEnd - last line of a range, when the request quoted one.
+     */
+    const openRequest = useCallback(
+      (path: string, line: number, absolute: boolean, revision?: string, lineEnd?: number): void => {
+        if (!absolute || revision !== undefined || sessionId === undefined || resolveWorkspace === undefined) {
+          openResolved(path, line, absolute, revision, lineEnd);
+          return;
+        }
+        const face = resolveWorkspace(sessionId);
+        void Promise.resolve(face.info(sessionId, path)).then(
+          outcome => {
+            const relative = outcome.ok ? outcome.info.relativePath : undefined;
+            if (relative === undefined) {
+              openResolved(path, line, absolute, revision, lineEnd);
+              return;
+            }
+            openResolved(relative, line, false, revision, lineEnd);
+          },
+          () => openResolved(path, line, absolute, revision, lineEnd),
+        );
+      },
+      [openResolved, resolveWorkspace, sessionId],
     );
 
     /**

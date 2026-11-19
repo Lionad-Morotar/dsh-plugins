@@ -236,6 +236,27 @@ async function resolveInside(
 }
 
 /**
+ * Spell an absolute path from a root that is proven to contain it.
+ *
+ * Containment is the caller's answer, already settled through the backend's own
+ * `contains`; this only rewrites the spelling. Both sides are compared with `/`
+ * separators because a Windows backend reports backslashes. A prefix that does
+ * not line up (a backend whose two spellings disagree) yields undefined rather
+ * than a guess, so the caller reports the absolute path only.
+ * @param rootAbsolute - the workspace root as the backend spells it.
+ * @param absolutePath - the target as the backend spells it.
+ * @returns the path from the root, `""` for the root itself, or undefined when the two do not line up.
+ */
+export function relativeInside(rootAbsolute: string, absolutePath: string): string | undefined {
+  const slashed = (value: string): string => value.replace(/\\/gu, "/").replace(/\/+$/u, "");
+  const root = slashed(rootAbsolute);
+  const target = slashed(absolutePath);
+  if (target === root) return "";
+  if (root === "") return target.replace(/^\/+/u, "");
+  return target.startsWith(`${root}/`) ? target.slice(root.length + 1) : undefined;
+}
+
+/**
  * Describe one workspace path: where it is, what it is, whether it exists.
  *
  * An absent path is a successful answer with `exists: false`, not a failure:
@@ -256,8 +277,13 @@ export async function describeWorkspacePath(
   if ("ok" in resolved) return resolved;
   try {
     const info = await deps.fs.stat(resolved.target, signal);
+    const relative = relativeInside(
+      deps.fs.processPath?.(resolved.root) ?? resolved.root.displayPath,
+      resolved.absolutePath,
+    );
     const described: WorkspacePathInfo = {
       absolutePath: resolved.absolutePath,
+      ...(relative === undefined ? {} : { relativePath: relative }),
       type: info?.type ?? "other",
       exists: info !== undefined,
     };

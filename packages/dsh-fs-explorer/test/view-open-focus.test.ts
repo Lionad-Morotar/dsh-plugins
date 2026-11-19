@@ -186,3 +186,54 @@ describe("a failed panel that comes back", () => {
     expect(calls).toBeGreaterThan(1);
   });
 });
+
+describe("an absolute path inside the workspace", () => {
+  let host: HTMLDivElement;
+  let root: Root | undefined;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.append(host);
+  });
+
+  afterEach(async () => {
+    if (root !== undefined) {
+      const current = root;
+      root = undefined;
+      await act(async () => current.unmount());
+    }
+    host.remove();
+  });
+
+  it("opens under its workspace spelling, so the tab is not a second copy of the file", async () => {
+    const workspace = {
+      capabilities: async () => ({ ok: true as const, capabilities: { fileManager: null, canReveal: false } }),
+      info: async () => ({
+        ok: true as const,
+        info: { absolutePath: "/repo/beta.txt", relativePath: "beta.txt", type: "file" as const, exists: true },
+      }),
+      reveal: async () => ({ ok: true as const }),
+    };
+    const View = createFsExplorerView({
+      workbench,
+      version: 1,
+      t,
+      files: () => files,
+      status: () => undefined,
+      workspace: () => workspace,
+    });
+    root = createRoot(host);
+    await act(async () => {
+      root?.render(
+        createElement(View, {
+          sessionId: "s1",
+          viewRequest: { view: "fs-explorer", focus: "abs:/repo/beta.txt" },
+        }),
+      );
+    });
+    await settle(host, () => host.querySelector('[data-testid="fs-preview-body"]') !== null);
+    const tab = host.querySelector('[data-testid="fs-tab"]');
+    expect(tab?.getAttribute("data-path")).toBe("beta.txt");
+    expect(host.querySelector('[data-testid="fs-preview-body"]')?.textContent).toContain("body of beta.txt");
+  });
+});

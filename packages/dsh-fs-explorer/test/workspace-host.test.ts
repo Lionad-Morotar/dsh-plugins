@@ -172,7 +172,7 @@ describe("describeWorkspacePath", () => {
     const fs = fakeFs();
     await expect(describeWorkspacePath(deps(fs), { sessionId: "s1", path: "docs/a.md" })).resolves.toEqual({
       ok: true,
-      info: { absolutePath: "/workspace/docs/a.md", type: "file", exists: true },
+      info: { absolutePath: "/workspace/docs/a.md", relativePath: "docs/a.md", type: "file", exists: true },
     });
     expect(fs.resolve).toHaveBeenCalledWith("docs/a.md", { cwd: "/workspace", signal: undefined });
   });
@@ -189,7 +189,7 @@ describe("describeWorkspacePath", () => {
     const fs = fakeFs();
     await expect(describeWorkspacePath(deps(fs), { sessionId: "s1", path: "docs/gone.md" })).resolves.toEqual({
       ok: true,
-      info: { absolutePath: "/workspace/docs/gone.md", type: "other", exists: false },
+      info: { absolutePath: "/workspace/docs/gone.md", relativePath: "docs/gone.md", type: "other", exists: false },
     });
   });
 
@@ -197,6 +197,29 @@ describe("describeWorkspacePath", () => {
     const fs = fakeFs();
     await describeWorkspacePath(deps(fs), { sessionId: "s1", path: "/workspace/docs/a.md" });
     expect(fs.resolve).toHaveBeenCalledWith("/workspace/docs/a.md", { cwd: "/workspace", signal: undefined });
+  });
+
+  it("names the workspace-relative spelling of a path written in full", async () => {
+    const fs = fakeFs();
+    await expect(
+      describeWorkspacePath(deps(fs), { sessionId: "s1", path: "/workspace/docs/a.md" }),
+    ).resolves.toEqual({
+      ok: true,
+      info: {
+        absolutePath: "/workspace/docs/a.md",
+        relativePath: "docs/a.md",
+        type: "file",
+        exists: true,
+      },
+    });
+  });
+
+  it("names the root itself as the empty relative path", async () => {
+    const fs = fakeFs(["/workspace"]);
+    await expect(describeWorkspacePath(deps(fs), { sessionId: "s1", path: "/workspace" })).resolves.toEqual({
+      ok: true,
+      info: { absolutePath: "/workspace", relativePath: "", type: "directory", exists: true },
+    });
   });
 
   it("refuses a path outside the workspace", async () => {
