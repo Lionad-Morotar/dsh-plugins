@@ -112,6 +112,9 @@ export function decodePayload(raw: string | null | undefined): ComposerClipboard
       kind: candidate.kind === "image" ? "image" : "file",
     });
   }
+  // A body with nothing to restore would claim the paste and insert nothing,
+  // which looks exactly like a clipboard that was empty. No writer produces it.
+  if (text === "" && attachments.length === 0) return undefined;
   return { text, attachments };
 }
 

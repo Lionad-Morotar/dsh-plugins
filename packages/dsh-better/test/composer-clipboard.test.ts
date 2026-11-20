@@ -62,6 +62,11 @@ describe("structured clipboard flavour", () => {
     expect(decodePayload(JSON.stringify({ text: "", attachments: [] }))).toBeUndefined();
   });
 
+  it("rejects a body with nothing to restore", () => {
+    // Claiming the paste for an empty payload would swallow it silently.
+    expect(decodePayload(JSON.stringify({ v: 1, text: "", attachments: [] }))).toBeUndefined();
+  });
+
   it("keeps only entries that name a path, and fills a missing name from it", () => {
     const body = JSON.stringify({
       v: 1,
