@@ -12,8 +12,8 @@
  * A rebase stops in a directory, not in a sentence: the tests read
  * `.git/rebase-merge` / `.git/rebase-apply` and `REBASE_HEAD` instead of
  * matching git's localized wording. The last block pins the client half: the
- * menu rows, the `--no-ff` default, the history-rewrite warning, and the
- * request the form sends.
+ * menu rows, the fast-forward default and the checked `--no-ff`, the
+ * history-rewrite warning, and the request the form sends.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -488,18 +488,18 @@ describe("the commit menu's integration rows", () => {
 });
 
 describe("the integration form", () => {
-  it("defaults merge to --no-ff and builds both requests", () => {
+  it("defaults merge to fast-forward and builds both requests", () => {
     const merge = createCommitAction("merge", TARGET);
-    expect(merge.noFastForward).toBe(true);
+    expect(merge.noFastForward).toBe(false);
     expect(validateCommitAction(merge, "s1")).toEqual({
       ok: true,
-      request: { sessionId: "s1", operation: "merge", hash: OLDER, noFastForward: true },
+      request: { sessionId: "s1", operation: "merge", hash: OLDER, noFastForward: false },
     });
 
-    const fastForward = editCommitAction(merge, { noFastForward: false });
-    expect(validateCommitAction(fastForward, "s1")).toEqual({
+    const mergeCommit = editCommitAction(merge, { noFastForward: true });
+    expect(validateCommitAction(mergeCommit, "s1")).toEqual({
       ok: true,
-      request: { sessionId: "s1", operation: "merge", hash: OLDER, noFastForward: false },
+      request: { sessionId: "s1", operation: "merge", hash: OLDER, noFastForward: true },
     });
 
     expect(validateCommitAction(createCommitAction("rebase", TARGET), "s1")).toEqual({
@@ -511,7 +511,7 @@ describe("the integration form", () => {
   it("carries the HEAD the form was opened on as a precondition", () => {
     expect(validateCommitAction(createCommitAction("merge", TARGET), "s1", HASH)).toEqual({
       ok: true,
-      request: { sessionId: "s1", operation: "merge", hash: OLDER, noFastForward: true, expectedHead: HASH },
+      request: { sessionId: "s1", operation: "merge", hash: OLDER, noFastForward: false, expectedHead: HASH },
     });
     expect(validateCommitAction(createCommitAction("rebase", TARGET), "s1", HASH)).toEqual({
       ok: true,
@@ -650,7 +650,7 @@ describe("integrating from the commit menu", () => {
     });
   }
 
-  it("sends a --no-ff merge with the HEAD it was opened on, then selects the new head", async () => {
+  it("sends a fast-forward merge by default, then selects the new head", async () => {
     const probe = harness(request => ({
       ok: true,
       outcome: "success",
@@ -668,6 +668,37 @@ describe("integrating from the commit menu", () => {
     expect(host.querySelector('[data-testid="gx-commit-action-name"]')).toBeNull();
     const checkbox = host.querySelector<HTMLInputElement>('[data-testid="gx-commit-action-no-ff"]');
     if (checkbox === null) throw new Error("the no-ff checkbox is missing");
+    expect(checkbox.checked).toBe(false);
+
+    await submit();
+
+    expect(probe.runCalls().filter(call => call.hash === OLDER)).toEqual([
+      { sessionId: "s1", operation: "merge", hash: OLDER, noFastForward: false, expectedHead: HASH },
+    ]);
+    expect(host.querySelector('[data-testid="gx-commit-action"]')).toBeNull();
+    expect(probe.snapshotCalls()).toBeGreaterThan(before);
+    const selected = rows().find(node => node.dataset.selected === "true");
+    expect(selected?.textContent).toContain("older commit");
+  });
+
+  it("sends --no-ff once the checkbox is checked", async () => {
+    const probe = harness(request => ({
+      ok: true,
+      outcome: "success",
+      operation: request.operation,
+      headBefore: HASH,
+      headAfter: OLDER,
+      conflictedPaths: [],
+    }));
+    await mount(probe.face);
+    await openRow(COMMIT_MENU_WRITE_ACTION.merge);
+
+    const checkbox = host.querySelector<HTMLInputElement>('[data-testid="gx-commit-action-no-ff"]');
+    if (checkbox === null) throw new Error("the no-ff checkbox is missing");
+    await act(async () => {
+      checkbox.click();
+      await flush();
+    });
     expect(checkbox.checked).toBe(true);
 
     await submit();
@@ -675,10 +706,6 @@ describe("integrating from the commit menu", () => {
     expect(probe.runCalls().filter(call => call.hash === OLDER)).toEqual([
       { sessionId: "s1", operation: "merge", hash: OLDER, noFastForward: true, expectedHead: HASH },
     ]);
-    expect(host.querySelector('[data-testid="gx-commit-action"]')).toBeNull();
-    expect(probe.snapshotCalls()).toBeGreaterThan(before);
-    const selected = rows().find(node => node.dataset.selected === "true");
-    expect(selected?.textContent).toContain("older commit");
   });
 
   it("keeps a rebasing form open with the rewrite warning and can send it", async () => {

@@ -398,7 +398,7 @@ export function CommitActionView({
               <input
                 type="checkbox"
                 data-testid="gx-commit-action-no-ff"
-                checked={state.noFastForward !== false}
+                checked={state.noFastForward === true}
                 disabled={submitting}
                 onChange={event => onEdit({ noFastForward: event.currentTarget.checked })}
                 autoFocus

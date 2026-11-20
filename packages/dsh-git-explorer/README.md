@@ -75,7 +75,7 @@
 - 检出此提交：`git switch --detach <hash>` 进入游离 HEAD，不建分支；工作区脏时先自动 stash 再放回，`pop` 冲突保留 stash 条目。它只移 HEAD，不碰任何分支。
 - 拣选此提交：`git cherry-pick`，在当前 HEAD 上生成一个新提交。要求工作区干净且没有未完成的合并 / 变基 / 拣选 / 回退；合并提交必须选主线父（1 到父数，Host 用真实父列表复核）；表单打开时主线父未选择，选好之前提交按钮不可用。冲突保留现场（未合并的索引项与 sentinel），不自动 `--continue` / `--abort`，由读者在终端里继续或中止。空改动按 sentinel 识别后 `--skip` 清序列并回报「已跳过」；其他失败会中止序列并把仓库标成 `unknown`，面板先刷新才允许下一次写。
 - 回退此提交：`git revert --no-edit`，生成反向提交；前置、主线父与冲突口径同拣选。
-- 合入当前分支：`git merge --no-edit`，默认 `--no-ff`，勾掉才允许快进。游离 HEAD、脏工作区、未完成序列都拒绝。冲突保留 `MERGE_HEAD` 与未合并路径；exit 0 但 HEAD 没动报 `noop`，不冒充成功。
+- 合入当前分支：`git merge --no-edit`，默认走 git 自己的判据，能快进就快进；勾「即使可以快进也生成合并提交」才加 `--no-ff`。游离 HEAD、脏工作区、未完成序列都拒绝。冲突保留 `MERGE_HEAD` 与未合并路径；exit 0 但 HEAD 没动报 `noop`，不冒充成功。
 - 变基当前分支到此提交：只跑非交互 `git rebase <hash>`，`-i` 永远不出现，因为本端点没有编辑器可等。会改写本分支的提交哈希，是唯一让旧哈希消失的动作。冲突按 `rebase-merge` / `rebase-apply` 识别并保留现场。游离 HEAD、脏工作区、未完成序列都拒绝。
 - 重置当前分支到此提交：`git reset --soft|--mixed|--hard <hash>`。表单默认 Soft，三档各自写明对 HEAD、索引、工作区的影响：
   - Soft 只移 HEAD；索引与工作区原样保留，原来的改动仍留在暂存区。

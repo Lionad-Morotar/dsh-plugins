@@ -209,9 +209,11 @@ export function createCommitAction(kind: CommitActionKind, target: CommitActionT
     tagKind: "lightweight",
     message: "",
     phase: "editing",
-    // `--no-ff` is on by default: the merge row is reached to record that two
-    // histories joined, which a fast-forward would erase from the graph.
-    ...(kind === "merge" ? { noFastForward: true } : {}),
+    // A merge that can fast-forward does: the row is also how a reader brings
+    // origin's work onto a branch that has not diverged, and a merge commit
+    // there would be one nobody asked for. `--no-ff` stays one click away for
+    // the case where the join itself is what should be recorded.
+    ...(kind === "merge" ? { noFastForward: false } : {}),
     // Soft is the only mode that keeps both the index and the worktree; a form
     // that opened on anything else would put a destructive click one Enter away.
     ...(kind === "reset" ? { resetMode: "soft" as CommitResetMode } : {}),
@@ -479,9 +481,9 @@ function integrateValidation(
       sessionId,
       operation: "merge",
       hash: state.target.hash,
-      // An undefined flag means the checkbox was never touched, which is the
-      // default the form opens on.
-      noFastForward: state.noFastForward !== false,
+      // Only a checked box asks for a merge commit; an untouched one leaves the
+      // decision to git, which fast-forwards whenever the history allows it.
+      noFastForward: state.noFastForward === true,
       ...precondition,
     },
   };
