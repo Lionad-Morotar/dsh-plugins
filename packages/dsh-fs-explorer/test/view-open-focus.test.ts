@@ -237,3 +237,80 @@ describe("an absolute path inside the workspace", () => {
     expect(host.querySelector('[data-testid="fs-preview-body"]')?.textContent).toContain("body of beta.txt");
   });
 });
+
+describe("a panel outside the workspace", () => {
+  let host: HTMLDivElement;
+  let root: Root | undefined;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.append(host);
+  });
+
+  afterEach(async () => {
+    if (root !== undefined) {
+      const current = root;
+      root = undefined;
+      await act(async () => current.unmount());
+    }
+    host.remove();
+  });
+
+  it("opens a sibling from the breadcrumb with its absolute spelling intact", async () => {
+    // The listing answers absolute paths, because that is what an outside
+    // directory is written in. Treating one as a workspace path drops the
+    // leading slash and asks the host about a file that does not exist.
+    const listed = {
+      path: "/Users/lionad/proj",
+      entries: [
+        { name: "a.md", kind: "file" as const },
+        { name: "b.md", kind: "file" as const },
+      ],
+      truncated: false,
+    };
+    const workspace = {
+      capabilities: async () => ({ ok: true as const, capabilities: { fileManager: null, canReveal: false } }),
+      info: async () => ({
+        ok: false as const,
+        error: { code: "outside-workspace" as const, message: "outside" },
+      }),
+      reveal: async () => ({ ok: true as const }),
+      listExternal: async () => ({ ok: true as const, listing: listed }),
+      grantExternal: async () => ({ ok: true as const, listing: listed, target: listed.path }),
+    };
+    const View = createFsExplorerView({
+      workbench,
+      version: 1,
+      t,
+      files: () => files,
+      status: () => undefined,
+      workspace: () => workspace,
+    });
+    root = createRoot(host);
+    await act(async () => {
+      root?.render(
+        createElement(View, {
+          sessionId: "s1",
+          viewRequest: { view: "fs-explorer", focus: "abs:/Users/lionad/proj/a.md" },
+        }),
+      );
+    });
+    await settle(host, () => host.querySelector('[data-testid="fs-preview-body"]') !== null);
+
+    // The file's own crumb asks for its directory, which is where the sibling sits.
+    const crumbs = host.querySelectorAll<HTMLElement>('[data-testid="fs-preview-crumb"]');
+    await act(async () => {
+      crumbs[crumbs.length - 1]?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await settle(host, () => host.querySelector('[data-testid="fs-preview-crumb-peer"]') !== null);
+    const peer = [...host.querySelectorAll<HTMLElement>('[data-testid="fs-preview-crumb-peer"]')].find(
+      element => element.textContent?.includes("b.md") === true,
+    );
+    await act(async () => {
+      peer?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await settle(host, () => document.querySelectorAll('[data-testid="fs-tab"]').length === 2);
+    const paths = [...host.querySelectorAll('[data-testid="fs-tab"]')].map(tab => tab.getAttribute("data-path"));
+    expect(paths).toEqual(["/Users/lionad/proj/a.md", "/Users/lionad/proj/b.md"]);
+  });
+});

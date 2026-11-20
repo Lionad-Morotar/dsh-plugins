@@ -1453,7 +1453,10 @@ export function createFsExplorerView({
           beginEnter(path);
           return;
         }
-        stack.open(path, 1, false);
+        // The flyout of an outside directory lists absolute siblings, and the
+        // panel key must keep that spelling: a workspace path with the leading
+        // slash folded away names a different file that does not exist.
+        stack.open(path, 1, isAbsolutePath(path));
       },
       [beginEnter, stack],
     );
