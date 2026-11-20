@@ -5,10 +5,9 @@
  *     attachments, and their order, without either side guessing;
  *   - the plain-text flavour is usable on its own, because the commonest target
  *     of a copy is not this composer but a shell, an editor or another chat;
- *   - the plain-text reader stays narrow. A paste that mentions a path inside a
- *     sentence is text; only a block that is nothing but absolute paths is a
- *     candidate for rebuilding attachments. Getting this wrong in the loose
- *     direction would swallow ordinary prose;
+ *   - the plain-text flavour is never read back. A path copied from anywhere is
+ *     text; only a payload this composer wrote may rebuild an attachment, or
+ *     pasting a file link would upload the file it names;
  *   - a clipboard body is not trusted because it carries this MIME: every field is
  *     re-validated, since any application on the machine can write that type.
  */
@@ -18,12 +17,12 @@ import {
   COMPOSER_CLIPBOARD_MIME,
   baseName,
   composePlainText,
+  decodeHtmlPayload,
   decodePayload,
   dedupeAttachments,
+  encodeHtmlPayload,
   encodePayload,
-  imageTypeOfPath,
-  isAbsolutePath,
-  parsePathList,
+  readClipboardPayload,
   type ClipboardAttachment,
 } from "../src/client/composer-clipboard.ts";
 
@@ -101,88 +100,45 @@ describe("plain-text flavour", () => {
   });
 });
 
-describe("reading a path list back", () => {
-  it("reads a bare list as a pure attachment paste", () => {
-    expect(parsePathList(`${IMAGE.path}\n${FILE.path}`)).toEqual({
-      text: "",
-      paths: [IMAGE.path, FILE.path],
-    });
-  });
-
-  it("reads the text before the block and keeps the block's order", () => {
-    expect(parsePathList(`看下这两份材料\n\n${IMAGE.path}\n${FILE.path}\n`)).toEqual({
+describe("reading a clipboard", () => {
+  it("reads the structured flavour when the custom MIME survives", () => {
+    const body = encodePayload({ text: "看下这两份材料", attachments: [IMAGE, FILE] });
+    const types = new Map<string, string>([
+      [COMPOSER_CLIPBOARD_MIME, body],
+      ["text/plain", "看下这两份材料\n\n/Users/lionad/Desktop/shot.png"],
+    ]);
+    expect(readClipboardPayload(type => types.get(type) ?? "")).toEqual({
       text: "看下这两份材料",
-      paths: [IMAGE.path, FILE.path],
+      attachments: [IMAGE, FILE],
     });
   });
 
-  it("accepts this composer's own mention spellings", () => {
-    expect(parsePathList(`@${IMAGE.path}\n@"${FILE.path}"`)).toEqual({
-      text: "",
-      paths: [IMAGE.path, FILE.path],
+  it("reads the HTML flavour when the custom MIME was dropped", () => {
+    const html = `<p>看下这两份材料</p>${encodeHtmlPayload({ text: "看下这两份材料", attachments: [IMAGE] })}`;
+    expect(readClipboardPayload(type => (type === "text/html" ? html : ""))).toEqual({
+      text: "看下这两份材料",
+      attachments: [IMAGE],
     });
   });
 
-  it("leaves prose that merely mentions a path alone", () => {
-    expect(parsePathList(`把 ${IMAGE.path} 里的图改一下`)).toBeUndefined();
-    expect(parsePathList(`看下这个文件\n它很重要`)).toBeUndefined();
-    // A sentence that itself starts with `/` is still prose. The whole line is
-    // not a path, so the paste must stay text.
-    expect(
-      parsePathList(
-        '/flow-workflow dev：之前迁移了 flow-polaris 和 flow-dev。现在迁移 flow-release 到 flow-workflow --create "release"。',
-      ),
-    ).toBeUndefined();
+  it("does not read a plain path as a payload", () => {
+    // The regression: a path copied from a terminal, a file link or another chat
+    // is text. Turning it into an attachment uploads bytes the user meant to name.
+    const types = new Map<string, string>([["text/plain", IMAGE.path]]);
+    expect(readClipboardPayload(type => types.get(type) ?? "")).toBeUndefined();
   });
 
-  it("leaves a path that carries a line locator as text", () => {
-    // A copied reference names a line (`path line:14`, or the same inside the
-    // mention quotes). That line is not a filename, so consuming it reports the
-    // file missing and the text never reaches the draft.
-    expect(parsePathList(`"${IMAGE.path} line:14"`)).toBeUndefined();
-    expect(parsePathList(`${IMAGE.path} line:14`)).toBeUndefined();
-    expect(parsePathList(`@"${IMAGE.path} line:14"`)).toBeUndefined();
-    expect(parsePathList(`${IMAGE.path} line:14-30`)).toBeUndefined();
-    expect(parsePathList(`${IMAGE.path} line:1-1`)).toBeUndefined();
-    // A filename that merely contains the word is still one file.
-    expect(parsePathList("/tmp/line:14.txt")).toEqual({ text: "", paths: ["/tmp/line:14.txt"] });
+  it("rejects an HTML body whose marker is malformed", () => {
+    expect(decodeHtmlPayload('<div data-dsh-composer-clipboard="not json" hidden></div>')).toBeUndefined();
+    expect(decodeHtmlPayload('<div data-dsh-composer-clipboard="%E0%A4%A" hidden></div>')).toBeUndefined();
+    expect(decodeHtmlPayload("<p>ordinary markup</p>")).toBeUndefined();
+    expect(decodeHtmlPayload("")).toBeUndefined();
   });
 
-  it("does not treat a relative path as one", () => {
-    expect(parsePathList("src/client/entry.ts")).toBeUndefined();
-  });
-
-  it("reads nothing out of an empty clipboard", () => {
-    expect(parsePathList("")).toBeUndefined();
-  });
-
-  it("stops the block at the first line that is not a path", () => {
-    expect(parsePathList(`第一段\n${IMAGE.path}\n第二段`)).toBeUndefined();
-  });
-
-  it("recognises both platform path styles", () => {
-    expect(isAbsolutePath("/Users/lionad/a.png")).toBe(true);
-    expect(isAbsolutePath("C:\\Users\\lionad\\a.png")).toBe(true);
-    expect(isAbsolutePath("\\\\server\\share\\a.png")).toBe(true);
-    expect(isAbsolutePath("./a.png")).toBe(false);
-    expect(isAbsolutePath("a.png")).toBe(false);
-  });
-
-  it("reads a drive path, a share path, and a hyphenated name as paths", () => {
-    // The prose filter keeps ASCII ":" and a hyphen inside a name. A drive
-    // path, a UNC share, and `foo-bar` are still one path each.
-    expect(parsePathList("C:\\Users\\lionad\\a.png")).toEqual({
-      text: "",
-      paths: ["C:\\Users\\lionad\\a.png"],
-    });
-    expect(parsePathList("\\\\server\\share\\a.png")).toEqual({
-      text: "",
-      paths: ["\\\\server\\share\\a.png"],
-    });
-    expect(parsePathList("/tmp/foo-bar.txt")).toEqual({
-      text: "",
-      paths: ["/tmp/foo-bar.txt"],
-    });
+  it("round-trips through the HTML flavour", () => {
+    const payload = { text: "看下这两份材料", attachments: [IMAGE, FILE] };
+    const html = encodeHtmlPayload(payload);
+    expect(decodeHtmlPayload(html)).toEqual(payload);
   });
 });
 
@@ -203,13 +159,6 @@ describe("rebuilding attachments from a paste", () => {
     // A clipboard screenshot has no path, so it cannot claim any path is a duplicate.
     const result = dedupeAttachments([IMAGE], [""]);
     expect(result.accepted).toEqual([IMAGE]);
-  });
-
-  it("derives the media type a pasted path needs to rebuild as an image", () => {
-    expect(imageTypeOfPath("/a/shot.PNG")).toBe("image/png");
-    expect(imageTypeOfPath("/a/shot.jpeg")).toBe("image/jpeg");
-    expect(imageTypeOfPath("/a/notes.pdf")).toBeUndefined();
-    expect(imageTypeOfPath("/a/no-extension")).toBeUndefined();
   });
 
   it("names a rebuilt attachment from its path", () => {

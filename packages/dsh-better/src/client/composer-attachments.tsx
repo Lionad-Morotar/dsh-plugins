@@ -34,13 +34,11 @@ import { mentionOf } from "./mention.ts";
 
 import {
   COMPOSER_CLIPBOARD_MIME,
-  baseName,
   composePlainText,
-  decodePayload,
   dedupeAttachments,
+  encodeHtmlPayload,
   encodePayload,
-  imageTypeOfPath,
-  parsePathList,
+  readClipboardPayload,
   type ClipboardAttachment,
   type ComposerClipboardPayload,
 } from "./composer-clipboard.ts";
@@ -363,7 +361,12 @@ function Rail({ native: Native, props, deps }: RailProps): ReactNode {
         // editor's own serialization. Not preventing the default keeps the
         // shell's `text/html` flavour intact for rich targets.
         const text = data.getData("text/plain");
-        data.setData(COMPOSER_CLIPBOARD_MIME, encodePayload({ text, attachments: entries }));
+        const payload: ComposerClipboardPayload = { text, attachments: entries };
+        data.setData(COMPOSER_CLIPBOARD_MIME, encodePayload(payload));
+        // The custom MIME is not guaranteed to survive every clipboard hop (a
+        // second DSH window, a remote desktop bridge), so the same payload rides
+        // in the HTML flavour as well. Appending keeps the editor's markup.
+        data.setData("text/html", `${data.getData("text/html")}${encodeHtmlPayload(payload)}`);
         data.setData("text/plain", composePlainText(text, entries.map(entry => entry.path)));
       }
       if (pathless.length > 0) {
@@ -381,10 +384,13 @@ function Rail({ native: Native, props, deps }: RailProps): ReactNode {
       // own intake path, and it is better than anything this listener could do.
       if (Array.from(data.types).includes("Files")) return;
       const readProps = (): ComposerAttachmentsProps => latest.current;
-      const payload = decodePayload(data.getData(COMPOSER_CLIPBOARD_MIME));
-      const parsed = payload === undefined ? parsePathList(data.getData("text/plain")) : undefined;
+      // Only this composer's own payload is claimed. A bare path on the
+      // clipboard is ordinary text — pasting it here must not upload the file
+      // the path names, because mentioning a path and attaching its bytes are
+      // different intents.
+      const payload = readClipboardPayload(type => data.getData(type));
       // Not this surface's paste: leave it to whatever the editor does with it.
-      if (payload === undefined && parsed === undefined) return;
+      if (payload === undefined) return;
       // From here the paste is a draft this surface owns. While a submission is
       // in flight the host freezes the editor, so `insertText` answers false and
       // the payload would disappear without a trace; claim the event and say why
@@ -399,24 +405,7 @@ function Rail({ native: Native, props, deps }: RailProps): ReactNode {
       event.preventDefault();
       event.stopPropagation();
       clear();
-      if (payload !== undefined) {
-        consume(payload, readProps, deps, setNotice, translateRef.current);
-        return;
-      }
-      if (parsed === undefined) return;
-      consume(
-        {
-          text: parsed.text,
-          attachments: parsed.paths.map(path => {
-            const type = imageTypeOfPath(path) ?? "";
-            return { path, name: baseName(path), type, kind: type === "" ? "file" : "image" } as const;
-          }),
-        },
-        readProps,
-        deps,
-        setNotice,
-        translateRef.current,
-      );
+      consume(payload, readProps, deps, setNotice, translateRef.current);
     };
 
     // Keydown is captured on the document, ahead of the composer's own keymap: the
@@ -487,12 +476,15 @@ export function pasteBusyNotice(
 }
 
 /**
- * Copy an attachments-only draft: a bare path list on the clipboard.
+ * Copy an attachments-only draft: paths for other applications, the structured
+ * payload for this composer.
  *
  * Used when the draft has no text, because a `copy` event's `clipboardData` is
- * discarded without a selection. The list is the same shape {@link parsePathList}
- * reads back, so pasting it here rebuilds the attachments and pasting it anywhere
- * else gives a person usable paths.
+ * discarded without a selection. The asynchronous clipboard is the only write
+ * that survives that case, and it cannot carry the custom MIME type — so the
+ * payload rides in the HTML flavour instead, and pasting back here still
+ * rebuilds the attachments exactly. Pasting anywhere else gives a person the
+ * bare path list.
  * @param props - composer props in effect.
  * @param deps - resolved dependencies.
  * @param notify - show a one-line notice.
@@ -505,22 +497,55 @@ function copyPathsOnly(
   translate: Translate,
 ): void {
   const attachments = props.attachments ?? [];
-  const paths: string[] = [];
+  const entries: ClipboardAttachment[] = [];
   let pathless = 0;
   for (const attachment of attachments) {
     const path = deps.pathOf(attachment.file);
-    if (path === "") pathless += 1;
-    else paths.push(path);
+    if (path === "") {
+      pathless += 1;
+      continue;
+    }
+    entries.push({ path, name: attachment.file.name, type: attachment.file.type, kind: attachment.kind });
   }
-  if (paths.length > 0) {
+  if (entries.length > 0) {
     // The gesture that got here is the user activation this call needs; a failure
     // is the browser refusing the write, which the notice reports rather than
     // leaving the clipboard silently unchanged.
-    void globalThis.navigator?.clipboard?.writeText(composePlainText("", paths)).catch(() => {
+    const plain = composePlainText("", entries.map(entry => entry.path));
+    const html = encodeHtmlPayload({ text: "", attachments: entries });
+    void writeClipboard(plain, html).catch(() => {
       notify(translate("attach.copyFailed"));
     });
   }
   if (pathless > 0) notify(translate("attach.copySkipped", { count: String(pathless) }));
+}
+
+/**
+ * Write both flavours through the asynchronous clipboard.
+ *
+ * `ClipboardItem` with `text/html` is supported wherever the composer runs; if
+ * the browser refuses that write (a permission policy, an older engine), the
+ * plain paths are still worth leaving on the clipboard.
+ * @param plain - the path list other applications read.
+ * @param html - the same information plus the structured payload.
+ */
+async function writeClipboard(plain: string, html: string): Promise<void> {
+  const clipboard = globalThis.navigator?.clipboard;
+  if (clipboard === undefined) throw new Error("clipboard unavailable");
+  if (typeof globalThis.ClipboardItem === "function" && typeof clipboard.write === "function") {
+    try {
+      await clipboard.write([
+        new globalThis.ClipboardItem({
+          "text/plain": new Blob([plain], { type: "text/plain" }),
+          "text/html": new Blob([html], { type: "text/html" }),
+        }),
+      ]);
+      return;
+    } catch {
+      // Fall through: the path list alone is a useful, honest result.
+    }
+  }
+  await clipboard.writeText(plain);
 }
 
 /**

@@ -9,21 +9,31 @@
  * what their media types were, and where the text ended — so it can rebuild the
  * draft without guessing.
  *
- * One clipboard, two flavours:
+ * Three flavours, and only two of them are read back:
  *
  *   - `text/plain` is the text followed by the paths, one per line, so a paste
- *     anywhere else yields something a person can act on;
+ *     anywhere else yields something a person can act on. It is export-only: a
+ *     path on the clipboard is a path, no matter which application put it there,
+ *     and turning it into an attachment would upload bytes the user meant to
+ *     mention. That is also why a bare path list is never read back;
  *   - {@link COMPOSER_CLIPBOARD_MIME} is the exact payload this composer reads
  *     back. It is authoritative when present, which is what keeps the plain text
  *     from having to be parsed unambiguously — the ambiguity is real (a draft may
- *     legitimately end with a path), and resolving it by heuristic would make
- *     same-application copy lossy.
+ *     legitimately end with a path);
+ *   - `text/html` carries the same payload in a hidden attribute. A draft made
+ *     only of attachments has no selection, so its copy event's `clipboardData`
+ *     is discarded and the write has to go through the asynchronous clipboard —
+ *     which cannot carry a custom MIME type. The HTML flavour is what keeps that
+ *     case round-tripping.
  *
  * Nothing here touches the DOM or React, so the format can be tested on its own.
  */
 
 /** The custom clipboard type this composer writes and reads back. */
 export const COMPOSER_CLIPBOARD_MIME = "application/x-dsh-composer+json";
+
+/** Attribute carrying the structured payload inside the HTML flavour. */
+export const COMPOSER_CLIPBOARD_HTML_ATTRIBUTE = "data-dsh-composer-clipboard";
 
 /** Version of the structured payload; a reader rejects anything else. */
 const PAYLOAD_VERSION = 1;
@@ -46,27 +56,8 @@ export interface ComposerClipboardPayload {
   readonly attachments: readonly ClipboardAttachment[];
 }
 
-/** A path list read out of plain text, with the text that preceded it. */
-export interface ParsedPathList {
-  readonly text: string;
-  readonly paths: readonly string[];
-}
-
-/** Media types the composer treats as image attachments, by extension. */
-const IMAGE_TYPES: Readonly<Record<string, string>> = Object.freeze({
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  webp: "image/webp",
-  gif: "image/gif",
-  bmp: "image/bmp",
-  svg: "image/svg+xml",
-  avif: "image/avif",
-  heic: "image/heic",
-  heif: "image/heif",
-  tif: "image/tiff",
-  tiff: "image/tiff",
-});
+/** Read one clipboard type, as `DataTransfer.getData` does. */
+export type ClipboardTypeReader = (type: string) => string;
 
 /**
  * Serialize the structured flavour.
@@ -125,11 +116,57 @@ export function decodePayload(raw: string | null | undefined): ComposerClipboard
 }
 
 /**
+ * Compose the HTML flavour: the payload in a hidden attribute.
+ *
+ * The fragment is appended to whatever markup the editor already wrote, so the
+ * rich representation another application receives is unchanged. Percent
+ * encoding keeps quotes, angle brackets and non-ASCII text out of the attribute
+ * without a second escaping scheme.
+ * @param payload - text and attachments as copied.
+ * @returns an HTML fragment carrying the same payload.
+ */
+export function encodeHtmlPayload(payload: ComposerClipboardPayload): string {
+  return `<div ${COMPOSER_CLIPBOARD_HTML_ATTRIBUTE}="${encodeURIComponent(encodePayload(payload))}" hidden></div>`;
+}
+
+/**
+ * Read the structured payload out of the HTML flavour.
+ * @param html - clipboard `text/html` body, or the empty string when absent.
+ * @returns the payload, or undefined when the markup carries none.
+ */
+export function decodeHtmlPayload(html: string | null | undefined): ComposerClipboardPayload | undefined {
+  if (typeof html !== "string" || html === "") return undefined;
+  const pattern = new RegExp(`${COMPOSER_CLIPBOARD_HTML_ATTRIBUTE}="([^"]*)"`, "u");
+  const match = pattern.exec(html);
+  if (match === null) return undefined;
+  let encoded = "";
+  try {
+    encoded = decodeURIComponent(match[1] ?? "");
+  } catch {
+    return undefined;
+  }
+  return decodePayload(encoded);
+}
+
+/**
+ * Read a clipboard as one of this composer's payloads.
+ *
+ * This is the only entry the paste handler uses, and it deliberately does not
+ * look at `text/plain`. A bare path list is indistinguishable from a user
+ * pasting a link, and the difference between "attach this file" and "mention
+ * this path" is the user's intent, not a line shape the composer can guess.
+ * @param read - clipboard reader, one call per type.
+ * @returns the payload, or undefined when the clipboard is not this composer's.
+ */
+export function readClipboardPayload(read: ClipboardTypeReader): ComposerClipboardPayload | undefined {
+  return decodePayload(read(COMPOSER_CLIPBOARD_MIME)) ?? decodeHtmlPayload(read("text/html"));
+}
+
+/**
  * Compose the plain-text flavour: the text, then one path per line.
  *
  * A blank line separates the two blocks, and it is omitted when the text is
- * empty so a pure-attachment copy is a bare path list — the shape
- * {@link parsePathList} reads back.
+ * empty so a pure-attachment copy is a bare path list.
  * @param text - the selected text, as the editor serialized it.
  * @param paths - absolute paths of the copied attachments, in draft order.
  * @returns the clipboard text.
@@ -140,100 +177,6 @@ export function composePlainText(text: string, paths: readonly string[]): string
   if (text === "") return block;
   // A text that already ends in a newline would otherwise leave two blank lines.
   return `${text.replace(/\n+$/u, "")}\n\n${block}`;
-}
-
-/**
- * Read a plain-text clipboard body as a path list.
- *
- * This is the cross-application entry: a path copied out of this composer, or a
- * path list typed into an editor, pasted back here. The rule is deliberately
- * narrow — every non-empty line must look like one absolute path and nothing
- * else — because the alternative is silently swallowing ordinary text that
- * happens to mention a file. The caller still verifies each path exists before
- * consuming the paste; this only decides whether the paste is a candidate.
- * @param raw - plain-text clipboard body.
- * @returns the text before the path block and the candidate paths, or undefined.
- */
-export function parsePathList(raw: string): ParsedPathList | undefined {
-  if (raw === "") return undefined;
-  const lines = raw.split("\n");
-  const paths: string[] = [];
-  let cut = lines.length;
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const line = lines[index] ?? "";
-    if (line.trim() === "") {
-      // Trailing blank lines are part of the block; a blank line further up ends it.
-      if (paths.length > 0) {
-        cut = index;
-        continue;
-      }
-      continue;
-    }
-    const path = pathOfLine(line);
-    if (path === undefined) break;
-    paths.unshift(path);
-    cut = index;
-  }
-  if (paths.length === 0) return undefined;
-  const text = lines.slice(0, cut).join("\n").replace(/\n+$/u, "");
-  return { text, paths };
-}
-
-/**
- * Strip the wrapping a path may arrive with and require it to be absolute.
- * @param line - one clipboard line.
- * @returns the absolute path, or undefined when the line is not one.
- */
-function pathOfLine(line: string): string | undefined {
-  let candidate = line.trim();
-  // `@path` and `@"path"` are this composer's own mention spellings, so a copied
-  // reference pastes back as the file it names rather than as text.
-  if (candidate.startsWith("@")) candidate = candidate.slice(1);
-  if (candidate.startsWith("\"") && candidate.endsWith("\"") && candidate.length > 1) {
-    candidate = candidate.slice(1, -1);
-  }
-  if (candidate === "") return undefined;
-  if (!isAbsolutePath(candidate)) return undefined;
-  // A control character cannot survive as a filename, so the line is not a path.
-  if (/[\u0000-\u001f\u007f]/u.test(candidate)) return undefined;
-  // Spaces belong to a filename (`notes with space.pdf`). Sentence punctuation,
-  // an interior quote, or a shell flag do not: the line is then prose that only
-  // starts like a path, and consuming it would drop the text. ASCII `:` stays
-  // legal so a drive path (`C:\...`) is still one path.
-  if (
-    /["\u2018\u2019\u201c\u201d\u300c\u300d\u300e\u300f\u3002\uff01\uff1f\uff1b\uff1a\uff0c\u3001\u2026*?;<>|&$`!#=]/u.test(
-      candidate,
-    )
-  ) {
-    return undefined;
-  }
-  if (/(?:^|\s)-{1,2}\S/u.test(candidate)) return undefined;
-  // A trailing `line:14` or `line:14-30` is a locator copied alongside a path,
-  // the same idea as the `:24` a file link carries. It is never part of the
-  // filename, so the line is prose and the paste keeps it as text instead of
-  // reporting a file that does not exist.
-  if (/ line:\d+(?:-\d+)?$/u.test(candidate)) return undefined;
-  return candidate;
-}
-
-/**
- * Whether a string is an absolute path on either platform style.
- * @param value - candidate path.
- * @returns whether it is rooted.
- */
-export function isAbsolutePath(value: string): boolean {
-  return value.startsWith("/") || /^[A-Za-z]:[/\\]/u.test(value) || value.startsWith("\\\\");
-}
-
-/**
- * The media type implied by a path's extension.
- * @param path - absolute path.
- * @returns the image media type, or undefined for a non-image path.
- */
-export function imageTypeOfPath(path: string): string | undefined {
-  const match = /\.([A-Za-z0-9]+)$/u.exec(path);
-  if (match === null) return undefined;
-  return IMAGE_TYPES[match[1]?.toLowerCase() ?? ""];
 }
 
 /**
