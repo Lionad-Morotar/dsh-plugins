@@ -37,6 +37,7 @@ import {
   composePlainText,
   dedupeAttachments,
   encodeHtmlPayload,
+  encodeHtmlText,
   encodePayload,
   readClipboardPayload,
   type ClipboardAttachment,
@@ -512,7 +513,10 @@ function copyPathsOnly(
     // is the browser refusing the write, which the notice reports rather than
     // leaving the clipboard silently unchanged.
     const plain = composePlainText("", entries.map(entry => entry.path));
-    const html = encodeHtmlPayload({ text: "", attachments: entries });
+    // A rich target pastes the HTML flavour and not the plain text, so that half
+    // has to carry the paths too — otherwise copying an attachments-only draft
+    // and pasting it into a note or a document lands nothing at all.
+    const html = `${encodeHtmlText(plain)}${encodeHtmlPayload({ text: "", attachments: entries })}`;
     void writeClipboard(plain, html).catch(() => {
       notify(translate("attach.copyFailed"));
     });

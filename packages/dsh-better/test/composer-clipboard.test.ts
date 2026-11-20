@@ -21,6 +21,7 @@ import {
   decodePayload,
   dedupeAttachments,
   encodeHtmlPayload,
+  encodeHtmlText,
   encodePayload,
   readClipboardPayload,
   type ClipboardAttachment,
@@ -144,6 +145,24 @@ describe("reading a clipboard", () => {
     const payload = { text: "看下这两份材料", attachments: [IMAGE, FILE] };
     const html = encodeHtmlPayload(payload);
     expect(decodeHtmlPayload(html)).toEqual(payload);
+  });
+});
+
+describe("the HTML flavour", () => {
+  it("renders the paths visibly, because a rich target pastes that half", () => {
+    // An attachments-only copy writes both flavours; a note, a document or
+    // another chat takes the HTML one. With only the hidden payload in it the
+    // paste lands empty, which is the one thing the plain path list never did.
+    const html = `${encodeHtmlText(IMAGE.path)}${encodeHtmlPayload({ text: "", attachments: [IMAGE] })}`;
+    expect(html.startsWith(`<pre>${IMAGE.path}</pre>`)).toBe(true);
+    expect(readClipboardPayload(type => (type === "text/html" ? html : ""))).toEqual({
+      text: "",
+      attachments: [IMAGE],
+    });
+  });
+
+  it("escapes markup a filename could carry", () => {
+    expect(encodeHtmlText("/tmp/a<b>&c.png")).toBe("<pre>/tmp/a&lt;b&gt;&amp;c.png</pre>");
   });
 });
 

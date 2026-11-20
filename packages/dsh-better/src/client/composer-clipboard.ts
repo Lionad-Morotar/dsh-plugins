@@ -133,6 +133,22 @@ export function encodeHtmlPayload(payload: ComposerClipboardPayload): string {
 }
 
 /**
+ * Compose the visible half of an HTML write: a plain-text block as markup.
+ *
+ * The attachments-only copy goes through the asynchronous clipboard with two
+ * flavours, and a rich target — a note, a document, another chat — pastes the
+ * HTML one and not the plain text. With only the hidden payload in it, the
+ * paste lands empty. `<pre>` keeps the line-per-path shape without a stylesheet
+ * the target might strip.
+ * @param text - plain text a person should see.
+ * @returns an HTML fragment that renders as that text.
+ */
+export function encodeHtmlText(text: string): string {
+  const escaped = text.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;");
+  return `<pre>${escaped}</pre>`;
+}
+
+/**
  * Read the structured payload out of the HTML flavour.
  * @param html - clipboard `text/html` body, or the empty string when absent.
  * @returns the payload, or undefined when the markup carries none.
