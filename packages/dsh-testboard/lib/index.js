@@ -3998,10 +3998,10 @@ var require_resolve_block_map = __commonJS({
       let offset = bm.offset;
       let commentEnd = null;
       for (const collItem of bm.items) {
-        const { start, key, sep: sep2, value } = collItem;
+        const { start, key, sep: sep3, value } = collItem;
         const keyProps = resolveProps.resolveProps(start, {
           indicator: "explicit-key-ind",
-          next: key ?? sep2?.[0],
+          next: key ?? sep3?.[0],
           offset,
           onError,
           parentIndent: bm.indent,
@@ -4015,7 +4015,7 @@ var require_resolve_block_map = __commonJS({
             else if ("indent" in key && key.indent !== bm.indent)
               onError(offset, "BAD_INDENT", startColMsg);
           }
-          if (!keyProps.anchor && !keyProps.tag && !sep2) {
+          if (!keyProps.anchor && !keyProps.tag && !sep3) {
             commentEnd = keyProps.end;
             if (keyProps.comment) {
               if (map.comment)
@@ -4039,7 +4039,7 @@ var require_resolve_block_map = __commonJS({
         ctx.atKey = false;
         if (utilMapIncludes.mapIncludes(ctx, map.items, keyNode))
           onError(keyStart, "DUPLICATE_KEY", "Map keys must be unique");
-        const valueProps = resolveProps.resolveProps(sep2 ?? [], {
+        const valueProps = resolveProps.resolveProps(sep3 ?? [], {
           indicator: "map-value-ind",
           next: value,
           offset: keyNode.range[2],
@@ -4055,7 +4055,7 @@ var require_resolve_block_map = __commonJS({
             if (ctx.options.strict && keyProps.start < valueProps.found.offset - 1024)
               onError(keyNode.range, "KEY_OVER_1024_CHARS", "The : indicator must be at most 1024 chars after the start of an implicit block mapping key");
           }
-          const valueNode = value ? composeNode(ctx, value, valueProps, onError) : composeEmptyNode(ctx, offset, sep2, null, valueProps, onError);
+          const valueNode = value ? composeNode(ctx, value, valueProps, onError) : composeEmptyNode(ctx, offset, sep3, null, valueProps, onError);
           if (ctx.schema.compat)
             utilFlowIndentCheck.flowIndentCheck(bm.indent, value, onError);
           offset = valueNode.range[2];
@@ -4146,7 +4146,7 @@ var require_resolve_end = __commonJS({
       let comment = "";
       if (end) {
         let hasSpace = false;
-        let sep2 = "";
+        let sep3 = "";
         for (const token of end) {
           const { source, type } = token;
           switch (type) {
@@ -4160,13 +4160,13 @@ var require_resolve_end = __commonJS({
               if (!comment)
                 comment = cb;
               else
-                comment += sep2 + cb;
-              sep2 = "";
+                comment += sep3 + cb;
+              sep3 = "";
               break;
             }
             case "newline":
               if (comment)
-                sep2 += source;
+                sep3 += source;
               hasSpace = true;
               break;
             default:
@@ -4209,18 +4209,18 @@ var require_resolve_flow_collection = __commonJS({
       let offset = fc.offset + fc.start.source.length;
       for (let i = 0; i < fc.items.length; ++i) {
         const collItem = fc.items[i];
-        const { start, key, sep: sep2, value } = collItem;
+        const { start, key, sep: sep3, value } = collItem;
         const props = resolveProps.resolveProps(start, {
           flow: fcName,
           indicator: "explicit-key-ind",
-          next: key ?? sep2?.[0],
+          next: key ?? sep3?.[0],
           offset,
           onError,
           parentIndent: fc.indent,
           startOnNewline: false
         });
         if (!props.found) {
-          if (!props.anchor && !props.tag && !sep2 && !value) {
+          if (!props.anchor && !props.tag && !sep3 && !value) {
             if (i === 0 && props.comma)
               onError(props.comma, "UNEXPECTED_TOKEN", `Unexpected , in ${fcName}`);
             else if (i < fc.items.length - 1)
@@ -4274,8 +4274,8 @@ var require_resolve_flow_collection = __commonJS({
             }
           }
         }
-        if (!isMap && !sep2 && !props.found) {
-          const valueNode = value ? composeNode(ctx, value, props, onError) : composeEmptyNode(ctx, props.end, sep2, null, props, onError);
+        if (!isMap && !sep3 && !props.found) {
+          const valueNode = value ? composeNode(ctx, value, props, onError) : composeEmptyNode(ctx, props.end, sep3, null, props, onError);
           coll.items.push(valueNode);
           offset = valueNode.range[2];
           if (isBlock(value))
@@ -4287,7 +4287,7 @@ var require_resolve_flow_collection = __commonJS({
           if (isBlock(key))
             onError(keyNode.range, "BLOCK_IN_FLOW", blockMsg);
           ctx.atKey = false;
-          const valueProps = resolveProps.resolveProps(sep2 ?? [], {
+          const valueProps = resolveProps.resolveProps(sep3 ?? [], {
             flow: fcName,
             indicator: "map-value-ind",
             next: value,
@@ -4298,8 +4298,8 @@ var require_resolve_flow_collection = __commonJS({
           });
           if (valueProps.found) {
             if (!isMap && !props.found && ctx.options.strict) {
-              if (sep2)
-                for (const st of sep2) {
+              if (sep3)
+                for (const st of sep3) {
                   if (st === valueProps.found)
                     break;
                   if (st.type === "newline") {
@@ -4316,7 +4316,7 @@ var require_resolve_flow_collection = __commonJS({
             else
               onError(valueProps.start, "MISSING_CHAR", `Missing , or : between ${fcName} items`);
           }
-          const valueNode = value ? composeNode(ctx, value, valueProps, onError) : valueProps.found ? composeEmptyNode(ctx, valueProps.end, sep2, null, valueProps, onError) : null;
+          const valueNode = value ? composeNode(ctx, value, valueProps, onError) : valueProps.found ? composeEmptyNode(ctx, valueProps.end, sep3, null, valueProps, onError) : null;
           if (valueNode) {
             if (isBlock(value))
               onError(valueNode.range, "BLOCK_IN_FLOW", blockMsg);
@@ -4496,7 +4496,7 @@ var require_resolve_block_scalar = __commonJS({
           chompStart = i + 1;
       }
       let value = "";
-      let sep2 = "";
+      let sep3 = "";
       let prevMoreIndented = false;
       for (let i = 0; i < contentStart; ++i)
         value += lines[i][0].slice(trimIndent) + "\n";
@@ -4513,24 +4513,24 @@ var require_resolve_block_scalar = __commonJS({
           indent = "";
         }
         if (type === Scalar.Scalar.BLOCK_LITERAL) {
-          value += sep2 + indent.slice(trimIndent) + content;
-          sep2 = "\n";
+          value += sep3 + indent.slice(trimIndent) + content;
+          sep3 = "\n";
         } else if (indent.length > trimIndent || content[0] === "	") {
-          if (sep2 === " ")
-            sep2 = "\n";
-          else if (!prevMoreIndented && sep2 === "\n")
-            sep2 = "\n\n";
-          value += sep2 + indent.slice(trimIndent) + content;
-          sep2 = "\n";
+          if (sep3 === " ")
+            sep3 = "\n";
+          else if (!prevMoreIndented && sep3 === "\n")
+            sep3 = "\n\n";
+          value += sep3 + indent.slice(trimIndent) + content;
+          sep3 = "\n";
           prevMoreIndented = true;
         } else if (content === "") {
-          if (sep2 === "\n")
+          if (sep3 === "\n")
             value += "\n";
           else
-            sep2 = "\n";
+            sep3 = "\n";
         } else {
-          value += sep2 + content;
-          sep2 = " ";
+          value += sep3 + content;
+          sep3 = " ";
           prevMoreIndented = false;
         }
       }
@@ -4713,25 +4713,25 @@ var require_resolve_flow_scalar = __commonJS({
         trimBoth = /^[ \t]+|[ \t]+$/g;
       }
       let res = match[1].replace(trimEnd, "");
-      let sep2 = " ";
+      let sep3 = " ";
       let pos = line.lastIndex;
       while (match = line.exec(source)) {
         const lm = match[1].replace(trimBoth, "");
         if (lm === "") {
-          if (sep2 === "\n")
-            res += sep2;
+          if (sep3 === "\n")
+            res += sep3;
           else
-            sep2 = "\n";
+            sep3 = "\n";
         } else {
-          res += sep2 + lm;
-          sep2 = " ";
+          res += sep3 + lm;
+          sep3 = " ";
         }
         pos = line.lastIndex;
       }
       const last = /[ \t]*(.*)/sy;
       last.lastIndex = pos;
       match = last.exec(source);
-      return res + sep2 + (match?.[1] ?? "");
+      return res + sep3 + (match?.[1] ?? "");
     }
     function doubleQuotedValue(source, onError) {
       let res = "";
@@ -5541,14 +5541,14 @@ var require_cst_stringify = __commonJS({
         }
       }
     }
-    function stringifyItem({ start, key, sep: sep2, value }) {
+    function stringifyItem({ start, key, sep: sep3, value }) {
       let res = "";
       for (const st of start)
         res += st.source;
       if (key)
         res += stringifyToken(key);
-      if (sep2)
-        for (const st of sep2)
+      if (sep3)
+        for (const st of sep3)
           res += st.source;
       if (value)
         res += stringifyToken(value);
@@ -6715,18 +6715,18 @@ var require_parser = __commonJS({
         if (this.type === "map-value-ind") {
           const prev = getPrevProps(this.peek(2));
           const start = getFirstKeyStartProps(prev);
-          let sep2;
+          let sep3;
           if (scalar.end) {
-            sep2 = scalar.end;
-            sep2.push(this.sourceToken);
+            sep3 = scalar.end;
+            sep3.push(this.sourceToken);
             delete scalar.end;
           } else
-            sep2 = [this.sourceToken];
+            sep3 = [this.sourceToken];
           const map = {
             type: "block-map",
             offset: scalar.offset,
             indent: scalar.indent,
-            items: [{ start, key: scalar, sep: sep2 }]
+            items: [{ start, key: scalar, sep: sep3 }]
           };
           this.onKeyLine = true;
           this.stack[this.stack.length - 1] = map;
@@ -6879,15 +6879,15 @@ var require_parser = __commonJS({
                 } else if (isFlowToken(it.key) && !includesToken(it.sep, "newline")) {
                   const start2 = getFirstKeyStartProps(it.start);
                   const key = it.key;
-                  const sep2 = it.sep;
-                  sep2.push(this.sourceToken);
+                  const sep3 = it.sep;
+                  sep3.push(this.sourceToken);
                   delete it.key;
                   delete it.sep;
                   this.stack.push({
                     type: "block-map",
                     offset: this.offset,
                     indent: this.indent,
-                    items: [{ start: start2, key, sep: sep2 }]
+                    items: [{ start: start2, key, sep: sep3 }]
                   });
                 } else if (start.length > 0) {
                   it.sep = it.sep.concat(start, this.sourceToken);
@@ -7081,13 +7081,13 @@ var require_parser = __commonJS({
             const prev = getPrevProps(parent);
             const start = getFirstKeyStartProps(prev);
             fixFlowSeqItems(fc);
-            const sep2 = fc.end.splice(1, fc.end.length);
-            sep2.push(this.sourceToken);
+            const sep3 = fc.end.splice(1, fc.end.length);
+            sep3.push(this.sourceToken);
             const map = {
               type: "block-map",
               offset: fc.offset,
               indent: fc.indent,
-              items: [{ start, key: fc, sep: sep2 }]
+              items: [{ start, key: fc, sep: sep3 }]
             };
             this.onKeyLine = true;
             this.stack[this.stack.length - 1] = map;
@@ -7366,16 +7366,22 @@ var require_dist = __commonJS({
 });
 
 // src/index.ts
-import { readFile as readFile5, realpath as realpath2, stat } from "node:fs/promises";
+import { readFile as readFile6, realpath as realpath2, stat } from "node:fs/promises";
 import { readFileSync as readFileSync2, realpathSync } from "node:fs";
-import { join as join6, sep } from "node:path";
+import { join as join7, sep as sep2 } from "node:path";
 
 // src/host/run-engine.ts
-import { readFile, rm } from "node:fs/promises";
+import { readdirSync } from "node:fs";
+import { readFile as readFile3, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join as join3 } from "node:path";
 
-// src/host/vitest.ts
+// src/host/runners.ts
+import { accessSync, constants, statSync } from "node:fs";
+import { readFile as readFile2 } from "node:fs/promises";
+import { delimiter, dirname, isAbsolute, join as join2, relative, resolve, sep } from "node:path";
+
+// src/host/go.ts
 import { posix } from "node:path";
 
 // src/client/model.ts
@@ -7384,11 +7390,296 @@ function packageNameOf(path) {
   return match?.[1] ?? ".";
 }
 
-// src/host/vitest.ts
+// src/host/go.ts
 var SNAPSHOT_VERSION = 2;
+function modulePathOf(goModText) {
+  const match = /^\s*module\s+("[^"]+"|\S+)/mu.exec(goModText);
+  const token = match?.[1];
+  if (token === void 0) return void 0;
+  return token.startsWith('"') ? token.slice(1, -1) : token;
+}
+function createGoLiveState() {
+  return { names: /* @__PURE__ */ new Map(), traces: /* @__PURE__ */ new Map(), messages: /* @__PURE__ */ new Map() };
+}
+function readEvents(chunk) {
+  const events = [];
+  for (const line of chunk.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed === "") continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (typeof parsed !== "object" || parsed === null) continue;
+    const record = parsed;
+    const action = record["Action"];
+    const packagePath = record["Package"];
+    if (typeof action !== "string" || typeof packagePath !== "string") continue;
+    const test = record["Test"];
+    const elapsed = record["Elapsed"];
+    const output = record["Output"];
+    const outputType = record["OutputType"];
+    const failedBuild = record["FailedBuild"];
+    events.push({
+      action,
+      package: packagePath,
+      ...typeof test === "string" ? { test } : {},
+      ...typeof elapsed === "number" && Number.isFinite(elapsed) ? { elapsed } : {},
+      ...typeof output === "string" ? { output } : {},
+      ...outputType === "error" ? { outputIsError: true } : {},
+      ...typeof failedBuild === "string" ? { failedBuild } : {}
+    });
+  }
+  return events;
+}
+function toRelativePath(raw, workspace) {
+  const normalized = raw.split("\\").join("/");
+  const root = workspace.split("\\").join("/").replace(/\/+$/u, "");
+  if (normalized === root) return "";
+  if (normalized.startsWith(`${root}/`)) return normalized.slice(root.length + 1);
+  return normalized;
+}
+function directoryOfPackage(packagePath, modules, workspace) {
+  for (const module of modules) {
+    if (packagePath === module.path) return toRelativePath(module.root, workspace);
+    if (packagePath.startsWith(`${module.path}/`)) {
+      const root = toRelativePath(module.root, workspace);
+      return posix.join(root, packagePath.slice(module.path.length + 1));
+    }
+  }
+  return packagePath;
+}
+function bySpecificity(modules) {
+  return [...modules].sort((left, right) => right.path.length - left.path.length);
+}
+var DECLARATION = /^func\s+(Test\w*|Fuzz\w*|Benchmark\w*)\s*\(/u;
+var CONTEXT_DECLARATIONS = /* @__PURE__ */ new WeakMap();
+function declarationsCacheOf(ctx) {
+  if (ctx.declarations !== void 0) return ctx.declarations;
+  const existing = CONTEXT_DECLARATIONS.get(ctx);
+  if (existing !== void 0) return existing;
+  const created = /* @__PURE__ */ new Map();
+  CONTEXT_DECLARATIONS.set(ctx, created);
+  return created;
+}
+function declarationsOf(dir, ctx) {
+  const cache = declarationsCacheOf(ctx);
+  const cached = cache.get(dir);
+  if (cached !== void 0) return cached;
+  const table = /* @__PURE__ */ new Map();
+  for (const file of ctx.testFilesOf?.(dir) ?? []) {
+    const text = ctx.fileTextOf?.(file);
+    if (text === void 0) continue;
+    const lines = text.split("\n");
+    for (let index = 0; index < lines.length; index += 1) {
+      const match = DECLARATION.exec(lines[index] ?? "");
+      const name2 = match?.[1];
+      if (name2 === void 0 || table.has(name2)) continue;
+      table.set(name2, { file, line: index + 1 });
+    }
+  }
+  cache.set(dir, table);
+  return table;
+}
+var LOCATION = /^\s*(\S+\.go):(\d+):/u;
+function capturedOf(output) {
+  const match = LOCATION.exec(output);
+  const file = match?.[1];
+  const line = match?.[2];
+  if (file === void 0 || line === void 0) return void 0;
+  return { file, line: Number.parseInt(line, 10) };
+}
+function baseNameOf(file) {
+  const segments = file.split(/[\\/]/u);
+  return segments[segments.length - 1] ?? file;
+}
+function placeCaseOf(name2, dir, declarations, trace) {
+  const declared = declarations.get(baseNameOfTest(name2));
+  if (declared === void 0) {
+    return trace === void 0 ? { path: posix.join(dir, "unknown_test.go"), line: 0 } : { path: posix.join(dir, trace.file), line: trace.line };
+  }
+  if (trace === void 0) return { path: declared.file, line: declared.line };
+  const precise = baseNameOf(trace.file) === baseNameOf(declared.file) ? trace.line : declared.line;
+  return { path: declared.file, line: precise };
+}
+function durationOf(event) {
+  return Math.round((event.elapsed ?? 0) * 1e3);
+}
+function baseNameOfTest(name2) {
+  const slash = name2.indexOf("/");
+  return slash === -1 ? name2 : name2.slice(0, slash);
+}
+function isAggregate(name2, names) {
+  const prefix = `${name2}/`;
+  for (const other of names) {
+    if (other.startsWith(prefix)) return true;
+  }
+  return false;
+}
+var KEY_SEPARATOR = "\0";
+function absorbOutput(key, event, traces, messages) {
+  const text = event.output;
+  if (text === void 0) return;
+  const captured = capturedOf(text);
+  if (captured !== void 0) {
+    const previous = traces.get(key);
+    if (previous === void 0 || event.outputIsError === true && !previous.error) {
+      traces.set(key, { ...captured, error: event.outputIsError === true });
+    }
+  }
+  if (event.outputIsError === true) {
+    const trimmed = text.trim();
+    if (trimmed !== "") {
+      const lines = messages.get(key);
+      if (lines === void 0) messages.set(key, [trimmed]);
+      else lines.push(trimmed);
+    }
+  }
+}
+function statusOf(action) {
+  if (action === "pass") return "passed";
+  if (action === "fail") return "failed";
+  if (action === "skip") return "skipped";
+  return void 0;
+}
+function parseGoLive(chunk, ctx) {
+  const events = readEvents(chunk);
+  const modules = bySpecificity(ctx.modules);
+  const emitted = [];
+  for (const event of events) {
+    const test = event.test;
+    if (test === void 0) continue;
+    const key = `${event.package}${KEY_SEPARATOR}${test}`;
+    let names = ctx.live.names.get(event.package);
+    if (names === void 0) {
+      names = /* @__PURE__ */ new Set();
+      ctx.live.names.set(event.package, names);
+    }
+    names.add(test);
+    if (event.action === "output") {
+      absorbOutput(key, event, ctx.live.traces, ctx.live.messages);
+      continue;
+    }
+    const status = statusOf(event.action);
+    if (status === void 0) continue;
+    if (isAggregate(test, names)) continue;
+    const dir = directoryOfPackage(event.package, modules, ctx.workspace);
+    const place = placeCaseOf(test, dir, declarationsOf(dir, ctx), ctx.live.traces.get(key));
+    const messages = ctx.live.messages.get(key);
+    const message = status === "failed" && messages !== void 0 ? messages.join("\n") : void 0;
+    emitted.push({
+      kind: "case",
+      path: place.path,
+      name: test,
+      status,
+      durationMs: durationOf(event),
+      ...message === void 0 || message === "" ? {} : { message }
+    });
+    if (status === "failed") emitted.push({ kind: "failure", path: place.path, name: test });
+  }
+  return emitted;
+}
+function parseGoFinal(raw, ctx) {
+  const events = readEvents(raw);
+  const modules = bySpecificity(ctx.modules);
+  const namesByPackage = /* @__PURE__ */ new Map();
+  const traces = /* @__PURE__ */ new Map();
+  const messages = /* @__PURE__ */ new Map();
+  const packageOutput = /* @__PURE__ */ new Map();
+  for (const event of events) {
+    if (event.test === void 0) {
+      if (event.output !== void 0) {
+        const lines = packageOutput.get(event.package);
+        if (lines === void 0) packageOutput.set(event.package, [event.output]);
+        else lines.push(event.output);
+      }
+      continue;
+    }
+    let names = namesByPackage.get(event.package);
+    if (names === void 0) {
+      names = /* @__PURE__ */ new Set();
+      namesByPackage.set(event.package, names);
+    }
+    names.add(event.test);
+    if (event.action === "output") {
+      absorbOutput(`${event.package}${KEY_SEPARATOR}${event.test}`, event, traces, messages);
+    }
+  }
+  const byGroup = /* @__PURE__ */ new Map();
+  for (const event of events) {
+    const test = event.test;
+    if (test === void 0) continue;
+    const status = statusOf(event.action);
+    if (status === void 0) continue;
+    const names = namesByPackage.get(event.package);
+    if (names !== void 0 && isAggregate(test, names)) continue;
+    const dir = directoryOfPackage(event.package, modules, ctx.workspace);
+    const key = `${event.package}${KEY_SEPARATOR}${test}`;
+    const place = placeCaseOf(test, dir, declarationsOf(dir, ctx), traces.get(key));
+    const failure = status === "failed" ? (messages.get(key) ?? []).join("\n") : "";
+    const entry = {
+      path: place.path,
+      name: test,
+      line: place.line,
+      status,
+      durationMs: durationOf(event),
+      ...failure === "" ? {} : { message: failure }
+    };
+    const groupName = packageNameOf(place.path);
+    let files = byGroup.get(groupName);
+    if (files === void 0) {
+      files = /* @__PURE__ */ new Map();
+      byGroup.set(groupName, files);
+    }
+    const cases = files.get(place.path);
+    if (cases === void 0) files.set(place.path, [entry]);
+    else cases.push(entry);
+  }
+  const packages = [...byGroup.entries()].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0).map(([name2, files]) => ({
+    name: name2,
+    files: [...files.entries()].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0).map(([path, cases]) => ({
+      path,
+      cases: cases.sort(
+        (left, right) => left.line !== right.line ? left.line - right.line : left.name < right.name ? -1 : left.name > right.name ? 1 : 0
+      )
+    }))
+  }));
+  const buildFailures = [];
+  const seenBuild = /* @__PURE__ */ new Set();
+  for (const event of events) {
+    const failed = event.failedBuild;
+    if (failed === void 0 || seenBuild.has(failed)) continue;
+    seenBuild.add(failed);
+    buildFailures.push({ package: failed, message: compilerMessageOf(packageOutput.get(failed) ?? []) });
+  }
+  return {
+    version: SNAPSHOT_VERSION,
+    statusSource: "go",
+    packages,
+    workspace: ctx.workspace,
+    buildFailures,
+    ...ctx.generatedAt === void 0 ? {} : { generatedAt: ctx.generatedAt },
+    ...ctx.wallClockMs === void 0 ? {} : { wallClockMs: ctx.wallClockMs }
+  };
+}
+function compilerMessageOf(lines) {
+  const kept = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed === "" || trimmed.startsWith("# ") || trimmed.startsWith("FAIL")) continue;
+    kept.push(trimmed);
+  }
+  return kept.join("\n");
+}
+
+// src/host/vitest.ts
+import { posix as posix2 } from "node:path";
+var SNAPSHOT_VERSION2 = 2;
 function buildVitestArgv(options) {
   const argv = [
-    posix.join(options.workspace, "node_modules", ".bin", "vitest"),
+    posix2.join(options.workspace, "node_modules", ".bin", "vitest"),
     "run"
   ];
   if (options.scope.kind === "file") argv.push(options.scope.path);
@@ -7415,7 +7706,7 @@ function toStatus(raw) {
   if (raw === "failed") return "failed";
   return "skipped";
 }
-function toRelativePath(raw, workspace) {
+function toRelativePath2(raw, workspace) {
   const normalized = raw.split("\\").join("/");
   const root = workspace.split("\\").join("/").replace(/\/+$/u, "");
   if (normalized === root) return "";
@@ -7430,7 +7721,7 @@ function parseVitestJson(raw, options) {
   for (const file of files) {
     if (typeof file !== "object" || file === null) continue;
     if (typeof file.name !== "string" || file.name === "") continue;
-    const path = toRelativePath(file.name, options.workspace);
+    const path = toRelativePath2(file.name, options.workspace);
     if (path === "") continue;
     const text = options.fileTextOf?.(path);
     const assertions = Array.isArray(file.assertionResults) ? file.assertionResults : [];
@@ -7460,7 +7751,7 @@ function parseVitestJson(raw, options) {
     files: packageFiles.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0)
   }));
   return {
-    version: SNAPSHOT_VERSION,
+    version: SNAPSHOT_VERSION2,
     statusSource: "vitest",
     packages,
     workspace: options.workspace,
@@ -7526,7 +7817,341 @@ function parseVerboseOutput(text) {
   return events;
 }
 
+// src/host/workspace-packages.ts
+var import_yaml = __toESM(require_dist(), 1);
+import { access, readFile, readdir } from "node:fs/promises";
+import { join } from "node:path";
+var CONFIG_NAMES = ["vitest.config.ts", "vitest.config.mts", "vitest.config.js", "vitest.config.mjs", "vitest.config.cts", "vitest.config.cjs"];
+async function configOf(directory) {
+  for (const name2 of CONFIG_NAMES) {
+    const candidate = join(directory, name2);
+    try {
+      await access(candidate);
+      return candidate;
+    } catch {
+      continue;
+    }
+  }
+  return void 0;
+}
+var FALLBACK_GLOBS = ["packages/*"];
+async function readPackageGlobs(workspace) {
+  let raw;
+  try {
+    raw = await readFile(join(workspace, "pnpm-workspace.yaml"), "utf8");
+  } catch {
+    return [...FALLBACK_GLOBS];
+  }
+  let document;
+  try {
+    document = (0, import_yaml.parse)(raw);
+  } catch {
+    return [...FALLBACK_GLOBS];
+  }
+  const packages = document?.packages;
+  if (!Array.isArray(packages)) return [...FALLBACK_GLOBS];
+  const globs = packages.filter((entry) => typeof entry === "string" && entry !== "");
+  return globs.length > 0 ? globs : [...FALLBACK_GLOBS];
+}
+function escapeSegment(segment) {
+  return segment.replace(/[.+^${}()|[\]\\]/gu, "\\$&");
+}
+function segmentMatch(pattern, name2) {
+  return new RegExp(`^${pattern.split("*").map(escapeSegment).join("[^/]*")}$`, "u").test(name2);
+}
+function fullMatch(pattern, parts) {
+  const head = pattern[0];
+  if (head === void 0) return parts.length === 0;
+  if (head === "**") {
+    return fullMatch(pattern.slice(1), parts) || parts.length > 0 && fullMatch(pattern, parts.slice(1));
+  }
+  const first = parts[0];
+  if (first === void 0) return false;
+  return segmentMatch(head, first) && fullMatch(pattern.slice(1), parts.slice(1));
+}
+function couldExtend(pattern, parts) {
+  const head = pattern[0];
+  if (head === void 0) return false;
+  if (head === "**") return true;
+  const first = parts[0];
+  if (first === void 0) return true;
+  return segmentMatch(head, first) && couldExtend(pattern.slice(1), parts.slice(1));
+}
+async function expandPackageGlobs(workspace, globs) {
+  const split = (glob) => glob.split("/").filter((segment) => segment !== "" && segment !== ".");
+  const positives = globs.filter((glob) => !glob.startsWith("!")).map(split);
+  const negatives = globs.filter((glob) => glob.startsWith("!")).map((glob) => split(glob.slice(1)));
+  const found = [];
+  async function visit(directory, parts) {
+    if (parts.length > 0 && positives.some((pattern) => fullMatch(pattern, parts)) && !negatives.some((pattern) => fullMatch(pattern, parts))) {
+      found.push(directory);
+    }
+    if (!positives.some((pattern) => couldExtend(pattern, parts))) return;
+    let entries;
+    try {
+      entries = await readdir(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      await visit(join(directory, entry.name), [...parts, entry.name]);
+    }
+  }
+  await visit(workspace, []);
+  return found.sort();
+}
+async function discoverProjects(workspace) {
+  const directories = await expandPackageGlobs(workspace, await readPackageGlobs(workspace));
+  const projects = [];
+  for (const directory of directories) {
+    try {
+      await access(join(directory, "package.json"));
+    } catch {
+      continue;
+    }
+    const configFile = await configOf(directory);
+    if (configFile !== void 0) {
+      projects.push({ directory, configFile });
+      continue;
+    }
+    try {
+      const manifest = JSON.parse(await readFile(join(directory, "package.json"), "utf8"));
+      const script = manifest.scripts?.test;
+      if (typeof script === "string" && script.includes("vitest")) projects.push({ directory });
+    } catch {
+      continue;
+    }
+  }
+  return projects;
+}
+async function vitestBinaryOf(directory) {
+  const binary = join(directory, "node_modules", ".bin", "vitest");
+  try {
+    await access(binary);
+    return binary;
+  } catch {
+    return void 0;
+  }
+}
+async function resolveVitestBinary(workspace, projects) {
+  const root = await vitestBinaryOf(workspace);
+  if (root !== void 0) return root;
+  for (const project of projects ?? await discoverProjects(workspace)) {
+    const binary = await vitestBinaryOf(project.directory);
+    if (binary !== void 0) return binary;
+  }
+  return void 0;
+}
+
+// src/host/runners.ts
+function createRunnerRunState() {
+  return { go: createGoLiveState(), goDeclarations: /* @__PURE__ */ new Map() };
+}
+function vitestRunner(planned) {
+  return {
+    runner: "vitest",
+    argv: planned.argv,
+    cwd: planned.cwd,
+    cleanup: planned.cleanup,
+    report: "file",
+    livePaths: planned.livePaths,
+    live: (chunk) => parseVerboseOutput(chunk),
+    final: (raw, ctx) => ({
+      snapshot: parseVitestJson(raw, {
+        workspace: ctx.workspace,
+        fileTextOf: ctx.fileTextOf,
+        generatedAt: ctx.generatedAt,
+        wallClockMs: ctx.wallClockMs
+      })
+    })
+  };
+}
+async function testFilterOf(file) {
+  const text = await readFile2(file, "utf8").catch(() => "");
+  const names = [];
+  for (const line of text.split("\n")) {
+    const name2 = /^func\s+(Test\w*|Fuzz\w*|Benchmark\w*)\s*\(/u.exec(line)?.[1];
+    if (name2 !== void 0) names.push(name2);
+  }
+  return names.length === 0 ? "^$" : `^(${names.join("|")})$`;
+}
+async function goRunnerPlan(input) {
+  const { workspace, scope, module, config } = input;
+  const file = scope.kind === "file" ? resolve(workspace, scope.path) : void 0;
+  const cwd = file === void 0 ? module.root : dirname(file);
+  const argv = file === void 0 ? [config.binary, "test", "-json", "./..."] : [config.binary, "test", "-json", "-run", await testFilterOf(file), "."];
+  const modules = config.modules;
+  const parseContext = (ctx) => ({
+    workspace: ctx.workspace,
+    modules,
+    declarations: ctx.state.goDeclarations,
+    fileTextOf: ctx.fileTextOf,
+    testFilesOf: ctx.testFilesOf,
+    generatedAt: ctx.generatedAt,
+    wallClockMs: ctx.wallClockMs
+  });
+  return {
+    runner: "go",
+    argv,
+    cwd,
+    // `go test -json` prints workspace-relative paths once the parser maps the
+    // package's import path through the modules, so nothing needs re-rooting.
+    report: "stdout",
+    livePaths: { root: "", projects: [] },
+    live: (chunk, ctx) => parseGoLive(chunk, { ...parseContext(ctx), live: ctx.state.go }),
+    final: (raw, ctx) => {
+      const snapshot = parseGoFinal(raw, parseContext(ctx));
+      return { snapshot, buildFailures: snapshot.buildFailures };
+    }
+  };
+}
+function goBinaryOnPath(env = process.env) {
+  const names = process.platform === "win32" ? ["go.exe", "go.cmd", "go"] : ["go"];
+  const pathValue = env.PATH ?? env.Path ?? "";
+  for (const directory of pathValue.split(delimiter)) {
+    if (directory === "") continue;
+    for (const name2 of names) {
+      const candidate = join2(directory, name2);
+      try {
+        if (!statSync(candidate).isFile()) continue;
+        accessSync(candidate, constants.X_OK);
+        return candidate;
+      } catch {
+        continue;
+      }
+    }
+  }
+  return void 0;
+}
+function unquote(token) {
+  return token.startsWith('"') && token.endsWith('"') ? token.slice(1, -1) : token;
+}
+function parseGoWorkUses(text) {
+  const uses = [];
+  let block = false;
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/\/\/.*$/u, "").trim();
+    if (line === "") continue;
+    if (block) {
+      if (line === ")") {
+        block = false;
+        continue;
+      }
+      uses.push(unquote(line.split(/\s+/u)[0] ?? ""));
+      continue;
+    }
+    if (/^use\s*\($/u.test(line)) {
+      block = true;
+      continue;
+    }
+    const single = /^use\s+(.+)$/u.exec(line);
+    if (single !== null) uses.push(unquote(single[1] ?? ""));
+  }
+  return uses.filter((entry) => entry !== "");
+}
+async function readText(path) {
+  try {
+    return await readFile2(path, "utf8");
+  } catch {
+    return void 0;
+  }
+}
+async function resolveGoModules(workspace) {
+  const work = await readText(join2(workspace, "go.work"));
+  if (work !== void 0) {
+    const modules = [];
+    for (const use of parseGoWorkUses(work)) {
+      const root = resolve(workspace, use);
+      const text2 = await readText(join2(root, "go.mod"));
+      const path2 = text2 === void 0 ? void 0 : modulePathOf(text2);
+      if (path2 !== void 0) modules.push({ path: path2, root });
+    }
+    if (modules.length > 0) return modules;
+  }
+  const text = await readText(join2(workspace, "go.mod"));
+  const path = text === void 0 ? void 0 : modulePathOf(text);
+  return path === void 0 ? [] : [{ path, root: workspace }];
+}
+async function resolveRunners(workspace, options = {}) {
+  const projects = await discoverProjects(workspace);
+  const binary = await resolveVitestBinary(workspace, projects);
+  const goBinary = goBinaryOnPath(options.env);
+  const modules = goBinary === void 0 ? [] : await resolveGoModules(workspace);
+  return {
+    vitest: binary === void 0 ? void 0 : { binary, projects },
+    go: goBinary === void 0 || modules.length === 0 ? void 0 : { binary: goBinary, modules }
+  };
+}
+function ownedByVitestMember(projects, workspace, path) {
+  const target = resolve(workspace, path);
+  return projects.some((project) => {
+    const rel = relative(project.directory, target);
+    return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  });
+}
+function moduleContaining(modules, workspace, path) {
+  const target = resolve(workspace, path);
+  let best;
+  for (const module of modules) {
+    const rel = relative(module.root, target);
+    if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) continue;
+    if (best === void 0 || module.root.length > best.root.length) best = module;
+  }
+  return best;
+}
+function selectRunners(runners, scope, workspace) {
+  if (scope.kind === "all") {
+    const selection = [];
+    if (runners.vitest !== void 0) selection.push({ runner: "vitest", config: runners.vitest });
+    if (runners.go !== void 0) selection.push({ runner: "go", config: runners.go, modules: runners.go.modules });
+    return selection;
+  }
+  const vitest = runners.vitest === void 0 ? void 0 : { runner: "vitest", config: runners.vitest };
+  if (vitest !== void 0 && ownedByVitestMember(runners.vitest?.projects ?? [], workspace, scope.path)) {
+    return [vitest];
+  }
+  if (runners.go !== void 0) {
+    const module = moduleContaining(runners.go.modules, workspace, scope.path);
+    if (module !== void 0) return [{ runner: "go", config: runners.go, modules: [module] }];
+  }
+  if (vitest !== void 0) return [vitest];
+  return [];
+}
+
 // src/host/run-engine.ts
+function mergeLiveProgress(parts) {
+  if (parts.length === 1) return parts[0];
+  const cases = [];
+  const failures = [];
+  const files = /* @__PURE__ */ new Set();
+  for (const part of parts) {
+    cases.push(...part.cases);
+    failures.push(...part.failures);
+    for (const file of part.files) files.add(file);
+  }
+  cases.sort((left, right) => left.atMs - right.atMs);
+  return { cases, failures, files };
+}
+function mergeSnapshots(parts) {
+  if (parts.length === 0) return void 0;
+  if (parts.length === 1) return parts[0]?.snapshot;
+  const byPackage = /* @__PURE__ */ new Map();
+  for (const part of parts) {
+    for (const pkg of part.snapshot.packages) {
+      const bucket = byPackage.get(pkg.name);
+      if (bucket === void 0) byPackage.set(pkg.name, [...pkg.files]);
+      else bucket.push(...pkg.files);
+    }
+  }
+  const runners = new Set(parts.map((part) => part.runner));
+  const first = parts[0]?.snapshot;
+  return {
+    ...first,
+    statusSource: runners.size > 1 ? "mixed" : first.statusSource,
+    packages: [...byPackage.entries()].map(([name2, files]) => ({ name: name2, files }))
+  };
+}
 var MAX_STREAM_BYTES = 4 * 1024 * 1024;
 var GRACE_MS = 500;
 var EMPTY_BUFFER = Buffer.alloc(0);
@@ -7547,8 +8172,27 @@ function coversScope(snapshot, scope) {
   if (scope.kind === "all") return snapshot.packages.length > 0;
   return snapshot.packages.some((pkg) => pkg.files.some((file) => file.path === scope.path));
 }
+function defaultTestFilesOf(workspace, directory) {
+  try {
+    const entries = readdirSync(join3(workspace, directory), { withFileTypes: true });
+    const prefix = directory === "" || directory === "." ? "" : `${directory}/`;
+    return entries.filter((entry) => (entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith("_test.go")).map((entry) => `${prefix}${entry.name}`);
+  } catch {
+    return [];
+  }
+}
+function isRunnerPlan(value) {
+  return "live" in value && typeof value.live === "function";
+}
+function normalizePlans(value) {
+  const entries = Array.isArray(value) ? value : [value];
+  return entries.map(
+    (entry) => isRunnerPlan(entry) ? entry : vitestRunner({ ...entry, livePaths: entry.livePaths ?? { root: "", projects: [] } })
+  );
+}
 function createRunEngine(options) {
   const now = options.now ?? Date.now;
+  const testFilesOf = options.testFilesOf ?? defaultTestFilesOf;
   const entries = /* @__PURE__ */ new Map();
   function entryOf(workspace) {
     const existing = entries.get(workspace);
@@ -7619,13 +8263,18 @@ function createRunEngine(options) {
       runNumber: base.runNumber,
       startedAt: base.startedAt,
       elapsedMs,
-      completedFiles: live.completedFiles,
+      completedFiles: live.files.size,
       totalFiles: base.totalFiles,
       counts: countsOf2(live.cases),
       series: seriesOf2(live.cases, elapsedMs),
       failures: [...live.failures],
       cases: [...live.cases]
     };
+  }
+  function sourceOf(previous, incoming) {
+    if (previous.statusSource === incoming.statusSource) return incoming.statusSource;
+    if (previous.statusSource === "synthetic") return incoming.statusSource;
+    return "mixed";
   }
   function mergeScoped(previous, incoming, scopePath) {
     if (previous === void 0) return incoming;
@@ -7648,7 +8297,7 @@ function createRunEngine(options) {
       name: name2,
       files: [...files].sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0)
     }));
-    return { ...incoming, packages };
+    return { ...incoming, statusSource: sourceOf(previous, incoming), packages };
   }
   function patchLog(log, incoming, scopePath) {
     const replacement = incoming.packages.flatMap((pkg) => pkg.files).find((file) => file.path === scopePath);
@@ -7701,7 +8350,7 @@ function createRunEngine(options) {
     const controller = new AbortController();
     entry.controller = controller;
     const startedAtMs = now();
-    const outputFile = join(tmpdir(), `dsh-testboard-${runId}.json`);
+    const outputFile = join3(tmpdir(), `dsh-testboard-${runId}.json`);
     const startedAt = new Date(startedAtMs).toISOString();
     entry.runCount += 1;
     const base = {
@@ -7711,70 +8360,103 @@ function createRunEngine(options) {
       startedAt,
       totalFiles: scope.kind === "file" ? 1 : null
     };
-    const live = { cases: [], failures: [], completedFiles: 0 };
-    let pending = "";
-    const finishedFiles = /* @__PURE__ */ new Set();
-    entry.run = progressOf(base, live, 0);
-    let planned = {
-      argv: buildVitestArgv({ workspace, scope, outputFile }),
-      cwd: workspace
-    };
-    let projectRoots;
-    const livePathOf = (event) => {
-      const live2 = planned.livePaths;
-      if (live2 === void 0) return event.path;
-      if (projectRoots === void 0) {
-        projectRoots = new Map(live2.projects.map((project) => [project.name, project.directory]));
-      }
-      const directory = event.project === void 0 ? live2.root : projectRoots.get(event.project) ?? live2.root;
+    const elapsed = () => Math.max(0, now() - startedAtMs);
+    const legs = [];
+    const legFailures = [];
+    let plans = [];
+    entry.run = progressOf(base, mergeLiveProgress([]), 0);
+    const live = () => mergeLiveProgress(legs.map((leg) => leg.live));
+    const contextOf = (leg) => ({
+      workspace,
+      state: leg.state,
+      ...options.fileTextOf === void 0 ? {} : { fileTextOf: (path) => options.fileTextOf?.(workspace, path) },
+      testFilesOf: (directory) => testFilesOf(workspace, directory),
+      generatedAt: new Date(now()).toISOString(),
+      wallClockMs: elapsed()
+    });
+    const livePathOf = (leg, event) => {
+      const paths = leg.plan.livePaths;
+      const directory = event.project === void 0 ? paths.root : leg.projectRoots.get(event.project) ?? paths.root;
       return directory === "" || directory === "." ? event.path : `${directory}/${event.path}`;
     };
-    const absorb = (chunk) => {
-      const combined = pending + chunk;
+    const absorb = (leg, chunk) => {
+      const combined = leg.pending + chunk;
       const lastBreak = combined.lastIndexOf("\n");
       if (lastBreak === -1) {
-        pending = combined;
-        return;
+        leg.pending = combined;
+        return false;
       }
-      pending = combined.slice(lastBreak + 1);
+      leg.pending = combined.slice(lastBreak + 1);
       const complete = combined.slice(0, lastBreak);
-      for (const event of parseVerboseOutput(complete)) {
-        const atMs = Math.max(0, now() - startedAtMs);
-        const path = livePathOf(event);
+      const events = leg.plan.live(complete, contextOf(leg));
+      for (const event of events) {
+        const atMs = elapsed();
+        const path = livePathOf(leg, event);
         if (event.kind === "case") {
-          live.cases.push({
+          leg.live.cases.push({
             path,
             name: event.name,
             status: event.status,
             durationMs: event.durationMs,
-            atMs
+            atMs,
+            ...event.message === void 0 ? {} : { message: event.message }
           });
-          finishedFiles.add(path);
+          leg.live.files.add(path);
         } else {
-          live.failures.push({ tMs: atMs, path, name: event.name });
+          leg.live.failures.push({ tMs: atMs, path, name: event.name });
         }
       }
-      live.completedFiles = finishedFiles.size;
+      return events.length > 0;
     };
-    const flush = () => {
-      if (pending === "") return;
-      const tail = pending;
-      pending = "";
-      absorb(`${tail}
+    const drain = (leg) => {
+      const read = readNew(leg.handle.collected.stdout, leg.cursor, leg.carry);
+      leg.cursor = read.next;
+      leg.carry = read.carry;
+      if (read.text === "") return false;
+      return absorb(leg, read.text);
+    };
+    const flush = (leg) => {
+      if (leg.pending === "") return false;
+      const tail = leg.pending;
+      leg.pending = "";
+      return absorb(leg, `${tail}
 `);
     };
+    const refresh = () => {
+      entry.run = progressOf(base, live(), elapsed());
+    };
     const settle = (phase, status, message) => {
-      const elapsedMs = Math.max(0, now() - startedAtMs);
+      const elapsedMs = elapsed();
+      const merged = live();
       entry.run = {
-        ...progressOf(base, live, elapsedMs),
+        ...progressOf(base, merged, elapsedMs),
         status,
         phase,
         elapsedMs,
-        series: seriesOf2(live.cases, elapsedMs),
+        series: seriesOf2(merged.cases, elapsedMs),
         ...phase === "running" ? {} : { finishedAt: new Date(now()).toISOString() },
         ...message === void 0 ? {} : { message }
       };
       entry.controller = void 0;
+    };
+    const labelOf = (plan) => plan.runner === "go" ? "go test" : "vitest";
+    const failureMessage = (failure, sideCount) => sideCount > 1 ? `${labelOf(failure.plan)}: ${failure.message}` : failure.message;
+    const missingReportMessage = (leg) => {
+      const stderr = readStream(leg.handle.collected.stderr).trim();
+      if (stderr !== "") return stderr.split("\n").slice(-8).join("\n");
+      return `${labelOf(leg.plan)} produced no report`;
+    };
+    const settledTextOf = async (leg, exitCode) => {
+      if (leg.plan.report === "file") {
+        try {
+          return await readFile3(outputFile, "utf8");
+        } catch {
+          return void 0;
+        }
+      }
+      const raw = readStream(leg.handle.collected.stdout);
+      if (raw.trim() === "" && exitCode !== null && exitCode !== 0) return void 0;
+      return raw;
     };
     try {
       if (scope.kind === "file" && entry.snapshot === void 0 && options.restore !== void 0) {
@@ -7785,74 +8467,158 @@ function createRunEngine(options) {
         } catch {
         }
       }
-      if (options.plan !== void 0) planned = await options.plan({ workspace, scope, outputFile });
-      const handle = options.subprocess.spawn({
-        argv: planned.argv,
-        cwd: planned.cwd,
-        stdio: {
-          // A test run must never wait on input: a prompt with no stdin is a
-          // hang, and a hang is indistinguishable from a slow suite.
-          stdin: "ignore",
-          stdout: { collect: { maxBytes: MAX_STREAM_BYTES } },
-          stderr: { collect: { maxBytes: MAX_STREAM_BYTES } }
-        },
-        graceMs: GRACE_MS,
-        signal: controller.signal
-      });
-      let cursor = 0;
-      let carry = EMPTY_BUFFER;
-      const stdoutReader = handle.collected.stdout;
-      const drain = () => {
-        const read = readNew(stdoutReader, cursor, carry);
-        cursor = read.next;
-        carry = read.carry;
-        if (read.text === "") return;
-        absorb(read.text);
-        entry.run = progressOf(base, live, Math.max(0, now() - startedAtMs));
-      };
-      const poll = setInterval(drain, STREAM_POLL_MS);
-      let exitCode = null;
-      try {
-        ({ exitCode } = await handle.done);
-      } catch (error) {
-        clearInterval(poll);
-        if (controller.signal.aborted) {
-          settle("cancelled", "cancelled");
-          return;
-        }
-        throw error;
-      }
-      clearInterval(poll);
-      drain();
-      flush();
-      entry.run = progressOf(base, live, Math.max(0, now() - startedAtMs));
+      plans = options.plan === void 0 ? [
+        vitestRunner({
+          argv: buildVitestArgv({ workspace, scope, outputFile }),
+          cwd: workspace,
+          livePaths: { root: "", projects: [] }
+        })
+      ] : normalizePlans(await options.plan({ workspace, scope, outputFile }));
       if (controller.signal.aborted) {
         settle("cancelled", "cancelled");
         return;
       }
-      let raw;
+      if (plans.length === 0) {
+        settle(
+          "error",
+          "error",
+          scope.kind === "file" ? `no runner covers ${scope.path}` : "no runner for this workspace"
+        );
+        return;
+      }
+      for (const plan of plans) {
+        try {
+          const handle = options.subprocess.spawn({
+            argv: plan.argv,
+            cwd: plan.cwd,
+            stdio: {
+              // A test run must never wait on input: a prompt with no stdin is a
+              // hang, and a hang is indistinguishable from a slow suite.
+              stdin: "ignore",
+              stdout: { collect: { maxBytes: MAX_STREAM_BYTES } },
+              stderr: { collect: { maxBytes: MAX_STREAM_BYTES } }
+            },
+            graceMs: GRACE_MS,
+            signal: controller.signal
+          });
+          legs.push({
+            plan,
+            handle,
+            state: createRunnerRunState(),
+            projectRoots: new Map(plan.livePaths.projects.map((project) => [project.name, project.directory])),
+            live: { cases: [], failures: [], files: /* @__PURE__ */ new Set() },
+            pending: "",
+            cursor: 0,
+            carry: EMPTY_BUFFER
+          });
+        } catch (error) {
+          legFailures.push({ plan, message: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (legs.length === 0) {
+        settle(
+          "error",
+          "error",
+          legFailures.map((failure) => failureMessage(failure, plans.length)).join("\n")
+        );
+        return;
+      }
+      const poll = setInterval(() => {
+        let changed = false;
+        for (const leg of legs) {
+          if (drain(leg)) changed = true;
+        }
+        if (changed) refresh();
+      }, STREAM_POLL_MS);
+      let outcomes;
       try {
-        raw = await readFile(outputFile, "utf8");
-      } catch {
-        const stderr = readStream(handle.collected.stderr).trim();
-        settle("error", "error", stderr === "" ? "vitest produced no report" : stderr.split("\n").slice(-8).join("\n"));
+        outcomes = await Promise.all(
+          legs.map(
+            (leg) => leg.handle.done.then(
+              (value) => ({ ok: true, exitCode: value.exitCode }),
+              (error) => ({ ok: false, error })
+            )
+          )
+        );
+      } finally {
+        clearInterval(poll);
+      }
+      for (const leg of legs) {
+        drain(leg);
+        flush(leg);
+      }
+      refresh();
+      if (controller.signal.aborted) {
+        settle("cancelled", "cancelled");
         return;
       }
-      const parsed = parseVitestJson(raw, {
-        workspace,
-        ...options.fileTextOf === void 0 ? {} : { fileTextOf: (path) => options.fileTextOf?.(workspace, path) },
-        generatedAt: new Date(now()).toISOString(),
-        wallClockMs: Math.max(0, now() - startedAtMs)
-      });
-      if (!coversScope(parsed, scope)) {
-        const message = scope.kind === "file" ? `vitest reported no test results for ${scope.path}` : "vitest reported no test results";
-        settle("error", "error", message);
+      const settled = [];
+      for (let index = 0; index < legs.length; index += 1) {
+        const leg = legs[index];
+        const outcome = outcomes[index];
+        if (leg === void 0 || outcome === void 0) continue;
+        if (!outcome.ok) {
+          legFailures.push({
+            plan: leg.plan,
+            message: outcome.error instanceof Error ? outcome.error.message : String(outcome.error)
+          });
+          continue;
+        }
+        const raw = await settledTextOf(leg, outcome.exitCode);
+        if (raw === void 0) {
+          legFailures.push({ plan: leg.plan, message: missingReportMessage(leg) });
+          continue;
+        }
+        try {
+          settled.push({ plan: leg.plan, result: leg.plan.final(raw, contextOf(leg)), exitCode: outcome.exitCode });
+        } catch (error) {
+          legFailures.push({
+            plan: leg.plan,
+            message: error instanceof Error ? error.message : String(error)
+          });
+        }
+      }
+      if (settled.length === 0) {
+        settle("error", "error", legFailures.map((failure) => failureMessage(failure, plans.length)).join("\n"));
         return;
       }
-      entry.snapshot = scope.kind === "file" ? mergeScoped(entry.snapshot, parsed, scope.path) : parsed;
-      settle("finished", runFailed(parsed, exitCode) ? "failed" : "passed");
+      const merged = mergeSnapshots(
+        settled.map((leg) => ({ runner: leg.plan.runner, snapshot: leg.result.snapshot }))
+      );
+      if (merged === void 0) {
+        settle("error", "error", "no runner reported test results");
+        return;
+      }
+      const buildFailures = settled.flatMap((leg) => leg.result.buildFailures ?? []);
+      if (!coversScope(merged, scope) && buildFailures.length === 0) {
+        const labels = [...new Set(settled.map((leg) => labelOf(leg.plan)))];
+        const label = labels.length === 1 ? labels[0] : "the runners";
+        const message = scope.kind === "file" ? `${label} reported no test results for ${scope.path}` : `${label} reported no test results`;
+        settle(
+          "error",
+          "error",
+          [message, ...legFailures.map((failure) => failureMessage(failure, plans.length))].join("\n")
+        );
+        return;
+      }
+      if (controller.signal.aborted) {
+        settle("cancelled", "cancelled");
+        return;
+      }
+      entry.snapshot = scope.kind === "file" ? mergeScoped(entry.snapshot, merged, scope.path) : merged;
+      const exitFailed = settled.some((leg) => leg.exitCode !== null && leg.exitCode !== 0);
+      const failed = runFailed(merged, exitFailed ? 1 : 0) || buildFailures.length > 0 || legFailures.length > 0;
+      const messageParts = [
+        ...buildFailures.map((failure) => `go test could not build ${failure.package}`),
+        ...legFailures.map((failure) => failureMessage(failure, plans.length))
+      ];
+      settle(
+        "finished",
+        failed ? "failed" : "passed",
+        messageParts.length === 0 ? void 0 : messageParts.join("\n")
+      );
       if (scope.kind === "all" || entry.log === void 0) entry.log = entry.run;
-      else entry.log = patchLog(entry.log, parsed, scope.path);
+      else entry.log = patchLog(entry.log, merged, scope.path);
       if (entry.snapshot !== void 0 && entry.run !== void 0) {
         options.onSettled?.(workspace, {
           snapshot: entry.snapshot,
@@ -7864,7 +8630,7 @@ function createRunEngine(options) {
       settle("error", "error", error instanceof Error ? error.message : String(error));
     } finally {
       await rm(outputFile, { force: true });
-      await planned.cleanup?.();
+      for (const plan of plans) await plan.cleanup?.();
     }
   }
   return {
@@ -7895,9 +8661,9 @@ function createRunEngine(options) {
 }
 
 // src/host/results-store.ts
-import { readdir, readFile as readFile2, rename, writeFile, mkdir } from "node:fs/promises";
-import { dirname, join as join2 } from "node:path";
-var RESULT_ROOT = join2("logs", "testboard");
+import { readdir as readdir2, readFile as readFile4, rename, writeFile, mkdir } from "node:fs/promises";
+import { dirname as dirname2, join as join4 } from "node:path";
+var RESULT_ROOT = join4("logs", "testboard");
 var RESULT_FILE = "result.json";
 var SUMMARY_FILE = "summary.json";
 var RUN_ID = /^\d{6}\/\d{6}(?:-\d+)?$/;
@@ -7911,7 +8677,7 @@ function two(value) {
 function resultDirectory(now) {
   const day = `${String(now.getFullYear()).slice(-2)}${two(now.getMonth() + 1)}${two(now.getDate())}`;
   const time = `${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
-  return join2(RESULT_ROOT, day, time);
+  return join4(RESULT_ROOT, day, time);
 }
 function carriesFiles(value) {
   const packages = value.packages;
@@ -7975,10 +8741,10 @@ function readSummary(value) {
 function createResultsStore() {
   const memory = /* @__PURE__ */ new Map();
   async function newestPath(workspace) {
-    const root = join2(workspace, RESULT_ROOT);
+    const root = join4(workspace, RESULT_ROOT);
     let days;
     try {
-      days = (await readdir(root, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+      days = (await readdir2(root, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
     } catch {
       return void 0;
     }
@@ -7986,7 +8752,7 @@ function createResultsStore() {
     for (const day of days.slice(0, 30)) {
       let times;
       try {
-        times = (await readdir(join2(root, day), { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+        times = (await readdir2(join4(root, day), { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
       } catch {
         continue;
       }
@@ -7994,7 +8760,7 @@ function createResultsStore() {
       for (const time of times.slice(0, 50)) {
         let raw;
         try {
-          raw = await readFile2(join2(root, day, time, RESULT_FILE), "utf8");
+          raw = await readFile4(join4(root, day, time, RESULT_FILE), "utf8");
         } catch {
           continue;
         }
@@ -8022,17 +8788,17 @@ function createResultsStore() {
       });
       for (let attempt = 1; attempt <= 20; attempt += 1) {
         const suffix = attempt === 1 ? "" : `-${String(attempt)}`;
-        const runDirectory = join2(workspace, `${directory}${suffix}`);
+        const runDirectory = join4(workspace, `${directory}${suffix}`);
         const id = `${directory.slice(RESULT_ROOT.length + 1)}${suffix}`;
         try {
-          await mkdir(dirname(runDirectory), { recursive: true });
+          await mkdir(dirname2(runDirectory), { recursive: true });
           await mkdir(runDirectory);
         } catch (error) {
           const code = error.code;
           if (code === "EEXIST") continue;
           return void 0;
         }
-        const absolute = join2(runDirectory, RESULT_FILE);
+        const absolute = join4(runDirectory, RESULT_FILE);
         try {
           const temporary = `${absolute}.tmp-${String(process.pid)}-${String(Date.now())}`;
           await writeFile(temporary, body, "utf8");
@@ -8048,7 +8814,7 @@ function createResultsStore() {
         };
         memory.set(workspace, cached);
         void writeFile(
-          join2(runDirectory, SUMMARY_FILE),
+          join4(runDirectory, SUMMARY_FILE),
           JSON.stringify({ version: RESULT_VERSION, ...summarize(id, cached.savedAt, cached) }),
           "utf8"
         ).catch(() => void 0);
@@ -8063,10 +8829,10 @@ function createResultsStore() {
       return record;
     },
     async list(workspace) {
-      const root = join2(workspace, RESULT_ROOT);
+      const root = join4(workspace, RESULT_ROOT);
       let days;
       try {
-        days = (await readdir(root, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+        days = (await readdir2(root, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
       } catch {
         return [];
       }
@@ -8075,7 +8841,7 @@ function createResultsStore() {
       for (const day of days.slice(0, 30)) {
         let times;
         try {
-          times = (await readdir(join2(root, day), { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+          times = (await readdir2(join4(root, day), { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
         } catch {
           continue;
         }
@@ -8084,7 +8850,7 @@ function createResultsStore() {
           const id = `${day}/${time}`;
           if (!isRunId(id)) continue;
           try {
-            const summary = readSummary(JSON.parse(await readFile2(join2(root, day, time, SUMMARY_FILE), "utf8")));
+            const summary = readSummary(JSON.parse(await readFile4(join4(root, day, time, SUMMARY_FILE), "utf8")));
             if (summary !== void 0) {
               if (summary.files > 0) runs.push(summary);
               continue;
@@ -8092,12 +8858,12 @@ function createResultsStore() {
           } catch {
           }
           try {
-            const record = readRecord(JSON.parse(await readFile2(join2(root, day, time, RESULT_FILE), "utf8")));
+            const record = readRecord(JSON.parse(await readFile4(join4(root, day, time, RESULT_FILE), "utf8")));
             if (record === void 0) continue;
             const summary = summarize(id, record.savedAt, record);
             runs.push(summary);
             void writeFile(
-              join2(root, day, time, SUMMARY_FILE),
+              join4(root, day, time, SUMMARY_FILE),
               JSON.stringify({ version: RESULT_VERSION, ...summary }),
               "utf8"
             ).catch(() => void 0);
@@ -8112,7 +8878,7 @@ function createResultsStore() {
     async load(workspace, id) {
       if (!isRunId(id)) return void 0;
       try {
-        return readRecord(JSON.parse(await readFile2(join2(workspace, RESULT_ROOT, ...id.split("/"), RESULT_FILE), "utf8")));
+        return readRecord(JSON.parse(await readFile4(join4(workspace, RESULT_ROOT, ...id.split("/"), RESULT_FILE), "utf8")));
       } catch {
         return void 0;
       }
@@ -8121,10 +8887,11 @@ function createResultsStore() {
 }
 
 // src/host/report-import.ts
-import { readFileSync } from "node:fs";
-import { readdir as readdir2, readFile as readFile3, rename as rename2 } from "node:fs/promises";
-import { join as join3 } from "node:path";
+import { readFileSync, readdirSync as readdirSync2 } from "node:fs";
+import { readdir as readdir3, readFile as readFile5, rename as rename2 } from "node:fs/promises";
+import { join as join5, posix as posix3 } from "node:path";
 var REPORT_SUFFIX = ".vitest.json";
+var GO_REPORT_SUFFIX = ".go.json";
 var REPORT_ROOT = RESULT_ROOT;
 function timingsOf(raw) {
   const results = raw?.testResults;
@@ -8229,14 +8996,19 @@ function mergeSnapshot(snapshot, previous) {
       else bucket[index] = file;
     }
   }
-  return { ...previous.snapshot, packages: order.map((name2) => ({ name: name2, files: files.get(name2) ?? [] })) };
+  const statusSource = previous.snapshot.statusSource === snapshot.statusSource ? snapshot.statusSource : "mixed";
+  return {
+    ...previous.snapshot,
+    statusSource,
+    packages: order.map((name2) => ({ name: name2, files: files.get(name2) ?? [] }))
+  };
 }
 function recordFromReport(workspace, raw, previous, now = /* @__PURE__ */ new Date()) {
   const snapshot = parseVitestJson(raw, {
     workspace,
     fileTextOf: (path) => {
       try {
-        return readFileSync(join3(workspace, path), "utf8");
+        return readFileSync(join5(workspace, path), "utf8");
       } catch {
         return void 0;
       }
@@ -8273,18 +9045,91 @@ function recordFromReport(workspace, raw, previous, now = /* @__PURE__ */ new Da
   };
   return { run, snapshot: mergeSnapshot(snapshot, previous) };
 }
+function goCaseClock(snapshot) {
+  const events = [];
+  for (const pkg of snapshot.packages) {
+    for (const file of pkg.files) {
+      let offset = 0;
+      for (const entry of file.cases) {
+        events.push({
+          path: file.path,
+          name: entry.name,
+          status: entry.status,
+          durationMs: entry.durationMs,
+          atMs: offset
+        });
+        offset += entry.durationMs;
+      }
+    }
+  }
+  return events;
+}
+function testFilesIn(workspace, dir) {
+  try {
+    return readdirSync2(join5(workspace, dir)).filter((name2) => name2.endsWith("_test.go")).map((name2) => posix3.join(dir, name2));
+  } catch {
+    return [];
+  }
+}
+function recordFromGoReport(workspace, raw, modules, previous, now = /* @__PURE__ */ new Date()) {
+  const snapshot = parseGoFinal(raw, {
+    workspace,
+    modules,
+    fileTextOf: (path) => {
+      try {
+        return readFileSync(join5(workspace, path), "utf8");
+      } catch {
+        return void 0;
+      }
+    },
+    testFilesOf: (dir) => testFilesIn(workspace, dir),
+    generatedAt: now.toISOString(),
+    wallClockMs: 0
+  });
+  const events = goCaseClock(snapshot);
+  if (events.length === 0 && snapshot.buildFailures.length === 0) return void 0;
+  const counts = countsOf(events);
+  const failures = events.filter((entry) => entry.status === "failed").map((entry) => ({ tMs: entry.atMs, path: entry.path, name: entry.name }));
+  const summed = events.reduce((sum, entry) => sum + entry.durationMs, 0);
+  const elapsedMs = Math.max(1, summed);
+  const message = snapshot.buildFailures.length === 0 ? void 0 : snapshot.buildFailures.map((failure) => `go test could not build ${failure.package}`).join("\n");
+  const run = {
+    runId: `import-${String(now.getTime())}`,
+    scope: { kind: "all" },
+    status: failures.length === 0 && snapshot.buildFailures.length === 0 ? "passed" : "failed",
+    phase: "finished",
+    runNumber: (previous?.run.runNumber ?? 0) + 1,
+    startedAt: snapshot.generatedAt ?? now.toISOString(),
+    finishedAt: now.toISOString(),
+    elapsedMs,
+    completedFiles: snapshot.packages.reduce((sum, pkg) => sum + pkg.files.length, 0),
+    totalFiles: null,
+    counts,
+    series: seriesOf(events, elapsedMs),
+    failures,
+    cases: events,
+    ...message === void 0 ? {} : { message }
+  };
+  return { run, snapshot: mergeSnapshot(snapshot, previous) };
+}
+function reportKindOf(name2) {
+  if (name2.endsWith(REPORT_SUFFIX)) return "vitest";
+  if (name2.endsWith(GO_REPORT_SUFFIX)) return "go";
+  return void 0;
+}
 async function importReports(workspace, results, now = /* @__PURE__ */ new Date()) {
-  const root = join3(workspace, REPORT_ROOT);
+  const root = join5(workspace, REPORT_ROOT);
   let names;
   try {
-    names = (await readdir2(root, { withFileTypes: true })).filter((entry) => entry.isFile() && entry.name.endsWith(REPORT_SUFFIX)).map((entry) => entry.name);
+    names = (await readdir3(root, { withFileTypes: true })).filter((entry) => entry.isFile() && reportKindOf(entry.name) !== void 0).map((entry) => entry.name);
   } catch {
     return 0;
   }
+  const goModules = names.some((name2) => reportKindOf(name2) === "go") ? await resolveGoModules(workspace) : [];
   let imported = 0;
   let previous = await results.latest(workspace);
   for (const name2 of names) {
-    const source = join3(root, name2);
+    const source = join5(root, name2);
     const claimed = `${source}.importing`;
     try {
       await rename2(source, claimed);
@@ -8292,8 +9137,8 @@ async function importReports(workspace, results, now = /* @__PURE__ */ new Date(
       continue;
     }
     try {
-      const raw = JSON.parse(await readFile3(claimed, "utf8"));
-      const record = recordFromReport(workspace, raw, previous, now);
+      const text = await readFile5(claimed, "utf8");
+      const record = reportKindOf(name2) === "go" ? recordFromGoReport(workspace, text, goModules, previous, now) : recordFromReport(workspace, JSON.parse(text), previous, now);
       if (record === void 0) {
         await rename2(claimed, `${source}.bad`);
         continue;
@@ -8316,136 +9161,7 @@ async function importReports(workspace, results, now = /* @__PURE__ */ new Date(
 // src/host/run-plan.ts
 import { mkdtemp, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
-import { join as join5, relative } from "node:path";
-
-// src/host/workspace-packages.ts
-var import_yaml = __toESM(require_dist(), 1);
-import { access, readFile as readFile4, readdir as readdir3 } from "node:fs/promises";
-import { join as join4 } from "node:path";
-var CONFIG_NAMES = ["vitest.config.ts", "vitest.config.mts", "vitest.config.js", "vitest.config.mjs", "vitest.config.cts", "vitest.config.cjs"];
-async function configOf(directory) {
-  for (const name2 of CONFIG_NAMES) {
-    const candidate = join4(directory, name2);
-    try {
-      await access(candidate);
-      return candidate;
-    } catch {
-      continue;
-    }
-  }
-  return void 0;
-}
-var FALLBACK_GLOBS = ["packages/*"];
-async function readPackageGlobs(workspace) {
-  let raw;
-  try {
-    raw = await readFile4(join4(workspace, "pnpm-workspace.yaml"), "utf8");
-  } catch {
-    return [...FALLBACK_GLOBS];
-  }
-  let document;
-  try {
-    document = (0, import_yaml.parse)(raw);
-  } catch {
-    return [...FALLBACK_GLOBS];
-  }
-  const packages = document?.packages;
-  if (!Array.isArray(packages)) return [...FALLBACK_GLOBS];
-  const globs = packages.filter((entry) => typeof entry === "string" && entry !== "");
-  return globs.length > 0 ? globs : [...FALLBACK_GLOBS];
-}
-function escapeSegment(segment) {
-  return segment.replace(/[.+^${}()|[\]\\]/gu, "\\$&");
-}
-function segmentMatch(pattern, name2) {
-  return new RegExp(`^${pattern.split("*").map(escapeSegment).join("[^/]*")}$`, "u").test(name2);
-}
-function fullMatch(pattern, parts) {
-  const head = pattern[0];
-  if (head === void 0) return parts.length === 0;
-  if (head === "**") {
-    return fullMatch(pattern.slice(1), parts) || parts.length > 0 && fullMatch(pattern, parts.slice(1));
-  }
-  const first = parts[0];
-  if (first === void 0) return false;
-  return segmentMatch(head, first) && fullMatch(pattern.slice(1), parts.slice(1));
-}
-function couldExtend(pattern, parts) {
-  const head = pattern[0];
-  if (head === void 0) return false;
-  if (head === "**") return true;
-  const first = parts[0];
-  if (first === void 0) return true;
-  return segmentMatch(head, first) && couldExtend(pattern.slice(1), parts.slice(1));
-}
-async function expandPackageGlobs(workspace, globs) {
-  const split = (glob) => glob.split("/").filter((segment) => segment !== "" && segment !== ".");
-  const positives = globs.filter((glob) => !glob.startsWith("!")).map(split);
-  const negatives = globs.filter((glob) => glob.startsWith("!")).map((glob) => split(glob.slice(1)));
-  const found = [];
-  async function visit(directory, parts) {
-    if (parts.length > 0 && positives.some((pattern) => fullMatch(pattern, parts)) && !negatives.some((pattern) => fullMatch(pattern, parts))) {
-      found.push(directory);
-    }
-    if (!positives.some((pattern) => couldExtend(pattern, parts))) return;
-    let entries;
-    try {
-      entries = await readdir3(directory, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "node_modules") continue;
-      await visit(join4(directory, entry.name), [...parts, entry.name]);
-    }
-  }
-  await visit(workspace, []);
-  return found.sort();
-}
-async function discoverProjects(workspace) {
-  const directories = await expandPackageGlobs(workspace, await readPackageGlobs(workspace));
-  const projects = [];
-  for (const directory of directories) {
-    try {
-      await access(join4(directory, "package.json"));
-    } catch {
-      continue;
-    }
-    const configFile = await configOf(directory);
-    if (configFile !== void 0) {
-      projects.push({ directory, configFile });
-      continue;
-    }
-    try {
-      const manifest = JSON.parse(await readFile4(join4(directory, "package.json"), "utf8"));
-      const script = manifest.scripts?.test;
-      if (typeof script === "string" && script.includes("vitest")) projects.push({ directory });
-    } catch {
-      continue;
-    }
-  }
-  return projects;
-}
-async function vitestBinaryOf(directory) {
-  const binary = join4(directory, "node_modules", ".bin", "vitest");
-  try {
-    await access(binary);
-    return binary;
-  } catch {
-    return void 0;
-  }
-}
-async function resolveVitestBinary(workspace, projects) {
-  const root = await vitestBinaryOf(workspace);
-  if (root !== void 0) return root;
-  for (const project of projects ?? await discoverProjects(workspace)) {
-    const binary = await vitestBinaryOf(project.directory);
-    if (binary !== void 0) return binary;
-  }
-  return void 0;
-}
-
-// src/host/run-plan.ts
+import { join as join6, relative as relative2 } from "node:path";
 function packageOf(workspace, scope, projects) {
   if (scope.kind !== "file") return void 0;
   let best;
@@ -8460,11 +9176,11 @@ function packageOf(workspace, scope, projects) {
   return best;
 }
 function reporterPathOf(from, target) {
-  return relative(from, target).split("\\").join("/");
+  return relative2(from, target).split("\\").join("/");
 }
 async function writeProjectsConfig(workspace, projects) {
-  const directory = await mkdtemp(join5(tmpdir2(), "dsh-testboard-plan-"));
-  const file = join5(directory, "vitest.config.mjs");
+  const directory = await mkdtemp(join6(tmpdir2(), "dsh-testboard-plan-"));
+  const file = join6(directory, "vitest.config.mjs");
   const entries = projects.map((project) => ({
     ...project.configFile === void 0 ? {} : { extends: project.configFile },
     root: project.directory,
@@ -8486,7 +9202,7 @@ async function writeProjectsConfig(workspace, projects) {
 }
 async function planVitestRun(input) {
   const { workspace, scope, outputFile } = input;
-  const rootBinary = join5(workspace, "node_modules", ".bin", "vitest");
+  const rootBinary = join6(workspace, "node_modules", ".bin", "vitest");
   const rootConfig = await configOf(workspace);
   const projects = rootConfig === void 0 ? await discoverProjects(workspace) : [];
   if (scope.kind === "file" && rootConfig === void 0) {
@@ -8497,7 +9213,7 @@ async function planVitestRun(input) {
         argv: [
           binary,
           "run",
-          reporterPathOf(directory, join5(workspace, scope.path)),
+          reporterPathOf(directory, join6(workspace, scope.path)),
           "--reporter=verbose",
           "--reporter=json",
           "--outputFile",
@@ -8536,6 +9252,22 @@ async function planVitestRun(input) {
     };
   }
   return { argv: buildVitestArgv({ workspace, scope, outputFile }), cwd: workspace, livePaths: { root: "", projects: [] } };
+}
+async function planRuns(input, options = {}) {
+  return planRunsWith(input, await resolveRunners(input.workspace, options));
+}
+async function planRunsWith(input, runners) {
+  const plans = [];
+  for (const selection of selectRunners(runners, input.scope, input.workspace)) {
+    if (selection.runner === "vitest") {
+      plans.push(vitestRunner(await planVitestRun(input)));
+      continue;
+    }
+    for (const module of selection.modules) {
+      plans.push(await goRunnerPlan({ workspace: input.workspace, scope: input.scope, module, config: selection.config }));
+    }
+  }
+  return plans;
 }
 
 // src/host/state-reader.ts
@@ -8581,7 +9313,7 @@ function createSelectedStateReader(deps) {
 }
 
 // src/host/routes.ts
-import { posix as posix2 } from "node:path";
+import { posix as posix4 } from "node:path";
 
 // src/shared.ts
 var PACKAGE_NAME = "dsh-testboard";
@@ -8592,7 +9324,7 @@ var MAX_SOURCE_BYTES = 2 * 1024 * 1024;
 var MAX_BODY_BYTES = 64 * 1024;
 function safeRelativePath(raw) {
   if (raw === "") return void 0;
-  const normalized = posix2.normalize(raw.split("\\").join("/"));
+  const normalized = posix4.normalize(raw.split("\\").join("/"));
   if (normalized === "" || normalized === ".") return void 0;
   if (normalized.startsWith("/") || normalized.startsWith("../") || normalized === "..") return void 0;
   return normalized;
@@ -8767,8 +9499,9 @@ function whenWebServer(host, register) {
     register(webServer);
   }, WEB_SERVER_POLL_MS);
 }
-async function hasVitest(workspace) {
-  return await resolveVitestBinary(workspace) !== void 0;
+async function hasRunner(workspace) {
+  const runners = await resolveRunners(workspace);
+  return runners.vitest !== void 0 || runners.go !== void 0;
 }
 async function isDirectory(path) {
   try {
@@ -8778,12 +9511,12 @@ async function isDirectory(path) {
   }
 }
 function withinWorkspace(root, target) {
-  return target === root || target.startsWith(root.endsWith(sep) ? root : root + sep);
+  return target === root || target.startsWith(root.endsWith(sep2) ? root : root + sep2);
 }
 function readWorkspaceFileSync(workspace, path) {
   try {
     const root = realpathSync(workspace);
-    const target = realpathSync(join6(root, path));
+    const target = realpathSync(join7(root, path));
     if (!withinWorkspace(root, target)) return void 0;
     return readFileSync2(target, "utf8");
   } catch {
@@ -8793,11 +9526,11 @@ function readWorkspaceFileSync(workspace, path) {
 async function readWorkspaceFile(workspace, path) {
   try {
     const root = await realpath2(workspace);
-    const target = await realpath2(join6(root, path));
+    const target = await realpath2(join7(root, path));
     if (!withinWorkspace(root, target)) return void 0;
     const info = await stat(target);
     if (!info.isFile()) return void 0;
-    return await readFile5(target, "utf8");
+    return await readFile6(target, "utf8");
   } catch {
     return void 0;
   }
@@ -8816,7 +9549,7 @@ function apply(ctx) {
         spawn: () => ({ done: Promise.reject(new Error("no subprocess service")), collected: {} })
       },
       fileTextOf: (workspace, path) => readWorkspaceFileSync(workspace, path),
-      plan: planVitestRun,
+      plan: planRuns,
       // A file-scoped run patches a board. This process may have none of its own
       // (a restart, or a session opened on a workspace nobody ran here yet), and
       // the newest cached result is the board the reader is looking at.
@@ -8838,7 +9571,7 @@ function apply(ctx) {
     }
     async function startRun(workspace, scope) {
       if (subprocess === void 0) return { ok: false, error: "no-subprocess" };
-      if (!await hasVitest(workspace)) return { ok: false, error: "no-vitest" };
+      if (!await hasRunner(workspace)) return { ok: false, error: "no-runner" };
       const started = engine.start(workspace, scope);
       return started.ok ? { ok: true, runId: started.runId } : started;
     }

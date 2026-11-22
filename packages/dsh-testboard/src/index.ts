@@ -23,7 +23,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import { createRunEngine, type SubprocessLike } from "./host/run-engine.ts";
 import { createResultsStore } from "./host/results-store.ts";
 import { importReports } from "./host/report-import.ts";
-import { planVitestRun } from "./host/run-plan.ts";
+import { planRuns } from "./host/run-plan.ts";
 import { resolveRunners } from "./host/runners.ts";
 import { createSelectedStateReader, createStateReader } from "./host/state-reader.ts";
 import { registerTestboardRoutes, type TestboardRouteDeps, type WebServerFace } from "./host/routes.ts";
@@ -213,7 +213,7 @@ export function apply(ctx: Context): void {
         spawn: () => ({ done: Promise.reject(new Error("no subprocess service")), collected: {} }),
       },
       fileTextOf: (workspace, path) => readWorkspaceFileSync(workspace, path),
-      plan: planVitestRun,
+      plan: planRuns,
       // A file-scoped run patches a board. This process may have none of its own
       // (a restart, or a session opened on a workspace nobody ran here yet), and
       // the newest cached result is the board the reader is looking at.
