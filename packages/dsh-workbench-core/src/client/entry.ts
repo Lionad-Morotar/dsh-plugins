@@ -111,22 +111,16 @@ export const inject = ["slots", "locale", "shortcuts"];
 /**
  * Open a conversation view from a global chord.
  *
- * The seam is tried first. It only holds a binding while the View More menu is
- * mounted, which is exactly the state a global chord cannot assume, so the
- * switcher falls back to clicking the host's own tab (exact label match). This
+ * The service owns the whole path — the seam that only holds a binding while the
+ * View More menu is mounted, the host tab, and the overflow entry a folded View
+ * lives in — so a chord and a feature package's jump behave the same way. This
  * is the web path only; desktop commands keep the registered resolver.
  * @param service - the workbench service.
  * @param viewId - the feature package's view id.
- * @returns whether a seam binding or a host tab accepted the switch.
+ * @returns whether a switch was delivered.
  */
 function openViewFromWeb(service: WorkbenchService, viewId: string): boolean {
-  const sessionId = service.currentSessionId();
-  if (sessionId === undefined) return false;
-  return createViewSwitcher({
-    service: service.views,
-    sessionId,
-    doc: typeof document === "undefined" ? undefined : document,
-  }).open(viewId);
+  return service.openViewOrSwitch(viewId).opened;
 }
 
 /**

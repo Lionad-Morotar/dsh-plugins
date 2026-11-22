@@ -260,7 +260,10 @@ describe("favorite client registration", () => {
 
     await commands.get("fav.edit")?.run({ close, notify, refresh: vi.fn() });
 
-    expect(notify).toHaveBeenCalledWith(expect.stringContaining("文件面板不可用"), "error");
+    expect(notify).toHaveBeenCalledWith(
+      "编辑收藏项目失败：dsh-fav-explorer: 文件面板不可用，无法打开收藏配置（/home/tester/favorites.json）",
+      "error",
+    );
     expect(queue.calls).toEqual([
       "request:fs-explorer:abs:/home/tester/favorites.json",
       "take:fs-explorer",

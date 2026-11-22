@@ -173,3 +173,176 @@ describe("view switcher", () => {
     expect(seen).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * The host folds View tabs into its "More views" menu once the strip runs out of
+ * width, and a folded View has no tab to click. These fakes model that popover:
+ * the trigger is a gesture-driven button that only answers a pointer sequence,
+ * and it mounts its rows synchronously, exactly as the host's Menu does.
+ */
+interface OverflowHarness {
+  readonly doc: {
+    defaultView: unknown;
+    querySelector(selector: string): unknown;
+    querySelectorAll(selector: string): readonly unknown[];
+  };
+  readonly clicked: string[];
+  readonly presses: () => number;
+  readonly open: () => boolean;
+}
+
+function overflowHarness(
+  entries: readonly string[],
+  visible: readonly string[] = ["对话"],
+  mount: "sync" | "deferred" = "sync",
+): OverflowHarness {
+  const clicked: string[] = [];
+  const state = { open: false, presses: 0 };
+  const menus: unknown[] = [];
+  const close = (): void => {
+    state.open = false;
+    menus.splice(0);
+  };
+  const rows = (): unknown[] => entries.map(label => ({
+    textContent: label,
+    getAttribute: () => null,
+    click: () => {
+      clicked.push(label);
+      close();
+    },
+  }));
+  const trigger = {
+    textContent: "",
+    getAttribute: (name: string) => (name === "aria-expanded" ? String(state.open) : null),
+    click: () => {
+      // A gesture-driven trigger ignores a bare click; only the sequence lands.
+    },
+    dispatchEvent: (event: { readonly type?: string }) => {
+      // One press is a whole pointer sequence; only its first event opens it.
+      if (event.type !== "pointerdown") return true;
+      state.presses += 1;
+      if (state.open) {
+        close();
+        return true;
+      }
+      const open = (): void => {
+        state.open = true;
+        menus.push({ getAttribute: () => null, querySelectorAll: () => rows() });
+      };
+      // The host's primitive kit commits its popover one tick after the press.
+      if (mount === "deferred") queueMicrotask(open);
+      else open();
+      return true;
+    },
+  };
+  const row = { querySelectorAll: (selector: string) => (selector.includes("aria-haspopup") ? [trigger] : []) };
+  const strip = {
+    textContent: "",
+    getAttribute: () => null,
+    querySelectorAll: () => visible.map(label => tab(label, clicked, label)),
+    parentElement: row,
+  };
+  return {
+    clicked,
+    presses: () => state.presses,
+    open: () => state.open,
+    doc: {
+      // The trigger answers real events of its own realm, so the fake document
+      // supplies the constructors rather than relying on a global window.
+      defaultView: {
+        MouseEvent: class {
+          constructor(readonly type: string, readonly init: Record<string, unknown>) {}
+        },
+      },
+      querySelector: (selector: string) => (selector === "[data-conversation-tabs]" ? strip : null),
+      querySelectorAll: (selector: string) => {
+        if (selector === '[role="menu"]') return menus;
+        return selector === "[role=\"menu\"] [role=\"menuitem\"]" ? menus.flatMap(() => rows()) : visible.map(label => tab(label, clicked, label));
+      },
+    },
+  };
+}
+
+function switcherFor(harness: OverflowHarness) {
+  return createViewSwitcher({
+    service: { open: () => false, showChat: () => false },
+    sessionId: "s1",
+    doc: harness.doc as never,
+  });
+}
+
+describe("views folded into the host's More menu", () => {
+  it("presses the overflow trigger and clicks the folded entry", () => {
+    const harness = overflowHarness(["文件", "Git", "返回对话"]);
+    expect(switcherFor(harness).open("fs-explorer")).toBe(true);
+    expect(harness.clicked).toEqual(["文件"]);
+    expect(harness.open()).toBe(false);
+    expect(harness.presses()).toBe(1);
+  });
+
+  it("names the entry by its label, never a neighbour", async () => {
+    const harness = overflowHarness(["文件树", "文件预览", "Git"]);
+    // Without a ledger the press cannot know the entry is absent yet, so it is
+    // reported as delivered and taken back once the popover renders.
+    expect(switcherFor(harness).open("fs-explorer")).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(harness.clicked).toEqual([]);
+    expect(harness.presses()).toBe(2);
+    expect(harness.open()).toBe(false);
+  });
+
+  it("never presses when the host ledger says the view is not registered", () => {
+    const harness = overflowHarness(["Git", "返回对话"]);
+    const switcher = createViewSwitcher({
+      service: { open: () => false, showChat: () => false },
+      sessionId: "s1",
+      doc: harness.doc as never,
+      isRegistered: () => false,
+    });
+    expect(switcher.open("fs-explorer")).toBe(false);
+    expect(harness.presses()).toBe(0);
+    expect(harness.clicked).toEqual([]);
+  });
+
+  it("uses the visible tab and never opens the menu", () => {
+    const harness = overflowHarness(["文件"], ["对话", "文件"]);
+    expect(switcherFor(harness).open("fs-explorer")).toBe(true);
+    expect(harness.clicked).toEqual(["文件"]);
+    expect(harness.presses()).toBe(0);
+  });
+});
+
+describe("a popover that renders after the press", () => {
+  it("clicks the folded entry once the host commits it", async () => {
+    const harness = overflowHarness(["文件", "Git"], ["对话"], "deferred");
+    const opened = switcherFor(harness).open("fs-explorer");
+    expect(opened).toBe(true);
+    expect(harness.clicked).toEqual([]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(harness.clicked).toEqual(["文件"]);
+    expect(harness.open()).toBe(false);
+  });
+
+  it("takes the popover back when no entry matches", async () => {
+    const harness = overflowHarness(["Git"], ["对话"], "deferred");
+    expect(switcherFor(harness).open("fs-explorer")).toBe(true);
+    for (let tick = 0; tick < 6; tick += 1) await Promise.resolve();
+    expect(harness.clicked).toEqual([]);
+    expect(harness.presses()).toBe(2);
+    expect(harness.open()).toBe(false);
+  });
+
+  it("never presses when the host has no such View registered", () => {
+    const harness = overflowHarness(["文件"], ["对话"], "deferred");
+    const switcher = createViewSwitcher({
+      service: { open: () => false, showChat: () => false },
+      sessionId: "s1",
+      doc: harness.doc as never,
+      isRegistered: () => false,
+    });
+    expect(switcher.open("fs-explorer")).toBe(false);
+    expect(harness.presses()).toBe(0);
+  });
+});

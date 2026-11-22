@@ -110,7 +110,10 @@ export function apply(ctx: ClientContextLike): () => void {
           workbench.viewFocus?.take("fs-explorer");
         } else if (!opened.opened) {
           workbench.viewFocus?.take("fs-explorer");
-          throw new Error(t("edit.viewMissing"));
+          // The only ways here are a missing View registration or no current
+          // session, and both leave the reader without a way to reach the file.
+          // The path is the one fact that still lets them open it by hand.
+          throw new Error(`${t("edit.viewMissing")}（${configPath}）`);
         }
         context.close();
       } catch (error) {

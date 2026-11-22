@@ -12,7 +12,7 @@
  *   return to chat without reaching into the shell;
  * - adapters: the structural host faces described in `adapters.ts`.
  */
-import { createHostAdapters, type WorkbenchAdapters } from "./adapters.ts";
+import { createHostAdapters, readHostService, type WorkbenchAdapters } from "./adapters.ts";
 import { createDockVisibility, type DockVisibility } from "./dock-visibility.ts";
 import { WORKBENCH_COMMANDS, type WorkbenchCommandSpec } from "./keymap.ts";
 import type { PageCloser } from "./page-close.ts";
@@ -88,9 +88,12 @@ export interface WorkbenchService {
    * Open a view, falling back to the host's own tab row when the seam is unbound.
    *
    * The host only hands its `openView` capability to the View More menu, so a
-   * caller acting from outside that menu cannot rely on the seam. `focused` says
-   * whether the focus string was actually delivered, because the tab fallback
-   * switches the view but has no way to pass one.
+   * caller acting from outside that menu cannot rely on the seam. The DOM paths
+   * cover what the host renders: the tab when it fits, and otherwise the entry
+   * the host folded into its "More views" menu, which lands one tick later.
+   * `focused` says whether the focus string was actually delivered, because
+   * neither DOM path can pass one; `opened` says a switch was delivered, and
+   * answers false for a View the host has not registered at all.
    */
   openViewOrSwitch(id: string, focus?: string): { readonly opened: boolean; readonly focused: boolean };
   /**
@@ -143,6 +146,35 @@ export interface WorkbenchService {
   registerPageCloser(closer: PageCloser): () => void;
 }
 
+/** The host slot the View tabs register into. */
+const VIEW_SLOT = "conversation.view";
+
+/**
+ * Read the host's own View ledger as a registration probe.
+ *
+ * The tab strip and its overflow menu are both projections of this ledger, so a
+ * View the ledger does not list has neither a tab nor an entry — the switcher
+ * can skip the popover press that would only have to be taken back.
+ * @param ctx - the client context.
+ * @returns the probe, or undefined when the host exposes no slot ledger.
+ */
+function createViewRegistry(ctx: unknown): ((viewId: string) => boolean) | undefined {
+  const slots = readHostService(ctx, "slots") as
+    | { entriesOfSlot?(key: string): readonly { readonly options?: { readonly id?: unknown } }[] }
+    | undefined;
+  const entriesOfSlot = slots?.entriesOfSlot;
+  if (typeof entriesOfSlot !== "function") return undefined;
+  return viewId => {
+    try {
+      return entriesOfSlot.call(slots, VIEW_SLOT).some(entry => entry.options?.id === viewId);
+    } catch {
+      // A host that reshapes its ledger is not a reason to refuse the switch:
+      // the probe only decides whether a press is worth attempting.
+      return true;
+    }
+  };
+}
+
 /** What a caller may hand the service at construction, beyond the context. */
 export interface WorkbenchServiceOptions {
   /** The host page-close seam the entry installed; absent leaves ⌘W with the host. */
@@ -172,6 +204,8 @@ export function createWorkbenchService(ctx: unknown, options: WorkbenchServiceOp
   const views = createViewSeam();
 
   const viewFocus = createViewFocusQueue();
+
+  const isRegisteredView = createViewRegistry(ctx);
 
   const service: WorkbenchService = {
     version: WORKBENCH_VERSION,
@@ -213,6 +247,7 @@ export function createWorkbenchService(ctx: unknown, options: WorkbenchServiceOp
         service: views,
         sessionId,
         doc: typeof document === "undefined" ? undefined : document,
+        ...(isRegisteredView === undefined ? {} : { isRegistered: isRegisteredView }),
       }).open(id);
       return { opened: switched, focused: false };
     },

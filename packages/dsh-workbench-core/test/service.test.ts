@@ -85,6 +85,116 @@ describe("workbench service", () => {
     }
   });
 
+  it("presses the overflow trigger for a registered View and clicks its entry", async () => {
+    const clicks: string[] = [];
+    const presses: string[] = [];
+    const menus: unknown[] = [];
+    const row = (() => {
+      const trigger = {
+        textContent: "",
+        getAttribute: (name: string) => (name === "aria-expanded" ? String(menus.length > 0) : null),
+        dispatchEvent: (event: { readonly type?: string }) => {
+          if (event.type !== "pointerdown") return true;
+          presses.push("press");
+          if (menus.length > 0) menus.splice(0);
+          else {
+            queueMicrotask(() => menus.push({
+              getAttribute: () => null,
+              // The host dismisses its popover on selection.
+              querySelectorAll: () => [{
+                textContent: "文件",
+                getAttribute: () => null,
+                click: () => {
+                  clicks.push("entry");
+                  menus.splice(0);
+                },
+              }],
+            }));
+          }
+          return true;
+        },
+      };
+      return { querySelectorAll: (selector: string) => (selector.includes("aria-haspopup") ? [trigger] : []) };
+    })();
+    const strip = { textContent: "", getAttribute: () => null, querySelectorAll: () => [], parentElement: row };
+    (globalThis as { document?: unknown }).document = {
+      // The fake constructor records its type, like the real event does.
+      defaultView: {
+        MouseEvent: class {
+          readonly type: string;
+          constructor(type: string) {
+            this.type = type;
+          }
+        },
+      },
+      querySelector: (selector: string) => (selector === "[data-conversation-tabs]" ? strip : null),
+      querySelectorAll: (selector: string) => (selector === '[role="menu"]' ? menus : []),
+    };
+    try {
+      const ctx = {
+        get: (name: string) => {
+          if (name === "uiSession") return { adapter: { current: { getSnapshot: () => ({ key: "s1" }) } } };
+          if (name === "slots") return { entriesOfSlot: () => [{ options: { id: "fs-explorer" } }] };
+          return undefined;
+        },
+      };
+      const service = createWorkbenchService(ctx);
+
+      // The entry renders on the next tick, so the press is reported as delivered
+      // and the row click follows.
+      expect(service.openViewOrSwitch("fs-explorer", "abs:/tmp/fav.json")).toEqual({ opened: true, focused: false });
+      expect(presses).toEqual(["press"]);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(clicks).toEqual(["entry"]);
+      expect(menus).toHaveLength(0);
+    } finally {
+      delete (globalThis as { document?: unknown }).document;
+    }
+  });
+
+  it("never presses for a View the host ledger does not list", () => {
+    const presses: string[] = [];
+    const trigger = {
+      textContent: "",
+      getAttribute: () => null,
+      dispatchEvent: () => {
+        presses.push("press");
+        return true;
+      },
+    };
+    const row = { querySelectorAll: (selector: string) => (selector.includes("aria-haspopup") ? [trigger] : []) };
+    const strip = { textContent: "", getAttribute: () => null, querySelectorAll: () => [], parentElement: row };
+    (globalThis as { document?: unknown }).document = {
+      // The fake constructor records its type, like the real event does.
+      defaultView: {
+        MouseEvent: class {
+          readonly type: string;
+          constructor(type: string) {
+            this.type = type;
+          }
+        },
+      },
+      querySelector: (selector: string) => (selector === "[data-conversation-tabs]" ? strip : null),
+      querySelectorAll: () => [],
+    };
+    try {
+      const ctx = {
+        get: (name: string) => {
+          if (name === "uiSession") return { adapter: { current: { getSnapshot: () => ({ key: "s1" }) } } };
+          if (name === "slots") return { entriesOfSlot: () => [{ options: { id: "git-explorer" } }] };
+          return undefined;
+        },
+      };
+      const service = createWorkbenchService(ctx);
+
+      expect(service.openViewOrSwitch("fs-explorer")).toEqual({ opened: false, focused: false });
+      expect(presses).toEqual([]);
+    } finally {
+      delete (globalThis as { document?: unknown }).document;
+    }
+  });
+
   it("opens nothing without a session", () => {
     const service = createWorkbenchService(emptyContext);
     expect(service.openViewOrSwitch("fs-explorer")).toEqual({ opened: false, focused: false });
