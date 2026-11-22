@@ -19,3 +19,7 @@
 	url = https://github.com/deepseek-ai/deepseek-harness
 	ignore = all
 	shallow = true
+[submodule "refs/dsh-workspace-tints"]
+	path = refs/dsh-workspace-tints
+	url = https://github.com/Veduis/dsh-workspace-tints.git
+	ignore = all
