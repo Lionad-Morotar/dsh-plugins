@@ -143,9 +143,50 @@ function check() {
   }
 
   if (wants("index")) {
-    add("index", "format-1 fields", typeof engines === "string" && engines !== "" ? "pass" : "fail", typeof engines === "string" ? "engines.dsh " + engines : "engines.dsh is required per version");
-    add("index", "locale titles", existsSync(join(packageRoot, "locale", "en.json")) ? "pass" : "fail", "title and description come from locale/en.json and locale/zh.json");
-    add("index", "icon readable", typeof pkg.icon === "string" && existsSync(join(packageRoot, pkg.icon.replace(/^\.\//u, ""))) ? "pass" : "fail", typeof pkg.icon === "string" ? pkg.icon : "no icon field");
+    const shippedIndex = join(packageRoot, "market", "index.json");
+    if (existsSync(shippedIndex)) {
+      // A package that ships its own format-1 index already owns the published
+      // shape. Validate that artifact instead of demanding this repo's
+      // generator inputs (top-level icon and locale dictionaries), which are
+      // not format-1 rules and produced a false blocker on third-party packages.
+      try {
+        const index = readJson(shippedIndex);
+        const entry = Array.isArray(index.plugins) ? index.plugins.find((plugin) => plugin?.name === pkg.name) : undefined;
+        const versions = Array.isArray(entry?.versions) ? entry.versions : [];
+        const icon = typeof entry?.icon === "string" ? entry.icon : "";
+        const localIcon = icon !== "" && !/^(?:https?:|data:)/u.test(icon);
+        const iconPath = localIcon ? join(packageRoot, "market", icon.replace(/^\.\//u, "")) : null;
+        const iconOk = icon !== "" && (iconPath === null || existsSync(iconPath));
+        const versionsOk =
+          versions.length > 0 &&
+          versions.every(
+            (version) =>
+              typeof version?.version === "string" &&
+              version.version !== "" &&
+              typeof version?.source === "object" &&
+              version.source !== null,
+          );
+        const ok = index?.format === 1 && entry !== undefined && versionsOk && iconOk;
+        add(
+          "index",
+          "format-1 artifact",
+          ok ? "pass" : "fail",
+          ok
+            ? "market/index.json carries " + versions.length + " version(s) for " + pkg.name
+            : "market/index.json must be format 1 and carry this package with a version, source and readable icon",
+        );
+      } catch (error) {
+        add("index", "format-1 artifact", "fail", "market/index.json cannot be parsed: " + error.message);
+      }
+    } else {
+      // No shipped index: this is the source side of our own generator, where
+      // engines, locale dictionaries and an icon are the readable inputs.
+      const iconRelative = (pkg.icon ?? pkg.exports?.["./icon"] ?? "").replace(/^\.\//u, "");
+      const iconOk = iconRelative !== "" && existsSync(join(packageRoot, iconRelative));
+      add("index", "generator input: engines", typeof engines === "string" && engines !== "" ? "pass" : "fail", typeof engines === "string" ? "engines.dsh " + engines : "engines.dsh is required per version");
+      add("index", "generator input: locale titles", existsSync(join(packageRoot, "locale", "en.json")) ? "pass" : "fail", "title and description come from locale/en.json and locale/zh.json");
+      add("index", "generator input: icon", iconOk ? "pass" : "fail", iconRelative === "" ? "no icon field; a shipped market/index.json may declare one instead" : iconRelative);
+    }
   }
 
   // The independent entry points (dsh.pub, dshopen, deepseek1024, the Workshop

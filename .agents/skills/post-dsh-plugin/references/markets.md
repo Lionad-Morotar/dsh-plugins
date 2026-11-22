@@ -34,7 +34,7 @@ awesome 目录合并后要等夜间构建进 `dsh-plugin-catalog`，下游（dsh
 
 dsh.pub 更细：PR 自动合并 → push 触发整合任务写入 `community.generated.json` 等四个生成物 → 站点部署。第三段可能卡在它自己的 Cloudflare Workers 构建上，而这个构建对**所有**近期投稿都失败。判据是拿上一个合并的插件去探详情页：如果它也 404，就不是我们的事。
 
-所以汇报状态时必须区分三层：合并了、数据整合了、站点可见了。
+所以汇报状态时必须区分三层：合并了、数据整合了、站点可见了。台账按 `publishing.md` 的六列记录，状态词只选一个：`submitted` / `merged` / `ingested` / `live`，超过 14 天未核标 `stale`。
 
 ## 我方失败还是对方故障
 

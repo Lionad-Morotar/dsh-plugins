@@ -19,6 +19,7 @@ metadata:
 ## 意图路由
 
 - 预检：问「这个包能投哪些市场」「投稿前还差什么」→ Workflow preflight
+- 台账：核对一份 PUBLISHING / 发布清单与市场现状 → Workflow ledger
 - 索引与条目：monorepo 里生成 `market/index.json` 或 `market/awesome/*.yml` → Workflow artifacts
 - awesome：给 awesome-dsh-plugin 提条目 PR → Workflow awesome
 - hub：投 dsh-plugin.org（Issue 或等 topic 自动爬取）→ Workflow hub
@@ -50,6 +51,15 @@ metadata:
 2. 读输出里的 manual 项。这些是脚本无法离线判定的事实（GitHub topic、npm 上是否真有这个版本、详情页是否已收录），逐条用实际命令核实，不要当成通过
 3. 报告：能投的面、被阻断的项及原因、需要人工确认的项。阻断项不绕过，先修包本身
 4. 先判层次再列清单：源头三件事（topic、npm、awesome）优先，做完再看独立入口，最后才考虑长尾。不要一上来就铺开十几条
+
+## Workflow ledger：核对发布台账
+
+1. 先判断手里的是台账还是市场地图。台账按「一个面一条」记，允许缺面；地图按层列全，不假设已经投过
+2. 读证据列。没有详情页 URL、数据产物路径或 PR 状态的条目标 `stale`，不沿用旧结论
+3. 逐条复核状态：PR 看 `gh pr view <n> --json state,mergedAt`，数据产物搜 `owner/repo`，对外声明只认详情页 200
+4. 补全不会自动出现的面：独立入口单独列，topic 抓取型不当作已收录
+5. 输出差额报告：缺的面、过期状态、证据缺口、下一个动作；不要只复述台账原文
+6. 台账字段、状态词与发布三件套见 `references/publishing.md`
 
 ## Workflow artifacts：生成索引与目录条目
 
@@ -97,6 +107,7 @@ metadata:
 - 预检退出码非零不得继续投稿。阻断项修包，不修判定。
 - 不把「提交了」写成「已收录」。详情页 404 时加收录徽章属于不实声明。
 - 不把「已合并」写成「已上线」。合并、数据整合、站点可见是三件事，混为一谈会让读者点进 404。
+- 台账里没有证据的状态不得沿用；超过 14 天未核的条目标 `stale`，不拿旧结论做新判断。
 - 不手改生成物。索引与目录条目都是产物，改了会在下次生成时消失。
 - 不虚构市场规则。规则以站点与仓库的当前状态为准，本技能 references 失效时以实读为准并同步更新。
 - 报红先分层：是我方产物不合格，还是对方仓库或管线故障。判据三条（用对方校验器跑我方产物、看该工作流历史红绿、看别人的同类投稿）见 `references/markets.md`。曾有人把当前数据写成字面量断言，导致任何新投稿必然失败。那种情况改自己没用，正解是提 issue 加修复 PR。
@@ -105,6 +116,7 @@ metadata:
 ## References 地图
 
 - `references/markets.md`：三层结构、五类收录机制的判据、合并与上线的分层、我方失败与对方故障的区分、四类内容的形态差异、monorepo 与独立仓库的判定差异；Workflow preflight 与排障时读
+- `references/publishing.md`：发布三件套（npm / Release / format-1 索引）、包身份一致性、干净 profile 验证、台账六列与状态词；Workflow ledger 必读
 - `references/registry.md`：独立入口逐条的坐标、投稿动作、硬性要求、已知故障与验证判据；Workflow registry 必读
 - `references/registry-contracts.md`：dshWorkshop 清单、submission v2、Turnstile、deepseek1024 条目 schema、community.json 等机器契约与踩坑原文；Workflow registry 提交前必读
 - `references/hub.md`：dsh-plugin.org 的收录机制、硬性要求清单、Issue 正文格式与各栏写法、收录判据的四层划分与缓存陷阱、issue 不回执的自收尾纪律；Workflow hub 必读

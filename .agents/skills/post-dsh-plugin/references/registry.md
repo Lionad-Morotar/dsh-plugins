@@ -1,10 +1,10 @@
 # 独立入口清单
 
-这一层不会因为打了 topic 就自动出现，每条都要逐个动手。下面的坐标与机制是 2026-11-01 核实的观测值，会变；机制那一栏是判据，清单那一栏是当前快照。动手前先按机制重新确认一次，不要照抄。
+这一层不会因为打了 topic 就自动出现，每条都要逐个动手。下面的坐标与机制是 2026-11-01 核实的观测值，会变；机制那一栏是判据，清单那一栏是当前快照。动手前先按机制重新确认一次，不要照抄。每条投完按 `publishing.md` 记台账，状态要带证据与核验日期。
 
-## 需要人工动作的六条
+## 需要人工动作的七条
 
-按性价比排序，前三条做完基本够了。
+按性价比排序，前三条做完基本够了。dsh-plugin.org 走 topic 加 issue，流程单列在 `hub.md`，不在这七条里。
 
 ### dsh.pub
 
@@ -77,7 +77,16 @@
 - `bruc3van/awesome-dsh-plugin`：扫 topic 后静态核实，`data/approved.json` 是核准名录。注意展示清单 `data/market.json` 按 star 降序只取前 1000，所以「已核准」不等于「能看见」
 - `AdamPlatin123/dsh-plugin-radar`：打 topic 后每日 02:00 全量扫描。也可以主动开 issue 加快
 - `ZASENJC/dsh-plugins-store`、`like-study1/Oh-My-DSH`、`bradeGithub/DSH-Plugins-Marketplace`：都是 topic 自动索引
+- `dshworks/awesome-dsh-plugins`：开放数据仓，扫 topic 后写 `data/plugins.json`，搜 `owner/repo` 判断是否已进
 - `0xsline/awesome-deepseek-harness`、`Zhiyuan-Fan`、`kejixiaoliang/awesome-dsh-plugins`：README 自述走 npm + topic 发现
+- `LivXue/dsh-plugin-shop` 与 `LivXue/awesome-dsh-plugin`：`LivXue` 只是 owner，不是仓库名；两个仓库分别承接商店与精选列表，按站点详情页或站点数据搜 `owner/repo`
+
+## 没有公开投稿路径的
+
+- `vlln/plugin-registry`：活跃，但以插件基建与开发引导为主，没有目录条目的投稿入口
+- `DKSlin/dsh-plugins`：个人仓库，无投稿说明，只能等抓取或联系维护者
+
+这两条不要为了「多投一个」去开 issue 硬塞条目。
 
 ## 长尾 PR 型，按需挑
 
