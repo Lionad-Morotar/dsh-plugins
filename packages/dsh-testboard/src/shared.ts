@@ -160,7 +160,7 @@ export interface RunProgress {
 export type TestboardError =
   | "no-session"
   | "unknown-workspace"
-  | "no-vitest"
+  | "no-runner"
   | "no-subprocess"
   | "busy"
   | "bad-scope"

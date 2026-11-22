@@ -66,7 +66,7 @@ const STRINGS: TestboardViewStrings = {
   noSession: "没有会话，无法确定工作区。",
   errorNoSession: "没有会话，无法确定工作区。",
   errorUnknownWorkspace: "这个会话指向的工作区已不存在。",
-  errorNoVitest: "该工作区没有安装 vitest。",
+  errorNoRunner: "该工作区没有可运行的测试运行器。",
   errorNoSubprocess: "宿主没有提供进程服务，无法运行测试。",
   errorBusy: "这个工作区已有一轮在跑。",
   errorBadScope: "运行范围不合法。",

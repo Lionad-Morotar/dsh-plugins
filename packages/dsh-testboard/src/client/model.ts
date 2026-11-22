@@ -54,7 +54,13 @@ export interface TestPackage {
  */
 export interface TestSnapshot {
   readonly version: number;
-  readonly statusSource: "synthetic" | "vitest";
+  /**
+   * Which runner produced the reading; `mixed` when one board holds both.
+   *
+   * The client does not branch on this today; it is data so a reader (or a
+   * later slice) can tell a Go reading from a vitest one without guessing.
+   */
+  readonly statusSource: "synthetic" | "vitest" | "go" | "mixed";
   readonly packages: readonly TestPackage[];
   /** Absolute workspace the run happened in; absent on a synthetic snapshot. */
   readonly workspace?: string;
