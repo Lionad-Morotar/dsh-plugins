@@ -7454,7 +7454,7 @@ function directoryOfPackage(packagePath, modules, workspace) {
 function bySpecificity(modules) {
   return [...modules].sort((left, right) => right.path.length - left.path.length);
 }
-var DECLARATION = /^func\s+(Test\w*|Fuzz\w*|Benchmark\w*)\s*\(/u;
+var TEST_DECLARATION_PATTERN = /^func\s+(Test\w*|Fuzz\w*|Benchmark\w*)\s*\(/u;
 var CONTEXT_DECLARATIONS = /* @__PURE__ */ new WeakMap();
 function declarationsCacheOf(ctx) {
   if (ctx.declarations !== void 0) return ctx.declarations;
@@ -7474,7 +7474,7 @@ function declarationsOf(dir, ctx) {
     if (text === void 0) continue;
     const lines = text.split("\n");
     for (let index = 0; index < lines.length; index += 1) {
-      const match = DECLARATION.exec(lines[index] ?? "");
+      const match = TEST_DECLARATION_PATTERN.exec(lines[index] ?? "");
       const name2 = match?.[1];
       if (name2 === void 0 || table.has(name2)) continue;
       table.set(name2, { file, line: index + 1 });
@@ -7971,7 +7971,7 @@ async function testFilterOf(file) {
   const text = await readFile2(file, "utf8").catch(() => "");
   const names = [];
   for (const line of text.split("\n")) {
-    const name2 = /^func\s+(Test\w*|Fuzz\w*|Benchmark\w*)\s*\(/u.exec(line)?.[1];
+    const name2 = TEST_DECLARATION_PATTERN.exec(line)?.[1];
     if (name2 !== void 0) names.push(name2);
   }
   return names.length === 0 ? "^$" : `^(${names.join("|")})$`;

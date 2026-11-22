@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { liveSnapshotOf } from "../src/client/live.ts";
 import type { TestSnapshot } from "../src/client/model.ts";
+import { TEST_DECLARATION_PATTERN } from "../src/host/go.ts";
 import { createResultsStore } from "../src/host/results-store.ts";
 import { GO_REPORT_SUFFIX, importReports } from "../src/host/report-import.ts";
 import { planRuns } from "../src/host/run-plan.ts";
@@ -316,6 +317,60 @@ describe("planRuns", () => {
     // and has no file filter.
     expect(plan?.cwd).toBe(join(root, "internal", "probe"));
     expect(plan?.argv).toEqual([go.path, "test", "-json", "-run", "^(TestAlpha|TestBeta)$", "."]);
+  });
+
+  it("filters a file with the same declaration rule that places its rows", async () => {
+    const root = tempRoot();
+    withGoModule(root, "", "probe");
+    const go = fakeGo();
+    const source = [
+      "package probe",
+      "",
+      'import "testing"',
+      "",
+      "func TestPlain(t *testing.T) {}",
+      "func FuzzInput(f *testing.F) {}",
+      "func BenchmarkFast(b *testing.B) {}",
+      "// func TestCommented(t *testing.T) {}",
+      "\tfunc TestIndented(t *testing.T) {}",
+      "func (s *suite) TestReceiver(t *testing.T) {}",
+      "func helper(t *testing.T) {}",
+    ].join("\n");
+    put(root, "agree_test.go", source);
+
+    const plans = await planRuns(
+      { workspace: root, scope: { kind: "file", path: "agree_test.go" }, outputFile: OUTPUT },
+      { env: go.env },
+    );
+    const plan = plans[0];
+    if (plan === undefined) throw new Error("no go plan");
+
+    // The filter applies go.ts's rule to the file, so it accepts exactly the
+    // lines that rule accepts: test, fuzz and benchmark functions at column 0.
+    const accepted = source
+      .split("\n")
+      .flatMap(line => TEST_DECLARATION_PATTERN.exec(line)?.[1] ?? []);
+    expect(accepted).toEqual(["TestPlain", "FuzzInput", "BenchmarkFast"]);
+    expect(plan.argv).toEqual([go.path, "test", "-json", "-run", "^(TestPlain|FuzzInput|BenchmarkFast)$", "."]);
+
+    // The parser runs that same rule over the same file, so the accepted names
+    // land on their declarations while the rejected shapes land on none. A
+    // filter that drifted from the table would strand one of these rows.
+    const raw = ["TestPlain", "FuzzInput", "BenchmarkFast", "TestCommented", "TestIndented", "TestReceiver", "helper"]
+      .map(name => JSON.stringify({ Action: "pass", Package: "probe", Test: name, Elapsed: 0.01 }))
+      .join("\n");
+    const { snapshot } = plan.final(raw, contextOf(root, { "agree_test.go": source }, { "": ["agree_test.go"] }));
+    const placed = new Map(
+      snapshot.packages.flatMap(pkg =>
+        pkg.files.flatMap(file => file.cases.map(entry => [entry.name, `${entry.path}:${entry.line}`] as const)),
+      ),
+    );
+    expect(placed.get("TestPlain")).toBe("agree_test.go:5");
+    expect(placed.get("FuzzInput")).toBe("agree_test.go:6");
+    expect(placed.get("BenchmarkFast")).toBe("agree_test.go:7");
+    for (const rejected of ["TestCommented", "TestIndented", "TestReceiver", "helper"]) {
+      expect(placed.get(rejected)).toBe("unknown_test.go:0");
+    }
   });
 
   it("leaves a pure vitest workspace on the vitest plan it always had", async () => {

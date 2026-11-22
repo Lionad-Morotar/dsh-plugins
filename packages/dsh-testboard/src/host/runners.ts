@@ -28,6 +28,7 @@ import {
   modulePathOf,
   parseGoFinal,
   parseGoLive,
+  TEST_DECLARATION_PATTERN,
   type GoBuildFailure,
   type GoDeclarations,
   type GoLiveState,
@@ -201,9 +202,8 @@ export interface GoRunnerPlanInput extends RunnerPlanInput {
  * A file's top-level test declarations, as the filter `go test -run` accepts.
  *
  * `go test` has no file filter, so a one-file rerun is a package run narrowed to
- * the functions that file declares. The scan mirrors the declaration table in
- * go.ts: the two must agree, or a rerun drops a case the parser would have
- * placed.
+ * the functions that file declares. The scan applies go.ts's declaration rule,
+ * so the filter cannot drift from the table that places each case.
  * @param file - absolute path of the `_test.go` file.
  * @returns an anchored alternation of its function names, or `^$` for none.
  */
@@ -211,7 +211,7 @@ async function testFilterOf(file: string): Promise<string> {
   const text = await readFile(file, "utf8").catch(() => "");
   const names: string[] = [];
   for (const line of text.split("\n")) {
-    const name = /^func\s+(Test\w*|Fuzz\w*|Benchmark\w*)\s*\(/u.exec(line)?.[1];
+    const name = TEST_DECLARATION_PATTERN.exec(line)?.[1];
     if (name !== undefined) names.push(name);
   }
   return names.length === 0 ? "^$" : `^(${names.join("|")})$`;

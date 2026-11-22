@@ -292,8 +292,14 @@ function bySpecificity(modules: readonly GoModule[]): GoModule[] {
   return [...modules].sort((left, right) => right.path.length - left.path.length);
 }
 
-/** A top-level test, fuzz or benchmark function declaration. */
-const DECLARATION = /^func\s+(Test\w*|Fuzz\w*|Benchmark\w*)\s*\(/u;
+/**
+ * A top-level test, fuzz or benchmark function declaration.
+ *
+ * Exported because a file-scoped `go test -run` filter (runners.ts) builds its
+ * alternation from this same rule: a filter that disagreed with the table would
+ * drop a case the parser had already placed.
+ */
+export const TEST_DECLARATION_PATTERN = /^func\s+(Test\w*|Fuzz\w*|Benchmark\w*)\s*\(/u;
 
 /**
  * Declaration tables cached against a context that did not bring its own map.
@@ -339,7 +345,7 @@ function declarationsOf(dir: string, ctx: GoParseContext): GoDeclarations {
     if (text === undefined) continue;
     const lines = text.split("\n");
     for (let index = 0; index < lines.length; index += 1) {
-      const match = DECLARATION.exec(lines[index] ?? "");
+      const match = TEST_DECLARATION_PATTERN.exec(lines[index] ?? "");
       const name = match?.[1];
       if (name === undefined || table.has(name)) continue;
       table.set(name, { file, line: index + 1 });
