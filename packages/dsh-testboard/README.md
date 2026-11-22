@@ -19,8 +19,8 @@
 | `GET /source?sessionId=&path=` | 一个测试文件的全文（2MB 上限，路径必须落在工作区内） |
 
 - **会话 → 工作区**：先读 live session 的 `header.cwd`，再退回 `sessionPersistence.stat`，结果过一遍 `realpath`。两边都没有 cwd 时返回「未知工作区」，不回落到进程 cwd——否则看板会显示另一个项目的测试。
-- **跑测试**：走宿主的 `subprocess` 服务，argv 数组、无 shell、带 `AbortSignal` 与 `graceMs`。用工作区自己的二进制，没装 vitest 就明确报 `no-vitest`，不会拿本仓的副本去跑别人的项目。
-- **单仓与 monorepo**：工作区根有 vitest 配置时就是一条 `<工作区>/node_modules/.bin/vitest run [file] --reporter=verbose --reporter=json --outputFile <tmp>`。根没有配置、而 `packages/*` 里有声明 vitest 的包时（配置或 `test` 脚本），改用一个临时根配置 `test.projects` 指向这些包，让每个包在自己的配置与环境里跑，vitest 汇总成一份 JSON。不能在工作区根裸跑 `vitest run`：那会走进 `.claude/worktrees`、`zRefs` 这类目录，跑到的不是这个仓库的测试集。单文件落在某个包内时直接在该包的 cwd 下跑、由它自己的配置接管，位置参数写成包内相对路径（`test/x.test.ts`）：vitest 拿位置参数去匹配这个 project 自己收集到的文件，那些名字相对于配置的 root，工作区相对的写法一个也匹配不上，结局是「没跑到任何用例」。
+- **跑测试**：走宿主的 `subprocess` 服务，argv 数组、无 shell、带 `AbortSignal` 与 `graceMs`。用工作区自己的二进制：根目录有就用根的，根没有就用任一声明 vitest 的成员包自己的（pnpm 把成员的二进制装在成员里，根只查自己的会误报）。都没装才报 `no-vitest`，不会拿本仓的副本去跑别人的项目。
+- **单仓与 monorepo**：工作区根有 vitest 配置时就是一条 `<工作区>/node_modules/.bin/vitest run [file] --reporter=verbose --reporter=json --outputFile <tmp>`。根没有配置时，成员清单读 `pnpm-workspace.yaml` 的 `packages` globs（pnpm 自己装包也读这份，字面条目、`*`、`**` 与 `!` 排除都支持；没有 yaml 回落 `packages/*`），其中声明 vitest 的包（配置或 `test` 脚本）改用一个临时根配置 `test.projects` 指向，让每个包在自己的配置与环境里跑，vitest 汇总成一份 JSON。发现过程不跟 symlink、不进点目录与 `node_modules`：参考checkout 与 worktree 副本不是这个仓库的测试集。不能在工作区根裸跑 `vitest run`：那会走进 `.claude/worktrees`、`zRefs` 这类目录，跑到的不是这个仓库的测试集。单文件落在某个成员内时直接在该成员的 cwd 下跑、用它自己的二进制与配置，位置参数写成包内相对路径（`test/x.test.ts`）：vitest 拿位置参数去匹配这个 project 自己收集到的文件，那些名字相对于配置的 root，工作区相对的写法一个也匹配不上，结局是「没跑到任何用例」。嵌套成员（`frontend/sso/packages/sdk` 在 `frontend/sso` 内）按最长前缀归到内层。
 - **逐用例增量**：`verbose` reporter 逐条打印，引擎按 200ms 轮询 `subprocess` 的 offset 读，把新增的 stdout 折进状态，所以轮询方在进程结束前就能看到用例一条条落地。`json` reporter 在结束时写文件，是最终快照的权威来源（它带状态与失败信息，人类可读行不带）。
 - **运行中的看板只看本轮**：客户端在 `phase: running` 时不再画上一次的 snapshot，而是把 `run.cases` 折成一份「活快照」（`src/client/live.ts`）：用例按到达顺序分进 `packages/<name>/`，文件在它的第一个用例落地时出现，行随用例增长，目录的失败数只算本轮已经发生的失败。所以「运行中」屏幕上没有一个数字来自上一轮：上一轮的 `N 个失败`、那种整列红字、以及历史选择器里带失败数的条目，都在按下运行时消失。全量运行重建整棵树；文件级重跑是补丁（见下一条），被重跑的那一行从零重新长出，其余行不动。行序在运行中按到达顺序，不套用「失败优先 / 耗时优先」：本轮耗时还在长、失败还在发生，按会变的数字排序会让列表每次轮询都重排，等落定后再按读者选的规则排。
 - **活路径要靠计划命名**：`verbose` 打印的路径相对于它所在 project 的 root，并在行首带上 project 名字（`|packages/dsh-arch| test/x.test.ts`）。monorepo 的生成配置因此不把 package 目录直接塞进 `projects`（那样 project 名字来自各包自己的配置或 `package.json`），而是写成一个 inline project：`extends` 该包自己的配置、`root` 指向包目录、`test.name` 固定为工作区相对目录。计划同时把「名字 → 目录」表交给引擎，引擎据此把 `|名字| 相对路径` 拼回 `packages/<name>/相对路径`，与落定后 json 报告里的路径逐字一致。单个配置文件的工作区与包内单文件重跑没有 project 名字，计划改用 `root` 交代打印起点。
@@ -142,7 +142,8 @@ node scripts/preview.mjs --out ../../temp/testboard-preview
 ## 已知边界
 
 - **不落盘**：结果只在宿主内存里，宿主重启后是空态。
-- **只支持 vitest 工作区**：命令固定是 `<工作区>/node_modules/.bin/vitest`，没装就报 `no-vitest`。
+- **只支持 vitest 工作区**：二进制取根目录或任一成员包的 `node_modules/.bin/vitest`，都没装才报 `no-vitest`。
+- **左栏分组仍按 `packages/<name>/` 形状**：`packageNameOf` 是客户端与宿主共用的纯函数，只认这一种前缀；其他布局（如 `frontend/*`）的文件落进根组 `.`，目录树用完整路径展开，功能不受影响但不会按成员包分组。把分组也改成布局感知需要让 wire 与缓存携带成员目录表，是显示设计的变更，留待单独决策。
 - **无 fixing 事件**：线上只有 `running` / `N 个失败` / `重跑中` / `测试完成` 四种叙事，`fixing` 仅存在于预览 demo。
 - **位置参数跟着配置的 root 走**：包内单文件用包内相对路径，前提是该包的 vitest 配置把 root 定在包目录（默认如此）。配置把 root 挪到子目录时位置参数仍然匹配不上，这一轮的结局是「没跑到任何用例」的红字加一块原样的看板，而不是空面板。
 - **彩色 verbose 输出拿不到 project 名字**：行首的 `|名字|` 是 reporter 不启用颜色时的写法；一旦 `FORCE_COLOR` 之类的环境让 reporter 上色，名字会变成一个背景色块，文本里认不出来，活路径就退回「从计划给的 root 打印」的假设。落定后的报告带绝对路径，因此只影响运行中那几秒的分组，不影响最终结果。

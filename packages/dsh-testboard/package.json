@@ -43,7 +43,8 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dsh-resize": "workspace:*"
+    "dsh-resize": "workspace:*",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@codemirror/lang-javascript": "6.2.5",

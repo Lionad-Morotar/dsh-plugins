@@ -8,10 +8,13 @@
  * with its own environment. That is not the repository's suite, and on a big
  * monorepo it does not finish.
  *
- * The monorepo case therefore runs the same binary with a generated root config
- * whose `projects` are the packages that actually declare vitest. Vitest then
- * runs each package under its own config and writes one combined JSON report,
- * which is exactly the shape the rest of the host already parses.
+ * The monorepo case therefore runs a vitest binary with a generated root config
+ * whose `projects` are the packages that actually declare vitest. The members
+ * come from pnpm-workspace.yaml (see workspace-packages.ts), and the binary is
+ * the workspace's own when it has one, else a member's: pnpm installs a member's
+ * binary in the member, so a root-only probe reads "no runner" on most layouts.
+ * Vitest then runs each package under its own config and writes one combined
+ * JSON report, which is exactly the shape the rest of the host already parses.
  *
  * Every project in that config is named after its workspace-relative directory
  * (`packages/dsh-arch`). The name is not decoration: the verbose reporter prints
@@ -20,12 +23,21 @@
  * what lets the live board rebuild the workspace-relative path the report will
  * use later. See {@link PlannedLivePaths}.
  */
-import { access, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
 import type { RunScope } from "../shared.ts";
 import { buildVitestArgv } from "./vitest.ts";
+import {
+  configOf,
+  discoverProjects,
+  resolveVitestBinary,
+  vitestBinaryOf,
+  type ProjectDirectory,
+} from "./workspace-packages.ts";
+
+export { discoverProjects, resolveVitestBinary, type ProjectDirectory };
 
 /**
  * How to read a run's live output, path-wise.
@@ -52,14 +64,6 @@ export interface PlannedRun {
   readonly livePaths: PlannedLivePaths;
 }
 
-/** One package directory the plan can run, with the config it owns. */
-export interface ProjectDirectory {
-  /** Absolute package directory. */
-  readonly directory: string;
-  /** Absolute path of the vitest config inside it, when it has one. */
-  readonly configFile?: string;
-}
-
 /** What the planner is told about one run. */
 export interface PlanInput {
   /** The canonical workspace root. */
@@ -69,96 +73,28 @@ export interface PlanInput {
   readonly outputFile: string;
 }
 
-/** Config file names vitest reads from a directory, in the order it checks them. */
-const CONFIG_NAMES = ["vitest.config.ts", "vitest.config.mts", "vitest.config.js", "vitest.config.mjs", "vitest.config.cts", "vitest.config.cjs"] as const;
-
-/**
- * The vitest config one directory carries, if any.
- *
- * The first name vitest itself would check wins: a directory with both a `.ts`
- * and a `.js` config is a directory where the two tools could disagree, and this
- * planner follows the runner rather than picking its own favourite.
- * @param directory - absolute directory.
- * @returns the absolute config path, or undefined when there is none.
- */
-async function configOf(directory: string): Promise<string | undefined> {
-  for (const name of CONFIG_NAMES) {
-    const candidate = join(directory, name);
-    try {
-      await access(candidate);
-      return candidate;
-    } catch {
-      continue;
-    }
-  }
-  return undefined;
-}
-
-/**
- * The package directories that declare vitest, by name.
- *
- * A package counts when it ships a vitest config or when its own `test` script
- * names vitest; the second case covers packages that rely on vitest's default
- * config. Non-package directories (`node_modules`, dot-dirs, directories without
- * a `package.json`) are ignored.
- *
- * The config file is returned with the directory because the generated projects
- * config has to name it: a project entry that loads the package's own config is
- * the only way to give the project a name of our choosing, and the name is what
- * the live rows are rebuilt from.
- * @param workspace - the canonical workspace root.
- * @returns absolute package directories, sorted, with the config each one owns.
- */
-export async function discoverProjects(workspace: string): Promise<ProjectDirectory[]> {
-  const packages = join(workspace, "packages");
-  let names: string[];
-  try {
-    names = (await readdir(packages, { withFileTypes: true }))
-      .filter(entry => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules")
-      .map(entry => entry.name);
-  } catch {
-    return [];
-  }
-  names.sort();
-  const projects: ProjectDirectory[] = [];
-  for (const name of names) {
-    const directory = join(packages, name);
-    try {
-      await access(join(directory, "package.json"));
-    } catch {
-      continue;
-    }
-    const configFile = await configOf(directory);
-    if (configFile !== undefined) {
-      projects.push({ directory, configFile });
-      continue;
-    }
-    try {
-      const manifest = JSON.parse(await readFile(join(directory, "package.json"), "utf8")) as {
-        readonly scripts?: { readonly test?: unknown };
-      };
-      const script = manifest.scripts?.test;
-      if (typeof script === "string" && script.includes("vitest")) projects.push({ directory });
-    } catch {
-      continue;
-    }
-  }
-  return projects;
-}
-
 /**
  * The package that owns one test file, when the workspace is a monorepo.
  *
- * Only direct `packages/<name>/` paths are considered: the board groups rows by
- * that shape, and a deeper nesting would mean a layout this planner does not
- * know how to run.
+ * The longest member directory the path sits under wins, so nested members
+ * (`frontend/sso/packages/sdk` inside `frontend/sso`) run under their own
+ * config rather than the outer one's.
  * @param scope - the run scope.
+ * @param projects - the discovered members.
  * @returns the package directory, or undefined for the root group.
  */
-function packageOf(workspace: string, scope: RunScope): string | undefined {
+function packageOf(workspace: string, scope: RunScope, projects: readonly ProjectDirectory[]): string | undefined {
   if (scope.kind !== "file") return undefined;
-  const match = /^packages\/([^/]+)\//u.exec(scope.path);
-  return match?.[1] === undefined ? undefined : join(workspace, "packages", match[1]);
+  let best: string | undefined;
+  let bestLength = -1;
+  for (const project of projects) {
+    const rel = reporterPathOf(workspace, project.directory);
+    if (scope.path.startsWith(`${rel}/`) && rel.length > bestLength) {
+      best = project.directory;
+      bestLength = rel.length;
+    }
+  }
+  return best;
 }
 
 /**
@@ -231,12 +167,15 @@ async function writeProjectsConfig(
  */
 export async function planVitestRun(input: PlanInput): Promise<PlannedRun> {
   const { workspace, scope, outputFile } = input;
-  const binary = join(workspace, "node_modules", ".bin", "vitest");
+  const rootBinary = join(workspace, "node_modules", ".bin", "vitest");
   const rootConfig = await configOf(workspace);
+  const projects = rootConfig === undefined ? await discoverProjects(workspace) : [];
 
   if (scope.kind === "file" && rootConfig === undefined) {
-    const directory = packageOf(workspace, scope);
+    const directory = packageOf(workspace, scope, projects);
     if (directory !== undefined && (await configOf(directory)) !== undefined) {
+      // The member's own binary first: it is the version the member installed.
+      const binary = (await vitestBinaryOf(directory)) ?? (await resolveVitestBinary(workspace, projects)) ?? rootBinary;
       // cwd is the package so vitest picks its config up itself, and the filter
       // has to be spelled the way that project names its own files: a positional
       // filter is matched against the files the project collected, which are
@@ -262,34 +201,32 @@ export async function planVitestRun(input: PlanInput): Promise<PlannedRun> {
     }
   }
 
-  if (scope.kind === "all" && rootConfig === undefined) {
-    const projects = await discoverProjects(workspace);
-    if (projects.length > 0) {
-      const generated = await writeProjectsConfig(workspace, projects);
-      return {
-        argv: [
-          binary,
-          "run",
-          "--config",
-          generated.file,
-          "--reporter=verbose",
-          "--reporter=json",
-          "--outputFile",
-          outputFile,
-        ],
-        cwd: workspace,
-        cleanup: async () => {
-          await rm(generated.directory, { recursive: true, force: true });
-        },
-        livePaths: {
-          root: "",
-          projects: projects.map(project => {
-            const directory = reporterPathOf(workspace, project.directory);
-            return { name: directory, directory };
-          }),
-        },
-      };
-    }
+  if (scope.kind === "all" && rootConfig === undefined && projects.length > 0) {
+    const binary = (await resolveVitestBinary(workspace, projects)) ?? rootBinary;
+    const generated = await writeProjectsConfig(workspace, projects);
+    return {
+      argv: [
+        binary,
+        "run",
+        "--config",
+        generated.file,
+        "--reporter=verbose",
+        "--reporter=json",
+        "--outputFile",
+        outputFile,
+      ],
+      cwd: workspace,
+      cleanup: async () => {
+        await rm(generated.directory, { recursive: true, force: true });
+      },
+      livePaths: {
+        root: "",
+        projects: projects.map(project => {
+          const directory = reporterPathOf(workspace, project.directory);
+          return { name: directory, directory };
+        }),
+      },
+    };
   }
 
   // One config at the workspace root: the reporter already prints paths relative

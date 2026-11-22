@@ -124,6 +124,11 @@ async function bundle(entry, format, { external = [], minify = false } = {}) {
   const result = await build({
     entryPoints: [entry],
     bundle: true,
+    // Bundled CJS dependencies (yaml) call require() for node builtins; the ESM
+    // shim esbuild emits cannot serve those, so seed a real require for it.
+    ...(host
+      ? { banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" } }
+      : {}),
     // esbuild writes its source comments relative to this directory, so pinning
     // it keeps the committed bytes identical no matter where the build runs.
     absWorkingDir: packageRoot,

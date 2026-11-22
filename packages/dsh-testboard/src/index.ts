@@ -14,7 +14,7 @@
  *   forever on a host that never provides it. It is polled through `ctx.get`
  *   instead, bounded, and a host without one simply gets no routes.
  */
-import { access, readFile, realpath, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 
@@ -24,6 +24,7 @@ import { createRunEngine, type SubprocessLike } from "./host/run-engine.ts";
 import { createResultsStore } from "./host/results-store.ts";
 import { importReports } from "./host/report-import.ts";
 import { planVitestRun } from "./host/run-plan.ts";
+import { resolveVitestBinary } from "./host/workspace-packages.ts";
 import { createSelectedStateReader, createStateReader } from "./host/state-reader.ts";
 import { registerTestboardRoutes, type TestboardRouteDeps, type WebServerFace } from "./host/routes.ts";
 import {
@@ -98,18 +99,14 @@ function whenWebServer(host: HostContext, register: (webServer: WebServerFace) =
  *
  * Checked before spawning so the board can say "no runner in this workspace"
  * instead of surfacing a spawn failure. The binary is what actually gets
- * executed, so its presence is the honest test.
+ * executed, so its presence is the honest test — at the root or in any member,
+ * because pnpm installs a member's binary in the member.
  *
  * @param workspace - canonical workspace path.
- * @returns true when the local binary exists.
+ * @returns true when a local binary exists.
  */
 async function hasVitest(workspace: string): Promise<boolean> {
-  try {
-    await access(join(workspace, "node_modules", ".bin", "vitest"));
-    return true;
-  } catch {
-    return false;
-  }
+  return (await resolveVitestBinary(workspace)) !== undefined;
 }
 
 /**

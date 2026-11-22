@@ -6,12 +6,12 @@
  * the repository's own suite. The tests pin the three shapes: single-workspace,
  * monorepo-wide (one generated projects config) and one file inside a package.
  */
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { discoverProjects, planVitestRun } from "../src/host/run-plan.ts";
+import { discoverProjects, planVitestRun, resolveVitestBinary } from "../src/host/run-plan.ts";
 
 let workspace: string;
 
@@ -160,5 +160,153 @@ describe("planVitestRun", () => {
     expect(plan.cwd).toBe(workspace);
     // The root invocation also prints from the workspace.
     expect(plan.livePaths).toEqual({ root: "", projects: [] });
+  });
+});
+
+/**
+ * Workspaces whose members do not sit under `packages/`.
+ *
+ * The layout comes from pnpm-workspace.yaml, the same file pnpm itself reads,
+ * because a hardcoded `packages/*` scan only ever knows this repository's own
+ * shape. These workspaces also have no vitest binary at the root: pnpm puts a
+ * member's binary in the member, so the runner has to be resolved from there.
+ */
+describe("pnpm workspace layouts", () => {
+  let root: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "dsh-testboard-layout-"));
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  /**
+   * Create one member directory with a manifest, config and local binary.
+   * @param rel - workspace-relative directory, e.g. `frontend/apps`.
+   * @param options - which of config, vitest script and binary the member carries.
+   */
+  async function member(
+    rel: string,
+    options: { config?: boolean; script?: string; binary?: boolean } = {},
+  ): Promise<string> {
+    const directory = join(root, rel);
+    await mkdir(directory, { recursive: true });
+    await writeFile(
+      join(directory, "package.json"),
+      JSON.stringify({ name: rel, scripts: { test: options.script ?? "vitest run" } }),
+      "utf8",
+    );
+    if (options.config !== false) await writeFile(join(directory, "vitest.config.ts"), "export default {}", "utf8");
+    if (options.binary !== false) {
+      await mkdir(join(directory, "node_modules", ".bin"), { recursive: true });
+      await writeFile(join(directory, "node_modules", ".bin", "vitest"), "", "utf8");
+    }
+    return directory;
+  }
+
+  async function writeYaml(body: string): Promise<void> {
+    await writeFile(join(root, "pnpm-workspace.yaml"), body, "utf8");
+  }
+
+  it("discovers members from the yaml globs, including literal entries and nested globs", async () => {
+    await writeYaml(
+      [
+        "packages:",
+        "  - 'frontend/*' # the apps live outside packages/",
+        "  - 'frontend/sso/packages/*'",
+        "  - packages/api-backend",
+        "",
+      ].join("\n"),
+    );
+    const apps = await member("frontend/apps");
+    const qifu = await member("frontend/qifu", { config: false, script: "vitest run" });
+    const sdk = await member("frontend/sso/packages/sdk");
+    await member("packages/api-backend", { config: false, script: "tsc --noEmit" });
+    // A directory without a manifest is not a package, even when a glob names it.
+    await mkdir(join(root, "frontend", "sso"), { recursive: true });
+
+    const projects = await discoverProjects(root);
+
+    expect(projects.map(project => project.directory)).toEqual([apps, qifu, sdk].sort());
+    expect(projects[0]?.configFile).toBe(join(apps, "vitest.config.ts"));
+  });
+
+  it("follows ** globs but never symlinks, dot dirs or node_modules", async () => {
+    await writeYaml("packages:\n  - 'libs/**'\n  - 'packages/*'\n");
+    const deep = await member("libs/a/b");
+    const alpha = await member("packages/alpha");
+    const outside = await mkdtemp(join(tmpdir(), "dsh-testboard-outside-"));
+    try {
+      await writeFile(join(outside, "package.json"), JSON.stringify({ name: "outside" }), "utf8");
+      await writeFile(join(outside, "vitest.config.ts"), "export default {}", "utf8");
+      await mkdir(join(root, "packages"), { recursive: true });
+      await symlink(outside, join(root, "packages", "linked"));
+      await member("packages/.hidden");
+      await member("node_modules/stray");
+
+      const projects = await discoverProjects(root);
+
+      expect(projects.map(project => project.directory)).toEqual([deep, alpha].sort());
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves the runner from a member when the root has no binary", async () => {
+    await writeYaml("packages:\n  - 'frontend/*'\n");
+    const apps = await member("frontend/apps");
+
+    expect(await resolveVitestBinary(root)).toBe(join(apps, "node_modules", ".bin", "vitest"));
+
+    // The root binary wins when it exists: it is the workspace's own runner.
+    await mkdir(join(root, "node_modules", ".bin"), { recursive: true });
+    await writeFile(join(root, "node_modules", ".bin", "vitest"), "", "utf8");
+    expect(await resolveVitestBinary(root)).toBe(join(root, "node_modules", ".bin", "vitest"));
+  });
+
+  it("answers undefined when neither root nor members carry a binary", async () => {
+    await writeYaml("packages:\n  - 'frontend/*'\n");
+    await member("frontend/apps", { binary: false });
+
+    expect(await resolveVitestBinary(root)).toBeUndefined();
+  });
+
+  it("plans a monorepo run with a member binary and the generated projects config", async () => {
+    await writeYaml("packages:\n  - 'frontend/*'\n");
+    const apps = await member("frontend/apps");
+    await member("frontend/qifu", { config: false, script: "vitest run" });
+
+    const plan = await planVitestRun({ workspace: root, scope: { kind: "all" }, outputFile: OUTPUT });
+
+    expect(plan.argv[0]).toBe(join(apps, "node_modules", ".bin", "vitest"));
+    const configIndex = plan.argv.indexOf("--config");
+    expect(configIndex).toBeGreaterThan(-1);
+    const body = await readFile(plan.argv[configIndex + 1] ?? "", "utf8");
+    expect(body).toContain('"name":"frontend/apps"');
+    expect(body).toContain('"name":"frontend/qifu"');
+    expect(plan.livePaths.projects).toEqual([
+      { name: "frontend/apps", directory: "frontend/apps" },
+      { name: "frontend/qifu", directory: "frontend/qifu" },
+    ]);
+    await plan.cleanup?.();
+  });
+
+  it("runs one member's file under that member's own config and binary", async () => {
+    await writeYaml("packages:\n  - 'frontend/*'\n");
+    const apps = await member("frontend/apps");
+
+    const plan = await planVitestRun({
+      workspace: root,
+      scope: { kind: "file", path: "frontend/apps/test/one.test.ts" },
+      outputFile: OUTPUT,
+    });
+
+    expect(plan.cwd).toBe(apps);
+    expect(plan.argv[0]).toBe(join(apps, "node_modules", ".bin", "vitest"));
+    expect(plan.argv).toContain("test/one.test.ts");
+    expect(plan.argv.join(" ")).not.toContain("--config");
+    expect(plan.livePaths).toEqual({ root: "frontend/apps", projects: [] });
   });
 });
