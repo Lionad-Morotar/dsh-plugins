@@ -1,10 +1,11 @@
 /**
- * The run engine: one vitest process per workspace, one run at a time.
+ * The run engine: one round per workspace, one round at a time.
  *
  * The subprocess service is injected so the whole state machine — busy, cancel,
- * failure, temp-file cleanup — is exercised without spawning vitest. The fake
- * spawn writes the reporter's output file the way the real reporter would, so
- * the engine's own file read and parse stay on the tested path.
+ * failure, temp-file cleanup, several children at once — is exercised without
+ * spawning a real runner. The fake spawn writes the reporter's output file the
+ * way the real reporter would and can stream stdout, so the engine's own file
+ * read and the runner seam stay on the tested path.
  */
 import { readFile, writeFile } from "node:fs/promises";
 
@@ -12,8 +13,11 @@ import { describe, expect, it } from "vitest";
 
 import type { RunProgress, RunScope } from "../src/shared.ts";
 import type { TestSnapshot } from "../src/client/model.ts";
+import type { RunnerLiveEvent, RunnerPlan } from "../src/host/runners.ts";
 import {
   createRunEngine,
+  mergeLiveProgress,
+  mergeSnapshots,
   type RunEngine,
   type SpawnedProcess,
   type StartedRun,
@@ -1118,28 +1122,10 @@ describe("createRunEngine: streaming", () => {
  */
 describe("createRunEngine: UTF-8 stream cursor", () => {
   /**
-   * A reader over a UTF-8 buffer, sliced at byte offsets.
-   *
-   * This is the host service's contract: the offset is bytes into the collected
-   * output. `chunkBytes` makes the child look like it flushed in pieces, which
-   * is what forces the multi-byte boundary case.
-   */
-  function byteReader(buffer: Buffer, chunkBytes: number) {
-    return {
-      readFrom(fromByte: number): { text: string; lossy: boolean } {
-        const slice = buffer.subarray(fromByte, fromByte + chunkBytes);
-        // A slice that ends mid-character decodes to a replacement character,
-        // which is exactly what the engine has to hold back rather than parse.
-        return { text: slice.toString("utf8"), lossy: false };
-      },
-    };
-  }
-
-  /**
    * A reader that hands back the whole tail, like the host service does.
    *
-   * The sliced reader above exists for the boundary case; this one is the
-   * normal path, and it is what a real run looks like.
+   * The offset is bytes into the collected output, which is the contract that
+   * makes a character-length cursor drift.
    */
   function wholeTailReader(buffer: Buffer) {
     return {
@@ -1256,5 +1242,617 @@ describe("createRunEngine: UTF-8 stream cursor", () => {
     await startOk(engine, WORKSPACE, ALL).done;
 
     expect(engine.getState(WORKSPACE).run?.cases.map(entry => entry.name)).toEqual(["中文"]);
+  });
+});
+
+/**
+ * Multiple runners in one round.
+ *
+ * A mixed workspace runs vitest and `go test` at the same time: two children,
+ * one run as the board sees it. The engine owes the reader one live stream in
+ * completion order, one snapshot holding both sides, one cancel that reaches
+ * every child, and a settlement that keeps the healthy side's readings when the
+ * other one dies.
+ */
+describe("createRunEngine: multiple runners", () => {
+  /** One side of a mixed board: a vitest project. */
+  const FRONTEND: TestSnapshot = {
+    version: 2,
+    statusSource: "vitest",
+    packages: [
+      {
+        name: "frontend/web",
+        files: [
+          {
+            path: "frontend/web/test/a.test.ts",
+            cases: [{ path: "frontend/web/test/a.test.ts", name: "renders", line: 1, status: "passed", durationMs: 3 }],
+          },
+        ],
+      },
+    ],
+  };
+
+  /** A Go package, as its settled snapshot places it. */
+  function goPackage(dir: string, file: string, name: string, status: "passed" | "failed" = "passed"): TestSnapshot {
+    return {
+      version: 2,
+      statusSource: "go",
+      packages: [
+        {
+          name: dir,
+          files: [
+            { path: file, cases: [{ path: file, name, line: 3, status, durationMs: 4 }] },
+          ],
+        },
+      ],
+    };
+  }
+
+  const BACKEND_FOO = goPackage("backend/internal/foo", "backend/internal/foo/foo_test.go", "TestFoo");
+  const BACKEND_BAR = goPackage("backend/internal/bar", "backend/internal/bar/bar_test.go", "TestBar");
+  const BACKEND_ALL: TestSnapshot = {
+    ...BACKEND_FOO,
+    packages: [...BACKEND_FOO.packages, ...BACKEND_BAR.packages],
+  };
+  const BACKEND_FOO_FAILED = goPackage(
+    "backend/internal/foo",
+    "backend/internal/foo/foo_test.go",
+    "TestFoo",
+    "failed",
+  );
+
+  /** The vitest report the fake child writes to its output file. */
+  const VITEST_REPORT = {
+    testResults: [
+      {
+        name: "/ws/frontend/web/test/a.test.ts",
+        assertionResults: [{ title: "renders", status: "passed", duration: 3 }],
+      },
+    ],
+  };
+
+  /** A `go test -json` line, which is what the go plan parses from stdout. */
+  const GO_STREAM = '{"Action":"pass","Package":"example.com/app/backend/foo","Test":"TestFoo","Elapsed":0.004}\n';
+
+  /** What one fake child does over its lifetime. */
+  interface LegBehavior {
+    /** The whole stdout so far; a function so a test can grow it between polls. */
+    readonly stdout?: () => string;
+    readonly stderr?: string;
+    /** Written to the child's `--outputFile` when set. */
+    readonly report?: unknown;
+    readonly exitCode?: number;
+    /** Resolve only when the caller aborts, the way a killed child behaves. */
+    readonly hangUntilAbort?: boolean;
+    /** Reject the `done` promise outright. */
+    readonly reject?: Error;
+    /** Stay alive this long before resolving, so live polls can see the stream. */
+    readonly delayMs?: number;
+  }
+
+  /**
+   * A subprocess that spawns several different children, keyed by binary.
+   *
+   * The engine identifies a leg by the plan that produced it, not by which
+   * spawn call this was, so the fake keys behaviour the same way: the first
+   * argv element is the runner's identity.
+   * @param behaviors - one behaviour per binary the run may spawn.
+   * @returns the seam and the calls it recorded.
+   */
+  function makeLegs(behaviors: Record<string, LegBehavior>): { subprocess: SubprocessLike; calls: SpawnCall[] } {
+    const calls: SpawnCall[] = [];
+    const subprocess: SubprocessLike = {
+      spawn(spec) {
+        calls.push({ argv: spec.argv, cwd: spec.cwd, signal: spec.signal });
+        const behavior = behaviors[spec.argv[0] ?? ""];
+        if (behavior === undefined) throw new Error(`no behaviour for ${spec.argv[0] ?? ""}`);
+        const outputFile = spec.argv[spec.argv.indexOf("--outputFile") + 1] ?? "";
+        const done = (async () => {
+          if (behavior.delayMs !== undefined) {
+            await new Promise(resolve => setTimeout(resolve, behavior.delayMs));
+          }
+          if (behavior.hangUntilAbort === true) {
+            await new Promise<void>((_resolve, reject) => {
+              spec.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+            });
+          }
+          if (behavior.reject !== undefined) throw behavior.reject;
+          if (behavior.report !== undefined && outputFile !== "") {
+            await writeFile(outputFile, JSON.stringify(behavior.report), "utf8");
+          }
+          return { exitCode: behavior.exitCode ?? 0 };
+        })();
+        const text = (): string => behavior.stdout?.() ?? "";
+        return {
+          done,
+          collected: {
+            stdout: {
+              readFrom(fromByte: number) {
+                return { text: Buffer.from(text(), "utf8").subarray(fromByte).toString("utf8"), lossy: false };
+              },
+            },
+            stderr: { readFrom: () => ({ text: behavior.stderr ?? "", lossy: false }) },
+          },
+        };
+      },
+    };
+    return { subprocess, calls };
+  }
+
+  type Final = (raw: string) => { snapshot: TestSnapshot; buildFailures?: readonly { package: string; message: string }[] };
+
+  /** One leg's plan, with argv and report source the test chooses. */
+  function leg(input: {
+    readonly runner: "vitest" | "go";
+    readonly argv: readonly string[];
+    readonly report: "stdout" | "file";
+    readonly final: Final;
+    readonly live?: (chunk: string) => readonly RunnerLiveEvent[];
+  }): RunnerPlan {
+    return {
+      runner: input.runner,
+      argv: input.argv,
+      cwd: WORKSPACE,
+      report: input.report,
+      livePaths: { root: "", projects: [] },
+      live: input.live ?? (() => []),
+      final: input.final,
+    };
+  }
+
+  /** The vitest leg: a json report file is its authoritative half. */
+  function vitestLeg(
+    outputFile: string,
+    final: Final,
+    live?: (chunk: string) => readonly RunnerLiveEvent[],
+  ): RunnerPlan {
+    return leg({
+      runner: "vitest",
+      argv: ["/fake/vitest", "run", "--outputFile", outputFile],
+      report: "file",
+      final,
+      ...(live === undefined ? {} : { live }),
+    });
+  }
+
+  /** The Go leg: stdout is both the live stream and the settled report. */
+  function goLeg(
+    final: Final,
+    live?: (chunk: string) => readonly RunnerLiveEvent[],
+    argv: readonly string[] = ["/fake/go", "test", "-json", "./..."],
+  ): RunnerPlan {
+    return leg({
+      runner: "go",
+      argv,
+      report: "stdout",
+      final,
+      ...(live === undefined ? {} : { live }),
+    });
+  }
+
+  it("spawns every plan and merges the settled snapshots into one mixed board", async () => {
+    const { subprocess, calls } = makeLegs({
+      "/fake/vitest": { report: VITEST_REPORT },
+      "/fake/go": { stdout: () => GO_STREAM },
+    });
+    const engine = createRunEngine({
+      subprocess,
+      plan: async input => [
+        vitestLeg(input.outputFile, () => ({ snapshot: FRONTEND })),
+        goLeg(() => ({ snapshot: BACKEND_FOO })),
+      ],
+    });
+
+    await startOk(engine, WORKSPACE, ALL).done;
+    const state = engine.getState(WORKSPACE);
+
+    expect(calls.map(call => call.argv[0])).toEqual(["/fake/vitest", "/fake/go"]);
+    expect(state.snapshot?.statusSource).toBe("mixed");
+    expect(state.snapshot?.packages.map(pkg => pkg.name)).toEqual([
+      "frontend/web",
+      "backend/internal/foo",
+    ]);
+    expect(state.run?.status).toBe("passed");
+  });
+
+  it("feeds each runner its own settled source: the json file or the stdout stream", async () => {
+    const seen: Record<string, string> = {};
+    const { subprocess } = makeLegs({
+      "/fake/vitest": { report: VITEST_REPORT },
+      "/fake/go": { stdout: () => GO_STREAM },
+    });
+    const engine = createRunEngine({
+      subprocess,
+      plan: async input => [
+        vitestLeg(input.outputFile, raw => {
+          seen.vitest = raw;
+          return { snapshot: FRONTEND };
+        }),
+        goLeg(raw => {
+          seen.go = raw;
+          return { snapshot: BACKEND_FOO };
+        }),
+      ],
+    });
+
+    await startOk(engine, WORKSPACE, ALL).done;
+
+    // The vitest final is handed the report file, the go final the child's
+    // stdout: the plan says which, and the engine must not assume either.
+    expect(JSON.parse(seen.vitest ?? "")).toEqual(VITEST_REPORT);
+    expect(seen.go).toBe(GO_STREAM);
+  });
+
+  it("orders the live stream by completion time across the two sides", async () => {
+    // The go child prints first even though its plan is second, so a board that
+    // concatenated the sides in plan order would show the case that finished
+    // last as the first row.
+    const goText = { text: "" };
+    const vitestText = { text: "" };
+    const liveOf = (path: string, tag: string) => (chunk: string) => {
+      return chunk
+        .split("\n")
+        .filter(line => line.startsWith(tag))
+        .map(line => ({
+          kind: "case" as const,
+          path,
+          name: line.slice(tag.length + 1),
+          status: "passed" as const,
+          durationMs: 1,
+        }));
+    };
+    const { subprocess } = makeLegs({
+      "/fake/vitest": { stdout: () => vitestText.text, report: VITEST_REPORT, delayMs: 800 },
+      "/fake/go": { stdout: () => goText.text, delayMs: 800 },
+    });
+    const engine = createRunEngine({
+      subprocess,
+      plan: async input => [
+        vitestLeg(input.outputFile, () => ({ snapshot: FRONTEND }), liveOf("frontend/web/test/a.test.ts", "VT")),
+        goLeg(() => ({ snapshot: BACKEND_FOO }), liveOf("backend/internal/foo/foo_test.go", "GO")),
+      ],
+    });
+
+    // The go half is printable from the start; the vitest half arrives a few
+    // polls later. The first poll therefore sees only the plan that prints
+    // second, which is what makes concatenation and time-ordering differ.
+    goText.text = "GO backend-case\n";
+    const started = startOk(engine, WORKSPACE, ALL);
+    setTimeout(() => {
+      vitestText.text = "VT frontend-case\n";
+    }, 400);
+    await started.done;
+
+    const run = engine.getState(WORKSPACE).run;
+    expect(run?.cases.map(entry => entry.name)).toEqual(["backend-case", "frontend-case"]);
+    expect(run?.completedFiles).toBe(2);
+    // The chart is rebuilt from the merged stream, so its last point counts
+    // both sides rather than whichever side was read last.
+    expect(run?.series.at(-1)?.finished).toBe(2);
+  });
+
+  it("broadcasts cancel to every child and keeps the partial readings", async () => {
+    const { subprocess, calls } = makeLegs({
+      "/fake/vitest": { stdout: () => "VT one\n", hangUntilAbort: true },
+      "/fake/go": { stdout: () => "GO test-one\n", hangUntilAbort: true },
+    });
+    const liveOf = (path: string, tag: string) => (chunk: string) =>
+      chunk
+        .split("\n")
+        .filter(line => line.startsWith(tag))
+        .map(line => ({
+          kind: "case" as const,
+          path,
+          name: line.slice(tag.length + 1),
+          status: "passed" as const,
+          durationMs: 1,
+        }));
+    const engine = createRunEngine({
+      subprocess,
+      plan: async input => [
+        vitestLeg(input.outputFile, () => ({ snapshot: FRONTEND }), liveOf("frontend/web/test/a.test.ts", "VT")),
+        goLeg(() => ({ snapshot: BACKEND_FOO }), liveOf("backend/internal/foo/foo_test.go", "GO")),
+      ],
+    });
+
+    const started = startOk(engine, WORKSPACE, ALL);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(engine.getState(WORKSPACE).run?.cases).toHaveLength(2);
+
+    expect(engine.cancel(WORKSPACE)).toBe(true);
+    await started.done;
+
+    expect(calls).toHaveLength(2);
+    // One controller, one signal: cancel is a broadcast, not a loop of aborts.
+    expect(calls[0]?.signal).toBe(calls[1]?.signal);
+    expect(calls.every(call => call.signal?.aborted === true)).toBe(true);
+    const run = engine.getState(WORKSPACE).run;
+    expect(run?.phase).toBe("cancelled");
+    expect(run?.cases).toHaveLength(2);
+  });
+
+  it("settles with the healthy side's readings when one child dies", async () => {
+    const { subprocess } = makeLegs({
+      "/fake/vitest": { reject: new Error("vitest died") },
+      "/fake/go": { stdout: () => GO_STREAM },
+    });
+    const engine = createRunEngine({
+      subprocess,
+      plan: async input => [
+        vitestLeg(input.outputFile, () => ({ snapshot: FRONTEND })),
+        goLeg(() => ({ snapshot: BACKEND_FOO })),
+      ],
+    });
+
+    await startOk(engine, WORKSPACE, ALL).done;
+    const state = engine.getState(WORKSPACE);
+
+    // The run is over and the board moved: an error phase would keep the old
+    // board and throw away the side that did report.
+    expect(state.run?.phase).toBe("finished");
+    expect(state.run?.status).toBe("failed");
+    expect(state.run?.message).toContain("vitest");
+    expect(state.snapshot?.packages.map(pkg => pkg.name)).toEqual(["backend/internal/foo"]);
+  });
+
+  it("names the side that produced no report", async () => {
+    const { subprocess } = makeLegs({
+      // No report written; the child exits with a failure code.
+      "/fake/vitest": { exitCode: 1 },
+      "/fake/go": { stdout: () => GO_STREAM },
+    });
+    const engine = createRunEngine({
+      subprocess,
+      plan: async input => [
+        vitestLeg(input.outputFile, () => ({ snapshot: FRONTEND })),
+        goLeg(() => ({ snapshot: BACKEND_FOO })),
+      ],
+    });
+
+    await startOk(engine, WORKSPACE, ALL).done;
+    const state = engine.getState(WORKSPACE);
+
+    expect(state.run?.status).toBe("failed");
+    expect(state.run?.message).toContain("vitest produced no report");
+    expect(state.snapshot?.packages.map(pkg => pkg.name)).toEqual(["backend/internal/foo"]);
+  });
+
+  it("lists a Go compile failure on the run and keeps the other packages", async () => {
+    const { subprocess } = makeLegs({
+      "/fake/vitest": { report: VITEST_REPORT },
+      "/fake/go": { stdout: () => GO_STREAM, exitCode: 1 },
+    });
+    const engine = createRunEngine({
+      subprocess,
+      plan: async input => [
+        vitestLeg(input.outputFile, () => ({ snapshot: FRONTEND })),
+        goLeg(() => ({
+          snapshot: BACKEND_FOO,
+          buildFailures: [{ package: "backend/internal/broken", message: "# backend/internal/broken" }],
+        })),
+      ],
+    });
+
+    await startOk(engine, WORKSPACE, ALL).done;
+    const state = engine.getState(WORKSPACE);
+
+    // Decision B: a package that did not compile is named on the run; the
+    // packages that did report keep their rows.
+    expect(state.run?.phase).toBe("finished");
+    expect(state.run?.status).toBe("failed");
+    expect(state.run?.message).toBe("go test could not build backend/internal/broken");
+    expect(state.snapshot?.packages.map(pkg => pkg.name)).toEqual([
+      "frontend/web",
+      "backend/internal/foo",
+    ]);
+  });
+
+  it("treats an all-packages Go build failure as a reading, not an empty run", async () => {
+    const { subprocess } = makeLegs({
+      "/fake/go": { stdout: () => GO_STREAM, exitCode: 1 },
+    });
+    const engine = createRunEngine({
+      subprocess,
+      plan: async () => [
+        goLeg(() => ({
+          snapshot: { version: 2, statusSource: "go", packages: [] },
+          buildFailures: [{ package: "backend/internal/broken", message: "# backend/internal/broken" }],
+        })),
+      ],
+    });
+
+    await startOk(engine, WORKSPACE, ALL).done;
+    const state = engine.getState(WORKSPACE);
+
+    // Every package failing to compile leaves no rows, but it is a reading
+    // about compilation, not a run that collected nothing to run.
+    expect(state.run?.phase).toBe("finished");
+    expect(state.run?.status).toBe("failed");
+    expect(state.run?.message).toBe("go test could not build backend/internal/broken");
+    expect(state.snapshot).toBeDefined();
+  });
+
+  it("patches only the rerun Go file on a mixed board", async () => {
+    const fullLive = (path: string, tag: string) => (chunk: string) =>
+      chunk
+        .split("\n")
+        .filter(line => line.startsWith(tag))
+        .map(line => ({
+          kind: "case" as const,
+          path,
+          name: line.slice(tag.length + 1),
+          status: "passed" as const,
+          durationMs: 1,
+        }));
+    const { subprocess, calls } = makeLegs({
+      "/fake/vitest": { stdout: () => "VT renders\n", report: VITEST_REPORT },
+      "/fake/go": { stdout: () => "GO TestFoo\nGO TestBar\n" },
+      "/fake/go-rerun": { stdout: () => '{"Action":"fail","Package":"example.com/app/backend/foo","Test":"TestFoo"}\n' },
+    });
+    let planned = 0;
+    const engine = createRunEngine({
+      subprocess,
+      plan: async input => {
+        planned += 1;
+        if (planned === 1) {
+          return [
+            vitestLeg(input.outputFile, () => ({ snapshot: FRONTEND }), fullLive("frontend/web/test/a.test.ts", "VT")),
+            goLeg(
+              () => ({ snapshot: BACKEND_ALL }),
+              (chunk: string) =>
+                chunk
+                  .split("\n")
+                  .filter(line => line.startsWith("GO"))
+                  .map(line => {
+                    const name = line.slice(3);
+                    return {
+                      kind: "case" as const,
+                      path: `backend/internal/${name === "TestFoo" ? "foo/foo_test.go" : "bar/bar_test.go"}`,
+                      name,
+                      status: "passed" as const,
+                      durationMs: 1,
+                    };
+                  }),
+            ),
+          ];
+        }
+        return [
+          goLeg(
+            () => ({ snapshot: BACKEND_FOO_FAILED }),
+            undefined,
+            ["/fake/go-rerun", "test", "-json", "-run", "^(TestFoo)$", "."],
+          ),
+        ];
+      },
+    });
+
+    await startOk(engine, WORKSPACE, ALL).done;
+    const full = engine.getState(WORKSPACE);
+    expect(full.log?.counts.total).toBe(3);
+
+    await startOk(engine, WORKSPACE, { kind: "file", path: "backend/internal/foo/foo_test.go" }).done;
+    const state = engine.getState(WORKSPACE);
+    const files = state.snapshot?.packages.flatMap(pkg => pkg.files) ?? [];
+
+    // A scoped rerun is a patch: the frontend rows and the other Go package
+    // survive, and only the file that ran takes the new verdict.
+    expect(calls).toHaveLength(3);
+    expect(files.map(file => file.path).sort()).toEqual([
+      "backend/internal/bar/bar_test.go",
+      "backend/internal/foo/foo_test.go",
+      "frontend/web/test/a.test.ts",
+    ]);
+    expect(files.find(file => file.path === "backend/internal/foo/foo_test.go")?.cases[0]?.status).toBe("failed");
+    expect(files.find(file => file.path === "backend/internal/bar/bar_test.go")?.cases[0]?.status).toBe("passed");
+    expect(state.snapshot?.statusSource).toBe("mixed");
+    expect(state.run?.scope).toEqual({ kind: "file", path: "backend/internal/foo/foo_test.go" });
+    // The chart keeps narrating the full run, with the rerun folded in.
+    expect(state.log?.counts.failed).toBe(1);
+    expect(state.log?.counts.total).toBe(3);
+  });
+
+  it("errors without spawning when no runner covers the request", async () => {
+    const { subprocess, calls } = makeLegs({});
+    const engine = createRunEngine({ subprocess, plan: async () => [] });
+
+    await startOk(engine, WORKSPACE, ALL).done;
+    const state = engine.getState(WORKSPACE);
+
+    expect(calls).toEqual([]);
+    expect(state.run?.phase).toBe("error");
+    expect(state.run?.message).toContain("no runner");
+  });
+});
+
+/**
+ * The merge steps are pure, so they are pinned without a child process.
+ *
+ * These are the functions the engine calls on every poll and every boundary
+ * between the sides; a test through the engine would only observe their output
+ * after the scheduling that produced it.
+ */
+describe("run-engine merges", () => {
+  it("orders live cases by their own completion time", () => {
+    const merged = mergeLiveProgress([
+      {
+        cases: [{ path: "frontend/a.test.ts", name: "late", status: "passed", durationMs: 1, atMs: 400 }],
+        failures: [],
+        files: new Set(["frontend/a.test.ts"]),
+      },
+      {
+        cases: [{ path: "backend/a_test.go", name: "early", status: "passed", durationMs: 1, atMs: 100 }],
+        failures: [],
+        files: new Set(["backend/a_test.go"]),
+      },
+    ]);
+
+    expect(merged.cases.map(entry => entry.name)).toEqual(["early", "late"]);
+  });
+
+  it("unions the completed files and concatenates the failure feed", () => {
+    const merged = mergeLiveProgress([
+      {
+        cases: [],
+        failures: [{ tMs: 500, path: "frontend/a.test.ts", name: "front" }],
+        files: new Set(["frontend/a.test.ts"]),
+      },
+      {
+        cases: [],
+        failures: [{ tMs: 100, path: "backend/a_test.go", name: "TestBack" }],
+        files: new Set(["backend/a_test.go"]),
+      },
+    ]);
+
+    expect(merged.files.size).toBe(2);
+    expect(merged.failures.map(entry => entry.name)).toEqual(["front", "TestBack"]);
+  });
+
+  it("answers undefined when no side settled", () => {
+    expect(mergeSnapshots([])).toBeUndefined();
+  });
+
+  it("returns the single side unchanged", () => {
+    const snapshot: TestSnapshot = {
+      version: 2,
+      statusSource: "go",
+      packages: [{ name: "backend", files: [] }],
+    };
+
+    expect(mergeSnapshots([{ runner: "go", snapshot }])).toBe(snapshot);
+  });
+
+  it("keeps each side's packages and marks the board mixed", () => {
+    const merged = mergeSnapshots([
+      { runner: "vitest", snapshot: { version: 2, statusSource: "vitest", packages: [{ name: "frontend", files: [] }] } },
+      { runner: "go", snapshot: { version: 2, statusSource: "go", packages: [{ name: "backend", files: [] }] } },
+    ]);
+
+    expect(merged?.statusSource).toBe("mixed");
+    expect(merged?.packages.map(pkg => pkg.name)).toEqual(["frontend", "backend"]);
+  });
+
+  it("folds two sides that name the same package into one entry", () => {
+    const merged = mergeSnapshots([
+      {
+        runner: "go",
+        snapshot: {
+          version: 2,
+          statusSource: "go",
+          packages: [{ name: ".", files: [{ path: "a_test.go", cases: [] }] }],
+        },
+      },
+      {
+        runner: "go",
+        snapshot: {
+          version: 2,
+          statusSource: "go",
+          packages: [{ name: ".", files: [{ path: "b_test.go", cases: [] }] }],
+        },
+      },
+    ]);
+
+    expect(merged?.packages).toHaveLength(1);
+    expect(merged?.packages[0]?.files.map(file => file.path)).toEqual(["a_test.go", "b_test.go"]);
+    expect(merged?.statusSource).toBe("go");
   });
 });
