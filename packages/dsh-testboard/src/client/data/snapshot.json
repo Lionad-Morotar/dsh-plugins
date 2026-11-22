@@ -7913,7 +7913,7 @@
             {"name":"rejects a malformed scope","line":147,"status":"passed","durationMs":165},
             {"name":"rejects a file scope whose path escapes the workspace","line":155,"status":"passed","durationMs":531},
             {"name":"reports busy when the workspace already has an active run","line":166,"status":"passed","durationMs":141},
-            {"name":"reports no-vitest when the workspace has no runner","line":174,"status":"passed","durationMs":1012},
+            {"name":"reports no-runner when the workspace cannot run tests","line":174,"status":"passed","durationMs":779},
             {"name":"reports no-session for an unknown session","line":181,"status":"passed","durationMs":73},
             {"name":"reports no-subprocess when the host has no subprocess service","line":188,"status":"passed","durationMs":86},
             {"name":"cancels the workspace's active run","line":197,"status":"passed","durationMs":839},
