@@ -827,3 +827,136 @@ describe("closing", () => {
     }
   });
 });
+
+describe("empty query, clear button, debounce flush & history", () => {
+  it("clears highlights without showing Invalid pattern when input is emptied", async () => {
+    const { doc, panel, scheduler } = surface({
+      fetch: (async () => answer({ total: 1, hits: [{ seq: 1, turn: 1, text: "foo" }] })) as unknown as typeof fetch,
+      transcript: () => {
+        const host = doc.createElement("div");
+        const p = doc.createElement("p");
+        p.textContent = "foo bar";
+        host.append(p);
+        return host;
+      },
+    });
+    panel.open();
+    typeInto(doc, scheduler, "foo");
+    await settle();
+
+    typeInto(doc, scheduler, "");
+    await settle();
+
+    const input = doc.querySelector<HTMLInputElement>('[data-testid="chat-search-input"]')!;
+    expect(input.getAttribute("aria-invalid")).toBeNull();
+    const status = doc.querySelector<HTMLElement>('[data-testid="chat-search-status"]')!;
+    expect(status.hidden).toBe(true);
+    expect(status.textContent).toBe("");
+    expect(doc.querySelector<HTMLElement>('[data-testid="chat-search-count"]')!.hidden).toBe(true);
+  });
+
+  it("shows the clear button when non-empty and clears query on click", async () => {
+    const { doc, panel, scheduler } = surface();
+    panel.open();
+    const input = doc.querySelector<HTMLInputElement>('[data-testid="chat-search-input"]')!;
+    const clear = doc.querySelector<HTMLButtonElement>('[data-testid="chat-search-clear"]')!;
+
+    expect(clear.hidden).toBe(true);
+    input.value = "hello";
+    input.dispatchEvent(new doc.defaultView!.Event("input", { bubbles: true }));
+    expect(clear.hidden).toBe(false);
+
+    clear.click();
+    scheduler.flush();
+    await settle();
+    expect(input.value).toBe("");
+    expect(clear.hidden).toBe(true);
+  });
+
+  it("flushes pending debounce immediately when Enter is pressed", async () => {
+    const { doc, panel, scheduler, fetchSpy } = surface({
+      fetch: (async () => answer({ total: 1, hits: [{ seq: 1, turn: 1, text: "beta" }] })) as unknown as typeof fetch,
+      transcript: () => {
+        const host = doc.createElement("div");
+        const p = doc.createElement("p");
+        p.textContent = "beta line";
+        host.append(p);
+        return host;
+      },
+    });
+    panel.open();
+    const input = doc.querySelector<HTMLInputElement>('[data-testid="chat-search-input"]')!;
+    input.value = "beta";
+    input.dispatchEvent(new doc.defaultView!.Event("input", { bubbles: true }));
+    expect(scheduler.pending()).toBe(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    input.dispatchEvent(new doc.defaultView!.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
+    expect(scheduler.pending()).toBe(0);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(doc.querySelector('[data-testid="chat-search-count"]')?.textContent).toBe("1/1");
+  });
+
+  it("navigates recorded search history with ArrowUp and ArrowDown", async () => {
+    const { doc, panel, scheduler } = surface({
+      transcript: () => {
+        const host = doc.createElement("div");
+        const p = doc.createElement("p");
+        p.textContent = "first second";
+        host.append(p);
+        return host;
+      },
+    });
+    panel.open();
+    const input = doc.querySelector<HTMLInputElement>('[data-testid="chat-search-input"]')!;
+    const view = doc.defaultView!;
+
+    for (const term of ["first", "second"]) {
+      typeInto(doc, scheduler, term);
+      await settle();
+      input.dispatchEvent(new view.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await settle();
+    }
+
+    input.value = "draft";
+    input.dispatchEvent(new view.Event("input", { bubbles: true }));
+
+    input.dispatchEvent(new view.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    expect(input.value).toBe("second");
+
+    input.dispatchEvent(new view.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    expect(input.value).toBe("first");
+
+    input.dispatchEvent(new view.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    expect(input.value).toBe("second");
+
+    input.dispatchEvent(new view.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    expect(input.value).toBe("draft");
+  });
+
+  it("renders Chinese copy when <html lang='zh-CN'> is set", async () => {
+    const dom = new JSDOM('<!doctype html><html lang="zh-CN"><body></body></html>');
+    const doc = dom.window.document;
+    const scope = globalThis as unknown as Record<string, unknown>;
+    const prev = scope["document"];
+    scope["document"] = doc;
+    const scheduler = manualScheduler();
+    const panel = createPanel({
+      schedule: scheduler.schedule,
+      cancel: scheduler.cancel,
+      fetch: (async () => answer({ total: 0, hits: [] })) as unknown as typeof fetch,
+      sessionId: () => "session-zh",
+      transcript: () => doc.body,
+    });
+    scope["document"] = prev;
+
+    panel.open();
+    const input = doc.querySelector<HTMLInputElement>('[data-testid="chat-search-input"]')!;
+    expect(input.placeholder).toBe("搜索当前对话");
+
+    typeInto(doc, scheduler, "不存在");
+    await settle();
+    expect(doc.querySelector('[data-testid="chat-search-count"]')?.textContent).toBe("无结果");
+  });
+});

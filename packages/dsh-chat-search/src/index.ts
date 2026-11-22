@@ -1,17 +1,10 @@
 /**
  * Host half of dsh-chat-search.
  *
- * The search runs host-side by design: the client never compiles a user pattern,
- * so a hostile or runaway expression can only ever cost the bounded scan in
- * `host/search.ts`, and the browser keeps working under a tightened CSP. It also
- * has to live here for a structural reason: the client only holds the loaded
- * page of history, so the total count and the hits in unloaded history can only
- * come from reading the whole log, which only the host can do.
- *
- * Both seams are soft probes rather than a plugin-level `inject`. A composition
- * without `sessionQuery` or without a web server must still mount: the client
- * half degrades to searching the loaded window, and a hard dependency would
- * leave the fiber pending instead, taking the panel down with it.
+ * The search runs host-side so the client never compiles user regexes under a
+ * tightened CSP and so the total count covers unloaded history. Both host seams
+ * (`sessionQuery`, `webServer`) are soft probes so a composition lacking either
+ * still mounts cleanly.
  *
  * @module dsh-chat-search
  */
@@ -25,57 +18,31 @@ export const name = "dsh-chat-search";
 /**
  * Services this row needs before it can be applied.
  *
- * Empty, and deliberately so: both seams are read through `ctx.get` below, which
- * is what lets the row mount on a host that has neither. It is still copied onto
- * `apply` because the Loader reads `module.default.inject`, and a module-level
- * binding alone is invisible to it.
+ * Deliberately empty because both seams are soft-probed via `ctx.get`. Copied
+ * onto `apply` below because the Loader reads `module.default.inject`.
  */
 export const inject: string[] = [];
 
-/**
- * Loader-row config.
- *
- * Both budgets are optional and absent means "use the built-in default", so a
- * row that configures nothing behaves exactly like one that spells the defaults
- * out. They exist for the operator who has a session the defaults do not fit.
- */
+/** Loader-row configuration; every field is optional and falls back to defaults. */
 export interface ChatSearchConfig {
   /** Characters of event text one scan may walk; default 32 MiB. */
   scanBudgetBytes?: number;
   /** Wall-clock milliseconds one scan may spend; default 4000. */
   scanBudgetMs?: number;
-  /**
-   * Longest single message text one `exec` may be handed; default 128 KiB.
-   *
-   * A separate knob from the two budgets because it bounds a different thing:
-   * the budgets bound a whole request, while this bounds one call into the regex
-   * engine, which the wall clock cannot interrupt.
-   */
+  /** Longest single message text one `exec` may be handed (UTF-16 chars); default 128 KiB. */
+  maxUnitChars?: number;
+  /** Deprecated alias for `maxUnitChars`, kept for existing `cordis.patch.yml` files. */
   maxUnitBytes?: number;
 }
 
-/**
- * Keep a budget override only when it is a usable positive finite number.
- *
- * An unusable value is dropped rather than rejected or clamped to the default:
- * dropping leaves the field absent, which `resolveScanBudget` already reads as
- * "use the default", and it keeps one bad field from discarding its neighbour.
- * Throwing is not an option here, because this runs while the row is loading and
- * a rejected config would take the whole plugin down over a typo in a YAML file.
- * @param value - the raw field.
- * @returns the number, or undefined when the field should be ignored.
- */
+/** Keep a budget override only when it is a usable positive finite number. */
 function usableBudget(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 /**
- * Loader-row schema.
- *
- * Written against the Standard Schema interface rather than schemastery:
- * `validate` under `~standard` is the only member the Loader reads
- * (`fiber.resolveConfig`), so this is the whole contract, and it holds without
- * pulling a schema library into a package that has two numeric fields to check.
+ * Standard Schema validator read by the Loader (`fiber.resolveConfig`).
+ * Invalid fields are dropped individually so a typo never disables the row.
  */
 export const Config = {
   "~standard": {
@@ -89,22 +56,15 @@ export const Config = {
       if (bytes !== undefined) config.scanBudgetBytes = bytes;
       const ms = usableBudget(record["scanBudgetMs"]);
       if (ms !== undefined) config.scanBudgetMs = ms;
-      const unit = usableBudget(record["maxUnitBytes"]);
-      if (unit !== undefined) config.maxUnitBytes = unit;
+      const unitChars = usableBudget(record["maxUnitChars"]);
+      if (unitChars !== undefined) config.maxUnitChars = unitChars;
+      const unitBytes = usableBudget(record["maxUnitBytes"]);
+      if (unitBytes !== undefined) config.maxUnitBytes = unitBytes;
       return { value: config };
     },
   },
 };
 
-/**
- * How often to re-read `webServer` while it is still absent, and how long to keep
- * trying.
- *
- * The desktop web app provides the server well inside the first second, so 250ms
- * is frequent enough to feel immediate without busy-looping a fiber. The 15s cap
- * is the stop condition for a host that never grows one at all (headless): the
- * same numbers `dsh-better` and `dsh-arch` arrived at for the same seam.
- */
 export const WEB_SERVER_POLL_MS = 250;
 export const WEB_SERVER_WAIT_MS = 15000;
 
@@ -113,19 +73,7 @@ export interface SessionQueryFace {
   readSession(sessionId: string): Promise<{ readonly events: readonly unknown[] }>;
 }
 
-/**
- * Call `mount` once `read` answers a web server, waiting a bounded time for it.
- *
- * The first read is synchronous, so a host that already has the service mounts in
- * the same turn with no timer at all. A host that never provides one stops after
- * {@link WEB_SERVER_WAIT_MS} and is left exactly as it was.
- *
- * A throwing read is treated as "not yet": the scope may not be composed, and
- * giving up on the first exception would lose the route for the whole session.
- * @param read - reads the service from the calling scope.
- * @param mount - installs the route; called at most once.
- * @returns a disposer that stops the wait, safe to call after a successful mount.
- */
+/** Poll for `webServer` up to {@link WEB_SERVER_WAIT_MS}, mounting at most once. */
 export function whenWebServer(
   read: () => WebServerFace | null | undefined,
   mount: (webServer: WebServerFace) => void,
@@ -159,25 +107,11 @@ export function whenWebServer(
   return () => clearInterval(timer);
 }
 
-/**
- * Read one service from the host context, tolerating a host without `get`.
- * @param ctx - host context.
- * @param service - the service name.
- * @returns the service, or undefined when absent.
- */
 function readService(ctx: Context, service: string): unknown {
   return ctx.get?.(service);
 }
 
-/**
- * Mount the host half.
- *
- * The route is registered inside `ctx.effect`, so unloading the row removes it:
- * a route left behind would keep answering searches for a plugin the user
- * disabled, and the client would never learn that its panel is orphaned.
- * @param ctx - host context.
- * @param config - loader-row config; only the two scan budgets are read.
- */
+/** Mount the host half and bind route teardown to `ctx.effect`. */
 export function apply(ctx: Context, config?: ChatSearchConfig): void {
   const sessionQuery = readService(ctx, "sessionQuery") as SessionQueryFace | undefined;
   if (sessionQuery === undefined || typeof sessionQuery.readSession !== "function") {
@@ -187,6 +121,7 @@ export function apply(ctx: Context, config?: ChatSearchConfig): void {
     return;
   }
 
+  const unitCeiling = config?.maxUnitChars ?? config?.maxUnitBytes;
   const deps: SearchRouteDeps = {
     readSessionEvents: async sessionId => {
       const snapshot = await sessionQuery.readSession(sessionId);
@@ -200,7 +135,7 @@ export function apply(ctx: Context, config?: ChatSearchConfig): void {
             ...(config.scanBudgetMs === undefined ? {} : { ms: config.scanBudgetMs }),
           },
         }),
-    ...(config?.maxUnitBytes === undefined ? {} : { maxUnitChars: config.maxUnitBytes }),
+    ...(unitCeiling === undefined ? {} : { maxUnitChars: unitCeiling }),
   };
 
   ctx.effect(
@@ -212,7 +147,6 @@ export function apply(ctx: Context, config?: ChatSearchConfig): void {
   );
 }
 
-/** The dependency list the Loader actually reads; see {@link inject}. */
 apply.inject = inject;
 
 export default apply;

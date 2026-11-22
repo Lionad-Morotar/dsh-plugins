@@ -1,40 +1,33 @@
 /**
  * Session-header search action.
  *
- * The glyph is an inline SVG rather than a text character because a character's
- * visual size follows the surrounding font metrics: `⌕` rendered several pixels
- * larger than the line icons beside it, and no font-size value makes two
- * different fonts agree. An SVG carries its own 16px box, which is the size the
- * neighbouring header actions use.
- *
- * Styling lives in the shared sheet (`[data-chat-search-trigger]`) rather than
- * inline: hover and focus-visible states need pseudo-classes, which an inline
- * style object cannot express.
+ * Uses an inline 16px SVG rather than a Unicode glyph so its visual box matches
+ * neighbouring header icons regardless of surrounding font metrics.
  */
 import type { ReactElement } from "react";
 
+import { messagesFor } from "./i18n.ts";
+
 /** Props of the trigger; the header slot injects the opener. */
 export interface ChatSearchTriggerProps {
-  /** Opens the search panel. */
-  readonly open: () => void
+  readonly open: () => void;
 }
 
-/**
- * Render the header button.
- * @param props - the open callback.
- * @returns the trigger button.
- */
+/** Render the header trigger button. */
 export function ChatSearchTrigger({ open }: ChatSearchTriggerProps): ReactElement {
-  // Naming the chord in the tooltip is what teaches the faster path to a reader
-  // who only ever finds the button.
-  const chord = /Mac|iPhone|iPad/u.test(navigator.userAgent) ? "⌘F" : "Ctrl+F";
+  const doc = (globalThis as { document?: Document }).document;
+  const msg = messagesFor(doc);
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  const chord = /Mac|iPhone|iPad/u.test(ua) ? "⌘F" : "Ctrl+F";
   return (
+    /* Header search trigger */
     <button
       type="button"
       data-chat-search-trigger=""
-      aria-label="Search this conversation"
+      data-testid="chat-search-trigger"
+      aria-label={msg.searchLabel}
       aria-expanded="false"
-      title={`Search this conversation (${chord})`}
+      title={`${msg.searchLabel} (${chord})`}
       onClick={open}
     >
       <svg

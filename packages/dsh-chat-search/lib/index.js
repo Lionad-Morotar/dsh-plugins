@@ -1,6 +1,43 @@
 // src/pattern.ts
 function wholeWordSource(source) {
-  return `(?<![\\p{L}\\p{N}\\p{M}_])(?:${source})(?![\\p{L}\\p{N}\\p{M}_])`;
+  return `(?<![\\p{L}\\p{N}_\\p{M}])(?:${source})(?![\\p{L}\\p{N}_\\p{M}])`;
+}
+function escapeLiteral(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+function advancePastZeroWidth(text, lastIndex) {
+  const codePoint = text.codePointAt(lastIndex);
+  return lastIndex + (codePoint !== void 0 && codePoint > 65535 ? 2 : 1);
+}
+function compileSearchPattern(pattern, mode, caseSensitive, wholeWord) {
+  const source = mode === "literal" ? escapeLiteral(pattern) : pattern;
+  const wrapped = wholeWord && mode === "literal" ? wholeWordSource(source) : source;
+  const flags = caseSensitive ? "gu" : "giu";
+  try {
+    return { regex: new RegExp(wrapped, flags) };
+  } catch (error) {
+    return {
+      error: "invalid-pattern",
+      message: error instanceof Error ? error.message : "pattern could not be compiled"
+    };
+  }
+}
+
+// src/host/budget.ts
+var DEFAULT_SCAN_BUDGET_BYTES = 32 * 1024 * 1024;
+var DEFAULT_SCAN_BUDGET_MS = 4e3;
+var MAX_UNIT_CHARS = 128 * 1024;
+function positiveFinite(value, fallback) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+function resolveUnitCeiling(value) {
+  return positiveFinite(value, MAX_UNIT_CHARS);
+}
+function resolveScanBudget(budget) {
+  return {
+    bytes: positiveFinite(budget?.bytes, DEFAULT_SCAN_BUDGET_BYTES),
+    ms: positiveFinite(budget?.ms, DEFAULT_SCAN_BUDGET_MS)
+  };
 }
 
 // src/host/extract.ts
@@ -130,46 +167,16 @@ function extractTexts(events) {
 var MAX_HITS_PER_EVENT = 50;
 var DEFAULT_MAX_HITS = 1e3;
 var MAX_HITS_CEILING = 5e3;
-var DEFAULT_SCAN_BUDGET_BYTES = 32 * 1024 * 1024;
-var DEFAULT_SCAN_BUDGET_MS = 4e3;
-var MAX_UNIT_CHARS = 128 * 1024;
-function resolveUnitCeiling(value) {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : MAX_UNIT_CHARS;
-}
-function resolveScanBudget(budget) {
-  const usable = (value, fallback) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
-  return {
-    bytes: usable(budget?.bytes, DEFAULT_SCAN_BUDGET_BYTES),
-    ms: usable(budget?.ms, DEFAULT_SCAN_BUDGET_MS)
-  };
-}
 var SNIPPET_CONTEXT = 40;
 var SNIPPET_MAX_CHARS = 120;
-function escapeLiteral(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-}
 function compilePattern(pattern, mode, caseSensitive, wholeWord) {
-  const source = mode === "literal" ? escapeLiteral(pattern) : pattern;
-  const wrapped = wholeWord && mode === "literal" ? wholeWordSource(source) : source;
-  const flags = caseSensitive ? "gu" : "giu";
-  try {
-    return { regex: new RegExp(wrapped, flags) };
-  } catch (error) {
-    return {
-      error: "invalid-pattern",
-      message: error instanceof Error ? error.message : "pattern could not be compiled"
-    };
-  }
+  return compileSearchPattern(pattern, mode, caseSensitive, wholeWord);
 }
 function snippetOf(text, start, end) {
   const from = Math.max(0, start - SNIPPET_CONTEXT);
   const to = Math.min(text.length, end + SNIPPET_CONTEXT);
   const collapsed = text.slice(from, to).replace(/\s+/gu, " ").trim();
   return collapsed.length <= SNIPPET_MAX_CHARS ? collapsed : collapsed.slice(0, SNIPPET_MAX_CHARS);
-}
-function advancePastZeroWidth(text, lastIndex) {
-  const codePoint = text.codePointAt(lastIndex);
-  return lastIndex + (codePoint !== void 0 && codePoint > 65535 ? 2 : 1);
 }
 function scanUnit(state, unit) {
   const { regex } = state;
@@ -407,8 +414,10 @@ var Config = {
       if (bytes !== void 0) config.scanBudgetBytes = bytes;
       const ms = usableBudget(record["scanBudgetMs"]);
       if (ms !== void 0) config.scanBudgetMs = ms;
-      const unit = usableBudget(record["maxUnitBytes"]);
-      if (unit !== void 0) config.maxUnitBytes = unit;
+      const unitChars = usableBudget(record["maxUnitChars"]);
+      if (unitChars !== void 0) config.maxUnitChars = unitChars;
+      const unitBytes = usableBudget(record["maxUnitBytes"]);
+      if (unitBytes !== void 0) config.maxUnitBytes = unitBytes;
       return { value: config };
     }
   }
@@ -452,6 +461,7 @@ function apply(ctx, config) {
     );
     return;
   }
+  const unitCeiling = config?.maxUnitChars ?? config?.maxUnitBytes;
   const deps = {
     readSessionEvents: async (sessionId) => {
       const snapshot = await sessionQuery.readSession(sessionId);
@@ -463,7 +473,7 @@ function apply(ctx, config) {
         ...config.scanBudgetMs === void 0 ? {} : { ms: config.scanBudgetMs }
       }
     },
-    ...config?.maxUnitBytes === void 0 ? {} : { maxUnitChars: config.maxUnitBytes }
+    ...unitCeiling === void 0 ? {} : { maxUnitChars: unitCeiling }
   };
   ctx.effect(
     () => whenWebServer(() => readService(ctx, "webServer"), (webServer) => {
