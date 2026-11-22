@@ -67,5 +67,6 @@ Lionad 的 DeepSeek Harness（DSH）插件集合 monorepo，`packages/` 下有 3
 | [refs/deepseek-harness-for-vs-code](./refs/deepseek-harness-for-vs-code) | VS Code 扩展 fork 的只读参考仓库。指针记录本地领先 origin/main 20 个提交的 main，push 上游后新克隆才取得到。 |
 | [refs/vscode-wakatime](./refs/vscode-wakatime) | 官方 WakaTime VS Code 扩展只读参考仓库，钉在 v25.4.0（本机实际安装版本）。参考其心跳防重三板斧：50ms 事件防抖、2 分钟最小间隔叠加文件与调试状态变化门（`TIME_BETWEEN_HEARTBEATS_MS`）、写操作 30 分钟同光标判重（`isDuplicateHeartbeat`，源自上游 issue #163），为 dsh 侧 wakatime 插件的同毫秒重复心跳问题提供修复范式。 |
 | [refs/deepseek-harness](./refs/deepseek-harness) | DSH 上游主仓只读参考（`deepseek-ai/deepseek-harness`），浅克隆叠加 blobless 过滤，sparse 只取 `packages/context/time-context`。用来读内置插件源码：time-context 的 pre-step 注入、`timeContext` 投影与浏览器时区派生都在这个包内；要看别的包用 `git -C refs/deepseek-harness sparse-checkout add <path>` 按需加目录。 |
+| [refs/dsh-workspace-tints](./refs/dsh-workspace-tints) | 第三方（Veduis）侧栏配色插件只读参考，钉在 v1.0.0。没有构建步骤，`client.js` 是手写的 `__ModuleLoader__` 工厂，可对照第三方插件只靠一条 `<style>` 与宿主 `data-row-key`、`data-state` 选中侧栏行的做法：十二档 oklch 色相避开绿色、按文件夹路径记忆并取「最远未用色」、`ctx.workspaces` / `ctx.slots` / `ctx.locale` 三个接入面。 |
 
 你可以自行读取项目上下文文档，更新时也优先更新相关文档。
