@@ -62,7 +62,7 @@ const line = ZH[outcome.descriptionKey]; // "目录"
 | --- | --- |
 | `file` | 空。可读文件直接打开，不需要解释面板 |
 | `directory` | `open-directory`（打开目标目录）、`copy-path`（复制目标路径） |
-| `missing` | `reveal-parent`（在文件管理器显示上级目录，`path` 已是父目录）、`copy-path` |
+| `missing` | `reveal-parent`（在文件管理器显示链接所在目录，`path` 已是父目录）、`copy-path`（复制链接自身的路径，`labelKey` 为 `copyLinkPath`） |
 | `other` | `copy-path`。FIFO 这类特殊文件没有更有解释力的目录动作 |
 
 任何种类都不提供「重试」：判断是纯函数，重试只会重复同一个输入；能改变结果的是读者在系统里补上目标或换一个地址。
@@ -70,7 +70,7 @@ const line = ZH[outcome.descriptionKey]; // "目录"
 ```ts
 const actions = addressActions("missing", "/real/docs/gone.md");
 // [{ id: "reveal-parent", labelKey: "fsAddress.action.revealParent", path: "/real/docs" },
-//  { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: "/real/docs/gone.md" }]
+//  { id: "copy-path", labelKey: "fsAddress.action.copyLinkPath", path: "/real/docs/gone.md" }]
 ```
 
 ## 父目录
@@ -94,7 +94,7 @@ const actions = addressActions("missing", "/real/docs/gone.md");
 `ZH` 与 `EN` 是普通对象，形状由 `AddressCopy` 约束：少一个键或多一个键都过不了 typecheck。键名分两组：
 
 - `fsAddress.target.*`：目标描述，按 `TargetKind` 各一条；
-- `fsAddress.action.*`：动作文案，`openDirectory`、`revealParent`、`copyPath`。
+- `fsAddress.action.*`：动作文案，`openDirectory`、`revealParent`、`copyPath`、`copyLinkPath`。
 
 字典本身不含语种注册逻辑，消费包按自己的 locale 服务注册这两份对象。
 

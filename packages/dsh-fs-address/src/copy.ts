@@ -7,7 +7,8 @@ export type TargetDescriptionKey =
 export type AddressActionLabelKey =
   | "fsAddress.action.openDirectory"
   | "fsAddress.action.revealParent"
-  | "fsAddress.action.copyPath";
+  | "fsAddress.action.copyPath"
+  | "fsAddress.action.copyLinkPath";
 
 export type AddressCopyKey = TargetDescriptionKey | AddressActionLabelKey;
 
@@ -23,6 +24,7 @@ export interface AddressCopy {
   readonly "fsAddress.action.openDirectory": string;
   readonly "fsAddress.action.revealParent": string;
   readonly "fsAddress.action.copyPath": string;
+  readonly "fsAddress.action.copyLinkPath": string;
 }
 
 export const ZH: AddressCopy = {
@@ -31,8 +33,9 @@ export const ZH: AddressCopy = {
   "fsAddress.target.missing": "链接目标不存在",
   "fsAddress.target.other": "特殊文件",
   "fsAddress.action.openDirectory": "打开目标目录",
-  "fsAddress.action.revealParent": "在文件管理器显示上级目录",
+  "fsAddress.action.revealParent": "在文件管理器显示链接所在目录",
   "fsAddress.action.copyPath": "复制目标路径",
+  "fsAddress.action.copyLinkPath": "复制链接路径",
 };
 
 export const EN: AddressCopy = {
@@ -41,6 +44,7 @@ export const EN: AddressCopy = {
   "fsAddress.target.missing": "Link target is missing",
   "fsAddress.target.other": "Special file",
   "fsAddress.action.openDirectory": "Open target folder",
-  "fsAddress.action.revealParent": "Show enclosing folder",
+  "fsAddress.action.revealParent": "Show the folder containing the link",
   "fsAddress.action.copyPath": "Copy target path",
+  "fsAddress.action.copyLinkPath": "Copy link path",
 };

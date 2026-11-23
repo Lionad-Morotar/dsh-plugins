@@ -317,8 +317,11 @@ describe("locatePath", () => {
     });
   });
 
-  it("answers a dangling link with the address it points at", async () => {
-    const target: FsTargetFace = { targetKey: "tk-gone", displayPath: "/Users/lionad/gone.md" };
+  it("names the link's own address when its target is gone", async () => {
+    // The backend's realpath falls back to the nearest existing ancestor plus
+    // the missing suffix for a dangling link, so the address is the link itself,
+    // not a target the fs face cannot read. The copy action must say so.
+    const target: FsTargetFace = { targetKey: "tk-gone", displayPath: "/workspace/broken" };
     const fs = fakeFs({
       resolve: resolving(target),
       processPath: vi.fn((value: FsTargetFace) => value.displayPath),
@@ -329,12 +332,13 @@ describe("locatePath", () => {
     await expect(locatePath(deps(fs), { sessionId: "s1", path: "broken" })).resolves.toEqual({
       ok: true,
       located: {
-        absolutePath: "/Users/lionad/gone.md",
+        absolutePath: "/workspace/broken",
         symlink: true,
         kind: "missing",
+        workspacePath: "broken",
         actions: [
-          { id: "reveal-parent", labelKey: "fsAddress.action.revealParent", path: "/Users/lionad" },
-          { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: "/Users/lionad/gone.md" },
+          { id: "reveal-parent", labelKey: "fsAddress.action.revealParent", path: "/workspace" },
+          { id: "copy-path", labelKey: "fsAddress.action.copyLinkPath", path: "/workspace/broken" },
         ],
       },
     });

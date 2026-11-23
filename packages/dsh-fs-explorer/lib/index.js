@@ -90,7 +90,7 @@ function addressActions(kind, address) {
     case "missing":
       return [
         { id: "reveal-parent", labelKey: "fsAddress.action.revealParent", path: parentOf(address) },
-        { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: address }
+        { id: "copy-path", labelKey: "fsAddress.action.copyLinkPath", path: address }
       ];
     case "other":
       return [{ id: "copy-path", labelKey: "fsAddress.action.copyPath", path: address }];

@@ -54,7 +54,8 @@ export function readAddressActions(value: unknown): readonly AddressAction[] {
     const labelKey =
       action.labelKey === "fsAddress.action.openDirectory" ||
       action.labelKey === "fsAddress.action.revealParent" ||
-      action.labelKey === "fsAddress.action.copyPath"
+      action.labelKey === "fsAddress.action.copyPath" ||
+      action.labelKey === "fsAddress.action.copyLinkPath"
         ? action.labelKey
         : undefined;
     if (labelKey === undefined) continue;

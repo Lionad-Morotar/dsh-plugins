@@ -73,7 +73,6 @@ import {
 import { ContextMenu } from "./context-menu-view.tsx";
 import type { ReferenceTargetFacts } from "./reference.ts";
 import {
-  PreviewAddressFailureView,
   PreviewFailureView,
   PreviewLoadingView,
   type PreviewFailureAction,
@@ -869,7 +868,17 @@ function FamilyBody({
   // and only when the locator says it lands on a file.
   const readFile = useMemo(() => createByteReader(files, locate), [files, locate]);
   if (sessionId === undefined || readFile === undefined) return <UnavailableBody t={t} />;
-  return <chunk.FamilyView path={path} sessionId={sessionId} readFile={readFile} t={t} visible={visible} annotate={annotate} />;
+  return (
+    <chunk.FamilyView
+      path={path}
+      sessionId={sessionId}
+      readFile={readFile}
+      t={t}
+      visible={visible}
+      annotate={annotate}
+      onCopyPath={writeClipboard}
+    />
+  );
 }
 
 /** The built-in body for one binary family. */
@@ -1059,9 +1068,9 @@ export function PreviewPane({
    *
    * A refused link whose target is a folder or is gone will refuse again, so
    * the block gets the address and the moves that can change something instead
-   * of a retry. Each move appears only when this pane can perform it: a folder
-   * needs a workspace row, the desktop reveal needs the session-bound channel,
-   * the copy always works because the pane owns the clipboard.
+   * of a retry. Each move appears only when this pane can perform it: opening a
+   * folder needs the file view seam, the desktop reveal needs the session-bound
+   * channel, and the copy always works because the pane owns the clipboard.
    */
   const failureActions = useMemo((): readonly PreviewFailureAction[] => {
     const failure = snapshot.status === "failed" ? snapshot.failure : undefined;
@@ -1071,13 +1080,16 @@ export function PreviewPane({
     const moves: PreviewFailureAction[] = [];
     for (const action of actions) {
       if (action.id === "open-directory") {
-        const workspacePath = failure.workspacePath;
         const open = onOpenReference;
-        if (workspacePath === undefined || open === undefined) continue;
+        if (open === undefined) continue;
+        // The action carries the directory it opens. The workspace spelling is
+        // display sugar and must never overwrite that target: a host that
+        // remaps the root would otherwise send the button somewhere else.
+        const target = action.path;
         moves.push({
           id: action.id,
           label: t(action.labelKey),
-          run: () => open(workspacePath, "directory", false),
+          run: () => open(target, "directory", isAbsolutePath(target)),
         });
         continue;
       }
@@ -1781,16 +1793,13 @@ export function PreviewPane({
   } else if (snapshot.status === "failed") {
     const failure = snapshot.failure ?? { kind: "unknown", code: "", message: "" };
     body =
-      failure.address === undefined ? (
-        <PreviewFailureView failure={failure} t={t} onRetry={() => void loader?.retry()} />
-      ) : (
-        <PreviewAddressFailureView
-          failure={failure}
-          t={t}
-          actions={failureActions}
-          notice={failureNotice}
-        />
-      );
+      <PreviewFailureView
+        failure={failure}
+        t={t}
+        onRetry={() => void loader?.retry()}
+        actions={failureActions}
+        notice={failureNotice}
+      />;
   } else if (!textReady) {
     body = <PreviewLoadingView t={t} />;
   } else {

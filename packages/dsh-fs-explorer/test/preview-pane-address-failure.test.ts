@@ -39,7 +39,7 @@ function directoryActions(path: string): readonly AddressAction[] {
 function missingActions(path: string, parent: string): readonly AddressAction[] {
   return [
     { id: "reveal-parent", labelKey: "fsAddress.action.revealParent", path: parent },
-    { id: "copy-path", labelKey: "fsAddress.action.copyPath", path },
+    { id: "copy-path", labelKey: "fsAddress.action.copyLinkPath", path },
   ];
 }
 
@@ -102,19 +102,36 @@ describe("PreviewPane address failures", () => {
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="fs-preview-action-open-directory"]')?.click();
     });
-    expect(opened).toEqual([{ path: "datas", kind: "directory", absolute: false }]);
+    // The action carries the folder; the pane no longer re-derives a spelling.
+    expect(opened).toEqual([{ path: "/workspace/datas", kind: "directory", absolute: true }]);
   });
 
-  it("offers no folder move when the target has no workspace spelling", async () => {
-    await show(async () => ({
+  it("opens the path the action carries even when the workspace spelling differs", async () => {
+    const { opened } = await show(async () => ({
+      absolutePath: "/workspace/v2/datas",
+      kind: "directory",
+      workspacePath: "datas",
+      actions: directoryActions("/workspace/v2/datas"),
+    }));
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="fs-preview-action-open-directory"]')?.click();
+    });
+    // The workspace spelling is display sugar; the action's target wins.
+    expect(opened).toEqual([{ path: "/workspace/v2/datas", kind: "directory", absolute: true }]);
+  });
+
+  it("offers the folder move through the action path without a workspace spelling", async () => {
+    const { opened } = await show(async () => ({
       absolutePath: "/Users/lionad/datas",
       kind: "directory",
       actions: directoryActions("/Users/lionad/datas"),
     }));
 
-    expect(host.querySelector('[data-testid="fs-preview-action-open-directory"]')).toBeNull();
-    // The copy still stands: the address itself is the only fact left.
-    expect(host.querySelector('[data-testid="fs-preview-action-copy-path"]')).not.toBeNull();
+    const open = host.querySelector<HTMLButtonElement>('[data-testid="fs-preview-action-open-directory"]');
+    expect(open).not.toBeNull();
+    await act(async () => open?.click());
+    expect(opened).toEqual([{ path: "/Users/lionad/datas", kind: "directory", absolute: true }]);
   });
 
   it("reveals the enclosing folder of a dangling link on the desktop", async () => {

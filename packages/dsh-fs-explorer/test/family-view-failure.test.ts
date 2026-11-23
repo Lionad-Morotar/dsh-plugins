@@ -37,7 +37,7 @@ describe("family view address failures", () => {
     host.remove();
   });
 
-  async function show(error: unknown): Promise<void> {
+  async function show(error: unknown, onCopyPath?: (path: string) => Promise<boolean>): Promise<void> {
     await act(async () => {
       root.render(
         createElement(FamilyView, {
@@ -47,6 +47,7 @@ describe("family view address failures", () => {
           readFile: async () => {
             throw error;
           },
+          ...(onCopyPath === undefined ? {} : { onCopyPath }),
         }),
       );
       for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
@@ -65,8 +66,8 @@ describe("family view address failures", () => {
               { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: address },
             ]
           : [
-              { id: "reveal-parent", labelKey: "fsAddress.action.revealParent", path: "/Users/lionad" },
-              { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: address },
+              { id: "reveal-parent", labelKey: "fsAddress.action.revealParent", path: "/workspace" },
+              { id: "copy-path", labelKey: "fsAddress.action.copyLinkPath", path: address },
             ],
     });
   }
@@ -84,10 +85,29 @@ describe("family view address failures", () => {
   });
 
   it("names the address of a dangling link", async () => {
-    await show(addressRefusal("missing", "/Users/lionad/gone.glb"));
+    await show(addressRefusal("missing", "/workspace/gone.glb"), async () => true);
 
-    expect(host.querySelector('[data-testid="fs-preview-target"]')?.textContent).toBe("/Users/lionad/gone.glb");
+    expect(host.querySelector('[data-testid="fs-preview-target"]')?.textContent).toBe("/workspace/gone.glb");
     expect(host.querySelector('[data-testid="fs-preview-retry"]')).toBeNull();
+    // A dangling link's address is the link itself, and the copy says so.
+    expect(host.querySelector('[data-testid="fs-preview-action-copy-path"]')?.textContent).toBe(
+      "fsAddress.action.copyLinkPath",
+    );
+  });
+
+  it("copies the named address from the family block and confirms it", async () => {
+    const copy = vi.fn(async () => true);
+    await show(addressRefusal("directory", "/workspace/datas"), copy);
+
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="fs-preview-action-copy-path"]');
+    expect(button).not.toBeNull();
+    await act(async () => {
+      button?.click();
+      await Promise.resolve();
+    });
+
+    expect(copy).toHaveBeenCalledWith("/workspace/datas");
+    expect(host.querySelector('[data-testid="fs-preview-action-notice"]')?.textContent).toBe("preview.link.copied");
   });
 
   it("keeps the retry for a refusal that named no address", async () => {

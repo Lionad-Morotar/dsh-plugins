@@ -66,9 +66,12 @@ export function addressActions(kind: TargetKind, address: string): readonly Addr
         { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: address },
       ];
     case "missing":
+      // A dangling link's canonical address is the link itself: the fs face
+      // cannot read the link text. Both moves therefore name the link, not a
+      // target the reader would not find in a terminal.
       return [
         { id: "reveal-parent", labelKey: "fsAddress.action.revealParent", path: parentOf(address) },
-        { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: address },
+        { id: "copy-path", labelKey: "fsAddress.action.copyLinkPath", path: address },
       ];
     case "other":
       return [{ id: "copy-path", labelKey: "fsAddress.action.copyPath", path: address }];

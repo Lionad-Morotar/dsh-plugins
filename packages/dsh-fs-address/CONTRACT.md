@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | `file` | 无 | 不适用 |
 | `directory` | `open-directory`、`copy-path` | 都是真实目标地址 |
-| `missing` | `reveal-parent`、`copy-path` | 前者是目标地址的父目录，后者是目标地址 |
+| `missing` | `reveal-parent`、`copy-path` | 断链的 canonical 地址是链接自身，前者是它所在的目录，后者是链接路径；复制动作的 labelKey 为 `fsAddress.action.copyLinkPath` |
 | `other` | `copy-path` | 真实目标地址 |
 
 任何种类都不含「重试」动作。判断是纯函数，重试只会拿同一份事实再问一遍；能在系统里改变结果的是补上目标或换地址，不是刷新面板。
@@ -35,7 +35,7 @@
 - 可读性：只有 `file` 为可读；
 - 动作 id 与顺序：`directory` 为 `open-directory`、`copy-path`；`missing` 为 `reveal-parent`、`copy-path`；`other` 只有 `copy-path`；
 - 父目录换算：`parentOf(address)` 无分隔符返回 `.`，根返回自身，其余返回去掉最后一段的地址，两种分隔符都认；
-- 文案键名：`fsAddress.target.*` 与 `fsAddress.action.*` 两组拼写；
+- 文案键名：`fsAddress.target.*` 与 `fsAddress.action.*` 两组拼写，其中 `missing` 的复制动作使用 `fsAddress.action.copyLinkPath`；
 - 中文与英文两份字典的键集一致。
 
 ## 明确不承诺

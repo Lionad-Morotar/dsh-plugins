@@ -24,6 +24,12 @@ describe("addressActions", () => {
     expect(actionIds(actions)).toEqual(["reveal-parent", "copy-path"]);
     expect(actions[0]?.path).toBe("/real/docs");
     expect(actions[1]?.path).toBe("/real/docs/gone.md");
+    // A dangling link's address is the link itself, so the copy label must not
+    // promise a target the reader would not find in a terminal.
+    expect(actions.map(action => action.labelKey)).toEqual([
+      "fsAddress.action.revealParent",
+      "fsAddress.action.copyLinkPath",
+    ]);
   });
 
   it("never offers a retry action", () => {

@@ -121,6 +121,9 @@ describe("preview pane binary follow", () => {
     expect(host.querySelector('[data-testid="fs-preview-family"]')?.getAttribute("data-state")).toBe("failed");
     expect(host.querySelector('[data-testid="fs-preview-target"]')?.textContent).toBe("/Users/lionad/datas");
     expect(host.querySelector('[data-testid="fs-preview-retry"]')).toBeNull();
+    // The pane hands the family block a clipboard channel, so the address
+    // state keeps the copy move it can actually perform.
+    expect(host.querySelector('[data-testid="fs-preview-action-copy-path"]')).not.toBeNull();
     expect(reads).toEqual(["assets/model.glb"]);
   });
 });
