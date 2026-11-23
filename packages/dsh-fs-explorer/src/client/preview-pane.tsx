@@ -1694,7 +1694,7 @@ export function PreviewPane({
   // handed back as the link itself: the byte reader follows it and the failure
   // block names where it points.
   const bodyPath = binary
-    ? binaryLink?.kind === "file"
+    ? binaryLink?.kind === "file" && binaryLink.outside !== true
       ? binaryLink.absolutePath
       : path
     : (linkTarget ?? path);

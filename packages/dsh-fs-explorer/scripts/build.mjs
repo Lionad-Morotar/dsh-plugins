@@ -353,10 +353,11 @@ const FAMILY_BASELINE_GZIP = {
   "client.raster.js": 34156,
   "client.cad.js": 352493,
   // Re-baselined from 3693 when the shared adapter gained the annotate branch
-  // (the editing surface mounts over the image family's own bytes): a feature
-  // of the adapter itself, not unrelated data, and the old ceiling had no
-  // headroom left for it.
-  "client.image.js": 3877,
+  // (the editing surface mounts over the image family's own bytes), then from
+  // 3877 when the failure block grew the address state it renders (folder,
+  // gone and out-of-workspace targets). Both are features of the adapter
+  // itself, not unrelated data, and each old ceiling had no headroom left.
+  "client.image.js": 4230,
   "client.pdf.js": 491681,
 };
 

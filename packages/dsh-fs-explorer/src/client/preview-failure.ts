@@ -26,6 +26,8 @@ export type PreviewFailureKind =
   | "submodule"
   | "too-large"
   | "unavailable"
+  /** The link lands outside the workspace, so the boundary is the answer. */
+  | "outside-workspace"
   | "unknown";
 
 /** One classified failure, ready for a title and an action. */
@@ -93,6 +95,12 @@ export function classifyPreviewFailure(error: unknown): PreviewFailure {
     ...(workspacePath === undefined ? {} : { workspacePath }),
     ...(actions === undefined ? {} : { actions }),
   });
+  // The boundary answer outranks the link vocabulary: the detail field still
+  // says the refusal came from a symlink, but what the reader needs to know is
+  // that the target sits outside the workspace.
+  if (haystack.includes("outside-workspace") || haystack.includes("outside the session workspace")) {
+    return classify("outside-workspace");
+  }
   if (haystack.includes("symlink")) return classify("symlink");
   // Git object kinds have their own copy: a submodule is not a text failure,
   // and a binary blob in a commit may not have a family renderer to fall back on.

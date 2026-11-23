@@ -57,6 +57,14 @@ export interface AddressFsFace {
   ): Promise<AddressPathInfoFace | undefined>;
   /** Canonical absolute path in the backend's execution world. */
   processPath?(target: AddressTargetFace): string;
+  /**
+   * Canonical containment: whether `child` is `parent` or a descendant of it.
+   *
+   * Optional only so a test fake or an older backend can omit it. A caller
+   * that cannot prove containment treats the target as outside: a string
+   * prefix is defeated by a link or a `..` segment, so it is not a boundary.
+   */
+  contains?(parent: AddressTargetFace, child: AddressTargetFace): boolean;
 }
 
 /** What one locate call needs beyond the request. */
@@ -77,6 +85,17 @@ export interface LocatedAddress {
   /** Whether the address as named is a symbolic link. */
   readonly symlink: boolean;
   readonly kind: TargetKind;
+  /**
+   * Set by the client fold when the host refused the target for sitting
+   * outside the workspace. The address is display-only; the bytes stay unread.
+   */
+  readonly outside?: boolean;
+}
+
+/** The facts an out-of-workspace refusal keeps so the surface can name it. */
+export interface AddressRefusalTarget {
+  readonly address: string;
+  readonly kind: TargetKind;
 }
 
 /**
@@ -84,7 +103,12 @@ export interface LocatedAddress {
  * the original refusal", so a code the client does not know would be a silent
  * no-op. `no-workspace` is produced by the service when the Session has no cwd.
  */
-export type AddressFailureCode = "invalid-request" | "no-workspace" | "permission" | "io-error";
+export type AddressFailureCode =
+  | "invalid-request"
+  | "no-workspace"
+  | "permission"
+  | "outside-workspace"
+  | "io-error";
 
 export interface AddressFailure {
   readonly code: AddressFailureCode;
@@ -93,7 +117,11 @@ export interface AddressFailure {
 
 export type LocateAddressResult =
   | { readonly ok: true; readonly located: LocatedAddress }
-  | { readonly ok: false; readonly error: AddressFailure };
+  | {
+      readonly ok: false;
+      readonly error: AddressFailure;
+      readonly refusal?: AddressRefusalTarget;
+    };
 
 /** Longest backend message that may cross the wire; the client only displays it. */
 const MAX_MESSAGE = 600;
@@ -171,12 +199,27 @@ export async function locateAddress(
     // stat kind stands alone.
     const entryKind: EntryKind = linked ? "symlink" : (info?.type ?? "missing");
     const followed: FollowedKind | null = linked && info !== undefined ? info.type : null;
+    const absolutePath = absolutePathOf(deps.fs, target);
+    const kind = targetKindOf({ entry: entryKind, followed });
+    // Following must not leave the workspace: the byte reader will happily read
+    // an absolute path outside it, so the boundary has to be answered here. A
+    // backend that cannot prove containment is treated as outside rather than
+    // guessed from a string prefix.
+    const root = await deps.fs.resolve(deps.cwd, { cwd: deps.cwd, signal });
+    const inside = typeof deps.fs.contains === "function" ? deps.fs.contains(root, target) : false;
+    if (!inside) {
+      return {
+        ok: false,
+        error: { code: "outside-workspace", message: `${absolutePath} is outside the session workspace` },
+        refusal: { address: absolutePath, kind },
+      };
+    }
     return {
       ok: true,
       located: {
-        absolutePath: absolutePathOf(deps.fs, target),
+        absolutePath,
         symlink: linked,
-        kind: targetKindOf({ entry: entryKind, followed }),
+        kind,
       },
     };
   } catch (error) {

@@ -44,13 +44,33 @@ describe("createFollowingReader", () => {
       .fn()
       .mockResolvedValueOnce({ ok: false, error: symlinkRefusal() })
       .mockResolvedValueOnce({ ok: true, value: { data: BYTES } });
-    const locate = vi.fn(async () => ({ absolutePath: "/shared/models/scene.glb", symlink: true, kind: "file" as const }));
+    const locate = vi.fn(async () => ({ absolutePath: "/workspace/models/scene.glb", symlink: true, kind: "file" as const }));
 
     const read = createFollowingReader({ readBytes, locate });
 
     await expect(read("s1", "scene.glb", new AbortController().signal)).resolves.toBe(BYTES);
     expect(readBytes).toHaveBeenCalledTimes(2);
-    expect(readBytes.mock.calls[1]?.[1]).toBe("/shared/models/scene.glb");
+    expect(readBytes.mock.calls[1]?.[1]).toBe("/workspace/models/scene.glb");
+  });
+
+  it("does not re-read a link the host places outside the workspace", async () => {
+    const original = symlinkRefusal();
+    const readBytes = vi.fn().mockResolvedValue({ ok: false, error: original });
+    const locate = vi.fn(async () => ({
+      absolutePath: "/etc/passwd",
+      symlink: true,
+      kind: "file" as const,
+      outside: true,
+    }));
+
+    const read = createFollowingReader({ readBytes, locate });
+
+    await expect(read("s1", "leak.txt", new AbortController().signal)).rejects.toMatchObject({
+      message: expect.stringContaining("outside the workspace"),
+      cause: original,
+    });
+    expect(readBytes).toHaveBeenCalledTimes(1);
+    expect(readBytes.mock.calls[0]?.[1]).toBe("leak.txt");
   });
 
   it("keeps the original refusal when the link's target is gone", async () => {
@@ -130,7 +150,7 @@ describe("createFollowingReader", () => {
 });
 
 describe("createPreviewLocator", () => {
-  const located = { absolutePath: "/shared/models/scene.glb", symlink: true, kind: "file" };
+  const located = { absolutePath: "/workspace/models/scene.glb", symlink: true, kind: "file" };
 
   function contextWith(call: unknown): { get(name: string): unknown } {
     return { get: (name: string) => (name === "connection" ? { rpc: { call } } : undefined) };

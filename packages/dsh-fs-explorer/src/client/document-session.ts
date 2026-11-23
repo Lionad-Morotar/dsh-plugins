@@ -378,6 +378,13 @@ export interface LocatedAddress {
   readonly workspacePath?: string;
   /** Recovery moves the address policy offers, in contract order. */
   readonly actions?: readonly AddressAction[];
+  /**
+   * The host refused the target for sitting outside the workspace.
+   *
+   * The address is carried for display only: a reader must not ask the file
+   * service for it and expect bytes, because the boundary is the answer.
+   */
+  readonly outside?: boolean;
 }
 
 /**
@@ -404,19 +411,31 @@ export interface AddressLocator {
  * @param response - whatever `locate` resolved to.
  * @returns the address and its facts, or undefined when the answer carries none.
  */
+function targetKindOfWire(value: unknown): TargetKind | undefined {
+  if (value === "file" || value === "directory" || value === "missing" || value === "other") return value;
+  return undefined;
+}
+
 export function normalizeLocateResult(response: unknown): LocatedAddress | undefined {
   const outer = isRecord(response) ? response : undefined;
   if (outer === undefined || outer.ok === false) return undefined;
   const inner = outer.ok === true && "value" in outer ? outer.value : response;
   const result = isRecord(inner) ? inner : undefined;
-  if (result === undefined || result.ok === false) return undefined;
+  if (result === undefined) return undefined;
+  if (result.ok === false) {
+    // A boundary refusal is still an answer: the panel must say the link points
+    // outside the workspace. Returning undefined here would let the caller fall
+    // back to the original refusal, which explains the link but not the reason.
+    const refusal = isRecord(result.refusal) ? result.refusal : undefined;
+    if (refusal === undefined) return undefined;
+    const kind = targetKindOfWire(refusal.kind);
+    if (typeof refusal.address !== "string" || refusal.address === "" || kind === undefined) return undefined;
+    return { absolutePath: refusal.address, kind, outside: true };
+  }
   const located = isRecord(result.located) ? result.located : undefined;
   if (located === undefined || located.symlink === false) return undefined;
   if (typeof located.absolutePath !== "string" || located.absolutePath === "") return undefined;
-  const kind =
-    located.kind === "file" || located.kind === "directory" || located.kind === "missing" || located.kind === "other"
-      ? located.kind
-      : undefined;
+  const kind = targetKindOfWire(located.kind);
   const workspacePath = typeof located.workspacePath === "string" ? located.workspacePath : undefined;
   const actions = readAddressActions(located.actions);
   return {

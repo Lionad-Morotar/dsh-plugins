@@ -43,6 +43,8 @@ export type DocumentFailureCode =
   | "not-text"
   | "stale-version"
   | "not-regular-file"
+  /** The link target resolves outside the session workspace; never readable here. */
+  | "outside-workspace"
   | "io-error";
 
 export interface DocumentFailure {
@@ -128,9 +130,20 @@ export interface LocateRequest {
   readonly path: string;
 }
 
+/**
+ * The facts a refusal keeps so the panel can say what the link pointed at.
+ *
+ * The address rides the refusal rather than a readable answer: a caller must
+ * never mistake an out-of-workspace target for a path it may read.
+ */
+export interface AddressRefusalTarget {
+  readonly address: string;
+  readonly kind: TargetKind;
+}
+
 export type LocateResult =
   | { readonly ok: true; readonly located: LocatedPath }
-  | { readonly ok: false; readonly error: DocumentFailure };
+  | { readonly ok: false; readonly error: DocumentFailure; readonly refusal?: AddressRefusalTarget };
 
 /**
  * Structural slice of one listed child (`FsDirEntry` in `@deepseek-ai/dsh-fs`).

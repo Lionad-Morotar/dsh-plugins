@@ -13,11 +13,20 @@ import { locateAddress, type AddressFsFace, type AddressTargetFace } from "../sr
 /** A target as `resolve` hands it back: the display path is not necessarily absolute. */
 const TARGET: AddressTargetFace = { targetKey: "tk-real", displayPath: "models/scene.glb" };
 
+/** The session's workspace root, as `resolve(cwd)` answers it. */
+const ROOT_TARGET: AddressTargetFace = { targetKey: "tk-root", displayPath: "/workspace" };
+
+/** Resolve the session cwd to the workspace root and every request path to `target`. */
+function resolving(target: AddressTargetFace): ReturnType<typeof vi.fn> {
+  return vi.fn(async (path: string) => (path === "/workspace" ? ROOT_TARGET : target));
+}
+
 interface FakeFs {
   readonly resolve: ReturnType<typeof vi.fn>;
   readonly stat: ReturnType<typeof vi.fn>;
   readonly lstat: ReturnType<typeof vi.fn>;
   readonly processPath: ReturnType<typeof vi.fn>;
+  readonly contains: ReturnType<typeof vi.fn>;
 }
 
 /**
@@ -34,10 +43,13 @@ function fsError(code: string, message = code): Error {
 /** A fake filesystem whose defaults describe one regular file that is not a link. */
 function fakeFs(overrides: Partial<FakeFs> = {}): FakeFs {
   return {
-    resolve: vi.fn(async () => TARGET),
+    resolve: resolving(TARGET),
     stat: vi.fn(async () => ({ version: "v1", type: "file" as const, size: 8 })),
     lstat: vi.fn(async () => ({ type: "file" as const })),
-    processPath: vi.fn((target: AddressTargetFace) => `/workspace/${target.displayPath}`),
+    processPath: vi.fn((target: AddressTargetFace) =>
+      target.targetKey === ROOT_TARGET.targetKey ? "/workspace" : `/workspace/${target.displayPath}`,
+    ),
+    contains: vi.fn(() => true),
     ...overrides,
   };
 }
@@ -47,15 +59,52 @@ function deps(fs: FakeFs): { fs: AddressFsFace; cwd: string } {
 }
 
 describe("locateAddress", () => {
-  it("names the real file a link lands on", async () => {
+  it("names the real file a link lands on inside the workspace", async () => {
+    const target: AddressTargetFace = { targetKey: "tk-real", displayPath: "/workspace/models/scene.glb" };
     const fs = fakeFs({
+      resolve: resolving(target),
       lstat: vi.fn(async () => ({ type: "symlink" as const })),
-      processPath: vi.fn(() => "/shared/models/scene.glb"),
+      processPath: vi.fn((value: AddressTargetFace) => value.displayPath),
     });
 
     await expect(locateAddress(deps(fs), { sessionId: "s1", path: "scene.glb" })).resolves.toEqual({
       ok: true,
-      located: { absolutePath: "/shared/models/scene.glb", symlink: true, kind: "file" },
+      located: { absolutePath: "/workspace/models/scene.glb", symlink: true, kind: "file" },
+    });
+  });
+
+  it("refuses a link that lands outside the workspace without a readable path", async () => {
+    const target: AddressTargetFace = { targetKey: "tk-out", displayPath: "/etc/passwd" };
+    const fs = fakeFs({
+      resolve: resolving(target),
+      lstat: vi.fn(async () => ({ type: "symlink" as const })),
+      processPath: vi.fn((value: AddressTargetFace) => value.displayPath),
+      contains: vi.fn(() => false),
+    });
+
+    const result = await locateAddress(deps(fs), { sessionId: "s1", path: "leak.txt" });
+
+    expect(result).toEqual({
+      ok: false,
+      error: { code: "outside-workspace", message: expect.stringContaining("/etc/passwd") },
+      refusal: { address: "/etc/passwd", kind: "file" },
+    });
+    expect(result).not.toHaveProperty("located");
+  });
+
+  it("refuses every link when the backend cannot prove containment", async () => {
+    const target: AddressTargetFace = { targetKey: "tk-real", displayPath: "/workspace/models/scene.glb" };
+    const fs = fakeFs({
+      resolve: resolving(target),
+      lstat: vi.fn(async () => ({ type: "symlink" as const })),
+      processPath: vi.fn((value: AddressTargetFace) => value.displayPath),
+    });
+    delete (fs as { contains?: unknown }).contains;
+
+    await expect(locateAddress(deps(fs), { sessionId: "s1", path: "scene.glb" })).resolves.toMatchObject({
+      ok: false,
+      error: { code: "outside-workspace" },
+      refusal: { address: "/workspace/models/scene.glb", kind: "file" },
     });
   });
 
@@ -72,9 +121,12 @@ describe("locateAddress", () => {
   });
 
   it("reports a link that lands on a directory as a directory", async () => {
+    const target: AddressTargetFace = { targetKey: "tk-dir", displayPath: "/workspace/models" };
     const fs = fakeFs({
-      lstat: vi.fn(async () => ({ type: "symlink" as const })),
+      resolve: resolving(target),
       stat: vi.fn(async () => ({ version: "v1", type: "directory" as const })),
+      lstat: vi.fn(async () => ({ type: "symlink" as const })),
+      processPath: vi.fn((value: AddressTargetFace) => value.displayPath),
     });
 
     await expect(locateAddress(deps(fs), { sessionId: "s1", path: "folder" })).resolves.toMatchObject({

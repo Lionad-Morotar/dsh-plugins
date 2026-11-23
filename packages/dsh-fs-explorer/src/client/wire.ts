@@ -234,7 +234,28 @@ export class AddressRefusal extends PreviewReadError {
  * "only a file is readable". A locator from a host that predates the kind
  * answers only the path, and that host could only have followed a file.
  */
+/**
+ * The failure an out-of-workspace target deserves.
+ *
+ * The original refusal explained the link; this one explains why following it
+ * stops here. The code is the workspace channel's own boundary answer, so every
+ * classifier and copy table that already knows `outside-workspace` picks it up.
+ */
+function outsideAddressRefusal(located: LocatedAddress): AddressRefusal {
+  const refusal = new PreviewReadError(
+    "workspace-file/outside-workspace",
+    `${located.absolutePath} is outside the session workspace`,
+    "symlink",
+  );
+  return new AddressRefusal(refusal, {
+    address: located.absolutePath,
+    targetKind: located.kind ?? "file",
+    actions: [],
+  });
+}
+
 function followedAddressOf(refusal: PreviewReadError, located: LocatedAddress): string {
+  if (located.outside === true) throw outsideAddressRefusal(located);
   const outcome = followOutcome({
     linked: true,
     address: located.absolutePath,

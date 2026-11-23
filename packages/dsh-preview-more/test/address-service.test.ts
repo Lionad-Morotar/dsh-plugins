@@ -11,13 +11,20 @@ import { describe, expect, it, vi } from "vitest";
 
 import { PreviewMoreAddressService, inject } from "../src/index.ts";
 
-/** A fake filesystem whose one file is reached through a link. */
+/** A fake filesystem whose one file is reached through a link inside the workspace. */
 function fakeFs() {
   return {
-    resolve: vi.fn(async () => ({ targetKey: "tk-real", displayPath: "models/scene.glb" })),
+    resolve: vi.fn(async (path: string) =>
+      path === "/workspace" || path === "/persisted"
+        ? { targetKey: "tk-root", displayPath: path }
+        : { targetKey: "tk-real", displayPath: "models/scene.glb" },
+    ),
     stat: vi.fn(async () => ({ version: "v1", type: "file" as const, size: 16 })),
     lstat: vi.fn(async () => ({ type: "symlink" as const })),
-    processPath: vi.fn(() => "/shared/models/scene.glb"),
+    processPath: vi.fn((target: { readonly displayPath: string }) =>
+      target.displayPath.startsWith("/") ? target.displayPath : `/workspace/${target.displayPath}`,
+    ),
+    contains: vi.fn(() => true),
   };
 }
 
@@ -48,7 +55,7 @@ describe("PreviewMoreAddressService", () => {
 
     await expect(service.locate({ sessionId: "s1", path: "scene.glb" })).resolves.toEqual({
       ok: true,
-      located: { absolutePath: "/shared/models/scene.glb", symlink: true, kind: "file" },
+      located: { absolutePath: "/workspace/models/scene.glb", symlink: true, kind: "file" },
     });
     expect(fs.resolve).toHaveBeenCalledWith("scene.glb", { cwd: "/workspace", signal: undefined });
   });

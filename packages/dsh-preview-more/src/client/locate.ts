@@ -92,8 +92,8 @@ function describe(error: unknown): string {
 }
 
 /** The failure the reader throws: the caller's own refusal stays the cause. */
-function readFailure(error: unknown): Error {
-  return new Error("read failed: " + describe(error), { cause: error });
+function readFailure(error: unknown, message?: string): Error {
+  return new Error("read failed: " + (message ?? describe(error)), { cause: error });
 }
 
 /** Fold one wire value into the shared target kind, or undefined when unknown. */
@@ -122,7 +122,18 @@ export function normalizeLocatedAddress(response: unknown): LocatedAddress | und
   if (outer === undefined || outer.ok === false) return undefined;
   const inner = outer.ok === true && "value" in outer ? outer.value : response;
   const result = isRecord(inner) ? inner : undefined;
-  if (result === undefined || result.ok !== true) return undefined;
+  if (result === undefined) return undefined;
+  if (result.ok === false) {
+    // The boundary refusal is still an answer: the reader must stop before a
+    // second read and say why. Anything else stays undefined so the caller
+    // keeps the refusal it already holds.
+    const refusal = isRecord(result.refusal) ? result.refusal : undefined;
+    const kind = targetKindOfWire(refusal?.kind);
+    const address = refusal?.address;
+    if (typeof address !== "string" || address === "" || kind === undefined) return undefined;
+    return { absolutePath: address, symlink: true, kind, outside: true };
+  }
+  if (result.ok !== true) return undefined;
   const located = isRecord(result.located) ? result.located : undefined;
   if (located === undefined) return undefined;
   const { absolutePath } = located;
@@ -203,7 +214,11 @@ export function createFollowingReader(deps: FollowingReaderDeps): ReadFile {
     } catch {
       followed = undefined;
     }
-    if (followed === undefined || followed.kind !== "file") throw readFailure(first.error);
+    if (followed === undefined) throw readFailure(first.error);
+    if (followed.outside === true) {
+      throw readFailure(first.error, `the link target is outside the workspace: ${followed.absolutePath}`);
+    }
+    if (followed.kind !== "file") throw readFailure(first.error);
 
     const second = await readBytes(sessionId, followed.absolutePath, signal);
     if (second.ok) return second.value.data;

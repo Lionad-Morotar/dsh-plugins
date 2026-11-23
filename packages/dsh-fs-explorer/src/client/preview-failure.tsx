@@ -57,6 +57,8 @@ function failureTitle(failure: PreviewFailure, t: Translate): string {
       return t("preview.tooLarge.title");
     case "unavailable":
       return t("preview.unavailable.title");
+    case "outside-workspace":
+      return t("preview.link.outside.title");
     default:
       return t("preview.unknown.title");
   }
@@ -84,6 +86,8 @@ function failureDescription(failure: PreviewFailure, t: Translate): string {
       return t("preview.tooLarge.description");
     case "unavailable":
       return t("preview.unavailable.description");
+    case "outside-workspace":
+      return t("preview.link.outside.description");
     default:
       return t("preview.unknown.description");
   }

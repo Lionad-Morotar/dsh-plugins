@@ -128,9 +128,9 @@ export class PreviewMoreAddressService extends TypertRemoteService {
    *
    * The client calls this only after the workspace byte reader refused the path
    * as a symbolic link. The answer names the real file, which the same reader
-   * then reads by that path; the target does not have to sit inside the
-   * workspace, because the byte reader's boundary applies to listings rather
-   * than to a file the reader already named.
+   * then reads by that path. A target outside the workspace is refused with its
+   * address and kind and never handed back as readable: the byte reader accepts
+   * outside absolute paths, so this endpoint is the boundary.
    */
   @Remote("locate")
   async locate(request: LocateAddressRequest, signal?: AbortSignal): Promise<LocateAddressResult> {

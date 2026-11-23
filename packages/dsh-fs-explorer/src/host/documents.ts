@@ -235,8 +235,26 @@ export async function locatePath(
     const entryKind: EntryKind = linked ? "symlink" : (info?.type ?? "missing");
     const followed: FollowedKind | null = linked && info !== undefined ? info.type : null;
     const absolutePath = absolutePathOf(deps.fs, target);
-    const workspacePath = relativeInside(deps.cwd, absolutePath);
     const kind = targetKindOf({ entry: entryKind, followed });
+    // The workspace root is resolved through the backend, not compared as the
+    // raw session cwd: a workspace opened through a symlink (macOS `/tmp`) or
+    // another spelling would otherwise miss its own files. A backend that
+    // cannot prove containment is treated as outside, because guessing from a
+    // string prefix is what a link or `..` segment defeats.
+    const root = await deps.fs.resolve(deps.cwd, { cwd: deps.cwd, signal });
+    const inside = typeof deps.fs.contains === "function" ? deps.fs.contains(root, target) : false;
+    if (!inside) {
+      return {
+        ok: false,
+        error: {
+          code: "outside-workspace",
+          message: `${absolutePath} is outside the session workspace`,
+        },
+        refusal: { address: absolutePath, kind },
+      };
+    }
+    const rootAbsolute = absolutePathOf(deps.fs, root);
+    const workspacePath = relativeInside(rootAbsolute, absolutePath);
     return {
       ok: true,
       located: {

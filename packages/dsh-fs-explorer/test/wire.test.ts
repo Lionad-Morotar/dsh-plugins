@@ -462,6 +462,27 @@ describe("createByteReader", () => {
     });
   });
 
+  it("refuses a link the host places outside the workspace without a second read", async () => {
+    const calls: string[] = [];
+    const reader = createByteReader(
+      {
+        list: () => undefined,
+        readBytes: async (_sessionId: string, path: string) => {
+          calls.push(path);
+          return symlinkRefusal;
+        },
+      },
+      async () => ({ absolutePath: "/etc/passwd", kind: "file", outside: true }),
+    );
+
+    await expect(reader?.(sessionId, "leak.txt", signal)).rejects.toMatchObject({
+      code: "workspace-file/outside-workspace",
+      address: "/etc/passwd",
+      targetKind: "file",
+    });
+    expect(calls).toEqual(["leak.txt"]);
+  });
+
   it("does not ask the locator about a refusal that is not a link", async () => {
     const locate = vi.fn(async () => ({ absolutePath: "/somewhere", kind: "file" as const }));
     const reader = createByteReader(
@@ -514,6 +535,26 @@ describe("followSymlinkReader", () => {
 
     expect(calls).toEqual(["CLAUDE.md", "/Users/lionad/.claude/CLAUDE.md"]);
     expect(page).toMatchObject({ text: "# real\n", linkTarget: "/Users/lionad/.claude/CLAUDE.md" });
+  });
+
+  it("does not page a link the host places outside the workspace", async () => {
+    const calls: string[] = [];
+    const reader = followSymlinkReader(
+      {
+        read: async path => {
+          calls.push(path);
+          return refused;
+        },
+      },
+      async () => ({ absolutePath: "/etc/passwd", kind: "file", outside: true }),
+    );
+
+    await expect(reader.read("leak.txt", { limit: 200 })).rejects.toMatchObject({
+      code: "workspace-file/outside-workspace",
+      address: "/etc/passwd",
+      targetKind: "file",
+    });
+    expect(calls).toEqual(["leak.txt"]);
   });
 
   it("keeps the original refusal when the link cannot be followed", async () => {

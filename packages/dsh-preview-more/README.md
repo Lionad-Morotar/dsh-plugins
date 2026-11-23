@@ -50,11 +50,13 @@ Loader row 由包内 `cordis.patch.yml` 注入，不需要手工改 profile 配�
 
 ## 符号链接
 
-宿主的 `workspaceFiles.readBytes` 对末端是符号链接的路径一律拒绝（`workspace-file/not-regular-file`，`details.kind` 为 `symlink`），即使链接指向工作区内的普通文件。模型、图纸和贴图常放在共享目录再从工作区链过来，直接报读取失败等于把文件藏起来。
+宿主的 `workspaceFiles.readBytes` 对末端是符号链接的路径一律拒绝（`workspace-file/not-regular-file`，`details.kind` 为 `symlink`），即使链接指向工作区内的普通文件。工作区里用链接给模型、图纸和贴图换一个位置是常见做法，直接报读取失败等于把文件藏起来。
 
 本包的宿主半因此多了一个只读端点 `previewMoreAddress/locate`：按会话 cwd 解析请求路径，`resolve` 跟随链接拿到真实目标，`stat` 判目标种类，`lstat` 判路径本身是不是链接；「链接目标是什么」的换算交给共享包 `dsh-fs-address` 的 `targetKindOf`，本包不另写一份。客户端读取器只在收到链接拒绝时才调用它，并且只在目标是普通文件时按真实路径重读一次；断链、目录目标与宿主没有该端点时抛出的仍是原始拒绝，跟随失败不会覆盖它。
 
-侧栏因此读到的就是链接背后的真实文件：从共享目录链接进来的模型、图纸与高位深图片照常渲染，而不是只报一句链接不可读。
+边界是端点的一半：解析出的目标必须通过后端 `fs.contains` 的包含判定，证明它落在会话工作区内。越界、或缺 `contains` 因而无法证明时，端点返回 `outside-workspace` 并附上目标的地址与种类，客户端不发起第二次读，侧栏说明这条链接指向工作区外。宿主的字节读取对工作区外绝对路径是放行的，所以这道判定只能由跟随方来做。
+
+侧栏因此读到的是工作区内链接背后的真实文件：同一工作区的模型、图纸与高位深图片照常渲染，而不是只报一句链接不可读。
 
 跟随后的读取仍走同一个 `workspaceFiles.readBytes`，工作区授权口径不变。
 
@@ -65,7 +67,7 @@ Loader row 由包内 `cordis.patch.yml` 注入，不需要手工改 profile 配�
 - 格式目录是唯一的事实源：共享包的 `src/formats.ts` 决定谁接管哪些后缀、归哪个渲染器、chunk 叫什么名，本包的注册循环与 better-sidebar 适配器都从它派生，新增格式只动那个文件（构建会校验目录里的每个 family 都有对应 chunk）。
 - 一个 chunk 只产出一个文件：chunk 由带版本号的路由整体下发，运行期再分裂出的子文件没有可访问的地址，所以 chunk 内部的 import 一律静态。
 - Draco 解码器内联进 chunk，不走网络。three 的 `DRACOLoader` 用 `new URL(..., import.meta.url)` 找解码器，而插件 chunk 由带版本号的路由提供，没有可解析的文件布局，所以构建期把 `draco_wasm_wrapper.js` 与 `draco_decoder.wasm` 嵌进虚拟模块，再通过 `_loadLibrary` 从内存回给加载器。内联逻辑在共享包的 `build/draco-plugin.mjs`，解码器按本包解析到的 three 版本读取，保证与打包进来的加载器同版。
-- 字节一律经 `ctx.remote.workspaceFiles.readBytes` 读取，沿用会话授权，不绕开权限面；符号链接先经本包宿主端点问出真实目标，再按真实路径走同一个读取通道。
+- 字节一律经 `ctx.remote.workspaceFiles.readBytes` 读取，沿用会话授权，不绕开权限面；符号链接先经本包宿主端点问出真实目标，目标落在会话工作区内才按真实路径走同一个读取通道，越界时只报拒绝。
 - 分离式 `.gltf`（buffer 与纹理是同级文件）的外部资源也走同一个读取器，按文档声明的相对 uri 预读后经 URL 修饰器从内存回给加载器。加载器自己解析相对 uri 会落到站点根，插件里那是个 404。
 - `dxf-viewer` 只接受 URL 并自己发起请求，所以字节被包成 blob URL 传入，解析落定即刻释放；整条链路仍然零外部网络。
 
