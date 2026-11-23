@@ -73,7 +73,7 @@ describe("locateAddress", () => {
     });
   });
 
-  it("refuses a link that lands outside the workspace without a readable path", async () => {
+  it("follows a link out of the workspace and labels where it landed", async () => {
     const target: AddressTargetFace = { targetKey: "tk-out", displayPath: "/etc/passwd" };
     const fs = fakeFs({
       resolve: resolving(target),
@@ -82,17 +82,13 @@ describe("locateAddress", () => {
       contains: vi.fn(() => false),
     });
 
-    const result = await locateAddress(deps(fs), { sessionId: "s1", path: "leak.txt" });
-
-    expect(result).toEqual({
-      ok: false,
-      error: { code: "outside-workspace", message: expect.stringContaining("/etc/passwd") },
-      refusal: { address: "/etc/passwd", kind: "file" },
+    await expect(locateAddress(deps(fs), { sessionId: "s1", path: "leak.txt" })).resolves.toMatchObject({
+      ok: true,
+      located: { absolutePath: "/etc/passwd", symlink: true, kind: "file", outsideWorkspace: true },
     });
-    expect(result).not.toHaveProperty("located");
   });
 
-  it("refuses every link when the backend cannot prove containment", async () => {
+  it("follows without the label when the backend cannot prove containment", async () => {
     const target: AddressTargetFace = { targetKey: "tk-real", displayPath: "/workspace/models/scene.glb" };
     const fs = fakeFs({
       resolve: resolving(target),
@@ -101,11 +97,9 @@ describe("locateAddress", () => {
     });
     delete (fs as { contains?: unknown }).contains;
 
-    await expect(locateAddress(deps(fs), { sessionId: "s1", path: "scene.glb" })).resolves.toMatchObject({
-      ok: false,
-      error: { code: "outside-workspace" },
-      refusal: { address: "/workspace/models/scene.glb", kind: "file" },
-    });
+    const result = await locateAddress(deps(fs), { sessionId: "s1", path: "scene.glb" });
+    expect(result).toMatchObject({ ok: true });
+    expect(result).not.toHaveProperty("located.outsideWorkspace");
   });
 
   it("reports a link whose target is gone as missing instead of an error", async () => {

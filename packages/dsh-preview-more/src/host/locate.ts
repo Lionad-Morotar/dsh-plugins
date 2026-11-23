@@ -86,10 +86,13 @@ export interface LocatedAddress {
   readonly symlink: boolean;
   readonly kind: TargetKind;
   /**
-   * Set by the client fold when the host refused the target for sitting
-   * outside the workspace. The address is display-only; the bytes stay unread.
+   * The target resolves outside the session workspace.
+   *
+   * A label, not a gate: the byte reader reads absolute paths wherever the
+   * deployment allows, so refusing only the link spelling would hide a file the
+   * reader can already open by its real path. Absent when the backend cannot say.
    */
-  readonly outside?: boolean;
+  readonly outsideWorkspace?: boolean;
 }
 
 /** The facts an out-of-workspace refusal keeps so the surface can name it. */
@@ -201,25 +204,20 @@ export async function locateAddress(
     const followed: FollowedKind | null = linked && info !== undefined ? info.type : null;
     const absolutePath = absolutePathOf(deps.fs, target);
     const kind = targetKindOf({ entry: entryKind, followed });
-    // Following must not leave the workspace: the byte reader will happily read
-    // an absolute path outside it, so the boundary has to be answered here. A
-    // backend that cannot prove containment is treated as outside rather than
-    // guessed from a string prefix.
+    // The workspace root is resolved through the backend so a workspace opened
+    // through a symlink still names itself. Containment is reported, not
+    // enforced: the byte reader reads absolute paths anywhere the deployment
+    // allows, and a file reachable by its real path must not become unreadable
+    // merely because it was named through a link.
     const root = await deps.fs.resolve(deps.cwd, { cwd: deps.cwd, signal });
-    const inside = typeof deps.fs.contains === "function" ? deps.fs.contains(root, target) : false;
-    if (!inside) {
-      return {
-        ok: false,
-        error: { code: "outside-workspace", message: `${absolutePath} is outside the session workspace` },
-        refusal: { address: absolutePath, kind },
-      };
-    }
+    const contains = typeof deps.fs.contains === "function" ? deps.fs.contains(root, target) : undefined;
     return {
       ok: true,
       located: {
         absolutePath,
         symlink: linked,
         kind,
+        ...(contains === false ? { outsideWorkspace: true } : {}),
       },
     };
   } catch (error) {

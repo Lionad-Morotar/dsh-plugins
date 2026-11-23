@@ -119,27 +119,28 @@ function targetKindOfWire(value: unknown): TargetKind | undefined {
  */
 export function normalizeLocatedAddress(response: unknown): LocatedAddress | undefined {
   const outer = isRecord(response) ? response : undefined;
-  if (outer === undefined || outer.ok === false) return undefined;
-  const inner = outer.ok === true && "value" in outer ? outer.value : response;
+  if (outer === undefined) return undefined;
+  // Two envelopes reach here: the service's own answer and a raw gateway
+  // `{ ok, value }` wrapper. Treating an unwrapped `ok: false` as "no answer"
+  // would discard the refusal the reader is supposed to show.
+  const inner = outer.ok === true && "value" in outer ? outer.value : outer;
   const result = isRecord(inner) ? inner : undefined;
   if (result === undefined) return undefined;
-  if (result.ok === false) {
-    // The boundary refusal is still an answer: the reader must stop before a
-    // second read and say why. Anything else stays undefined so the caller
-    // keeps the refusal it already holds.
-    const refusal = isRecord(result.refusal) ? result.refusal : undefined;
-    const kind = targetKindOfWire(refusal?.kind);
-    const address = refusal?.address;
-    if (typeof address !== "string" || address === "" || kind === undefined) return undefined;
-    return { absolutePath: address, symlink: true, kind, outside: true };
-  }
+  // A refusing host is one from before the boundary became a label rather than
+  // a gate. Its answer means "this link cannot be followed", which is exactly
+  // the refusal the caller already holds, so there is nothing to add here.
   if (result.ok !== true) return undefined;
   const located = isRecord(result.located) ? result.located : undefined;
   if (located === undefined) return undefined;
   const { absolutePath } = located;
   const kind = targetKindOfWire(located.kind);
   if (typeof absolutePath !== "string" || absolutePath === "" || kind === undefined) return undefined;
-  return { absolutePath, symlink: located.symlink === true, kind };
+  return {
+    absolutePath,
+    symlink: located.symlink === true,
+    kind,
+    ...(located.outsideWorkspace === true ? { outside: true } : {}),
+  };
 }
 
 /** The connection service's unary caller, as the client exposes it. */
@@ -215,9 +216,6 @@ export function createFollowingReader(deps: FollowingReaderDeps): ReadFile {
       followed = undefined;
     }
     if (followed === undefined) throw readFailure(first.error);
-    if (followed.outside === true) {
-      throw readFailure(first.error, `the link target is outside the workspace: ${followed.absolutePath}`);
-    }
     if (followed.kind !== "file") throw readFailure(first.error);
 
     const second = await readBytes(sessionId, followed.absolutePath, signal);

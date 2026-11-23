@@ -53,9 +53,13 @@ describe("createFollowingReader", () => {
     expect(readBytes.mock.calls[1]?.[1]).toBe("/workspace/models/scene.glb");
   });
 
-  it("does not re-read a link the host places outside the workspace", async () => {
-    const original = symlinkRefusal();
-    const readBytes = vi.fn().mockResolvedValue({ ok: false, error: original });
+  it("re-reads a linked file whose real path sits outside the workspace", async () => {
+    // Whether that address is readable is the host's call; the reader follows
+    // the answer it was given instead of second-guessing the boundary.
+    const readBytes = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, error: symlinkRefusal() })
+      .mockResolvedValueOnce({ ok: true, value: { data: BYTES } });
     const locate = vi.fn(async () => ({
       absolutePath: "/etc/passwd",
       symlink: true,
@@ -65,12 +69,8 @@ describe("createFollowingReader", () => {
 
     const read = createFollowingReader({ readBytes, locate });
 
-    await expect(read("s1", "leak.txt", new AbortController().signal)).rejects.toMatchObject({
-      message: expect.stringContaining("outside the workspace"),
-      cause: original,
-    });
-    expect(readBytes).toHaveBeenCalledTimes(1);
-    expect(readBytes.mock.calls[0]?.[1]).toBe("leak.txt");
+    await expect(read("s1", "leak.txt", new AbortController().signal)).resolves.toBe(BYTES);
+    expect(readBytes.mock.calls[1]?.[1]).toBe("/etc/passwd");
   });
 
   it("keeps the original refusal when the link's target is gone", async () => {
