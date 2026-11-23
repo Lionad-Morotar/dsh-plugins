@@ -52,19 +52,6 @@ const VIEW_BY_GROUP: Partial<Record<WorkbenchCommandSpec["group"], string>> = {
   git: "git-explorer",
 };
 
-/**
- * Per-call overrides for the command body.
- *
- * The web shell cannot rely on `service.openView`: the host only binds its
- * `openView` capability while the View More menu is mounted. The local key
- * router therefore hands the command a two-path opener that falls back to the
- * host's own tabs, while desktop registration keeps the service default.
- */
-export interface WorkbenchCommandRuntime {
-  /** Replace the view-opening step; returns whether the view was opened. */
-  readonly openView?: (viewId: string) => boolean;
-}
-
 /** Desktop profiles all carry the declared binding; web intentionally has none. */
 function desktopDefaults(binding: KeyBinding): Record<string, KeyBinding> {
   return {
@@ -78,7 +65,6 @@ function desktopDefaults(binding: KeyBinding): Record<string, KeyBinding> {
 function resolverFor(
   spec: WorkbenchCommandSpec,
   service: WorkbenchService,
-  runtime: WorkbenchCommandRuntime = {},
   label: CommandLabel = key => key,
 ): () => ShortcutResolutionLike {
   if (spec.id === "workbench.term.toggle") {
@@ -88,7 +74,6 @@ function resolverFor(
     });
   }
   const viewId = VIEW_BY_GROUP[spec.group];
-  const openView = runtime.openView ?? ((id: string) => service.openView(id));
   return () => {
     if (service.currentSessionId() === undefined) {
       return { status: "blocked", reason: label(NO_SESSION_KEY) };
@@ -97,7 +82,11 @@ function resolverFor(
     return {
       status: "handled",
       run: () => {
-        openView(viewId);
+        // Not the bare seam: the host hands `openView` out only while its View
+        // More menu is mounted, so a chord pressed with the menu closed would
+        // fall through to nothing. `openViewOrSwitch` walks the seam, the host
+        // tab and the overflow entry a folded View lives in.
+        service.openViewOrSwitch(viewId);
       },
     };
   };
@@ -110,17 +99,12 @@ function resolverFor(
  * bodies: a chord and a host menu selection must never diverge.
  * @param id - global command id.
  * @param service - the workbench service the command drives.
- * @param runtime - optional view-opening override for the web shell.
  * @returns true when the command ran; false when unknown or currently blocked.
  */
-export function runWorkbenchCommand(
-  id: string,
-  service: WorkbenchService,
-  runtime: WorkbenchCommandRuntime = {},
-): boolean {
+export function runWorkbenchCommand(id: string, service: WorkbenchService): boolean {
   const spec = GLOBAL_COMMANDS.find(command => command.id === id);
   if (spec === undefined) return false;
-  const resolution = resolverFor(spec, service, runtime)();
+  const resolution = resolverFor(spec, service)();
   if (resolution.status !== "handled") return false;
   resolution.run();
   return true;
@@ -156,7 +140,7 @@ export function registerWorkbenchCommands(
           // shortcuts exactly when terminals are the user's focus.
           regions: ["page", "editable", "terminal"],
           modals: [],
-          resolve: resolverFor(spec, service, {}, label),
+          resolve: resolverFor(spec, service, label),
         }),
       );
     } catch (error) {

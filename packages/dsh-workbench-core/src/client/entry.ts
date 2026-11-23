@@ -109,21 +109,6 @@ export function readShortcutService(ctx: ClientContextLike): ShortcutServiceLike
 export const inject = ["slots", "locale", "shortcuts"];
 
 /**
- * Open a conversation view from a global chord.
- *
- * The service owns the whole path — the seam that only holds a binding while the
- * View More menu is mounted, the host tab, and the overflow entry a folded View
- * lives in — so a chord and a feature package's jump behave the same way. This
- * is the web path only; desktop commands keep the registered resolver.
- * @param service - the workbench service.
- * @param viewId - the feature package's view id.
- * @returns whether a switch was delivered.
- */
-function openViewFromWeb(service: WorkbenchService, viewId: string): boolean {
-  return service.openViewOrSwitch(viewId).opened;
-}
-
-/**
  * The browser document, or undefined outside a browser.
  *
  * Read per call rather than captured: the acceptance probe and the unit tests
@@ -169,10 +154,10 @@ function installWebShortcutRouter(
 ): () => void {
   return installGlobalKeyRouter({
     runtime: shortcuts?.runtime,
+    // One command body for both runtimes: it walks the seam, the host tab and
+    // the overflow entry, so a chord and the command menu cannot diverge.
     run: commandId => {
-      runWorkbenchCommand(commandId, service, {
-        openView: viewId => openViewFromWeb(service, viewId),
-      });
+      runWorkbenchCommand(commandId, service);
     },
     ...(typeof window === "undefined" ? {} : { target: window }),
   });

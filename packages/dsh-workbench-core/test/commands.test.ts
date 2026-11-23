@@ -72,17 +72,48 @@ describe("workbench command registration", () => {
     expect(service.dockVisible()).toBe(true);
   });
 
-  it("lets the web router replace the view opener with its DOM fallback", () => {
+  it("switches through the host tab when no seam binding exists", () => {
+    // The host hands `openView` out only while the View More menu is mounted, so
+    // a chord pressed with the menu closed has no seam. The command has to reach
+    // the tab the host renders, or the chord is a key that does nothing.
+    const ctx = {
+      get: (name: string) =>
+        name === "uiSession" ? { adapter: { current: { getSnapshot: () => ({ key: "s1" }) } } } : undefined,
+    };
+    const service = createWorkbenchService(ctx);
+    const clicked: string[] = [];
+    const tab = {
+      textContent: "文件",
+      getAttribute: () => null,
+      click: () => clicked.push("tab"),
+    };
+    (globalThis as { document?: unknown }).document = {
+      querySelector: () => null,
+      querySelectorAll: () => [tab],
+    };
+    try {
+      const { registered, shortcuts } = harness();
+      registerWorkbenchCommands(shortcuts, service, translate);
+      const files = registered.find(command => command.id === "workbench.files.toggle");
+      const resolution = files?.resolve({ region: "page", modal: null, target: null });
+      expect(resolution?.status).toBe("handled");
+      if (resolution?.status === "handled") resolution.run();
+      expect(clicked).toEqual(["tab"]);
+    } finally {
+      delete (globalThis as { document?: unknown }).document;
+    }
+  });
+
+  it("runs the same opener whether the chord or the command menu asked", () => {
     const ctx = {
       get: (name: string) =>
         name === "uiSession" ? { adapter: { current: { getSnapshot: () => ({ key: "s1" }) } } } : undefined,
     };
     const service = createWorkbenchService(ctx);
     const opened: string[] = [];
+    service.views.bind("s1", id => opened.push(id));
 
-    expect(runWorkbenchCommand("workbench.files.toggle", service, { openView: id => (opened.push(id), true) })).toBe(
-      true,
-    );
+    expect(runWorkbenchCommand("workbench.files.toggle", service)).toBe(true);
     expect(opened).toEqual(["fs-explorer"]);
   });
 
