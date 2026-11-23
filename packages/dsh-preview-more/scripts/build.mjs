@@ -71,6 +71,15 @@ const CHUNKS = ["scene3d", "raster", "cad", "image", "pdf"];
  */
 const DRACO_RESERVED_URL = "https://dsh-preview-more.invalid/client.js";
 
+/**
+ * Platform modules the Harness install provides to the host half.
+ *
+ * Bundling one would ship a second `cordis` `Service` class and a second Typert
+ * protocol next to the installed copies. Service discovery and the Remote
+ * markers both key on the modules the host already loaded, so the host half
+ * resolves them at runtime like every other host-side row in this repo.
+ */
+const HOST_EXTERNALS = ["@deepseek-ai/*"];
 
 /**
  * Assert the chunk list still covers every family the catalogue declares.
@@ -242,7 +251,7 @@ async function main(checkOnly) {
     await writeFile(join(libRoot, file), text, "utf8");
   };
 
-  await emit("index.js", await bundle(join(packageRoot, "src", "index.ts"), "esm"));
+  await emit("index.js", await bundle(join(packageRoot, "src", "index.ts"), "esm", { external: HOST_EXTERNALS }));
   written.push("index.js");
 
   // React is a platform module the loader seeds: bundling it would ship a second

@@ -503,6 +503,15 @@ importers:
 
   packages/dsh-preview-more:
     dependencies:
+      '@deepseek-ai/cordis':
+        specifier: ^4.0.1
+        version: 4.0.5(@deepseek-ai/cordis-plugin-include@1.0.10)(@deepseek-ai/cordis-plugin-loader@1.0.6)
+      '@deepseek-ai/dsh-typert-protocol':
+        specifier: 0.2.1-rc.3
+        version: 0.2.1-rc.3(@deepseek-ai/cordis@4.0.5)
+      dsh-fs-address:
+        specifier: workspace:*
+        version: link:../dsh-fs-address
       dsh-preview-viewers:
         specifier: workspace:*
         version: link:../dsh-preview-viewers

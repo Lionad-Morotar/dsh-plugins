@@ -48,6 +48,14 @@ Loader row 由包内 `cordis.patch.yml` 注入，不需要手工改 profile 配�
 - 原生面：`ctx.documentPreviews.register` 加键控槽位 `sidebar.right.tab.document`，未改装宿主的文档标签走这里。
 - `dsh-better-sidebar` 面：该插件在 extension 频段抢先声明了所有文件地址，原生正文不会挂载，所以同一个渲染器也注册为它的文件查看器（`fetchStrategy: 'custom'`）。没装这个插件时这条注册静默跳过。
 
+## 符号链接
+
+宿主的 `workspaceFiles.readBytes` 对末端是符号链接的路径一律拒绝（`workspace-file/not-regular-file`，`details.kind` 为 `symlink`），即使链接指向工作区内的普通文件。模型、图纸和贴图常放在共享目录再从工作区链过来，直接报读取失败等于把文件藏起来。
+
+本包的宿主半因此多了一个只读端点 `previewMoreAddress/locate`：按会话 cwd 解析请求路径，`resolve` 跟随链接拿到真实目标，`stat` 判目标种类，`lstat` 判路径本身是不是链接；「链接目标是什么」的换算交给共享包 `dsh-fs-address` 的 `targetKindOf`，本包不另写一份。客户端读取器只在收到链接拒绝时才调用它，并且只在目标是普通文件时按真实路径重读一次；断链、目录目标与宿主没有该端点时抛出的仍是原始拒绝，跟随失败不会覆盖它。
+
+跟随后的读取仍走同一个 `workspaceFiles.readBytes`，工作区授权口径不变。
+
 ## 实现约定
 
 - 渲染器本身不在这里：格式目录、三个引擎与三个 React 面都在共享源码包 `dsh-preview-viewers`（`packages/dsh-preview-viewers`），本包的 `src/client/chunks/*.tsx` 只是 re-export 它的 chunk 源码，构建期由 esbuild 内联进本包的产物。抽出去的理由是同一套渲染器还要服务工作台的文件面，而两个消费者各留一份格式目录迟早会对「谁接管哪个后缀」产生分歧。
@@ -55,7 +63,7 @@ Loader row 由包内 `cordis.patch.yml` 注入，不需要手工改 profile 配�
 - 格式目录是唯一的事实源：共享包的 `src/formats.ts` 决定谁接管哪些后缀、归哪个渲染器、chunk 叫什么名，本包的注册循环与 better-sidebar 适配器都从它派生，新增格式只动那个文件（构建会校验目录里的每个 family 都有对应 chunk）。
 - 一个 chunk 只产出一个文件：chunk 由带版本号的路由整体下发，运行期再分裂出的子文件没有可访问的地址，所以 chunk 内部的 import 一律静态。
 - Draco 解码器内联进 chunk，不走网络。three 的 `DRACOLoader` 用 `new URL(..., import.meta.url)` 找解码器，而插件 chunk 由带版本号的路由提供，没有可解析的文件布局，所以构建期把 `draco_wasm_wrapper.js` 与 `draco_decoder.wasm` 嵌进虚拟模块，再通过 `_loadLibrary` 从内存回给加载器。内联逻辑在共享包的 `build/draco-plugin.mjs`，解码器按本包解析到的 three 版本读取，保证与打包进来的加载器同版。
-- 字节一律经 `ctx.remote.workspaceFiles.readBytes` 读取，沿用会话授权，不绕开权限面。
+- 字节一律经 `ctx.remote.workspaceFiles.readBytes` 读取，沿用会话授权，不绕开权限面；符号链接先经本包宿主端点问出真实目标，再按真实路径走同一个读取通道。
 - 分离式 `.gltf`（buffer 与纹理是同级文件）的外部资源也走同一个读取器，按文档声明的相对 uri 预读后经 URL 修饰器从内存回给加载器。加载器自己解析相对 uri 会落到站点根，插件里那是个 404。
 - `dxf-viewer` 只接受 URL 并自己发起请求，所以字节被包成 blob URL 传入，解析落定即刻释放；整条链路仍然零外部网络。
 
@@ -76,6 +84,7 @@ pnpm --filter dsh-preview-more typecheck
 
 ## 边界
 
+- 原生文档标签的正文路径来自宿主的 `file` 资源提供者，它自己也用 `workspaceFiles.stat`，对符号链接同样拒绝。那一面拿不到 `absolutePath` 时正文不会发起读取；本片的跟随读取器服务的是 better-sidebar 面与任何直接调用 `readFile` 的路径。要连原生面一起修，需要宿主把正文路径的解析也走跟随。
 - Draco 的 wasm 解码器需要宿主支持 WebAssembly；当前桌面端与浏览器都具备，缺失时抛命名错误而不是静默降级。
 - KTX2 压缩纹理解码尚未接入，带 KTX2 贴图的模型会缺贴图。
 - STEP / IGES / DWG / HEIC 属于后续版本：前两者要 OCCT 的 wasm（LGPL，约 7.6MB），DWG 只有 GPL-3.0 实现，HEIC 要 libheif（LGPL-3）。

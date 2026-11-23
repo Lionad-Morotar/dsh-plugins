@@ -70,6 +70,14 @@ export interface PreviewContext {
     register(definition: Record<string, unknown>, body: unknown): () => void;
   };
   readonly remote: { readonly workspaceFiles: ByteReader };
+  /**
+   * Read one optional client service.
+   *
+   * The link locator needs `connection`, which a hand-built test context does
+   * not have and a real host always does; absent means "no transport yet", and
+   * the reader keeps the refusal the workspace service already gave it.
+   */
+  readonly get?: (name: string) => unknown;
   readonly effect: (effect: () => () => void, label?: string) => void;
   /**
    * Cordis's scoped injection: runs the callback in a scope that has the named
