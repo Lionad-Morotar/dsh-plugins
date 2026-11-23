@@ -310,4 +310,29 @@ describe("the production defaults", () => {
       scope["document"] = previous;
     }
   });
+
+  it("signals reader intent via beforematch without dispatching capture-phase PageDown", async () => {
+    const { doc, root, port } = surface();
+    Object.defineProperty(port, "scrollHeight", { value: 2000, configurable: true });
+    Object.defineProperty(port, "clientHeight", { value: 800, configurable: true });
+    const target = row(doc, 5, "turn 5 needle", { top: 1200, height: 40 });
+    root.append(target);
+    const range = rangeIn(doc, target);
+    Object.defineProperty(range, "getClientRects", {
+      value: () => [{ top: 1200 - port.scrollTop, bottom: 1240 - port.scrollTop, left: 0, right: 60, width: 60, height: 40 }],
+      configurable: true,
+    });
+
+    const capturedKeys: string[] = [];
+    const intentEvents: string[] = [];
+    doc.defaultView!.addEventListener("keydown", event => capturedKeys.push(event.key), true);
+    port.addEventListener("beforematch", () => intentEvents.push("beforematch"), true);
+
+    const jumper = createJumper({ scrollport: () => port, nextFrame: syncFrame().nextFrame });
+    const outcome = await jumper.jumpRange(range);
+
+    expect(outcome.status).toBe("landed");
+    expect(capturedKeys).toEqual([]);
+    expect(intentEvents.length).toBeGreaterThan(0);
+  });
 });
