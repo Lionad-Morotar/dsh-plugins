@@ -462,25 +462,24 @@ describe("createByteReader", () => {
     });
   });
 
-  it("refuses a link the host places outside the workspace without a second read", async () => {
+  it("re-reads a linked file whose real path sits outside the workspace", async () => {
+    // The byte reader follows the address the locator names; whether that
+    // address is inside the workspace is the host's call, not this reader's.
     const calls: string[] = [];
+    const bytes = new Uint8Array([1, 2, 3]);
     const reader = createByteReader(
       {
         list: () => undefined,
         readBytes: async (_sessionId: string, path: string) => {
           calls.push(path);
-          return symlinkRefusal;
+          return path === "/etc/passwd" ? { ok: true, value: { data: bytes } } : symlinkRefusal;
         },
       },
-      async () => ({ absolutePath: "/etc/passwd", kind: "file", outside: true }),
+      async () => ({ absolutePath: "/etc/passwd", kind: "file" }),
     );
 
-    await expect(reader?.(sessionId, "leak.txt", signal)).rejects.toMatchObject({
-      code: "workspace-file/outside-workspace",
-      address: "/etc/passwd",
-      targetKind: "file",
-    });
-    expect(calls).toEqual(["leak.txt"]);
+    await expect(reader?.(sessionId, "leak.txt", signal)).resolves.toEqual(bytes);
+    expect(calls).toEqual(["leak.txt", "/etc/passwd"]);
   });
 
   it("does not ask the locator about a refusal that is not a link", async () => {
@@ -537,24 +536,25 @@ describe("followSymlinkReader", () => {
     expect(page).toMatchObject({ text: "# real\n", linkTarget: "/Users/lionad/.claude/CLAUDE.md" });
   });
 
-  it("does not page a link the host places outside the workspace", async () => {
+  it("pages a linked file whose real path sits outside the workspace", async () => {
     const calls: string[] = [];
     const reader = followSymlinkReader(
       {
         read: async path => {
           calls.push(path);
-          return refused;
+          return path === "/etc/passwd"
+            ? { ok: true, value: { text: "root", lines: 1, offset: 1, eof: true } }
+            : refused;
         },
       },
-      async () => ({ absolutePath: "/etc/passwd", kind: "file", outside: true }),
+      async () => ({ absolutePath: "/etc/passwd", kind: "file" }),
     );
 
-    await expect(reader.read("leak.txt", { limit: 200 })).rejects.toMatchObject({
-      code: "workspace-file/outside-workspace",
-      address: "/etc/passwd",
-      targetKind: "file",
+    await expect(reader.read("leak.txt", { limit: 200 })).resolves.toMatchObject({
+      text: "root",
+      linkTarget: "/etc/passwd",
     });
-    expect(calls).toEqual(["leak.txt"]);
+    expect(calls).toEqual(["leak.txt", "/etc/passwd"]);
   });
 
   it("keeps the original refusal when the link cannot be followed", async () => {
@@ -612,6 +612,65 @@ describe("followSymlinkReader", () => {
       detail: "symlink",
       address: "/Users/lionad/gone.md",
       targetKind: "missing",
+    });
+  });
+
+  it("follows a link whose refusal is thrown instead of resolved as an envelope", async () => {
+    // Which of the two shapes arrives depends on the face that answered. A
+    // reader that only guarded the envelope left the panel on the refusal
+    // while the link was followable all along.
+    const thrown = new Error('"CLAUDE.md" is a symlink') as Error & { code: string; detail: string };
+    thrown.code = "workspace-file/not-regular-file";
+    thrown.detail = "symlink";
+    const reader = followSymlinkReader(
+      {
+        read: async () => {
+          throw thrown;
+        },
+      },
+      async () => ({ absolutePath: "/Users/lionad/.dsh/AGENTS.md", kind: "file" as const }),
+      async () => ({ ok: true as const, text: "# Lionad\n" }),
+    );
+
+    await expect(reader.read("CLAUDE.md", { limit: 200 })).resolves.toMatchObject({ text: "# Lionad" });
+  });
+
+  it("opens the link through the document channel when no locator can answer", async () => {
+    // A host without the address endpoint can still open the link itself, and
+    // that door follows it. Making the page depend on the locator left the
+    // panel on "not readable" while the bytes were one call away.
+    const opened: string[] = [];
+    const reader = followSymlinkReader(
+      { read: async () => refused },
+      async () => undefined,
+      async (path: string) => {
+        opened.push(path);
+        return { ok: true, text: "# real\nsecond\n", version: "v1" };
+      },
+    );
+
+    await expect(reader.read("CLAUDE.md", { limit: 200 })).resolves.toMatchObject({
+      text: "# real\nsecond",
+      lines: 2,
+      offset: 1,
+      eof: true,
+      totalLines: 2,
+    });
+    expect(opened).toEqual(["CLAUDE.md"]);
+  });
+
+  it("cuts the page it read through the document channel", async () => {
+    const reader = followSymlinkReader(
+      { read: async () => refused },
+      async () => undefined,
+      async () => ({ ok: true, text: "a\nb\nc\nd\n", version: "v1" }),
+    );
+
+    await expect(reader.read("CLAUDE.md", { offset: 2, limit: 2 })).resolves.toMatchObject({
+      text: "b\nc",
+      offset: 2,
+      eof: false,
+      totalLines: 4,
     });
   });
 

@@ -116,6 +116,14 @@ export interface LocatedPath {
    */
   readonly workspacePath?: string;
   /**
+   * The target resolves outside the session workspace.
+   *
+   * This is a label, not a gate: the file service reads absolute paths anywhere
+   * the deployment allows, so refusing only the link spelling would hide a file
+   * the reader can open by its real path. Absent when the backend cannot say.
+   */
+  readonly outsideWorkspace?: boolean;
+  /**
    * The moves the address policy offers for this target, in contract order.
    *
    * Computed here rather than in the panel because the family chunks must not

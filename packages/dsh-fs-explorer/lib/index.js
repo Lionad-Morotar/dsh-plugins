@@ -449,17 +449,7 @@ async function locatePath(deps, request, signal) {
     const absolutePath = absolutePathOf(deps.fs, target);
     const kind = targetKindOf({ entry: entryKind, followed });
     const root = await deps.fs.resolve(deps.cwd, { cwd: deps.cwd, signal });
-    const inside = typeof deps.fs.contains === "function" ? deps.fs.contains(root, target) : false;
-    if (!inside) {
-      return {
-        ok: false,
-        error: {
-          code: "outside-workspace",
-          message: `${absolutePath} is outside the session workspace`
-        },
-        refusal: { address: absolutePath, kind }
-      };
-    }
+    const contains = typeof deps.fs.contains === "function" ? deps.fs.contains(root, target) : void 0;
     const rootAbsolute = absolutePathOf(deps.fs, root);
     const workspacePath = relativeInside(rootAbsolute, absolutePath);
     return {
@@ -469,6 +459,7 @@ async function locatePath(deps, request, signal) {
         symlink: linked,
         kind,
         ...workspacePath === void 0 ? {} : { workspacePath },
+        ...contains === false ? { outsideWorkspace: true } : {},
         actions: addressActions(kind, absolutePath)
       }
     };

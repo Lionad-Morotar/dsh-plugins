@@ -995,7 +995,7 @@ export function PreviewPane({
       openDocument === undefined || sessionId === undefined ? undefined : (path: string, signal?: AbortSignal) => openDocument(sessionId, path, signal);
     const paged = outsideDocumentReader(base, sessionOpen);
     // A commit version is read from the object store, which has no link to follow.
-    return revision !== undefined || locate === undefined ? paged : followSymlinkReader(paged, locate);
+    return revision !== undefined || locate === undefined ? paged : followSymlinkReader(paged, locate, sessionOpen);
   }, [files, sessionId, revision, git, locate, openDocument]);
   const byteReader = useMemo(() => (revision === undefined ? createByteReader(files) : undefined), [files, revision]);
   const registry = renderers ?? fallbackRegistry();

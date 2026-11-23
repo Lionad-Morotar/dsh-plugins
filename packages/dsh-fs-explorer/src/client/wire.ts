@@ -30,6 +30,8 @@ import {
   PreviewReadError,
   PREVIEW_MAX_LINES,
   type PreviewFiles,
+  type PreviewPage,
+  type PreviewRange,
 } from "./preview.ts";
 import type { FsChangeStat, FsGitHead } from "./status.ts";
 
@@ -203,6 +205,20 @@ export function createPreviewReader(
  * classifier above still has to read this as "the link was refused", not as a
  * new failure kind with no copy of its own.
  */
+/**
+ * The refusal a reader carries, read structurally.
+ *
+ * A lazily loaded bundle can hold its own copy of `PreviewReadError`, so an
+ * `instanceof` test across that seam answers false for a refusal this code
+ * produced itself. Every branch that decides "is this the link refusal?" reads
+ * the fields instead of the class.
+ */
+export interface RefusalLike {
+  readonly code: string;
+  readonly message: string;
+  readonly detail?: string;
+}
+
 export class AddressRefusal extends PreviewReadError {
   readonly address: string;
   readonly targetKind: TargetKind;
@@ -210,7 +226,7 @@ export class AddressRefusal extends PreviewReadError {
   readonly actions: readonly AddressAction[];
 
   constructor(
-    refusal: PreviewReadError,
+    refusal: RefusalLike,
     facts: {
       readonly address: string;
       readonly targetKind: TargetKind;
@@ -218,7 +234,7 @@ export class AddressRefusal extends PreviewReadError {
       readonly actions: readonly AddressAction[];
     },
   ) {
-    super(refusal.code, refusal.message, refusal.detail);
+    super(refusal.code, refusal.message, refusal.detail ?? "");
     this.name = "AddressRefusal";
     this.address = facts.address;
     this.targetKind = facts.targetKind;
@@ -235,28 +251,7 @@ export class AddressRefusal extends PreviewReadError {
  * "only a file is readable". A locator from a host that predates the kind
  * answers only the path, and that host could only have followed a file.
  */
-/**
- * The failure an out-of-workspace target deserves.
- *
- * The original refusal explained the link; this one explains why following it
- * stops here. The code is the workspace channel's own boundary answer, so every
- * classifier and copy table that already knows `outside-workspace` picks it up.
- */
-function outsideAddressRefusal(located: LocatedAddress): AddressRefusal {
-  const refusal = new PreviewReadError(
-    "workspace-file/outside-workspace",
-    `${located.absolutePath} is outside the session workspace`,
-    "symlink",
-  );
-  return new AddressRefusal(refusal, {
-    address: located.absolutePath,
-    targetKind: located.kind ?? "file",
-    actions: [],
-  });
-}
-
-function followedAddressOf(refusal: PreviewReadError, located: LocatedAddress): string {
-  if (located.outside === true) throw outsideAddressRefusal(located);
+function followedAddressOf(refusal: RefusalLike, located: LocatedAddress): string {
   const outcome = followOutcome({
     linked: true,
     address: located.absolutePath,
@@ -277,32 +272,65 @@ function followedAddressOf(refusal: PreviewReadError, located: LocatedAddress): 
  * A page reader that follows a symbolic link the workspace service refuses.
  *
  * `workspaceFiles.read` refuses a path whose final component is a link, even
- * when the link points at a regular file. The locator answers with that file's
- * canonical path; this reader asks the workspace service for the page again by
- * that path, and reports the link's target so the toolbar can show it.
+ * when the link points at a regular file. Two doors lead to the bytes, and the
+ * panel must not depend on either one alone:
  *
- * When the locator names a folder or a gone target there is nothing to page
- * through, so the reader refuses with the address instead of spending a second
- * read that is known to fail. A locator that answers no kind is an older host:
- * following is the only behaviour it knows, and the old refusal stands.
+ * - The locator answers with the file's canonical path, and the page is read
+ *   again by that path. This keeps paging cheap and keeps the toolbar showing
+ *   where the link really goes.
+ * - The document channel opens the link itself and follows it. It is the door
+ *   that works when the locator is absent or answers nothing, which is what a
+ *   host without the address endpoint does.
+ *
+ * A target that is a folder or gone fails both doors; the reader then refuses
+ * with the address facts so the failure block can name it. A host that cannot
+ * say what the link points at keeps the refusal it already had.
  */
-export function followSymlinkReader(reader: PreviewFiles, locate: AddressLocator): PreviewFiles {
+export function followSymlinkReader(
+  reader: PreviewFiles,
+  locate: AddressLocator,
+  open?: OutsideOpen,
+): PreviewFiles {
   return {
     async read(path, range, signal) {
-      const response = await reader.read(path, range, signal);
-      let refusal: PreviewReadError;
+      // The page arrives two ways: as a refusal envelope or as a thrown
+      // refusal, depending on which face answered. Both must reach the follow
+      // branch, so the read itself is part of the guarded region.
+      let refusal: RefusalLike;
       try {
+        const response = await reader.read(path, range, signal);
         normalizePreviewPage(response, range.offset ?? 1);
         return response;
       } catch (error) {
-        if (!(error instanceof PreviewReadError) || classifyPreviewFailure(error).kind !== "symlink") throw error;
+        if (!isRefusalLike(error) || classifyPreviewFailure(error).kind !== "symlink") throw error;
         refusal = error;
       }
-      const located = await locate(path, signal);
-      if (located === undefined) throw refusal;
-      const address = followedAddressOf(refusal, located);
-      const page = normalizePreviewPage(await reader.read(address, range, signal), range.offset ?? 1);
-      return { ...page, linkTarget: address };
+      let located: LocatedAddress | undefined;
+      try {
+        located = await locate(path, signal);
+      } catch {
+        located = undefined;
+      }
+      // Both doors are tried before the refusal stands: a host can name the
+      // address while refusing the page there (the workspace channel confines
+      // its reads), and a host can open the link without being able to name it.
+      // Only when neither yields bytes does the reader report the address facts.
+      if (located !== undefined) {
+        try {
+          const address = followedAddressOf(refusal, located);
+          const page = normalizePreviewPage(await reader.read(address, range, signal), range.offset ?? 1);
+          return { ...page, linkTarget: address };
+        } catch (error) {
+          if (open === undefined) throw error;
+        }
+      }
+      if (open !== undefined) {
+        const opened = await open(path, signal);
+        if (opened.ok) {
+          return { ...cutDocumentPage(opened.text, range), ...(located === undefined ? {} : { linkTarget: located.absolutePath }) };
+        }
+      }
+      throw refusal;
     },
   };
 }
@@ -314,6 +342,30 @@ export function followSymlinkReader(reader: PreviewFiles, locate: AddressLocator
  * wrapper itself stays session-free.
  */
 export type OutsideOpen = (path: string, signal?: AbortSignal) => Promise<OpenResult>;
+
+/** Whether a thrown value carries the fields every refusal in this package has. */
+function isRefusalLike(value: unknown): value is RefusalLike {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return typeof candidate.code === "string" && typeof candidate.message === "string";
+}
+
+/** Cut one page out of a whole document, with the host's 1-based line semantics. */
+function cutDocumentPage(text: string, range: PreviewRange): PreviewPage {
+  const lines = text.split("\n");
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  const total = lines.length;
+  const offset = Math.max(1, Math.trunc(range.offset ?? 1));
+  const limit = Math.max(1, Math.trunc(range.limit ?? PREVIEW_MAX_LINES));
+  const page = lines.slice(offset - 1, offset - 1 + limit);
+  return {
+    text: page.join("\n"),
+    lines: page.length,
+    offset,
+    eof: offset + page.length - 1 >= total,
+    totalLines: total,
+  };
+}
 
 /**
  * Wrap the paged reader so outside absolute files fall back to the document
@@ -353,19 +405,7 @@ export function outsideDocumentReader(reader: PreviewFiles, open: OutsideOpen | 
         if (!refusable) throw error;
         const opened = await open(path, signal);
         if (!opened.ok) throw error;
-        const lines = opened.text.split("\n");
-        if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
-        const total = lines.length;
-        const offset = Math.max(1, Math.trunc(range.offset ?? 1));
-        const limit = Math.max(1, Math.trunc(range.limit ?? PREVIEW_MAX_LINES));
-        const page = lines.slice(offset - 1, offset - 1 + limit);
-        return {
-          text: page.join("\n"),
-          lines: page.length,
-          offset,
-          eof: offset + page.length - 1 >= total,
-          totalLines: total,
-        };
+        return cutDocumentPage(opened.text, range);
       }
     },
   };

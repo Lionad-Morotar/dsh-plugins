@@ -418,8 +418,13 @@ function targetKindOfWire(value: unknown): TargetKind | undefined {
 
 export function normalizeLocateResult(response: unknown): LocatedAddress | undefined {
   const outer = isRecord(response) ? response : undefined;
-  if (outer === undefined || outer.ok === false) return undefined;
-  const inner = outer.ok === true && "value" in outer ? outer.value : response;
+  if (outer === undefined) return undefined;
+  // The RPC face hands back the service's own answer, while a raw gateway call
+  // wraps it in `{ ok, value }`. Both shapes reach here, and a refusal is an
+  // answer either way: dropping the unwrapped one would throw away the reason
+  // the panel needs to render (an older host's "outside" refusal, say) and
+  // leave the caller falling back to the original link refusal.
+  const inner = outer.ok === true && "value" in outer ? outer.value : outer;
   const result = isRecord(inner) ? inner : undefined;
   if (result === undefined) return undefined;
   if (result.ok === false) {
@@ -443,6 +448,7 @@ export function normalizeLocateResult(response: unknown): LocatedAddress | undef
     ...(kind === undefined ? {} : { kind }),
     ...(workspacePath === undefined ? {} : { workspacePath }),
     ...(actions.length === 0 ? {} : { actions }),
+    ...(located.outsideWorkspace === true ? { outside: true } : {}),
   };
 }
 
@@ -457,11 +463,45 @@ export function normalizeLocateResult(response: unknown): LocatedAddress | undef
  * @param sessionId - the session whose working directory the path is relative to.
  * @returns the handle the preview reader follows a refused link through.
  */
+/**
+ * The face that can answer where a link lands.
+ *
+ * A mounted host publishes one service object, and the object a running host
+ * exposed before this endpoint existed carries `open` without `locate`. The
+ * generated face is therefore not the only door: the same method is reachable
+ * as an endpoint, so a face missing the method falls through to the raw caller
+ * instead of being read as "this host cannot answer".
+ */
+type LocateRequest = { readonly sessionId: string; readonly path: string };
+
+interface LocateFace {
+  locate(request: LocateRequest, signal?: AbortSignal): Promise<unknown> | unknown;
+}
+
+function createLocateResolver(ctx: DocumentsContextLike): () => LocateFace | undefined {
+  return (): LocateFace | undefined => {
+    const candidates = [
+      safeRead(() => ctx.fsExplorerDocuments),
+      safeRead(() => (isRecord(ctx.remote) ? ctx.remote.fsExplorerDocuments : undefined)),
+      safeRead(() => (typeof ctx.get === "function" ? ctx.get("remote.fsExplorerDocuments") : undefined)),
+    ];
+    for (const candidate of candidates) {
+      if (isRecord(candidate) && typeof candidate.locate === "function") return candidate as unknown as LocateFace;
+    }
+    const call = createDocumentsRpc(ctx);
+    if (call === undefined) return undefined;
+    const rpcFace = createRpcDocumentsFace(call);
+    const locate = rpcFace.locate;
+    if (locate === undefined) return undefined;
+    return { locate: (request, signal) => locate(request, signal) };
+  };
+}
+
 export function createSymlinkLocator(
   ctx: DocumentsContextLike & WorkspaceContextLike,
   sessionId: string,
 ): AddressLocator {
-  const resolve = createDocumentsResolver(ctx);
+  const resolve = createLocateResolver(ctx);
   const workspace = createWorkspaceClient(ctx);
   const locate = async (path: string, signal?: AbortSignal): Promise<LocatedAddress | undefined> => {
     const face = resolve();

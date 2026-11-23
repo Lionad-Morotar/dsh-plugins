@@ -229,7 +229,11 @@ describe("locatePath", () => {
     expect(fs.readText).not.toHaveBeenCalled();
   });
 
-  it("refuses a link that lands outside the workspace without a readable path", async () => {
+  it("follows a link out of the workspace and labels where it landed", async () => {
+    // The file service reads absolute paths anywhere the deployment allows, so
+    // the same file is readable by its real path. Refusing only the link
+    // spelling would hide a file the reader can already open directly; the
+    // boundary fact rides along as a label instead of stopping the read.
     const target: FsTargetFace = { targetKey: "tk-out", displayPath: "/etc/passwd" };
     const fs = fakeFs({
       resolve: resolving(target),
@@ -238,17 +242,18 @@ describe("locatePath", () => {
       contains: vi.fn(() => false),
     });
 
-    const result = await locatePath(deps(fs), { sessionId: "s1", path: "leak.txt" });
-
-    expect(result).toEqual({
-      ok: false,
-      error: { code: "outside-workspace", message: expect.stringContaining("/etc/passwd") },
-      refusal: { address: "/etc/passwd", kind: "file" },
+    await expect(locatePath(deps(fs), { sessionId: "s1", path: "leak.txt" })).resolves.toMatchObject({
+      ok: true,
+      located: {
+        absolutePath: "/etc/passwd",
+        symlink: true,
+        kind: "file",
+        outsideWorkspace: true,
+      },
     });
-    expect(result).not.toHaveProperty("located");
   });
 
-  it("refuses every link when the backend cannot prove containment", async () => {
+  it("follows without the label when the backend cannot prove containment", async () => {
     const target: FsTargetFace = { targetKey: "tk-real", displayPath: "/workspace/CLAUDE.md" };
     const fs = fakeFs({
       resolve: resolving(target),
@@ -257,11 +262,9 @@ describe("locatePath", () => {
     });
     delete (fs as { contains?: unknown }).contains;
 
-    await expect(locatePath(deps(fs), { sessionId: "s1", path: "CLAUDE.md" })).resolves.toMatchObject({
-      ok: false,
-      error: { code: "outside-workspace" },
-      refusal: { address: "/workspace/CLAUDE.md", kind: "file" },
-    });
+    const result = await locatePath(deps(fs), { sessionId: "s1", path: "CLAUDE.md" });
+    expect(result).toMatchObject({ ok: true });
+    expect(result).not.toHaveProperty("located.outsideWorkspace");
   });
 
   it("reports a regular file as not a link", async () => {

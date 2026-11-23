@@ -47,6 +47,19 @@ describe("normalizeLocateResult", () => {
     ).toEqual({ absolutePath: "/Users/lionad/.claude/CLAUDE.md" });
   });
 
+  it("keeps a refusal that arrives unwrapped from the RPC face", () => {
+    // The face hands back the service's own answer, so `ok: false` here is the
+    // service refusing, not a transport failure. Dropping it would make the
+    // caller fall back to the original link refusal and lose the reason.
+    expect(
+      normalizeLocateResult({
+        ok: false,
+        error: { code: "outside-workspace", message: "/etc/passwd is outside the session workspace" },
+        refusal: { address: "/etc/passwd", kind: "file" },
+      }),
+    ).toEqual({ absolutePath: "/etc/passwd", kind: "file", outside: true });
+  });
+
   it("reads a bare endpoint result the same way", () => {
     expect(normalizeLocateResult({ ok: true, located: { absolutePath: "/real", symlink: true } })).toEqual({
       absolutePath: "/real",
@@ -110,6 +123,34 @@ describe("createSymlinkLocator", () => {
 
     await expect(locate("CLAUDE.md")).resolves.toEqual({ absolutePath: "/real/CLAUDE.md" });
     expect(calls).toEqual([{ sessionId: "s1", path: "CLAUDE.md" }]);
+  });
+
+  it("reaches the endpoint when the mounted face carries open but no locate", async () => {
+    // A host that published its service object before this endpoint existed
+    // still answers it over the wire. Reading the missing method as "this host
+    // cannot say where the link lands" is what left the panel on the old
+    // symlink sentence while the endpoint was there all along.
+    const calls: string[] = [];
+    const locate = createSymlinkLocator(
+      {
+        fsExplorerDocuments: { open: async () => ({ ok: false }) },
+        get: (name: string) =>
+          name === "connection"
+            ? {
+                rpc: {
+                  call: async (_scope: string, endpoint: string) => {
+                    calls.push(endpoint);
+                    return { ok: true, located: { absolutePath: "/real/CLAUDE.md", symlink: true } };
+                  },
+                },
+              }
+            : undefined,
+      },
+      "s1",
+    );
+
+    await expect(locate("CLAUDE.md")).resolves.toEqual({ absolutePath: "/real/CLAUDE.md" });
+    expect(calls).toEqual(["fsExplorerDocuments/locate"]);
   });
 
   it("answers undefined on a host that predates locate", async () => {
