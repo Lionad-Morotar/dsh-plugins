@@ -2,7 +2,7 @@
 
 `dsh-fs-address` 是 DeepSeek Harness 文件地址判断的共享源码包：一个路径是链接还是文件、跟随后落在哪、跟不了时给读者什么动作，只在这里实现一次。内部源码包：无 `lib`、不挂 Loader、不发行，消费包以 workspace 依赖在构建期把源码打进自己的 chunk（与 `dsh-resize`、`dsh-text-highlight` 同类）。
 
-包只做纯判断：不 import `node:fs`、不做 IO、不读环境变量。`lstat`、`stat` 与链接目标解析由调用方完成，结果作为入参传进来；动作是数据，渲染、剪贴板与打开目录由消费包自己接线。
+包只做纯判断：不 import 任何 `node:` 内置模块、不做 IO、不读环境变量。`lstat`、`stat` 与链接目标解析由调用方完成，结果作为入参传进来；动作是数据，渲染、剪贴板与打开目录由消费包自己接线。
 
 ## 模块
 
@@ -10,7 +10,7 @@
 
 - `kind.ts`：`EntryKind`、`FollowedKind`、`TargetKind`、`AddressFacts`、`targetKindOf(facts)`。把 lstat 与跟随 stat 两个事实折成读者视角的目标种类。
 - `follow.ts`：`FollowInput`、`FollowOutcome`、`shouldFollow(kind, linked)`、`followOutcome(input)`。回答该不该跨过链接，并给出可读性、真实地址与目标描述键。
-- `actions.ts`：`AddressActionId`、`AddressAction`、`addressActions(kind, address)`。按目标种类给出可行动作数据。
+- `actions.ts`：`AddressActionId`、`AddressAction`、`addressActions(kind, address)`、`parentOf(address)`。按目标种类给出可行动作数据，并做唯一的字符串换算：求父目录。
 - `copy.ts`：`ZH` / `EN` 两套字典，外加 `AddressCopy`、`TargetDescriptionKey`、`AddressActionLabelKey`、`AddressCopyKey`。
 - `index.ts`：全量 re-export。
 
@@ -73,6 +73,22 @@ const actions = addressActions("missing", "/real/docs/gone.md");
 //  { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: "/real/docs/gone.md" }]
 ```
 
+## 父目录
+
+`parentOf(address)` 是包内自带的纯字符串换算，只服务 `reveal-parent` 动作：给一个绝对地址，回答它的父目录。
+
+| 输入 | 输出 |
+| --- | --- |
+| `/a/b/c` | `/a/b` |
+| `/a` | `/` |
+| `a` | `.` |
+| `C:\a\b` | `C:\a` |
+| `C:\a` | `C:\` |
+
+两种分隔符都算分隔符，因为地址可能在任一平台上写出。尾随分隔符先去掉；根（`/` 与 `C:\`）是它自己的父目录，与 `dirname` 在这两种根上的答案一致；没有分隔符的名字没有可指的父目录，返回 `.`。
+
+这里刻意不用 `node:path`：本包会被浏览器侧打包，`node:path` 在那个环境里不存在。让共享纯函数只在宿主可用，消费包就只好各自再写一份。`test/purity.test.ts` 断言 `src/` 下每个模块都不 import `node:`。
+
 ## 文案
 
 `ZH` 与 `EN` 是普通对象，形状由 `AddressCopy` 约束：少一个键或多一个键都过不了 typecheck。键名分两组：
@@ -81,6 +97,17 @@ const actions = addressActions("missing", "/real/docs/gone.md");
 - `fsAddress.action.*`：动作文案，`openDirectory`、`revealParent`、`copyPath`。
 
 字典本身不含语种注册逻辑，消费包按自己的 locale 服务注册这两份对象。
+
+## 为什么不做端点
+
+本包不做宿主端点，也不接受「统一到一个地址服务」的收法。判断的输入是调用方手里的文件系统事实（lstat 与跟随 stat），端点的输入是会话、cwd 与权限模型，两者不是同一层：一个共享端点会把「谁能读这个路径」的裁决权从宿主搬到本包，而各消费面的授权口径并不相同（文件面板有按工作区的 grant，右侧栏沿用会话授权）。本包只保证同一份事实在哪儿判都得到同一个答案，IO 与授权留在各自的宿主半。
+
+## 消费方
+
+- [`dsh-fs-explorer`](../dsh-fs-explorer/README.md)：宿主半的 `locate` 用 `targetKindOf` 与 `addressActions` 回答链接落点与恢复动作；客户端两个读取器用 `followOutcome` 判断该不该跨链接。
+- [`dsh-preview-more`](../dsh-preview-more/README.md)：宿主半的 `previewMoreAddress/locate` 用 `targetKindOf` 换算链接目标种类。
+
+两个包都在构建期把源码打进自己的 chunk，本包没有运行期依赖。
 
 ## 开发
 
@@ -91,8 +118,8 @@ pnpm --filter dsh-fs-address typecheck
 
 ## 边界
 
-- 不读文件系统：不 import `node:fs`，不 stat、不 realpath、不读环境变量。所有文件系统事实由调用方作为入参传进来。
+- 不读文件系统：不 import 任何 `node:` 内置模块，不 stat、不 realpath、不读环境变量。所有文件系统事实由调用方作为入参传进来。
 - 不解析链接：真实绝对地址由调用方解析后传入，本包只负责判断与描述。
 - 不渲染：动作没有回调，本包不知道剪贴板、文件管理器或宿主路由长什么样。
 - 不决定工作区口径：地址是否在工作区内、要不要转成相对拼写，由消费包自己拥有。
-- 不做路径归一化：`address` 必须已经是绝对地址；只有 `reveal-parent` 会用 `node:path` 的 `dirname` 换算出父目录。
+- 不做路径归一化：`address` 必须已经是绝对地址，其余地址原样保留；唯一的换算是 `reveal-parent` 的父目录，由 `parentOf` 从字符串算出。
