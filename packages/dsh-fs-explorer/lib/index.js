@@ -60,7 +60,24 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 // ../dsh-fs-address/src/actions.ts
-import { dirname } from "node:path";
+function isSeparator(char) {
+  return char === "/" || char === "\\";
+}
+function withoutTrailingSeparators(address) {
+  let end = address.length;
+  while (end > 1 && isSeparator(address[end - 1] ?? "")) end -= 1;
+  const trimmed = address.slice(0, end);
+  const keptSeparator = address[end] ?? "";
+  return /^[A-Za-z]:$/u.test(trimmed) && keptSeparator !== "" ? `${trimmed}${keptSeparator}` : trimmed;
+}
+function parentOf(address) {
+  const path2 = withoutTrailingSeparators(address);
+  const cut = Math.max(path2.lastIndexOf("/"), path2.lastIndexOf("\\"));
+  if (cut < 0) return ".";
+  const head = path2.slice(0, cut);
+  if (head === "" || /^[A-Za-z]:$/u.test(head)) return path2.slice(0, cut + 1);
+  return head;
+}
 function addressActions(kind, address) {
   switch (kind) {
     case "file":
@@ -72,7 +89,7 @@ function addressActions(kind, address) {
       ];
     case "missing":
       return [
-        { id: "reveal-parent", labelKey: "fsAddress.action.revealParent", path: dirname(address) },
+        { id: "reveal-parent", labelKey: "fsAddress.action.revealParent", path: parentOf(address) },
         { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: address }
       ];
     case "other":
