@@ -54,22 +54,42 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { release as osRelease } from "node:os";
 
 // src/host/documents.ts
-import { randomUUID } from "node:crypto";
+import { randomUUID as randomUUID2 } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-var DEFAULT_DOCUMENTS_CONFIG = { maxBytes: 2 * 1024 * 1024 };
-var MIN_BYTES = 64 * 1024;
-var MAX_BYTES = 16 * 1024 * 1024;
+
+// ../dsh-fs-address/src/actions.ts
+import { dirname } from "node:path";
+function addressActions(kind, address) {
+  switch (kind) {
+    case "file":
+      return [];
+    case "directory":
+      return [
+        { id: "open-directory", labelKey: "fsAddress.action.openDirectory", path: address },
+        { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: address }
+      ];
+    case "missing":
+      return [
+        { id: "reveal-parent", labelKey: "fsAddress.action.revealParent", path: dirname(address) },
+        { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: address }
+      ];
+    case "other":
+      return [{ id: "copy-path", labelKey: "fsAddress.action.copyPath", path: address }];
+  }
+}
+
+// ../dsh-fs-address/src/kind.ts
+function targetKindOf(facts) {
+  if (facts.entry !== "symlink") return facts.entry;
+  return facts.followed ?? "missing";
+}
+
+// src/host/workspace.ts
+import path from "node:path";
+import { randomUUID } from "node:crypto";
 var MAX_MESSAGE = 600;
-var OPEN_RETRIES = 1;
-function clampInt(value, fallback, min, max) {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  return Math.min(max, Math.max(min, Math.trunc(value)));
-}
-function normalizeConfig(config) {
-  return { maxBytes: clampInt(config?.maxBytes, DEFAULT_DOCUMENTS_CONFIG.maxBytes, MIN_BYTES, MAX_BYTES) };
-}
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
 }
@@ -77,10 +97,12 @@ function fail(code, message) {
   return { ok: false, error: { code, message: message.slice(0, MAX_MESSAGE) } };
 }
 var FS_FAILURES = {
-  FS_TOO_LARGE: "too-large",
-  FS_NOT_TEXT: "not-text",
-  FS_NOT_REGULAR_FILE: "not-regular-file",
-  FS_STALE_VERSION: "stale-version"
+  FS_NOT_FOUND: "not-found",
+  FS_NOT_DIRECTORY: "not-directory",
+  FS_PERMISSION_DENIED: "permission",
+  // The backend's own refusal of a guarded create onto an occupied path. It is
+  // the only race-free way to answer "this name is taken".
+  FS_NOT_OBSERVED: "exists"
 };
 function codeOf(error) {
   if (typeof error !== "object" || error === null) return void 0;
@@ -90,164 +112,6 @@ function codeOf(error) {
 function failureOf(error) {
   const code = codeOf(error);
   return fail((code === void 0 ? void 0 : FS_FAILURES[code]) ?? "io-error", messageOf(error));
-}
-function absolutePathOf(fs, target) {
-  return fs.processPath?.(target) ?? target.displayPath;
-}
-function blankPath(request) {
-  return typeof request?.path !== "string" || request.path.trim() === "";
-}
-function utf8Bytes(text) {
-  return Buffer.byteLength(text, "utf8");
-}
-function tooLarge(bytes, maxBytes) {
-  return fail("too-large", `${String(bytes)} bytes exceeds the ${String(maxBytes)}-byte document limit`);
-}
-async function openDocument(deps, request, signal) {
-  if (blankPath(request)) return fail("io-error", "path must be a non-empty string");
-  try {
-    const target = await deps.fs.resolve(request.path, { cwd: deps.cwd, signal });
-    let before = await deps.fs.stat(target, signal);
-    for (let attempt = 0; attempt <= OPEN_RETRIES; attempt += 1) {
-      if (before === void 0) return fail("io-error", `${target.displayPath} does not exist`);
-      if (before.type !== "file") return fail("not-regular-file", `${target.displayPath} is not a regular file`);
-      if (typeof before.size === "number" && before.size > deps.maxBytes) return tooLarge(before.size, deps.maxBytes);
-      const text = await deps.fs.readText(target, signal);
-      const after = await deps.fs.stat(target, signal);
-      if (after !== void 0 && after.version === before.version) {
-        return {
-          ok: true,
-          document: {
-            absolutePath: absolutePathOf(deps.fs, target),
-            version: before.version,
-            text,
-            bytes: utf8Bytes(text)
-          }
-        };
-      }
-      before = after;
-    }
-    return fail("io-error", `${target.displayPath} kept changing while it was read; try again`);
-  } catch (error) {
-    return failureOf(error);
-  }
-}
-async function saveDocument(deps, request, signal) {
-  if (blankPath(request)) return fail("io-error", "path must be a non-empty string");
-  if (typeof request.text !== "string") return fail("io-error", "text must be a string");
-  const bytes = utf8Bytes(request.text);
-  if (bytes > deps.maxBytes) return tooLarge(bytes, deps.maxBytes);
-  try {
-    const target = await deps.fs.resolve(request.path, { cwd: deps.cwd, signal });
-    const outcome = await deps.fs.writeText(
-      target,
-      request.text,
-      { kind: "replaceIfVersion", version: request.expectedVersion },
-      signal
-    );
-    return { ok: true, document: { absolutePath: absolutePathOf(deps.fs, target), version: outcome.version, bytes } };
-  } catch (error) {
-    return failureOf(error);
-  }
-}
-async function locatePath(deps, request, signal) {
-  if (blankPath(request)) return fail("io-error", "path must be a non-empty string");
-  try {
-    const target = await deps.fs.resolve(request.path, { cwd: deps.cwd, signal });
-    const info = await deps.fs.stat(target, signal);
-    if (info === void 0) return fail("io-error", `${target.displayPath} does not exist`);
-    if (info.type !== "file") return fail("not-regular-file", `${target.displayPath} is not a regular file`);
-    const entry = await deps.fs.lstat?.(request.path, { cwd: deps.cwd }, signal);
-    return {
-      ok: true,
-      located: { absolutePath: absolutePathOf(deps.fs, target), symlink: entry?.type === "symlink" }
-    };
-  } catch (error) {
-    return failureOf(error);
-  }
-}
-var PEERS_MAX_ENTRIES = 500;
-var ANNOTATION_MAX_BYTES = 32 * 1024 * 1024;
-var ANNOTATION_NAME_MAX = 60;
-var ANNOTATION_WRITE_ATTEMPTS = 5;
-function annotationDirectory() {
-  return join(homedir(), ".data", "dsh-fs-explorer", "tmp");
-}
-function annotationBaseName(sourceName) {
-  const base = sourceName.split(/[\\/]/u).pop() ?? "";
-  const clean = [...base].filter((char) => {
-    const code = char.codePointAt(0) ?? 0;
-    return code > 31 && code !== 127;
-  }).join("").slice(0, ANNOTATION_NAME_MAX);
-  return clean === "" ? "image" : clean;
-}
-function annotationStamp(now) {
-  const pad = (value) => String(value).padStart(2, "0");
-  return `${pad(now.getFullYear() % 100)}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-}
-function isBase64(value) {
-  return value.length > 0 && value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/u.test(value);
-}
-async function saveAnnotation(deps, request, signal) {
-  if (typeof request?.dataBase64 !== "string" || !isBase64(request.dataBase64)) {
-    return fail("io-error", "dataBase64 must be a non-empty canonical base64 string");
-  }
-  const data = Buffer.from(request.dataBase64, "base64");
-  const maxBytes = deps.maxBytes ?? ANNOTATION_MAX_BYTES;
-  if (data.length > maxBytes) {
-    return fail("too-large", `${String(data.length)} bytes exceeds the ${String(maxBytes)}-byte annotation limit`);
-  }
-  const base = annotationBaseName(typeof request.sourceName === "string" ? request.sourceName : "");
-  const stamp = annotationStamp((deps.now ?? (() => /* @__PURE__ */ new Date()))());
-  const random = deps.random ?? (() => randomUUID().slice(0, 4));
-  try {
-    await mkdir(deps.directory, { recursive: true });
-    let lastError;
-    for (let attempt = 0; attempt < ANNOTATION_WRITE_ATTEMPTS; attempt += 1) {
-      const absolutePath = join(deps.directory, `${base}-${stamp}-${random()}.png`);
-      try {
-        await writeFile(absolutePath, data, { flag: "wx", signal });
-        return { ok: true, absolutePath, bytes: data.length };
-      } catch (error) {
-        if (codeOf(error) !== "EEXIST") return failureOf(error);
-        lastError = error;
-      }
-    }
-    return failureOf(lastError);
-  } catch (error) {
-    return failureOf(error);
-  }
-}
-
-// src/host/ignored.ts
-import { spawn } from "node:child_process";
-
-// src/host/workspace.ts
-import path from "node:path";
-import { randomUUID as randomUUID2 } from "node:crypto";
-var MAX_MESSAGE2 = 600;
-function messageOf2(error) {
-  return error instanceof Error ? error.message : String(error);
-}
-function fail2(code, message) {
-  return { ok: false, error: { code, message: message.slice(0, MAX_MESSAGE2) } };
-}
-var FS_FAILURES2 = {
-  FS_NOT_FOUND: "not-found",
-  FS_NOT_DIRECTORY: "not-directory",
-  FS_PERMISSION_DENIED: "permission",
-  // The backend's own refusal of a guarded create onto an occupied path. It is
-  // the only race-free way to answer "this name is taken".
-  FS_NOT_OBSERVED: "exists"
-};
-function codeOf2(error) {
-  if (typeof error !== "object" || error === null) return void 0;
-  const { code } = error;
-  return typeof code === "string" ? code : void 0;
-}
-function failureOf2(error) {
-  const code = codeOf2(error);
-  return fail2((code === void 0 ? void 0 : FS_FAILURES2[code]) ?? "io-error", messageOf2(error));
 }
 function present(value) {
   return value !== void 0 && value !== "";
@@ -272,20 +136,20 @@ function pathOf(platform) {
 }
 async function resolveInside(deps, requestPath, signal) {
   if (typeof requestPath !== "string" || requestPath.trim() === "") {
-    return fail2("not-found", "path must be a non-empty string");
+    return fail("not-found", "path must be a non-empty string");
   }
   if (typeof deps.fs.contains !== "function") {
-    return fail2("unsupported", "this filesystem backend cannot prove workspace containment");
+    return fail("unsupported", "this filesystem backend cannot prove workspace containment");
   }
   try {
     const root = await deps.fs.resolve(deps.cwd, { cwd: deps.cwd, signal });
     const target = await deps.fs.resolve(requestPath, { cwd: deps.cwd, signal });
     if (!deps.fs.contains(root, target)) {
-      return fail2("outside-workspace", `${requestPath} is outside the session workspace`);
+      return fail("outside-workspace", `${requestPath} is outside the session workspace`);
     }
     return { target, absolutePath: deps.fs.processPath?.(target) ?? target.displayPath, root };
   } catch (error) {
-    return failureOf2(error);
+    return failureOf(error);
   }
 }
 function relativeInside(rootAbsolute, absolutePath) {
@@ -313,7 +177,7 @@ async function describeWorkspacePath(deps, request, signal) {
     };
     return { ok: true, info: described };
   } catch (error) {
-    return failureOf2(error);
+    return failureOf(error);
   }
 }
 function run(env, command, args, capture = false) {
@@ -381,16 +245,16 @@ async function revealWorkspacePath(deps, request, signal) {
   const resolved = await resolveInside(deps, request?.path, signal);
   if ("ok" in resolved) return resolved;
   if (fileManagerOf(deps.env) === null) {
-    return fail2("unsupported", `no file manager is available on ${deps.env.platform}`);
+    return fail("unsupported", `no file manager is available on ${deps.env.platform}`);
   }
   try {
     const info = await deps.fs.stat(resolved.target, signal);
-    if (info === void 0) return fail2("not-found", `${request.path} does not exist`);
+    if (info === void 0) return fail("not-found", `${request.path} does not exist`);
     await revealOn(deps.env, resolved.absolutePath);
     return { ok: true };
   } catch (error) {
-    if (codeOf2(error) === "unsupported") return fail2("unsupported", messageOf2(error));
-    return failureOf2(error);
+    if (codeOf(error) === "unsupported") return fail("unsupported", messageOf(error));
+    return failureOf(error);
   }
 }
 function capabilitiesResult(env) {
@@ -416,53 +280,227 @@ function joinRelative(parent, name2) {
 async function createWorkspaceEntry(deps, request, signal) {
   const checked = checkEntryName(request?.name);
   if (!checked.ok) {
-    return fail2("invalid-name", `"${String(request?.name)}" is not a usable name (${checked.reason})`);
+    return fail("invalid-name", `"${String(request?.name)}" is not a usable name (${checked.reason})`);
   }
   const name2 = checked.name;
   const kind = request?.kind === "directory" ? "directory" : "file";
   if (typeof deps.fs.writeText !== "function") {
-    return fail2("unsupported", "this filesystem backend cannot create entries");
+    return fail("unsupported", "this filesystem backend cannot create entries");
   }
   if (kind === "directory" && typeof deps.fs.deleteFile !== "function") {
-    return fail2("unsupported", "this filesystem backend cannot remove the directory sentinel");
+    return fail("unsupported", "this filesystem backend cannot remove the directory sentinel");
   }
   const parentPath = typeof request.parent === "string" ? request.parent : "";
   const resolved = await resolveInside(deps, parentPath === "" ? "." : parentPath, signal);
   if ("ok" in resolved) return resolved;
   try {
     const parentInfo = await deps.fs.stat(resolved.target, signal);
-    if (parentInfo === void 0) return fail2("not-found", `${parentPath} does not exist`);
-    if (parentInfo.type !== "directory") return fail2("not-directory", `${parentPath} is not a directory`);
+    if (parentInfo === void 0) return fail("not-found", `${parentPath} does not exist`);
+    if (parentInfo.type !== "directory") return fail("not-directory", `${parentPath} is not a directory`);
     const target = await deps.fs.resolve(joinRelative(parentPath, name2), { cwd: deps.cwd, signal });
     if (typeof deps.fs.contains === "function" && !deps.fs.contains(resolved.root, target)) {
-      return fail2("outside-workspace", `${name2} would land outside the session workspace`);
+      return fail("outside-workspace", `${name2} would land outside the session workspace`);
     }
     if (kind === "file") {
       await deps.fs.writeText(target, "", { kind: "createIfAbsent" }, signal);
       return { ok: true, path: joinRelative(parentPath, name2) };
     }
     if (await deps.fs.stat(target, signal) !== void 0) {
-      return fail2("exists", `${joinRelative(parentPath, name2)} already exists`);
+      return fail("exists", `${joinRelative(parentPath, name2)} already exists`);
     }
-    const sentinelPath = `${joinRelative(parentPath, name2)}/${SENTINEL_PREFIX}${randomUUID2()}`;
+    const sentinelPath = `${joinRelative(parentPath, name2)}/${SENTINEL_PREFIX}${randomUUID()}`;
     const sentinel = await deps.fs.resolve(sentinelPath, { cwd: deps.cwd, signal });
     if (typeof deps.fs.contains === "function" && !deps.fs.contains(resolved.root, sentinel)) {
-      return fail2("outside-workspace", `${name2} would land outside the session workspace`);
+      return fail("outside-workspace", `${name2} would land outside the session workspace`);
     }
     await deps.fs.writeText(sentinel, "", { kind: "createIfAbsent" }, signal);
     try {
       await deps.fs.deleteFile?.(sentinel, void 0, signal);
     } catch (error) {
       const absolute = deps.fs.processPath?.(sentinel) ?? sentinel.displayPath;
-      return fail2("io-error", `created the directory but could not remove ${absolute}: ${messageOf2(error)}`);
+      return fail("io-error", `created the directory but could not remove ${absolute}: ${messageOf(error)}`);
     }
     return { ok: true, path: joinRelative(parentPath, name2) };
+  } catch (error) {
+    return failureOf(error);
+  }
+}
+
+// src/host/documents.ts
+var DEFAULT_DOCUMENTS_CONFIG = { maxBytes: 2 * 1024 * 1024 };
+var MIN_BYTES = 64 * 1024;
+var MAX_BYTES = 16 * 1024 * 1024;
+var MAX_MESSAGE2 = 600;
+var OPEN_RETRIES = 1;
+function clampInt(value, fallback, min, max) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
+}
+function normalizeConfig(config) {
+  return { maxBytes: clampInt(config?.maxBytes, DEFAULT_DOCUMENTS_CONFIG.maxBytes, MIN_BYTES, MAX_BYTES) };
+}
+function messageOf2(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function fail2(code, message) {
+  return { ok: false, error: { code, message: message.slice(0, MAX_MESSAGE2) } };
+}
+var FS_FAILURES2 = {
+  FS_TOO_LARGE: "too-large",
+  FS_NOT_TEXT: "not-text",
+  FS_NOT_REGULAR_FILE: "not-regular-file",
+  FS_STALE_VERSION: "stale-version"
+};
+function codeOf2(error) {
+  if (typeof error !== "object" || error === null) return void 0;
+  const { code } = error;
+  return typeof code === "string" ? code : void 0;
+}
+function failureOf2(error) {
+  const code = codeOf2(error);
+  return fail2((code === void 0 ? void 0 : FS_FAILURES2[code]) ?? "io-error", messageOf2(error));
+}
+function absolutePathOf(fs, target) {
+  return fs.processPath?.(target) ?? target.displayPath;
+}
+function blankPath(request) {
+  return typeof request?.path !== "string" || request.path.trim() === "";
+}
+function utf8Bytes(text) {
+  return Buffer.byteLength(text, "utf8");
+}
+function tooLarge(bytes, maxBytes) {
+  return fail2("too-large", `${String(bytes)} bytes exceeds the ${String(maxBytes)}-byte document limit`);
+}
+async function openDocument(deps, request, signal) {
+  if (blankPath(request)) return fail2("io-error", "path must be a non-empty string");
+  try {
+    const target = await deps.fs.resolve(request.path, { cwd: deps.cwd, signal });
+    let before = await deps.fs.stat(target, signal);
+    for (let attempt = 0; attempt <= OPEN_RETRIES; attempt += 1) {
+      if (before === void 0) return fail2("io-error", `${target.displayPath} does not exist`);
+      if (before.type !== "file") return fail2("not-regular-file", `${target.displayPath} is not a regular file`);
+      if (typeof before.size === "number" && before.size > deps.maxBytes) return tooLarge(before.size, deps.maxBytes);
+      const text = await deps.fs.readText(target, signal);
+      const after = await deps.fs.stat(target, signal);
+      if (after !== void 0 && after.version === before.version) {
+        return {
+          ok: true,
+          document: {
+            absolutePath: absolutePathOf(deps.fs, target),
+            version: before.version,
+            text,
+            bytes: utf8Bytes(text)
+          }
+        };
+      }
+      before = after;
+    }
+    return fail2("io-error", `${target.displayPath} kept changing while it was read; try again`);
+  } catch (error) {
+    return failureOf2(error);
+  }
+}
+async function saveDocument(deps, request, signal) {
+  if (blankPath(request)) return fail2("io-error", "path must be a non-empty string");
+  if (typeof request.text !== "string") return fail2("io-error", "text must be a string");
+  const bytes = utf8Bytes(request.text);
+  if (bytes > deps.maxBytes) return tooLarge(bytes, deps.maxBytes);
+  try {
+    const target = await deps.fs.resolve(request.path, { cwd: deps.cwd, signal });
+    const outcome = await deps.fs.writeText(
+      target,
+      request.text,
+      { kind: "replaceIfVersion", version: request.expectedVersion },
+      signal
+    );
+    return { ok: true, document: { absolutePath: absolutePathOf(deps.fs, target), version: outcome.version, bytes } };
+  } catch (error) {
+    return failureOf2(error);
+  }
+}
+async function locatePath(deps, request, signal) {
+  if (blankPath(request)) return fail2("io-error", "path must be a non-empty string");
+  try {
+    const target = await deps.fs.resolve(request.path, { cwd: deps.cwd, signal });
+    const info = await deps.fs.stat(target, signal);
+    const entry = await deps.fs.lstat?.(request.path, { cwd: deps.cwd }, signal);
+    const linked = entry?.type === "symlink";
+    if (entry === void 0 && info === void 0) return fail2("io-error", `${target.displayPath} does not exist`);
+    const entryKind = linked ? "symlink" : info?.type ?? "missing";
+    const followed = linked && info !== void 0 ? info.type : null;
+    const absolutePath = absolutePathOf(deps.fs, target);
+    const workspacePath = relativeInside(deps.cwd, absolutePath);
+    const kind = targetKindOf({ entry: entryKind, followed });
+    return {
+      ok: true,
+      located: {
+        absolutePath,
+        symlink: linked,
+        kind,
+        ...workspacePath === void 0 ? {} : { workspacePath },
+        actions: addressActions(kind, absolutePath)
+      }
+    };
+  } catch (error) {
+    return failureOf2(error);
+  }
+}
+var PEERS_MAX_ENTRIES = 500;
+var ANNOTATION_MAX_BYTES = 32 * 1024 * 1024;
+var ANNOTATION_NAME_MAX = 60;
+var ANNOTATION_WRITE_ATTEMPTS = 5;
+function annotationDirectory() {
+  return join(homedir(), ".data", "dsh-fs-explorer", "tmp");
+}
+function annotationBaseName(sourceName) {
+  const base = sourceName.split(/[\\/]/u).pop() ?? "";
+  const clean = [...base].filter((char) => {
+    const code = char.codePointAt(0) ?? 0;
+    return code > 31 && code !== 127;
+  }).join("").slice(0, ANNOTATION_NAME_MAX);
+  return clean === "" ? "image" : clean;
+}
+function annotationStamp(now) {
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${pad(now.getFullYear() % 100)}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+}
+function isBase64(value) {
+  return value.length > 0 && value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/u.test(value);
+}
+async function saveAnnotation(deps, request, signal) {
+  if (typeof request?.dataBase64 !== "string" || !isBase64(request.dataBase64)) {
+    return fail2("io-error", "dataBase64 must be a non-empty canonical base64 string");
+  }
+  const data = Buffer.from(request.dataBase64, "base64");
+  const maxBytes = deps.maxBytes ?? ANNOTATION_MAX_BYTES;
+  if (data.length > maxBytes) {
+    return fail2("too-large", `${String(data.length)} bytes exceeds the ${String(maxBytes)}-byte annotation limit`);
+  }
+  const base = annotationBaseName(typeof request.sourceName === "string" ? request.sourceName : "");
+  const stamp = annotationStamp((deps.now ?? (() => /* @__PURE__ */ new Date()))());
+  const random = deps.random ?? (() => randomUUID2().slice(0, 4));
+  try {
+    await mkdir(deps.directory, { recursive: true });
+    let lastError;
+    for (let attempt = 0; attempt < ANNOTATION_WRITE_ATTEMPTS; attempt += 1) {
+      const absolutePath = join(deps.directory, `${base}-${stamp}-${random()}.png`);
+      try {
+        await writeFile(absolutePath, data, { flag: "wx", signal });
+        return { ok: true, absolutePath, bytes: data.length };
+      } catch (error) {
+        if (codeOf2(error) !== "EEXIST") return failureOf2(error);
+        lastError = error;
+      }
+    }
+    return failureOf2(lastError);
   } catch (error) {
     return failureOf2(error);
   }
 }
 
 // src/host/ignored.ts
+import { spawn } from "node:child_process";
 var MAX_IGNORED_ENTRIES = 2e4;
 var GIT_IGNORED_TIMEOUT_MS = 1e4;
 var MAX_STDOUT_BYTES = 8 * 1024 * 1024;
@@ -583,7 +621,7 @@ async function listIgnoredPaths(deps, request, signal) {
     return noIgnored();
   }
   if (probe.timedOut === true) {
-    return fail2("io-error", `git rev-parse did not finish within ${String(GIT_IGNORED_TIMEOUT_MS)}ms`);
+    return fail("io-error", `git rev-parse did not finish within ${String(GIT_IGNORED_TIMEOUT_MS)}ms`);
   }
   if (probe.code !== 0) return noIgnored();
   const root = probe.stdout.trim() === "" ? null : probe.stdout.trim();
@@ -591,14 +629,14 @@ async function listIgnoredPaths(deps, request, signal) {
   try {
     listing = await deps.git.run(LS_FILES_ARGV, options);
   } catch (error) {
-    return fail2("io-error", messageOf3(error));
+    return fail("io-error", messageOf3(error));
   }
   if (listing.timedOut === true) {
-    return fail2("io-error", `git ls-files did not finish within ${String(GIT_IGNORED_TIMEOUT_MS)}ms`);
+    return fail("io-error", `git ls-files did not finish within ${String(GIT_IGNORED_TIMEOUT_MS)}ms`);
   }
   if (listing.truncated !== true && listing.code !== 0) {
     const reason = listing.stderr.trim();
-    return fail2("io-error", reason === "" ? `git ls-files exited with ${String(listing.code)}` : reason);
+    return fail("io-error", reason === "" ? `git ls-files exited with ${String(listing.code)}` : reason);
   }
   const parsed = parseIgnored(listing.stdout, listing.truncated === true);
   const ignored = { root, entries: parsed.entries, truncated: parsed.truncated };
@@ -975,17 +1013,17 @@ var FsExplorerDocumentsService = class extends (_a = TypertRemoteService, _open_
   }
   async open(request, signal) {
     const cwd = await this.baseDirectory(request.sessionId);
-    if (cwd === void 0) return fail("no-workspace", `session ${request.sessionId} has no workspace directory`);
+    if (cwd === void 0) return fail2("no-workspace", `session ${request.sessionId} has no workspace directory`);
     return openDocument({ fs: this.fs, cwd, maxBytes: this.config.maxBytes }, request, signal);
   }
   async save(request, signal) {
     const cwd = await this.baseDirectory(request.sessionId);
-    if (cwd === void 0) return fail("no-workspace", `session ${request.sessionId} has no workspace directory`);
+    if (cwd === void 0) return fail2("no-workspace", `session ${request.sessionId} has no workspace directory`);
     return saveDocument({ fs: this.fs, cwd, maxBytes: this.config.maxBytes }, request, signal);
   }
   async locate(request, signal) {
     const cwd = await this.baseDirectory(request.sessionId);
-    if (cwd === void 0) return fail("no-workspace", `session ${request.sessionId} has no workspace directory`);
+    if (cwd === void 0) return fail2("no-workspace", `session ${request.sessionId} has no workspace directory`);
     return locatePath({ fs: this.fs, cwd, maxBytes: this.config.maxBytes }, request, signal);
   }
   async saveAnnotation(request, signal) {
@@ -1046,7 +1084,7 @@ var FsExplorerWorkspaceService = class extends (_a2 = TypertRemoteService, _capa
   /** Resolve one request's dependencies, or the failure to answer with. */
   async deps(sessionId) {
     const cwd = await baseDirectory(this.sessions, this.sessionPersistence, sessionId);
-    if (cwd === void 0) return fail2("no-workspace", `session ${sessionId} has no workspace directory`);
+    if (cwd === void 0) return fail("no-workspace", `session ${sessionId} has no workspace directory`);
     return { fs: this.fs, cwd, env: this.env };
   }
   async capabilities(request) {
@@ -1072,7 +1110,7 @@ var FsExplorerWorkspaceService = class extends (_a2 = TypertRemoteService, _capa
     const deps = await this.deps(request.sessionId);
     if ("ok" in deps) return deps;
     const git = this.env.git;
-    if (git === void 0) return fail2("io-error", "this host has no git runner");
+    if (git === void 0) return fail("io-error", "this host has no git runner");
     return listIgnoredPaths({ cwd: deps.cwd, git }, request, signal);
   }
   grantStore() {
@@ -1122,7 +1160,7 @@ var FsExplorerWorkspaceService = class extends (_a2 = TypertRemoteService, _capa
       const target = await deps.fs.resolve(deps.cwd, { cwd: deps.cwd });
       return deps.fs.processPath?.(target) ?? target.displayPath;
     } catch (error) {
-      return fail2("io-error", error instanceof Error ? error.message : String(error));
+      return fail("io-error", error instanceof Error ? error.message : String(error));
     }
   }
   async loadBookmarks(request) {
@@ -1130,12 +1168,12 @@ var FsExplorerWorkspaceService = class extends (_a2 = TypertRemoteService, _capa
     if (typeof key !== "string") return key;
     const store = await this.bookmarkStore();
     if (store === null) {
-      return fail2("no-storage", "this host has no storage domain; bookmarks stay in the browser");
+      return fail("no-storage", "this host has no storage domain; bookmarks stay in the browser");
     }
     try {
       return { ok: true, tree: await store.load(key) };
     } catch (error) {
-      return fail2("io-error", error instanceof Error ? error.message : String(error));
+      return fail("io-error", error instanceof Error ? error.message : String(error));
     }
   }
   async saveBookmarks(request) {
@@ -1143,13 +1181,13 @@ var FsExplorerWorkspaceService = class extends (_a2 = TypertRemoteService, _capa
     if (typeof key !== "string") return key;
     const store = await this.bookmarkStore();
     if (store === null) {
-      return fail2("no-storage", "this host has no storage domain; bookmarks stay in the browser");
+      return fail("no-storage", "this host has no storage domain; bookmarks stay in the browser");
     }
     try {
       await store.save(key, request.tree);
       return { ok: true };
     } catch (error) {
-      return fail2("io-error", error instanceof Error ? error.message : String(error));
+      return fail("io-error", error instanceof Error ? error.message : String(error));
     }
   }
 };

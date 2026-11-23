@@ -14,6 +14,9 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { addressActions } from "dsh-fs-address/actions.ts";
+import { targetKindOf, type EntryKind, type FollowedKind } from "dsh-fs-address/kind.ts";
+
 import type {
   DocumentFailure,
   DocumentFailureCode,
@@ -29,6 +32,7 @@ import type {
   SaveDocumentRequest,
   SaveDocumentResult,
 } from "./types.ts";
+import { relativeInside } from "./workspace.ts";
 
 export interface DocumentsConfig {
   readonly maxBytes: number;
@@ -206,9 +210,11 @@ export async function saveDocument(
  * The workspace file service refuses to read a symbolic link even when the link
  * points at a regular file inside the workspace. The preview still has to show
  * that file, and it has to say where the link points, so this answers with the
- * canonical path `resolve` lands on and whether the path as named is itself a
- * link. A dangling link resolves to a target that does not exist, which is a
- * missing file rather than a link the preview could follow.
+ * canonical path `resolve` lands on, whether the path as named is itself a link,
+ * and what the target ultimately is. A folder target or a gone target is an
+ * answer rather than a refusal: the panel cannot read either as bytes, but it
+ * can name them and offer the moves that change something. Only an address
+ * nothing is reachable at stays a failure.
  */
 export async function locatePath(
   deps: DocumentDeps,
@@ -219,12 +225,27 @@ export async function locatePath(
   try {
     const target = await deps.fs.resolve(request.path, { cwd: deps.cwd, signal });
     const info = await deps.fs.stat(target, signal);
-    if (info === undefined) return fail("io-error", `${target.displayPath} does not exist`);
-    if (info.type !== "file") return fail("not-regular-file", `${target.displayPath} is not a regular file`);
     const entry = await deps.fs.lstat?.(request.path, { cwd: deps.cwd }, signal);
+    const linked = entry?.type === "symlink";
+    // Nothing at the address as named and nothing after following it: the
+    // request names no place at all, which is different from a link whose
+    // target is gone. A host without lstat cannot tell the two apart and keeps
+    // the old refusal rather than guessing "missing".
+    if (entry === undefined && info === undefined) return fail("io-error", `${target.displayPath} does not exist`);
+    const entryKind: EntryKind = linked ? "symlink" : (info?.type ?? "missing");
+    const followed: FollowedKind | null = linked && info !== undefined ? info.type : null;
+    const absolutePath = absolutePathOf(deps.fs, target);
+    const workspacePath = relativeInside(deps.cwd, absolutePath);
+    const kind = targetKindOf({ entry: entryKind, followed });
     return {
       ok: true,
-      located: { absolutePath: absolutePathOf(deps.fs, target), symlink: entry?.type === "symlink" },
+      located: {
+        absolutePath,
+        symlink: linked,
+        kind,
+        ...(workspacePath === undefined ? {} : { workspacePath }),
+        actions: addressActions(kind, absolutePath),
+      },
     };
   } catch (error) {
     return failureOf(error);

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { OpenResult } from "../src/client/document-session.ts";
 import { PreviewReadError } from "../src/client/preview.ts";
@@ -390,6 +390,104 @@ describe("createByteReader", () => {
     });
     await expect(reader?.(sessionId, "big.glb", signal)).rejects.toMatchObject({ code: "workspace-file/too-large" });
   });
+
+  const symlinkRefusal = {
+    ok: false,
+    error: {
+      code: "workspace-file/not-regular-file",
+      message: "not a regular file",
+      details: { kind: "symlink" },
+    },
+  };
+  const modelBytes = new Uint8Array([1, 2, 3]);
+
+  it("re-reads a refused link's bytes through the address it lands on", async () => {
+    const calls: string[] = [];
+    const reader = createByteReader(
+      {
+        list: () => undefined,
+        readBytes: async (_sessionId: string, path: string) => {
+          calls.push(path);
+          if (path === "assets/model.glb") return symlinkRefusal;
+          return { ok: true, value: { data: modelBytes } };
+        },
+      },
+      async () => ({ absolutePath: "/Users/lionad/models/model.glb", kind: "file" }),
+    );
+
+    await expect(reader?.(sessionId, "assets/model.glb", signal)).resolves.toEqual(modelBytes);
+    expect(calls).toEqual(["assets/model.glb", "/Users/lionad/models/model.glb"]);
+  });
+
+  it("names the folder a refused link lands on instead of reading a path that cannot open", async () => {
+    const calls: string[] = [];
+    const reader = createByteReader(
+      {
+        list: () => undefined,
+        readBytes: async (_sessionId: string, path: string) => {
+          calls.push(path);
+          return symlinkRefusal;
+        },
+      },
+      async () => ({
+        absolutePath: "/Users/lionad/datas",
+        kind: "directory",
+        actions: [
+          { id: "open-directory", labelKey: "fsAddress.action.openDirectory", path: "/Users/lionad/datas" },
+          { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: "/Users/lionad/datas" },
+        ],
+      }),
+    );
+
+    await expect(reader?.(sessionId, "datas.glb", signal)).rejects.toMatchObject({
+      code: "workspace-file/not-regular-file",
+      message: "not a regular file",
+      detail: "symlink",
+      address: "/Users/lionad/datas",
+      targetKind: "directory",
+    });
+    expect(calls).toEqual(["datas.glb"]);
+  });
+
+  it("names the address of a dangling link", async () => {
+    const reader = createByteReader(
+      { list: () => undefined, readBytes: async () => symlinkRefusal },
+      async () => ({ absolutePath: "/Users/lionad/gone.glb", kind: "missing" }),
+    );
+
+    await expect(reader?.(sessionId, "broken.glb", signal)).rejects.toMatchObject({
+      detail: "symlink",
+      address: "/Users/lionad/gone.glb",
+      targetKind: "missing",
+    });
+  });
+
+  it("does not ask the locator about a refusal that is not a link", async () => {
+    const locate = vi.fn(async () => ({ absolutePath: "/somewhere", kind: "file" as const }));
+    const reader = createByteReader(
+      {
+        list: () => undefined,
+        readBytes: async () => ({ ok: false, error: { code: "workspace-file/too-large", message: "too large" } }),
+      },
+      locate,
+    );
+
+    await expect(reader?.(sessionId, "huge.glb", signal)).rejects.toMatchObject({ code: "workspace-file/too-large" });
+    expect(locate).not.toHaveBeenCalled();
+  });
+
+  it("keeps following an older locator that answers no kind", async () => {
+    const reader = createByteReader(
+      {
+        list: () => undefined,
+        readBytes: async (_sessionId: string, path: string) =>
+          path === "assets/model.glb" ? symlinkRefusal : { ok: true, value: { data: modelBytes } },
+      },
+      async () => ({ absolutePath: "/Users/lionad/models/model.glb" }),
+    );
+
+    await expect(reader?.(sessionId, "assets/model.glb", signal)).resolves.toEqual(modelBytes);
+  });
 });
 
 
@@ -425,6 +523,71 @@ describe("followSymlinkReader", () => {
     );
 
     await expect(reader.read("broken", { limit: 200 })).rejects.toMatchObject({ detail: "symlink" });
+  });
+
+  it("names the folder a link lands on instead of reading a path that cannot open", async () => {
+    const calls: string[] = [];
+    const reader = followSymlinkReader(
+      {
+        read: async path => {
+          calls.push(path);
+          return refused;
+        },
+      },
+      async () => ({
+        absolutePath: "/Users/lionad/datas",
+        kind: "directory",
+        workspacePath: "datas",
+        actions: [
+          { id: "open-directory", labelKey: "fsAddress.action.openDirectory", path: "/Users/lionad/datas" },
+          { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: "/Users/lionad/datas" },
+        ],
+      }),
+    );
+
+    await expect(reader.read("datas", { limit: 200 })).rejects.toMatchObject({
+      code: "workspace-file/not-regular-file",
+      message: "is a symlink",
+      detail: "symlink",
+      address: "/Users/lionad/datas",
+      targetKind: "directory",
+      workspacePath: "datas",
+      actions: [
+        { id: "open-directory", labelKey: "fsAddress.action.openDirectory", path: "/Users/lionad/datas" },
+        { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: "/Users/lionad/datas" },
+      ],
+    });
+    // The target is a folder, so there is nothing to page through.
+    expect(calls).toEqual(["datas"]);
+  });
+
+  it("names the address a dangling link points at", async () => {
+    const reader = followSymlinkReader(
+      { read: async () => refused },
+      async () => ({ absolutePath: "/Users/lionad/gone.md", kind: "missing" }),
+    );
+
+    await expect(reader.read("broken.md", { limit: 200 })).rejects.toMatchObject({
+      detail: "symlink",
+      address: "/Users/lionad/gone.md",
+      targetKind: "missing",
+    });
+  });
+
+  it("follows a link the locator confirms lands on a file", async () => {
+    const reader = followSymlinkReader(
+      {
+        read: async path =>
+          path === "CLAUDE.md"
+            ? refused
+            : { ok: true, value: { text: "# real\n", offset: 1, lines: 1, eof: true } },
+      },
+      async () => ({ absolutePath: "/Users/lionad/.claude/CLAUDE.md", kind: "file" }),
+    );
+
+    await expect(reader.read("CLAUDE.md", { limit: 200 })).resolves.toMatchObject({
+      linkTarget: "/Users/lionad/.claude/CLAUDE.md",
+    });
   });
 
   it("does not follow a refusal that is not a symbolic link", async () => {

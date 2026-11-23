@@ -53,6 +53,35 @@ describe("normalizeLocateResult", () => {
     });
   });
 
+  it("keeps the target kind and workspace spelling a host now reports", () => {
+    expect(
+      normalizeLocateResult({
+        ok: true,
+        value: {
+          ok: true,
+          located: {
+            absolutePath: "/workspace/datas",
+            symlink: true,
+            kind: "directory",
+            workspacePath: "datas",
+            actions: [
+              { id: "open-directory", labelKey: "fsAddress.action.openDirectory", path: "/workspace/datas" },
+              { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: "/workspace/datas" },
+            ],
+          },
+        },
+      }),
+    ).toEqual({
+      absolutePath: "/workspace/datas",
+      kind: "directory",
+      workspacePath: "datas",
+      actions: [
+        { id: "open-directory", labelKey: "fsAddress.action.openDirectory", path: "/workspace/datas" },
+        { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: "/workspace/datas" },
+      ],
+    });
+  });
+
   it("ignores a path that is not itself a link", () => {
     expect(normalizeLocateResult({ ok: true, located: { absolutePath: "/real", symlink: false } })).toBeUndefined();
   });
@@ -86,6 +115,27 @@ describe("createSymlinkLocator", () => {
   it("answers undefined on a host that predates locate", async () => {
     const locate = createSymlinkLocator({ fsExplorerDocuments: { open: async () => ({ ok: false }) } }, "s1");
     await expect(locate("CLAUDE.md")).resolves.toBeUndefined();
+  });
+
+  it("reveals an address through the workspace channel of the same session", async () => {
+    const reveals: unknown[] = [];
+    const locate = createSymlinkLocator(
+      {
+        fsExplorerDocuments: { open: async () => ({ ok: false }) },
+        fsExplorerWorkspace: {
+          capabilities: async () => ({ ok: true, capabilities: { fileManager: "finder", canReveal: true } }),
+          info: async () => ({ ok: false, error: { code: "not-found", message: "" } }),
+          reveal: async (request: unknown) => {
+            reveals.push(request);
+            return { ok: true };
+          },
+        },
+      },
+      "s1",
+    );
+
+    await expect(locate.reveal?.("/Users/lionad/gone.md")).resolves.toBe(true);
+    expect(reveals).toEqual([{ sessionId: "s1", path: "/Users/lionad/gone.md" }]);
   });
 });
 

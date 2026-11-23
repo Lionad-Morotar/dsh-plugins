@@ -205,7 +205,7 @@ describe("locatePath", () => {
 
     await expect(locatePath(deps(fs), { sessionId: "s1", path: "CLAUDE.md" })).resolves.toEqual({
       ok: true,
-      located: { absolutePath: "/Users/lionad/.claude/CLAUDE.md", symlink: true },
+      located: { absolutePath: "/Users/lionad/.claude/CLAUDE.md", symlink: true, kind: "file", actions: [] },
     });
     expect(fs.resolve).toHaveBeenCalledWith("CLAUDE.md", { cwd: "/workspace", signal: undefined });
     expect(fs.readText).not.toHaveBeenCalled();
@@ -215,21 +215,80 @@ describe("locatePath", () => {
     const fs = fakeFs();
     await expect(locatePath(deps(fs), { sessionId: "s1", path: "notes/a.md" })).resolves.toMatchObject({
       ok: true,
-      located: { symlink: false },
+      located: { symlink: false, kind: "file" },
     });
   });
 
-  it("refuses a link whose target is not a regular file", async () => {
-    const fs = fakeFs({ stat: vi.fn(async () => ({ version: "v1", type: "directory" })) });
-    await expect(locatePath(deps(fs), { sessionId: "s1", path: "linked-dir" })).resolves.toMatchObject({
-      ok: false,
-      error: { code: "not-regular-file" },
+  it("answers where a link to a directory lands instead of refusing it", async () => {
+    const target: FsTargetFace = { targetKey: "tk-dir", displayPath: "/workspace/data" };
+    const fs = fakeFs({
+      resolve: vi.fn(async () => target),
+      stat: vi.fn(async () => ({ version: "v1", type: "directory" as const })),
+      processPath: vi.fn(() => "/workspace/data"),
+      lstat: vi.fn(async () => ({ type: "symlink" as const })),
+    });
+
+    await expect(locatePath(deps(fs), { sessionId: "s1", path: "data-link" })).resolves.toEqual({
+      ok: true,
+      located: {
+        absolutePath: "/workspace/data",
+        symlink: true,
+        kind: "directory",
+        workspacePath: "data",
+        actions: [
+          { id: "open-directory", labelKey: "fsAddress.action.openDirectory", path: "/workspace/data" },
+          { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: "/workspace/data" },
+        ],
+      },
     });
   });
 
-  it("treats a dangling link as a missing file", async () => {
-    const fs = fakeFs({ stat: vi.fn(async () => undefined) });
-    await expect(locatePath(deps(fs), { sessionId: "s1", path: "broken" })).resolves.toMatchObject({
+  it("keeps a directory target outside the workspace without a workspace spelling", async () => {
+    const target: FsTargetFace = { targetKey: "tk-out", displayPath: "/Users/lionad/datas" };
+    const fs = fakeFs({
+      resolve: vi.fn(async () => target),
+      stat: vi.fn(async () => ({ version: "v1", type: "directory" as const })),
+      processPath: vi.fn(() => "/Users/lionad/datas"),
+      lstat: vi.fn(async () => ({ type: "symlink" as const })),
+    });
+
+    await expect(locatePath(deps(fs), { sessionId: "s1", path: "datas" })).resolves.toMatchObject({
+      ok: true,
+      located: {
+        absolutePath: "/Users/lionad/datas",
+        symlink: true,
+        kind: "directory",
+        actions: [{ id: "open-directory" }, { id: "copy-path" }],
+      },
+    });
+  });
+
+  it("answers a dangling link with the address it points at", async () => {
+    const target: FsTargetFace = { targetKey: "tk-gone", displayPath: "/Users/lionad/gone.md" };
+    const fs = fakeFs({
+      resolve: vi.fn(async () => target),
+      processPath: vi.fn(() => "/Users/lionad/gone.md"),
+      stat: vi.fn(async () => undefined),
+      lstat: vi.fn(async () => ({ type: "symlink" })),
+    });
+
+    await expect(locatePath(deps(fs), { sessionId: "s1", path: "broken" })).resolves.toEqual({
+      ok: true,
+      located: {
+        absolutePath: "/Users/lionad/gone.md",
+        symlink: true,
+        kind: "missing",
+        actions: [
+          { id: "reveal-parent", labelKey: "fsAddress.action.revealParent", path: "/Users/lionad" },
+          { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: "/Users/lionad/gone.md" },
+        ],
+      },
+    });
+  });
+
+  it("still refuses a path nothing exists at", async () => {
+    const fs = fakeFs({ stat: vi.fn(async () => undefined), lstat: vi.fn(async () => undefined) });
+    await expect(locatePath(deps(fs), { sessionId: "s1", path: "nothing" })).resolves.toMatchObject({
       ok: false,
       error: { code: "io-error" },
     });
