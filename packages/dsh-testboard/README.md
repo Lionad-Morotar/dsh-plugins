@@ -19,7 +19,7 @@
 | `GET /source?sessionId=&path=` | 一个测试文件的全文（2MB 上限，路径必须落在工作区内） |
 
 - **会话 → 工作区**：先读 live session 的 `header.cwd`，再退回 `sessionPersistence.stat`，结果过一遍 `realpath`。两边都没有 cwd 时返回「未知工作区」，不回落到进程 cwd——否则看板会显示另一个项目的测试。
-- **跑测试**：走宿主的 `subprocess` 服务，argv 数组、无 shell、带 `AbortSignal` 与 `graceMs`。用工作区自己的二进制：根目录有就用根的，根没有就用任一声明 vitest 的成员包自己的（pnpm 把成员的二进制装在成员里，根只查自己的会误报）。都没装才报 `no-vitest`，不会拿本仓的副本去跑别人的项目。
+- **跑测试**：走宿主的 `subprocess` 服务，argv 数组、无 shell、带 `AbortSignal` 与 `graceMs`。用工作区自己的二进制：根目录有就用根的，根没有就用任一声明 vitest 的成员包自己的（pnpm 把成员的二进制装在成员里，根只查自己的会误报）。两种运行器都没有才报 `no-runner`，不会拿本仓的副本去跑别人的项目。Go 侧的探测与调度见下节。
 - **单仓与 monorepo**：工作区根有 vitest 配置时就是一条 `<工作区>/node_modules/.bin/vitest run [file] --reporter=verbose --reporter=json --outputFile <tmp>`。根没有配置时，成员清单读 `pnpm-workspace.yaml` 的 `packages` globs（pnpm 自己装包也读这份，字面条目、`*`、`**` 与 `!` 排除都支持；没有 yaml 回落 `packages/*`），其中声明 vitest 的包（配置或 `test` 脚本）改用一个临时根配置 `test.projects` 指向，让每个包在自己的配置与环境里跑，vitest 汇总成一份 JSON。发现过程不跟 symlink、不进点目录与 `node_modules`：参考checkout 与 worktree 副本不是这个仓库的测试集。不能在工作区根裸跑 `vitest run`：那会走进 `.claude/worktrees`、`zRefs` 这类目录，跑到的不是这个仓库的测试集。单文件落在某个成员内时直接在该成员的 cwd 下跑、用它自己的二进制与配置，位置参数写成包内相对路径（`test/x.test.ts`）：vitest 拿位置参数去匹配这个 project 自己收集到的文件，那些名字相对于配置的 root，工作区相对的写法一个也匹配不上，结局是「没跑到任何用例」。嵌套成员（`frontend/sso/packages/sdk` 在 `frontend/sso` 内）按最长前缀归到内层。
 - **逐用例增量**：`verbose` reporter 逐条打印，引擎按 200ms 轮询 `subprocess` 的 offset 读，把新增的 stdout 折进状态，所以轮询方在进程结束前就能看到用例一条条落地。`json` reporter 在结束时写文件，是最终快照的权威来源（它带状态与失败信息，人类可读行不带）。
 - **运行中的看板只看本轮**：客户端在 `phase: running` 时不再画上一次的 snapshot，而是把 `run.cases` 折成一份「活快照」（`src/client/live.ts`）：用例按到达顺序分进 `packages/<name>/`，文件在它的第一个用例落地时出现，行随用例增长，目录的失败数只算本轮已经发生的失败。所以「运行中」屏幕上没有一个数字来自上一轮：上一轮的 `N 个失败`、那种整列红字、以及历史选择器里带失败数的条目，都在按下运行时消失。全量运行重建整棵树；文件级重跑是补丁（见下一条），被重跑的那一行从零重新长出，其余行不动。行序在运行中按到达顺序，不套用「失败优先 / 耗时优先」：本轮耗时还在长、失败还在发生，按会变的数字排序会让列表每次轮询都重排，等落定后再按读者选的规则排。
@@ -31,7 +31,20 @@
 - **跑空了会有话说**：一轮结束时报告没覆盖它的范围，看板不换掉自己，而是在「上次运行」行下面多出一行红字，写宿主给的原因（`vitest reported no test results for packages/...`，或崩溃时的 stderr 尾巴），超长可滚而不是把行往下推；「运行全部」同时保持可用，因为出错不是终点，改完原因可以直接再跑。图表与「上次运行」行这时仍讲上一轮真正落地的读数：它们和屏幕上的行是同一份东西。
 - **历史运行**：页头与图表之间有一条「测试数据」选择器，列出缓存里每一轮（时间、用例数、失败数、是否文件级补跑），默认「最新运行」。运行中这条选择器不消失也不搬家，而是禁用并显示 `运行中`：屏幕上只有当前这一轮，没有别的读数可切，同时它带着的那些上一轮失败数也一起不在场。选一轮就从磁盘读那一轮，而不是把旧结果伪装成最新；运行全部或重跑文件会先回到最新读数。缓存里覆盖零个文件的记录（旧版本留下的、或外部导入的空报告）读取时按坏文件处理：不进选择器、不当最新结果、按 id 也读不出来，否则选中它就是一块空面板。面板挂载、运行结束与窗口重新获得焦点时刷新列表，所以在终端或 agent 里跑完的测试，切回面板就能看到。
 - **按会话记住看板位置**：宿主切换会话标签时会卸载整个视图，所以选中的历史运行、筛选、搜索、排序、选中的文件/用例、展开的文件与折叠的目录记在视图工厂闭包的 per-session 记录里（`view-memory.ts`），切到别的标签再回来仍停在原来的读数上；两个会话各记各的。记下的历史运行若已从缓存里消失，按 `run-missing` 回退一次「最新运行」；记录只在内存里，页面重载从最新运行开始。
-- **外部报告导入**：任何测试进程只要把 vitest JSON reporter 写到 `<workspace>/logs/testboard/*.vitest.json`，面板读取状态或历史时就会把它导成一条缓存运行（失败改名 `.bad`，成功后改名 `.imported`，不会重复导入）。一份报告覆盖的文件会替换旧读数，没覆盖的文件保留上一轮，所以 affected-only 的 `pnpm test` 也能作为补丁落进看板；例如 `pnpm exec vitest run --reporter=json --outputFile=logs/testboard/manual.vitest.json`。报告时间戳只到文件级，逐用例时刻按文件开始时间加用例耗时顺序重建。
+- **外部报告导入**：任何测试进程只要把 vitest JSON reporter 写到 `<workspace>/logs/testboard/*.vitest.json`，面板读取状态或历史时就会把它导成一条缓存运行（失败改名 `.bad`，成功后改名 `.imported`，不会重复导入）。一份报告覆盖的文件会替换旧读数，没覆盖的文件保留上一轮，所以 affected-only 的 `pnpm test` 也能作为补丁落进看板；例如 `pnpm exec vitest run --reporter=json --outputFile=logs/testboard/manual.vitest.json`。报告时间戳只到文件级，逐用例时刻按文件开始时间加用例耗时顺序重建。Go 报告同一机制，后缀见下节。
+
+### 混合工作区与 Go runner
+
+- **探测**：闸门与计划共用 `resolveRunners`，同时回答「有没有 vitest」与「有没有 Go」。Go 需要两件事同时成立：PATH 上有 `go`（解析成绝对路径再交给 `subprocess`，不假设宿主能解析裸 `go`），且工作区在 `go.work` 的 `use` 列表里声明了模块、或根本身有 `go.mod`。只有 `go.mod` 而没有 `go` 不是运行器。
+- **计划**：全量运行每个 runner 一份计划、每个 Go 模块一份；Go 全量是模块根 cwd 下的 `go test -json ./...`，与仓库自己的门禁同一条命令。文件级运行只分派给一个 runner：显式声明 vitest 的成员优先，其次 Go 模块，Go-only 工作区拒绝模块外的文件。
+- **单文件重跑**：`go test` 没有文件过滤，所以跑该文件所在包（`.` 作位置参数）并把 `-run` 收窄到文件内 `func Test|Fuzz|Benchmark` 声明的锚定并集；声明的扫描规则与解析器的声明表同源。聚合仍然只有该文件那一行被换掉（见上面的补丁语义）。
+- **test2json 映射**：包 import path 走两层映射落到行——模块路径取 `go.mod` 首行的 module，剥掉前缀后拼模块根得到包目录；每个包扫一次 `_test.go` 的 `func Test...` 声明建「测试名 → 文件」，子测试按全名入行、归父函数的文件，父测试的聚合事件剔除不双计。失败行号优先取 output 事件里的 `file:line:`（比 vitest 的标题反查更准），没有时才用声明行。声明表扫不到的用例仍保留读数，落 `<包目录>/unknown_test.go` 行 0，那份文件打不开源码。
+- **报告来源**：`go test -json` 的事件流就是报告，权威结果取自收集到的 stdout 原文；vitest 仍以结束时写出的 json 文件为准。两侧共用同一套活事件与落定快照形状，`statusSource` 为 `go`。
+- **编译失败**：一个包编译不过时 `go test -json ./...` 不会中断其余包，所以失败包以 `FailedBuild` 记进 `run.message`（带包 import path 与编译器输出），其余包的读数保留；全部包都编译失败也算一次读数，不是空套件。
+- **混合一轮**：两条腿并行 spawn（wall time 取较慢的一侧，不叠加），一个 `AbortController` 广播取消；运行中的用例按完成时刻合成一条时间线、完成文件数取并集，落定时按包名折叠两份快照、`statusSource` 记 `mixed`。一侧崩溃或缺报告时按 partial 收尾并保住另一侧的读数。
+- **导入**：`go test -json` 的原文（JSON-lines，不是数组）落到 `<workspace>/logs/testboard/*.go.json` 即被导入，改名与补丁规则同 vitest；导入的轮次没有时间戳，逐用例时刻按文件耗时累加回退。
+- **缓存**：`go test` 的缓存按内容寻址，命中时回放完整事件流，所以不需要 `-count=1`；代价是同一份代码重跑的单文件行与上次逐字节相同，看板读不出「重跑过」，但其余行同样不动。
+- **GOTOOLCHAIN**：继承环境（默认 auto），与终端里跑 `go test` 一致，不替读者改工具链语义。
 
 ### monorepo 内的目录树分组
 
@@ -85,7 +98,7 @@
 | `lib/client.js` | 浏览器半，CJS 包在 ModuleLoader factory 里 |
 | `lib/client.editor.js` | 懒 chunk：CodeMirror 与高亮代码视图 |
 
-启动包有 95KB 预算（gzip 后约 25.1KB，实测 91,147 B）。这条线抬过八次，都是因为面板不再是原型：40KB 时是分栏、键盘与拖拽落地，64KB 时是运行头、面积图与动效层成为启动代码，72KB 时是右键菜单与引用通道（输入框可能在首帧就持有 chip，source 必须从首帧注册），76KB 时是目录折叠（折叠集合、可见行推导与选中迁移都在首帧），80KB 时是目录树与堆叠吞吐图同处一个启动包（树渲染、折叠状态与图例/悬停读数都在首帧），84KB 时是历史运行选择器（缓存摘要、切换读数与外部报告入口常在首帧），88KB 时是失败日志区成为面板的常驻滚动区（用例块可收缩、长日志在自身上限内滚动、源码区先于日志让路的收缩权重都在首帧），95KB 时是共享 resize 接入器随首帧手柄进入启动包，约增加 5KB。真正要守的是 CodeMirror 不进启动包，那条断言还在。
+启动包有 95KB 预算（gzip 后约 25.6KB，实测 92,668 B）。这条线抬过八次，都是因为面板不再是原型：40KB 时是分栏、键盘与拖拽落地，64KB 时是运行头、面积图与动效层成为启动代码，72KB 时是右键菜单与引用通道（输入框可能在首帧就持有 chip，source 必须从首帧注册），76KB 时是目录折叠（折叠集合、可见行推导与选中迁移都在首帧），80KB 时是目录树与堆叠吞吐图同处一个启动包（树渲染、折叠状态与图例/悬停读数都在首帧），84KB 时是历史运行选择器（缓存摘要、切换读数与外部报告入口常在首帧），88KB 时是失败日志区成为面板的常驻滚动区（用例块可收缩、长日志在自身上限内滚动、源码区先于日志让路的收缩权重都在首帧），95KB 时是共享 resize 接入器随首帧手柄进入启动包，约增加 5KB。真正要守的是 CodeMirror 不进启动包，那条断言还在。
 
 `src/client/data/snapshot.json` 与 `sources.json` 由 `scripts/snapshot.mjs` 扫描本仓 `packages/*/test/**/*.test.{ts,tsx}` 生成。它们现在只服务两处：预览页的 fixture runtime，以及测试语料。线上看板不读它们。
 
@@ -142,13 +155,15 @@ node scripts/preview.mjs --out ../../temp/testboard-preview
 ## 已知边界
 
 - **不落盘**：结果只在宿主内存里，宿主重启后是空态。
-- **只支持 vitest 工作区**：二进制取根目录或任一成员包的 `node_modules/.bin/vitest`，都没装才报 `no-vitest`。
-- **左栏分组仍按 `packages/<name>/` 形状**：`packageNameOf` 是客户端与宿主共用的纯函数，只认这一种前缀；其他布局（如 `frontend/*`）的文件落进根组 `.`，目录树用完整路径展开，功能不受影响但不会按成员包分组。把分组也改成布局感知需要让 wire 与缓存携带成员目录表，是显示设计的变更，留待单独决策。
+- **运行器限 vitest 与 Go**：vitest 取根目录或任一成员包的 `node_modules/.bin/vitest`，Go 要求 PATH 上有 `go` 且工作区有 `go.work` 的 `use` 模块或根 `go.mod`；两样都没有才报 `no-runner`。其他框架不在探测范围。
+- **左栏分组仍按 `packages/<name>/` 形状**：`packageNameOf` 是客户端与宿主共用的纯函数，只认这一种前缀；其他布局（`frontend/*`、`backend/*`）的文件落进根组 `.`，目录树用完整路径展开，功能不受影响但不会按成员包或 Go 模块分组。把分组也改成布局感知需要让 wire 与缓存携带成员目录表，是显示设计的变更，留待单独决策。
+- **go.work 多模块只并行不编排**：每个 `use` 模块一份计划、并行跑并合并快照；模块之间没有依赖调度，某个模块起不来时失败消息只写 `go test`，不区分是哪个模块。
+- **Go 侧不执行 bench 与 fuzz**：声明表会识别 `Benchmark`/`Fuzz` 名（单文件重跑的过滤集会包含它们），但常规 `go test` 不跑 bench、fuzz 只跑种子用例；覆盖率与 `golangci-lint` 也不在范围内。
 - **无 fixing 事件**：线上只有 `running` / `N 个失败` / `重跑中` / `测试完成` 四种叙事，`fixing` 仅存在于预览 demo。
 - **位置参数跟着配置的 root 走**：包内单文件用包内相对路径，前提是该包的 vitest 配置把 root 定在包目录（默认如此）。配置把 root 挪到子目录时位置参数仍然匹配不上，这一轮的结局是「没跑到任何用例」的红字加一块原样的看板，而不是空面板。
 - **彩色 verbose 输出拿不到 project 名字**：行首的 `|名字|` 是 reporter 不启用颜色时的写法；一旦 `FORCE_COLOR` 之类的环境让 reporter 上色，名字会变成一个背景色块，文本里认不出来，活路径就退回「从计划给的 root 打印」的假设。落定后的报告带绝对路径，因此只影响运行中那几秒的分组，不影响最终结果。
 - **语法高亮只覆盖 JavaScript/TypeScript 家族**（`.ts`/`.tsx`/`.js`/`.jsx`）。
-- **单文件运行是文件级**：用例级需要 reporter 不提供的名称过滤，本轮不做。
+- **单文件运行是文件级**（两种 runner 都一样）：vitest 与 `go test` 都没有用例级重跑所需的名称过滤入口，行是文件，重跑按文件分派。
 - **目录树不是标准 ARIA tree**：目录标题是 listbox 里的普通 `div` 加一个非 option 的 `button`，`aria-expanded` 落在 toggle 上，listbox 本身仍只认文件行与用例行。折叠目前只支持指针，键盘不参与：toggle 不设 `tabIndex`，因为焦点归 listbox，一个可聚焦的标题会把方向键从列表手里抢走。升级成 `role="tree"` / `treeitem` 并给折叠配键盘入口留待后续，那会同时改动导航模型与 listbox 的角色契约。
 - `pnpm-lock.yaml` 只手工补了本包的 importer（最小差集）：`@codemirror/*` 是构建期 devDependencies，已打进 `lib/`，宿主安装不需要它们；workspace 里 `dsh-jump` submodule 的 importer 本就缺失，`pnpm install --frozen-lockfile` 目前会因它报错，与本包无关。
 

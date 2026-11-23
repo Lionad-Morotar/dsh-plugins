@@ -23,8 +23,8 @@ import type { Context } from "@deepseek-ai/cordis";
 import { createRunEngine, type SubprocessLike } from "./host/run-engine.ts";
 import { createResultsStore } from "./host/results-store.ts";
 import { importReports } from "./host/report-import.ts";
-import { planVitestRun } from "./host/run-plan.ts";
-import { resolveVitestBinary } from "./host/workspace-packages.ts";
+import { planRuns } from "./host/run-plan.ts";
+import { resolveRunners } from "./host/runners.ts";
 import { createSelectedStateReader, createStateReader } from "./host/state-reader.ts";
 import { registerTestboardRoutes, type TestboardRouteDeps, type WebServerFace } from "./host/routes.ts";
 import {
@@ -95,18 +95,19 @@ function whenWebServer(host: HostContext, register: (webServer: WebServerFace) =
 }
 
 /**
- * Whether a workspace has a vitest to run.
+ * Whether a workspace has anything this board can run.
  *
  * Checked before spawning so the board can say "no runner in this workspace"
- * instead of surfacing a spawn failure. The binary is what actually gets
- * executed, so its presence is the honest test — at the root or in any member,
- * because pnpm installs a member's binary in the member.
+ * instead of surfacing a spawn failure. Both runners are probed the same way
+ * their plans would be: a vitest binary (root or member) and, for Go, a module
+ * plus a `go` on PATH. A `go.mod` alone is not a runner.
  *
  * @param workspace - canonical workspace path.
- * @returns true when a local binary exists.
+ * @returns true when at least one runner exists.
  */
-async function hasVitest(workspace: string): Promise<boolean> {
-  return (await resolveVitestBinary(workspace)) !== undefined;
+async function hasRunner(workspace: string): Promise<boolean> {
+  const runners = await resolveRunners(workspace);
+  return runners.vitest !== undefined || runners.go !== undefined;
 }
 
 /**
@@ -212,7 +213,7 @@ export function apply(ctx: Context): void {
         spawn: () => ({ done: Promise.reject(new Error("no subprocess service")), collected: {} }),
       },
       fileTextOf: (workspace, path) => readWorkspaceFileSync(workspace, path),
-      plan: planVitestRun,
+      plan: planRuns,
       // A file-scoped run patches a board. This process may have none of its own
       // (a restart, or a session opened on a workspace nobody ran here yet), and
       // the newest cached result is the board the reader is looking at.
@@ -250,7 +251,7 @@ export function apply(ctx: Context): void {
 
     async function startRun(workspace: string, scope: RunScope): Promise<WireRunStartResponse> {
       if (subprocess === undefined) return { ok: false, error: "no-subprocess" };
-      if (!(await hasVitest(workspace))) return { ok: false, error: "no-vitest" };
+      if (!(await hasRunner(workspace))) return { ok: false, error: "no-runner" };
       const started = engine.start(workspace, scope);
       return started.ok ? { ok: true, runId: started.runId } : started;
     }

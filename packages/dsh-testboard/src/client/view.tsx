@@ -122,7 +122,7 @@ export interface TestboardViewStrings extends DetailPaneStrings {
   readonly noSession: string;
   readonly errorNoSession: string;
   readonly errorUnknownWorkspace: string;
-  readonly errorNoVitest: string;
+  readonly errorNoRunner: string;
   readonly errorNoSubprocess: string;
   readonly errorBusy: string;
   readonly errorBadScope: string;
@@ -241,8 +241,8 @@ function errorText(error: TestboardError, strings: TestboardViewStrings): string
       return strings.errorNoSession;
     case "unknown-workspace":
       return strings.errorUnknownWorkspace;
-    case "no-vitest":
-      return strings.errorNoVitest;
+    case "no-runner":
+      return strings.errorNoRunner;
     case "no-subprocess":
       return strings.errorNoSubprocess;
     case "busy":
@@ -948,7 +948,7 @@ export function createTestboardView(options: TestboardViewOptions): (props: Conv
     /**
      * Ask the host to run something.
      *
-     * A refusal is shown rather than swallowed: `busy` and `no-vitest` are the
+     * A refusal is shown rather than swallowed: `busy` and `no-runner` are the
      * two a reader can act on, and a click that silently did nothing would look
      * like a broken button.
      */

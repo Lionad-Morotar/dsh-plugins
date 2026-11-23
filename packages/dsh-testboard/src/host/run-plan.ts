@@ -28,6 +28,14 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
 import type { RunScope } from "../shared.ts";
+import {
+  goRunnerPlan,
+  resolveRunners,
+  selectRunners,
+  vitestRunner,
+  type ResolvedRunners,
+  type RunnerPlan,
+} from "./runners.ts";
 import { buildVitestArgv } from "./vitest.ts";
 import {
   configOf,
@@ -232,4 +240,50 @@ export async function planVitestRun(input: PlanInput): Promise<PlannedRun> {
   // One config at the workspace root: the reporter already prints paths relative
   // to the workspace, which is the board's own vocabulary.
   return { argv: buildVitestArgv({ workspace, scope, outputFile }), cwd: workspace, livePaths: { root: "", projects: [] } };
+}
+
+/**
+ * Plan one round across every runner the workspace has.
+ *
+ * A full run returns one plan per runner and, for a multi-module Go workspace,
+ * one per module: the run layer spawns them all and merges, which is why this
+ * answers a list rather than THE process. A file run dispatches to exactly one
+ * runner, because a rerun is a patch to one row and owes nothing to the other
+ * side of the repository; an empty list means no runner owns the request.
+ *
+ * `planVitestRun` is still the single source of the vitest layout decision; this
+ * function only decides whether vitest runs at all and wraps its answer in the
+ * seam.
+ * @param input - the workspace, scope and report path.
+ * @param options - an environment override for the runner probe.
+ * @returns the plans to execute, in runner order.
+ */
+export async function planRuns(
+  input: PlanInput,
+  options: { readonly env?: NodeJS.ProcessEnv } = {},
+): Promise<RunnerPlan[]> {
+  return planRunsWith(input, await resolveRunners(input.workspace, options));
+}
+
+/**
+ * Plan a round against runners that were already resolved.
+ *
+ * The gate resolves them once to answer "is there anything to run"; passing that
+ * answer here keeps a start request from probing the workspace twice.
+ * @param input - the workspace, scope and report path.
+ * @param runners - the workspace's resolved runners.
+ * @returns the plans to execute, in runner order.
+ */
+export async function planRunsWith(input: PlanInput, runners: ResolvedRunners): Promise<RunnerPlan[]> {
+  const plans: RunnerPlan[] = [];
+  for (const selection of selectRunners(runners, input.scope, input.workspace)) {
+    if (selection.runner === "vitest") {
+      plans.push(vitestRunner(await planVitestRun(input)));
+      continue;
+    }
+    for (const module of selection.modules) {
+      plans.push(await goRunnerPlan({ workspace: input.workspace, scope: input.scope, module, config: selection.config }));
+    }
+  }
+  return plans;
 }

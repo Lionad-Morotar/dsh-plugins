@@ -215,7 +215,7 @@ export function apply(ctx: TestboardClientContext): () => void {
       noSession: t("testboard.noSession"),
       errorNoSession: t("testboard.errorNoSession"),
       errorUnknownWorkspace: t("testboard.errorUnknownWorkspace"),
-      errorNoVitest: t("testboard.errorNoVitest"),
+      errorNoRunner: t("testboard.errorNoRunner"),
       errorNoSubprocess: t("testboard.errorNoSubprocess"),
       errorBusy: t("testboard.errorBusy"),
       errorBadScope: t("testboard.errorBadScope"),

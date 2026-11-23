@@ -122,9 +122,12 @@ export function liveSnapshotOf(run: RunProgress, settled: TestSnapshot | undefin
 
   return {
     // The live board never leaves the browser, so it borrows the settled
-    // snapshot's format version rather than claiming one of its own.
+    // snapshot's format version and source rather than claiming ones of its own.
+    // The source is the last settled reading's: a run in flight does not say
+    // which runners it covers, and the previous board is the only evidence the
+    // client has.
     version: settled?.version ?? 1,
-    statusSource: "vitest",
+    statusSource: settled?.statusSource ?? "vitest",
     packages: groupFiles(files),
   };
 }
