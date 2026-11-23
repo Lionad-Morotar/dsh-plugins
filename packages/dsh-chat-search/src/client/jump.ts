@@ -254,8 +254,12 @@ export function createJumper(deps: JumperDeps = {}): {
       let focus: Element | null = null;
       for (const { port, x, y } of ports) {
         if (ticket !== generation) return false;
-        const EventCtor = port.ownerDocument.defaultView?.KeyboardEvent ?? KeyboardEvent;
-        port.dispatchEvent(new EventCtor("keydown", { key: "PageDown", bubbles: false }));
+        // Signal reader intent via `beforematch` rather than a synthetic
+        // `PageDown` keydown: a non-bubbling keydown still runs through window
+        // capture listeners, where dsh-better-keybindings intercepts PageDown
+        // and starts an unreleased continuous cruise scroll.
+        const EventCtor = port.ownerDocument.defaultView?.Event ?? Event;
+        port.dispatchEvent(new EventCtor("beforematch", { bubbles: false }));
         const rect = focus === null ? rangeRect(range) : focus.getBoundingClientRect();
         if (rect === null) return false;
         const bounds = port.getBoundingClientRect();
