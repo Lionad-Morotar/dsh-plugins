@@ -9,8 +9,13 @@
  * request may never overwrite a newer draft, and a write is authorized by the
  * version the text was read at rather than by time.
  */
+import type { AddressAction } from "dsh-fs-address/actions.ts";
+import type { TargetKind } from "dsh-fs-address/kind.ts";
+
 import { DOCUMENTS_SERVICE } from "../shared.ts";
-import type { SymlinkLocator } from "./preview.ts";
+
+import { createWorkspaceClient, type WorkspaceContextLike } from "./workspace-face.ts";
+import { readAddressActions } from "./wire.ts";
 
 /** A failure the session can paint, after transport envelopes are gone. */
 export interface DocumentError {
@@ -360,49 +365,117 @@ export function createRpcDocumentsFace(call: DocumentsRpcCall): DocumentsFace {
 }
 
 /**
- * Fold one `locate` answer down to the canonical path it names.
+ * One located address, with the facts the failure state names.
+ *
+ * Optional members keep an older host's answer assignable: a `locate` that only
+ * knows the canonical path reads as "kind unknown", and the preview keeps the
+ * refusal it always had instead of guessing what the link points at.
+ */
+export interface LocatedAddress {
+  readonly absolutePath: string;
+  readonly kind?: TargetKind;
+  /** Workspace spelling of the address, when it resolves inside the root. */
+  readonly workspacePath?: string;
+  /** Recovery moves the address policy offers, in contract order. */
+  readonly actions?: readonly AddressAction[];
+  /**
+   * The host refused the target for sitting outside the workspace.
+   *
+   * The address is carried for display only: a reader must not ask the file
+   * service for it and expect bytes, because the boundary is the answer.
+   */
+  readonly outside?: boolean;
+}
+
+/**
+ * The pane's session-bound handle on file addresses.
+ *
+ * The document channel answers where a link lands; the workspace channel is the
+ * only way to show that real place on the desktop. Both are the same session's
+ * address facts, so they ride one handle. It stays callable so the reader keeps
+ * the narrow locator seam it always had.
+ */
+export interface AddressLocator {
+  (path: string, signal?: AbortSignal): Promise<LocatedAddress | undefined> | LocatedAddress | undefined;
+  /** Ask the desktop file manager to show one absolute path. */
+  readonly reveal?: (path: string) => Promise<boolean>;
+}
+
+/**
+ * Fold one `locate` answer down to the address it names.
  *
  * The generated Remote wraps the endpoint result in `{ok, value}`; a test double
  * hands the result over directly. Anything that is not a followed path — a
- * refusal, a dangling link, a host that predates the endpoint — reads as absent,
- * because the caller already holds the refusal it will show instead.
+ * refusal, a host that predates the endpoint — reads as absent, because the
+ * caller already holds the refusal it will show instead.
  * @param response - whatever `locate` resolved to.
- * @returns the canonical path, or undefined when the answer carries none.
+ * @returns the address and its facts, or undefined when the answer carries none.
  */
-export function normalizeLocateResult(response: unknown): { readonly absolutePath: string } | undefined {
+function targetKindOfWire(value: unknown): TargetKind | undefined {
+  if (value === "file" || value === "directory" || value === "missing" || value === "other") return value;
+  return undefined;
+}
+
+export function normalizeLocateResult(response: unknown): LocatedAddress | undefined {
   const outer = isRecord(response) ? response : undefined;
   if (outer === undefined || outer.ok === false) return undefined;
   const inner = outer.ok === true && "value" in outer ? outer.value : response;
   const result = isRecord(inner) ? inner : undefined;
-  if (result === undefined || result.ok === false) return undefined;
+  if (result === undefined) return undefined;
+  if (result.ok === false) {
+    // A boundary refusal is still an answer: the panel must say the link points
+    // outside the workspace. Returning undefined here would let the caller fall
+    // back to the original refusal, which explains the link but not the reason.
+    const refusal = isRecord(result.refusal) ? result.refusal : undefined;
+    if (refusal === undefined) return undefined;
+    const kind = targetKindOfWire(refusal.kind);
+    if (typeof refusal.address !== "string" || refusal.address === "" || kind === undefined) return undefined;
+    return { absolutePath: refusal.address, kind, outside: true };
+  }
   const located = isRecord(result.located) ? result.located : undefined;
   if (located === undefined || located.symlink === false) return undefined;
-  return typeof located.absolutePath === "string" && located.absolutePath !== ""
-    ? { absolutePath: located.absolutePath }
-    : undefined;
+  if (typeof located.absolutePath !== "string" || located.absolutePath === "") return undefined;
+  const kind = targetKindOfWire(located.kind);
+  const workspacePath = typeof located.workspacePath === "string" ? located.workspacePath : undefined;
+  const actions = readAddressActions(located.actions);
+  return {
+    absolutePath: located.absolutePath,
+    ...(kind === undefined ? {} : { kind }),
+    ...(workspacePath === undefined ? {} : { workspacePath }),
+    ...(actions.length === 0 ? {} : { actions }),
+  };
 }
 
 /**
  * Bind a symlink locator to the host document channel.
  *
  * A host without `locate` answers undefined, which leaves the preview on the
- * refusal the workspace service already gave it.
+ * refusal the workspace service already gave it. The reveal half is bound to the
+ * same session, so a broken link can show its real place on the desktop even
+ * though there are no bytes to preview.
  * @param ctx - client context carrying the Remote carrier.
  * @param sessionId - the session whose working directory the path is relative to.
- * @returns the locator the preview reader follows a refused link through.
+ * @returns the handle the preview reader follows a refused link through.
  */
-export function createSymlinkLocator(ctx: DocumentsContextLike, sessionId: string): SymlinkLocator {
+export function createSymlinkLocator(
+  ctx: DocumentsContextLike & WorkspaceContextLike,
+  sessionId: string,
+): AddressLocator {
   const resolve = createDocumentsResolver(ctx);
-  return async (path, signal) => {
+  const workspace = createWorkspaceClient(ctx);
+  const locate = async (path: string, signal?: AbortSignal): Promise<LocatedAddress | undefined> => {
     const face = resolve();
-    const locate = face?.locate;
-    if (typeof locate !== "function") return undefined;
+    const method = face?.locate;
+    if (typeof method !== "function") return undefined;
     try {
-      return normalizeLocateResult(await locate.call(face, { sessionId, path }, signal));
+      return normalizeLocateResult(await method.call(face, { sessionId, path }, signal));
     } catch {
       return undefined;
     }
   };
+  return Object.assign(locate, {
+    reveal: (path: string) => workspace.reveal(sessionId, path).then(outcome => outcome.ok),
+  });
 }
 
 

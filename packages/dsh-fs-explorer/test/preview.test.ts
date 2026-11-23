@@ -289,6 +289,35 @@ describe("classifyPreviewFailure", () => {
     expect(classifyPreviewFailure(new Error("something odd")).kind).toBe("unknown");
   });
 
+  it("carries the address facts a refusal named", () => {
+    const failure = classifyPreviewFailure({
+      code: "workspace-file/not-regular-file",
+      message: "is a symlink",
+      detail: "symlink",
+      address: "/Users/lionad/datas",
+      targetKind: "directory",
+      workspacePath: "datas",
+      actions: [
+        { id: "open-directory", labelKey: "fsAddress.action.openDirectory", path: "/Users/lionad/datas" },
+        { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: "/Users/lionad/datas" },
+      ],
+    });
+
+    expect(failure).toMatchObject({
+      kind: "symlink",
+      address: "/Users/lionad/datas",
+      targetKind: "directory",
+      workspacePath: "datas",
+      actions: [
+        { id: "open-directory", labelKey: "fsAddress.action.openDirectory", path: "/Users/lionad/datas" },
+        { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: "/Users/lionad/datas" },
+      ],
+    });
+    expect(classifyPreviewFailure({ code: "workspace-file/not-regular-file", detail: "symlink" })).not.toHaveProperty(
+      "address",
+    );
+  });
+
   it("separates the commit-only refusals from working-tree failures", () => {
     expect(classifyPreviewFailure({ code: "git/submodule", message: "这是一个子模块，没有可预览的文本内容" }).kind).toBe("submodule");
     expect(classifyPreviewFailure({ code: "git/binary", message: "该提交版本中的文件是二进制，无法预览" }).kind).toBe("commit-binary");

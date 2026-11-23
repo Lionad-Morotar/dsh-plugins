@@ -26,6 +26,7 @@ import { claimedExtensions, familiesFor, familyOf, type PreviewFamily } from "ds
 import { insertStyles } from "dsh-preview-viewers/styles.ts";
 
 import { registerBetterSidebarViewers } from "./better-sidebar.ts";
+import { createFollowingReader, createPreviewLocator } from "./locate.ts";
 import { dictionaries, LOCALE_NAMESPACE } from "./locale.ts";
 import type { PreviewContext, ReadFile } from "./runtime.ts";
 
@@ -113,31 +114,17 @@ const ID_PREFIX = "dsh-preview-more/";
  *
  * The service refuses a complete read past its cap rather than truncating, so an
  * oversized model surfaces as the body's failure state instead of a half-parsed
- * mesh.
+ * mesh. It also refuses every final symbolic link; that refusal is retried at
+ * the link's real target through this plugin's host endpoint, because a model
+ * linked from a shared folder is the file the reader asked to see.
  * @param ctx - client plugin context carrying the workspace reader.
  * @returns the reader.
  */
 function createReader(ctx: PreviewContext): ReadFile {
-  return async (sessionId, path, signal) => {
-    const result = await ctx.remote.workspaceFiles.readBytes(sessionId, path, {}, signal);
-    if (!result.ok) throw new Error("read failed: " + describe(result.error), { cause: result.error });
-    return result.value.data;
-  };
-}
-
-/**
- * One-line description of a wire failure.
- * @param error - the error payload the service returned.
- * @returns a message safe to render.
- */
-function describe(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "string") return error;
-  if (error !== null && typeof error === "object") {
-    const code = (error as { code?: unknown }).code;
-    if (typeof code === "string") return code;
-  }
-  return "unknown error";
+  return createFollowingReader({
+    readBytes: (sessionId, path, signal) => ctx.remote.workspaceFiles.readBytes(sessionId, path, {}, signal),
+    locate: createPreviewLocator(ctx),
+  });
 }
 
 /**

@@ -62,6 +62,15 @@ export type RowAction =
       readonly surface: "plugins" | "settings" | "shortcuts" | "sidebar" | "files" | "terminal" | "browser";
     }
   | { readonly kind: "toggle-theme" }
+  /**
+   * Reload the page the panel is drawn in.
+   *
+   * This one exists for the shipped-plugin case: `lib/` is a build product
+   * served to an already-open window, and a host restart does not necessarily
+   * hand that window a new bundle. The reader needs their own trigger, and the
+   * panel is the one entry point that needs no chord to be bound first.
+   */
+  | { readonly kind: "reload-page" }
   /** Run one shortcuts-catalog command the default catalogue does not cover. */
   | { readonly kind: "invoke-shortcut"; readonly id: string }
   /** Open the git workbench on one commit's detail (`commit:<hash>` focus). */

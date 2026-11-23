@@ -39,7 +39,12 @@ interface Recorded {
  * `extensions`, a duplicate id) fails here the same way.
  * @returns the context plus the registration log.
  */
-function fakeContext(): { ctx: never; log: Recorded[]; run: () => void; teardown: () => void } {
+function fakeContext(
+  options: {
+    readonly readBytes?: ReturnType<typeof vi.fn>;
+    readonly get?: (name: string) => unknown;
+  } = {},
+): { ctx: never; log: Recorded[]; run: () => void; teardown: () => void } {
   const log: Recorded[] = [];
   const effects: Array<() => void> = [];
   const track = (kind: Recorded["kind"], value: Record<string, unknown>): (() => void) => {
@@ -84,7 +89,8 @@ function fakeContext(): { ctx: never; log: Recorded[]; run: () => void; teardown
       },
       register: (definition: Record<string, unknown>, body: unknown) => track("body", { ...definition, body }),
     },
-    remote: { workspaceFiles: { readBytes: vi.fn() } },
+    remote: { workspaceFiles: { readBytes: options.readBytes ?? vi.fn() } },
+    get: options.get,
     inject: (_deps: readonly string[], callback: (scope: { get: () => undefined }) => undefined) => {
       track("inject", { deps: _deps });
       return callback({ get: () => undefined });
@@ -204,6 +210,36 @@ describe("client entry", () => {
       clientPlugin.apply(ctx);
       teardown();
     }).not.toThrow();
+  });
+
+  it("hands the bodies a reader that follows a refused link", async () => {
+    const bytes = new Uint8Array([7, 8, 9]);
+    const refusal = Object.assign(new Error('"scene.glb" is a symlink'), {
+      code: "workspace-file/not-regular-file",
+      details: { path: "scene.glb", kind: "symlink" },
+    });
+    const readBytes = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, error: refusal })
+      .mockResolvedValueOnce({ ok: true, value: { data: bytes } });
+    const call = vi.fn(async () => ({
+      ok: true,
+      value: { ok: true, located: { absolutePath: "/shared/models/scene.glb", symlink: true, kind: "file" } },
+    }));
+    const { ctx, log, teardown } = fakeContext({
+      readBytes,
+      get: (name: string) => (name === "connection" ? { rpc: { call } } : undefined),
+    });
+
+    clientPlugin.apply(ctx);
+    const body = log.find((entry) => entry.kind === "body");
+    const inject = body?.value.inject as (() => { readFile: (sessionId: string, path: string, signal: AbortSignal) => Promise<Uint8Array> }) | undefined;
+    const readFile = inject?.().readFile;
+    expect(readFile).toBeTypeOf("function");
+
+    await expect(readFile?.("s1", "scene.glb", new AbortController().signal)).resolves.toBe(bytes);
+    expect(readBytes.mock.calls[1]?.[1]).toBe("/shared/models/scene.glb");
+    teardown();
   });
 
   it("installs the stylesheet the surfaces need in order to paint", () => {

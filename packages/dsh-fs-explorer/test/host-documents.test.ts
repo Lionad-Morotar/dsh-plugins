@@ -25,6 +25,14 @@ import { FsExplorerDocumentsService } from "../src/index.ts";
 /** A target as `resolve` hands it back: the display path is not necessarily absolute. */
 const FILE_TARGET: FsTargetFace = { targetKey: "tk-a", displayPath: "notes/a.md" };
 
+/** The session's workspace root, as `resolve(cwd)` answers it. */
+const ROOT_TARGET: FsTargetFace = { targetKey: "tk-root", displayPath: "/workspace" };
+
+/** Resolve the session cwd to the workspace root and every request path to `target`. */
+function resolving(target: FsTargetFace): ReturnType<typeof vi.fn> {
+  return vi.fn(async (path: string) => (path === "/workspace" ? ROOT_TARGET : target));
+}
+
 /**
  * One `FsError`-shaped rejection.
  *
@@ -43,17 +51,21 @@ interface FakeFs {
   readonly writeText: ReturnType<typeof vi.fn>;
   readonly processPath: ReturnType<typeof vi.fn>;
   readonly lstat: ReturnType<typeof vi.fn>;
+  readonly contains: ReturnType<typeof vi.fn>;
 }
 
 /** A fake filesystem: every call is a spy, defaults describe one stable text file. */
 function fakeFs(overrides: Partial<FakeFs> = {}): FakeFs {
   const fs: FakeFs = {
-    resolve: vi.fn(async () => FILE_TARGET),
+    resolve: resolving(FILE_TARGET),
     stat: vi.fn(async (): Promise<FsFileInfo | undefined> => ({ version: "v1", type: "file", size: 3 })),
     readText: vi.fn(async () => "abc"),
     writeText: vi.fn(async (): Promise<FsWriteOutcome> => ({ version: "v2" })),
-    processPath: vi.fn((target: FsTargetFace) => `/workspace/${target.displayPath}`),
+    processPath: vi.fn((target: FsTargetFace) =>
+      target.targetKey === ROOT_TARGET.targetKey ? "/workspace" : `/workspace/${target.displayPath}`,
+    ),
     lstat: vi.fn(async (): Promise<FsPathInfo | undefined> => ({ type: "file" })),
+    contains: vi.fn(() => true),
     ...overrides,
   };
   return fs;
@@ -195,41 +207,146 @@ describe("saveDocument", () => {
 });
 
 describe("locatePath", () => {
-  it("names the real file a symbolic link resolves to", async () => {
-    const target: FsTargetFace = { targetKey: "tk-real", displayPath: "/Users/lionad/.claude/CLAUDE.md" };
+  it("follows a link that stays inside the workspace", async () => {
+    const target: FsTargetFace = { targetKey: "tk-real", displayPath: "/workspace/CLAUDE.md" };
     const fs = fakeFs({
-      resolve: vi.fn(async () => target),
-      processPath: vi.fn(() => "/Users/lionad/.claude/CLAUDE.md"),
+      resolve: resolving(target),
+      processPath: vi.fn((value: FsTargetFace) => value.displayPath),
       lstat: vi.fn(async () => ({ type: "symlink" })),
     });
 
     await expect(locatePath(deps(fs), { sessionId: "s1", path: "CLAUDE.md" })).resolves.toEqual({
       ok: true,
-      located: { absolutePath: "/Users/lionad/.claude/CLAUDE.md", symlink: true },
+      located: {
+        absolutePath: "/workspace/CLAUDE.md",
+        symlink: true,
+        kind: "file",
+        workspacePath: "CLAUDE.md",
+        actions: [],
+      },
     });
     expect(fs.resolve).toHaveBeenCalledWith("CLAUDE.md", { cwd: "/workspace", signal: undefined });
     expect(fs.readText).not.toHaveBeenCalled();
+  });
+
+  it("refuses a link that lands outside the workspace without a readable path", async () => {
+    const target: FsTargetFace = { targetKey: "tk-out", displayPath: "/etc/passwd" };
+    const fs = fakeFs({
+      resolve: resolving(target),
+      processPath: vi.fn((value: FsTargetFace) => value.displayPath),
+      lstat: vi.fn(async () => ({ type: "symlink" })),
+      contains: vi.fn(() => false),
+    });
+
+    const result = await locatePath(deps(fs), { sessionId: "s1", path: "leak.txt" });
+
+    expect(result).toEqual({
+      ok: false,
+      error: { code: "outside-workspace", message: expect.stringContaining("/etc/passwd") },
+      refusal: { address: "/etc/passwd", kind: "file" },
+    });
+    expect(result).not.toHaveProperty("located");
+  });
+
+  it("refuses every link when the backend cannot prove containment", async () => {
+    const target: FsTargetFace = { targetKey: "tk-real", displayPath: "/workspace/CLAUDE.md" };
+    const fs = fakeFs({
+      resolve: resolving(target),
+      processPath: vi.fn((value: FsTargetFace) => value.displayPath),
+      lstat: vi.fn(async () => ({ type: "symlink" })),
+    });
+    delete (fs as { contains?: unknown }).contains;
+
+    await expect(locatePath(deps(fs), { sessionId: "s1", path: "CLAUDE.md" })).resolves.toMatchObject({
+      ok: false,
+      error: { code: "outside-workspace" },
+      refusal: { address: "/workspace/CLAUDE.md", kind: "file" },
+    });
   });
 
   it("reports a regular file as not a link", async () => {
     const fs = fakeFs();
     await expect(locatePath(deps(fs), { sessionId: "s1", path: "notes/a.md" })).resolves.toMatchObject({
       ok: true,
-      located: { symlink: false },
+      located: { symlink: false, kind: "file" },
     });
   });
 
-  it("refuses a link whose target is not a regular file", async () => {
-    const fs = fakeFs({ stat: vi.fn(async () => ({ version: "v1", type: "directory" })) });
-    await expect(locatePath(deps(fs), { sessionId: "s1", path: "linked-dir" })).resolves.toMatchObject({
-      ok: false,
-      error: { code: "not-regular-file" },
+  it("answers where a link to a directory lands instead of refusing it", async () => {
+    const target: FsTargetFace = { targetKey: "tk-dir", displayPath: "/workspace/data" };
+    const fs = fakeFs({
+      resolve: resolving(target),
+      stat: vi.fn(async () => ({ version: "v1", type: "directory" as const })),
+      processPath: vi.fn((value: FsTargetFace) => value.displayPath),
+      lstat: vi.fn(async () => ({ type: "symlink" as const })),
+    });
+
+    await expect(locatePath(deps(fs), { sessionId: "s1", path: "data-link" })).resolves.toEqual({
+      ok: true,
+      located: {
+        absolutePath: "/workspace/data",
+        symlink: true,
+        kind: "directory",
+        workspacePath: "data",
+        actions: [
+          { id: "open-directory", labelKey: "fsAddress.action.openDirectory", path: "/workspace/data" },
+          { id: "copy-path", labelKey: "fsAddress.action.copyPath", path: "/workspace/data" },
+        ],
+      },
     });
   });
 
-  it("treats a dangling link as a missing file", async () => {
-    const fs = fakeFs({ stat: vi.fn(async () => undefined) });
-    await expect(locatePath(deps(fs), { sessionId: "s1", path: "broken" })).resolves.toMatchObject({
+  it("spells the workspace path against the canonical root", async () => {
+    const root: FsTargetFace = { targetKey: "tk-root", displayPath: "/private/ws" };
+    const target: FsTargetFace = { targetKey: "tk-dir", displayPath: "/private/ws/data" };
+    const fs = fakeFs({
+      resolve: vi.fn(async (path: string) => (path === "/tmp/linked-workspace" ? root : target)),
+      stat: vi.fn(async () => ({ version: "v1", type: "directory" as const })),
+      processPath: vi.fn((value: FsTargetFace) => value.displayPath),
+      lstat: vi.fn(async () => ({ type: "symlink" as const })),
+    });
+
+    await expect(
+      locatePath({ fs, cwd: "/tmp/linked-workspace", maxBytes: DEFAULT_DOCUMENTS_CONFIG.maxBytes }, {
+        sessionId: "s1",
+        path: "data-link",
+      }),
+    ).resolves.toMatchObject({
+      ok: true,
+      located: { absolutePath: "/private/ws/data", workspacePath: "data", kind: "directory" },
+    });
+  });
+
+  it("names the link's own address when its target is gone", async () => {
+    // The backend's realpath falls back to the nearest existing ancestor plus
+    // the missing suffix for a dangling link, so the address is the link itself,
+    // not a target the fs face cannot read. The copy action must say so.
+    const target: FsTargetFace = { targetKey: "tk-gone", displayPath: "/workspace/broken" };
+    const fs = fakeFs({
+      resolve: resolving(target),
+      processPath: vi.fn((value: FsTargetFace) => value.displayPath),
+      stat: vi.fn(async () => undefined),
+      lstat: vi.fn(async () => ({ type: "symlink" })),
+    });
+
+    await expect(locatePath(deps(fs), { sessionId: "s1", path: "broken" })).resolves.toEqual({
+      ok: true,
+      located: {
+        absolutePath: "/workspace/broken",
+        symlink: true,
+        kind: "missing",
+        workspacePath: "broken",
+        actions: [
+          { id: "reveal-parent", labelKey: "fsAddress.action.revealParent", path: "/workspace" },
+          { id: "copy-path", labelKey: "fsAddress.action.copyLinkPath", path: "/workspace/broken" },
+        ],
+      },
+    });
+  });
+
+  it("still refuses a path nothing exists at", async () => {
+    const fs = fakeFs({ stat: vi.fn(async () => undefined), lstat: vi.fn(async () => undefined) });
+    await expect(locatePath(deps(fs), { sessionId: "s1", path: "nothing" })).resolves.toMatchObject({
       ok: false,
       error: { code: "io-error" },
     });

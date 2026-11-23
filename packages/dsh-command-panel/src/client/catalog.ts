@@ -120,6 +120,17 @@ export const CATALOG: readonly CatalogEntry[] = [
     shortcutId: PANEL_COMMAND_IDS.recent,
   },
   {
+    // The shortcut is declared by `dsh-better` because the chord must also work
+    // with the panel closed. The id is a string contract, the same way the file
+    // workbench's view id is: a profile without that package loses the keycap,
+    // not the row.
+    id: "panel.reload",
+    category: "panel",
+    action: { kind: "reload-page" },
+    shortcutId: "better.reloadPage",
+    aliases: ["reload", "refresh", "重载", "刷新"],
+  },
+  {
     id: "app.quit",
     category: "panel",
     action: { kind: "request-shutdown" },

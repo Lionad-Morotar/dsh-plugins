@@ -167,6 +167,12 @@ interface HarnessOptions {
     subscribe(listener: () => void): () => void;
     publish(next: readonly ShortcutCatalogEntry[]): void;
   };
+  /**
+   * The page reload the runtime should use instead of `location.reload()`.
+   * Absent means the production default; a case that accepts the reload row
+   * injects a spy so the JSDOM document is never navigated.
+   */
+  readonly reload?: () => void;
 }
 
 interface Harness {
@@ -405,6 +411,7 @@ function harness(options: HarnessOptions = {}): Harness {
     platform: options.platform ?? "macos",
     document,
     ...(config === undefined ? {} : { config }),
+    ...(options.reload === undefined ? {} : { reload: options.reload }),
   });
 
   return {
@@ -1365,6 +1372,28 @@ describe("quit row availability", () => {
     // The second enter reaches the same seat and asks the host to exit.
     h.verbs.acceptActive();
     await vi.waitFor(() => expect(h.shutdownRequest).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("reload row", () => {
+  /**
+   * A reload is a navigation, so the runtime takes it as a dependency: the
+   * suite asserts the one call the reader asked for instead of letting JSDOM
+   * try to leave the document.
+   */
+  it("runs the injected page reload once, without a notice and without throwing", async () => {
+    const reload = vi.fn();
+    const h = harness({ reload });
+    runCommand(h, "command-panel.commands");
+    await vi.waitFor(() => expect(h.store.getSnapshot().status).toBe("ready"));
+
+    const row = h.store.getSnapshot().rows.find(candidate => candidate.action.kind === "reload-page");
+    expect(row?.label).toBe("面板：重载页面");
+    expect(() => h.verbs.accept(row!)).not.toThrow();
+
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(h.store.getSnapshot().notice).toBeNull();
+    h.runtime.dispose();
   });
 });
 

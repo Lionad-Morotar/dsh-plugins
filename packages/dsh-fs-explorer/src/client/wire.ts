@@ -17,9 +17,12 @@
  * hands a family renderer the whole file. Both are optional and both fold the
  * transport envelope here, so no surface above this module sees a `RemoteResult`.
  */
+import type { AddressAction } from "dsh-fs-address/actions.ts";
+import { followOutcome } from "dsh-fs-address/follow.ts";
+import type { TargetKind } from "dsh-fs-address/kind.ts";
 import type { ReadFile } from "dsh-preview-viewers/contracts.ts";
 
-import type { OpenResult } from "./document-session.ts";
+import type { AddressLocator, LocatedAddress, OpenResult } from "./document-session.ts";
 import { isAbsolutePath, type FsEntryLike } from "./model.ts";
 import {
   classifyPreviewFailure,
@@ -27,9 +30,39 @@ import {
   PreviewReadError,
   PREVIEW_MAX_LINES,
   type PreviewFiles,
-  type SymlinkLocator,
 } from "./preview.ts";
 import type { FsChangeStat, FsGitHead } from "./status.ts";
+
+/**
+ * Shape-check the action list a host computed with the shared address policy.
+ *
+ * The list crossed a wire and may have been produced by an older build, so an
+ * entry this client cannot dispatch is dropped rather than rendered as a button
+ * that throws on click. It lives here, beside the other wire folds, because the
+ * family chunks must not carry the vocabulary of a text-only answer.
+ * @param value - whatever field the host answered with.
+ * @returns the entries this client can dispatch, in the order received.
+ */
+export function readAddressActions(value: unknown): readonly AddressAction[] {
+  if (!Array.isArray(value)) return [];
+  const actions: AddressAction[] = [];
+  for (const entry of value) {
+    if (entry === null || typeof entry !== "object") continue;
+    const action = entry as { readonly id?: unknown; readonly labelKey?: unknown; readonly path?: unknown };
+    if (typeof action.path !== "string" || action.path === "") continue;
+    if (action.id !== "open-directory" && action.id !== "reveal-parent" && action.id !== "copy-path") continue;
+    const labelKey =
+      action.labelKey === "fsAddress.action.openDirectory" ||
+      action.labelKey === "fsAddress.action.revealParent" ||
+      action.labelKey === "fsAddress.action.copyPath" ||
+      action.labelKey === "fsAddress.action.copyLinkPath"
+        ? action.labelKey
+        : undefined;
+    if (labelKey === undefined) continue;
+    actions.push({ id: action.id, labelKey, path: action.path });
+  }
+  return actions;
+}
 
 /** One directory listing as the host wire carries it. */
 export interface WorkspaceDirectoryListingLike {
@@ -162,16 +195,98 @@ export function createPreviewReader(
 }
 
 /**
+ * One refusal that also names the address it refused.
+ *
+ * The failure block paints its recovery moves from these facts, so the error
+ * crossing to it carries the target address and kind the locator reported. The
+ * code, message and detail stay the original symlink refusal, because every
+ * classifier above still has to read this as "the link was refused", not as a
+ * new failure kind with no copy of its own.
+ */
+export class AddressRefusal extends PreviewReadError {
+  readonly address: string;
+  readonly targetKind: TargetKind;
+  readonly workspacePath?: string;
+  readonly actions: readonly AddressAction[];
+
+  constructor(
+    refusal: PreviewReadError,
+    facts: {
+      readonly address: string;
+      readonly targetKind: TargetKind;
+      readonly workspacePath?: string;
+      readonly actions: readonly AddressAction[];
+    },
+  ) {
+    super(refusal.code, refusal.message, refusal.detail);
+    this.name = "AddressRefusal";
+    this.address = facts.address;
+    this.targetKind = facts.targetKind;
+    this.actions = facts.actions;
+    if (facts.workspacePath !== undefined) this.workspacePath = facts.workspacePath;
+  }
+}
+
+/**
+ * The address to read for a refused link, or the refusal that names its target.
+ *
+ * Both readers meet the same refusal and ask the same question, so the answer
+ * comes from the shared address policy rather than from a second local copy of
+ * "only a file is readable". A locator from a host that predates the kind
+ * answers only the path, and that host could only have followed a file.
+ */
+/**
+ * The failure an out-of-workspace target deserves.
+ *
+ * The original refusal explained the link; this one explains why following it
+ * stops here. The code is the workspace channel's own boundary answer, so every
+ * classifier and copy table that already knows `outside-workspace` picks it up.
+ */
+function outsideAddressRefusal(located: LocatedAddress): AddressRefusal {
+  const refusal = new PreviewReadError(
+    "workspace-file/outside-workspace",
+    `${located.absolutePath} is outside the session workspace`,
+    "symlink",
+  );
+  return new AddressRefusal(refusal, {
+    address: located.absolutePath,
+    targetKind: located.kind ?? "file",
+    actions: [],
+  });
+}
+
+function followedAddressOf(refusal: PreviewReadError, located: LocatedAddress): string {
+  if (located.outside === true) throw outsideAddressRefusal(located);
+  const outcome = followOutcome({
+    linked: true,
+    address: located.absolutePath,
+    kind: located.kind ?? "file",
+  });
+  if (!outcome.readable) {
+    throw new AddressRefusal(refusal, {
+      address: outcome.address,
+      targetKind: outcome.kind,
+      actions: located.actions ?? [],
+      ...(located.workspacePath === undefined ? {} : { workspacePath: located.workspacePath }),
+    });
+  }
+  return outcome.address;
+}
+
+/**
  * A page reader that follows a symbolic link the workspace service refuses.
  *
  * `workspaceFiles.read` refuses a path whose final component is a link, even
  * when the link points at a regular file. The locator answers with that file's
  * canonical path; this reader asks the workspace service for the page again by
- * that path, and reports the link's target so the toolbar can show it. A link
- * the locator cannot follow keeps the original refusal, so a dangling link or a
- * link to a directory still reads as a symlink failure.
+ * that path, and reports the link's target so the toolbar can show it.
+ *
+ * When the locator names a folder or a gone target there is nothing to page
+ * through, so the reader refuses with the address instead of spending a second
+ * read that is known to fail. A locator that answers no kind is an older host:
+ * following is the only behaviour it knows, and the old refusal stands.
  */
-export function followSymlinkReader(reader: PreviewFiles, locate: SymlinkLocator): PreviewFiles {
+export function followSymlinkReader(reader: PreviewFiles, locate: AddressLocator): PreviewFiles {
   return {
     async read(path, range, signal) {
       const response = await reader.read(path, range, signal);
@@ -185,8 +300,9 @@ export function followSymlinkReader(reader: PreviewFiles, locate: SymlinkLocator
       }
       const located = await locate(path, signal);
       if (located === undefined) throw refusal;
-      const page = normalizePreviewPage(await reader.read(located.absolutePath, range, signal), range.offset ?? 1);
-      return { ...page, linkTarget: located.absolutePath };
+      const address = followedAddressOf(refusal, located);
+      const page = normalizePreviewPage(await reader.read(address, range, signal), range.offset ?? 1);
+      return { ...page, linkTarget: address };
     },
   };
 }
@@ -462,20 +578,53 @@ function byteReadError(error: unknown): PreviewReadError {
  * session-bound one, because a glTF document names its buffers and textures
  * relative to itself and the surface reaches those through the same reader. The
  * session therefore travels with each call instead of being closed over here.
+ *
+ * A link is followed the same way the paged reader follows one: the first read
+ * is refused, the locator names the real address, and only a file target is
+ * read again. A folder or a gone target is refused with the address attached,
+ * so the family block can name it instead of offering a retry that cannot work.
  * @param files - the resolved file face, if any.
+ * @param locate - the session-bound address locator, when this host has one.
  * @returns a reader, or undefined when the face cannot read bytes.
  */
-export function createByteReader(files: WorkspaceFilesFace | undefined): ReadFile | undefined {
+export function createByteReader(
+  files: WorkspaceFilesFace | undefined,
+  locate?: AddressLocator,
+): ReadFile | undefined {
   if (files === undefined) return undefined;
   const readBytes = files.readBytes;
   if (typeof readBytes !== "function") return undefined;
-  return async (sessionId, path, signal) => {
+  const read = async (sessionId: string, path: string, signal?: AbortSignal): Promise<Uint8Array> => {
     // No range: a renderer decodes the whole file, and the host refuses one
     // above its complete-file cap instead of handing back a truncated mesh.
     const normalized = normalizeBytes(await readBytes.call(files, sessionId, path, {}, signal));
     if (!normalized.ok) throw byteReadError(normalized.error);
     return normalized.value.data;
   };
+  if (locate === undefined) return read;
+  return async (sessionId, path, signal) => {
+    let refusal: PreviewReadError;
+    try {
+      return await read(sessionId, path, signal);
+    } catch (error) {
+      if (classifyPreviewFailure(error).kind !== "symlink") throw error;
+      refusal = asPreviewReadError(error);
+    }
+    const located = await locate(path, signal);
+    if (located === undefined) throw refusal;
+    return read(sessionId, followedAddressOf(refusal, located), signal);
+  };
+}
+
+/**
+ * Keep one thrown read as the preview's own error, whatever layer raised it.
+ *
+ * A refusal from the byte envelope is already a {@link PreviewReadError}; a
+ * transport that threw past the envelope is folded into the same vocabulary so
+ * the classifier and the address refusal read one shape.
+ */
+function asPreviewReadError(error: unknown): PreviewReadError {
+  return error instanceof PreviewReadError ? error : byteReadError(error);
 }
 
 /** A listing after the transport envelope has been folded away. */

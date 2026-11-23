@@ -139,6 +139,15 @@ export interface FamilyViewProps {
    * so their previews are untouched by the editing half's existence.
    */
   readonly annotate?: AnnotateChannel;
+  /**
+   * Copy one address through the pane's clipboard channel.
+   *
+   * The failure block needs a copy move, but the clipboard helper and its
+   * notices belong to the pane; a family chunk that carried them would pay for
+   * a feature four of the five chunks never draw. Absent means this mount has
+   * no clipboard and offers no copy button.
+   */
+  readonly onCopyPath?: (path: string) => Promise<boolean>;
 }
 
 /** Everything one family chunk exports. */

@@ -7,6 +7,8 @@
  * field. `version` is one such opaque value — the client keeps it as the string
  * it received and hands it back unchanged; nothing here interprets it.
  */
+import type { AddressAction } from "dsh-fs-address/actions.ts";
+import type { TargetKind } from "dsh-fs-address/kind.ts";
 
 /** A document as `open` returns it: the text plus the observation it came from. */
 export interface DocumentSnapshot {
@@ -41,6 +43,8 @@ export type DocumentFailureCode =
   | "not-text"
   | "stale-version"
   | "not-regular-file"
+  /** The link target resolves outside the session workspace; never readable here. */
+  | "outside-workspace"
   | "io-error";
 
 export interface DocumentFailure {
@@ -97,6 +101,28 @@ export interface LocatedPath {
   readonly absolutePath: string;
   /** Whether the path as named is a symbolic link rather than the file itself. */
   readonly symlink: boolean;
+  /**
+   * What the address ultimately is.
+   *
+   * A folder or a gone target is an answer, not a failure: the preview cannot
+   * read it, but the panel can still say where the link points and offer the
+   * moves that change something.
+   */
+  readonly kind: TargetKind;
+  /**
+   * The target spelled from the workspace root, present only when it resolves
+   * inside. The file view only has rows for workspace paths, so this is what
+   * lets a folder link open the folder it names instead of a dead button.
+   */
+  readonly workspacePath?: string;
+  /**
+   * The moves the address policy offers for this target, in contract order.
+   *
+   * Computed here rather than in the panel because the family chunks must not
+   * carry the action vocabulary. The panel only decides which of these moves
+   * it has an entry for.
+   */
+  readonly actions: readonly AddressAction[];
 }
 
 export interface LocateRequest {
@@ -104,9 +130,20 @@ export interface LocateRequest {
   readonly path: string;
 }
 
+/**
+ * The facts a refusal keeps so the panel can say what the link pointed at.
+ *
+ * The address rides the refusal rather than a readable answer: a caller must
+ * never mistake an out-of-workspace target for a path it may read.
+ */
+export interface AddressRefusalTarget {
+  readonly address: string;
+  readonly kind: TargetKind;
+}
+
 export type LocateResult =
   | { readonly ok: true; readonly located: LocatedPath }
-  | { readonly ok: false; readonly error: DocumentFailure };
+  | { readonly ok: false; readonly error: DocumentFailure; readonly refusal?: AddressRefusalTarget };
 
 /**
  * Structural slice of one listed child (`FsDirEntry` in `@deepseek-ai/dsh-fs`).

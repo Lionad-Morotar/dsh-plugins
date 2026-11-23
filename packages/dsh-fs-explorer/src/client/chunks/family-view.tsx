@@ -18,13 +18,50 @@ import type { SidebarViewerProps } from "dsh-preview-viewers/contracts.ts";
 import type { PreviewFamily } from "dsh-preview-viewers/formats.ts";
 import { insertStyles } from "dsh-preview-viewers/styles.ts";
 
-import { surfaceTranslator } from "../copy.ts";
+import { surfaceTranslator, type Translate } from "../copy.ts";
 import { classifyPreviewFailure, type PreviewFailure } from "../preview-failure.ts";
-import { PreviewFailureView, PreviewLoadingView } from "../preview-failure.tsx";
+import { PreviewFailureView, PreviewLoadingView, type PreviewFailureAction } from "../preview-failure.tsx";
 import type { FamilyViewProps } from "../preview-chunk.ts";
 
 /** One family's shared React view, as the shared package exports it. */
 export type FamilyViewer = ComponentType<SidebarViewerProps>;
+
+/**
+ * The one recovery move a family chunk can perform without the pane.
+ *
+ * Opening a folder needs the panel stack and revealing needs the desktop
+ * channel, both of which live above this chunk. The clipboard is the browser's,
+ * so the address state keeps at least a copy move. The host's action list names
+ * the path and the label (a dangling link copies the link's own path); a host
+ * that shipped only the address falls back to the generic copy wording.
+ * @param failure - the classified failure, which may carry an address.
+ * @param t - the pane's translator.
+ * @param onCopyPath - the pane's clipboard channel, absent on a bare mount.
+ * @param report - receives the one-line outcome of the copy.
+ * @returns the resolved moves, or none when the failure named no address.
+ */
+function copyMoves(
+  failure: PreviewFailure,
+  t: Translate,
+  onCopyPath: ((path: string) => Promise<boolean>) | undefined,
+  report: (notice: string) => void,
+): readonly PreviewFailureAction[] {
+  if (failure.address === undefined || onCopyPath === undefined) return [];
+  const copy = (failure.actions ?? []).find(
+    action => action?.id === "copy-path" && typeof action.path === "string" && action.path !== "",
+  );
+  const path = copy?.path ?? failure.address;
+  const label = t(copy?.labelKey ?? "fsAddress.action.copyPath");
+  return [
+    {
+      id: "copy-path",
+      label,
+      run: () => {
+        void onCopyPath(path).then(ok => report(t(ok ? "preview.link.copied" : "preview.link.copyFailed")));
+      },
+    },
+  ];
+}
 
 /**
  * Build the family view the pane mounts.
@@ -37,9 +74,18 @@ export type FamilyViewer = ComponentType<SidebarViewerProps>;
  * @returns the component this package's chunk exports.
  */
 export function createFamilyView(family: PreviewFamily, Viewer: FamilyViewer): ComponentType<FamilyViewProps> {
-  function FamilyView({ path, sessionId, readFile, t, visible = true, annotate }: FamilyViewProps): ReactElement {
+  function FamilyView({
+    path,
+    sessionId,
+    readFile,
+    t,
+    visible = true,
+    annotate,
+    onCopyPath,
+  }: FamilyViewProps): ReactElement {
     const [bytes, setBytes] = useState<Uint8Array | null>(null);
     const [failure, setFailure] = useState<PreviewFailure | null>(null);
+    const [notice, setNotice] = useState<string | undefined>(undefined);
     const [attempt, setAttempt] = useState(0);
     // The shared surface asks for its own vocabulary; the rebinding is stable so
     // it never looks like a changed prop to the surface below.
@@ -60,6 +106,7 @@ export function createFamilyView(family: PreviewFamily, Viewer: FamilyViewer): C
       let disposed = false;
       setBytes(null);
       setFailure(null);
+      setNotice(undefined);
 
       void (async () => {
         try {
@@ -81,7 +128,13 @@ export function createFamilyView(family: PreviewFamily, Viewer: FamilyViewer): C
     if (failure !== null) {
       return (
         <div className="fx-family" data-testid="fs-preview-family" data-family={family} data-state="failed">
-          <PreviewFailureView failure={failure} t={t} onRetry={() => setAttempt(value => value + 1)} />
+          <PreviewFailureView
+            failure={failure}
+            t={t}
+            onRetry={() => setAttempt(value => value + 1)}
+            actions={copyMoves(failure, t, onCopyPath, setNotice)}
+            notice={notice}
+          />
         </div>
       );
     }

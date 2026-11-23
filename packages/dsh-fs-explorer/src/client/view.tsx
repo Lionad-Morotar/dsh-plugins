@@ -1462,36 +1462,12 @@ export function createFsExplorerView({
     );
 
     /**
-     * Open what one reference in a preview named.
-     *
-     * A workspace path goes through the same door as the breadcrumb, so a
-     * followed directory enters the tree and a followed file joins the stack
-     * instead of opening twice. A path outside the workspace has no tree row and
-     * no sibling listing, so only a file can be shown — as an absolute panel,
-     * which is the address the bridge already uses.
-     * @param path - workspace path, or a filesystem path when `absolute`.
-     * @param kind - whether the confirmed entry is a file or a directory.
-     * @param absolute - whether the path is a filesystem path outside the root.
-     */
-    const openReference = useCallback(
-      (path: string, kind: "file" | "directory", absolute: boolean): void => {
-        if (!absolute) {
-          openPeer(path, kind);
-          return;
-        }
-        if (kind === "file") stack.open(path, 1, true);
-      },
-      [openPeer, stack],
-    );
-
-    /**
      * Route one `enter:` request to the tree.
      *
-     * The prose writes a path the way the reader saw it, which may be absolute;
-     * the tree only speaks workspace paths. An absolute target is listed once
-     * through the endpoint that would fill its row anyway, and the relative
-     * path in the answer is what gets entered. A host that cannot place it
-     * leaves the view where it was rather than opening an empty tab.
+     * A path spelled from outside the tree, which is what an address-policy
+     * action carries, is listed once so the answer can name its workspace row;
+     * the relative spelling is then what gets entered. A host that cannot place
+     * it leaves the view where it was rather than opening an empty tab.
      * @param path - the path as the caller wrote it.
      * @param absolute - whether that path is a filesystem path rather than a workspace one.
      */
@@ -1519,6 +1495,33 @@ export function createFsExplorerView({
         );
       },
       [beginEnter, files, sessionId],
+    );
+
+    /**
+     * Open what one reference in a preview named.
+     *
+     * A workspace path goes through the same door as the breadcrumb, so a
+     * followed directory enters the tree and a followed file joins the stack
+     * instead of opening twice. An absolute file has no tree row and no sibling
+     * listing, so it opens as an absolute panel. An absolute directory is first
+     * listed into its workspace spelling and then entered the same way.
+     * @param path - workspace path, or a filesystem path when `absolute`.
+     * @param kind - whether the confirmed entry is a file or a directory.
+     * @param absolute - whether the path is a filesystem path outside the root.
+     */
+    const openReference = useCallback(
+      (path: string, kind: "file" | "directory", absolute: boolean): void => {
+        if (!absolute) {
+          openPeer(path, kind);
+          return;
+        }
+        if (kind === "directory") {
+          enterRequest(path, true);
+          return;
+        }
+        stack.open(path, 1, true);
+      },
+      [enterRequest, openPeer, stack],
     );
 
     /**

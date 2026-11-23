@@ -19,13 +19,14 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
 
+import { EN as FS_ADDRESS_EN, ZH as FS_ADDRESS_ZH } from "dsh-fs-address/copy.ts";
 import { mimeFor } from "dsh-preview-viewers/image.ts";
 import { ALL_LANGUAGES, BY_ID } from "dsh-text-languages/catalog.ts";
 
 import { FAMILY_CHUNKS } from "../shared.ts";
 import { writeClipboard } from "./clipboard.ts";
 import type { Translate } from "./copy.ts";
-import type { DocumentStore, OpenDocument, SaveAnnotation,
+import type { AddressLocator, DocumentStore, LocatedAddress, OpenDocument, SaveAnnotation,
 } from "./document-session.ts";
 import { renderMarkdown } from "./markdown.ts";
 import {
@@ -41,7 +42,6 @@ import {
   type PreviewFamily,
   type PreviewLoader,
   type PreviewSnapshot,
-  type SymlinkLocator,
 } from "./preview.ts";
 import {
   hasLanguageChunk,
@@ -72,7 +72,11 @@ import {
 } from "./quote-surface.ts";
 import { ContextMenu } from "./context-menu-view.tsx";
 import type { ReferenceTargetFacts } from "./reference.ts";
-import { PreviewFailureView, PreviewLoadingView } from "./preview-failure.tsx";
+import {
+  PreviewFailureView,
+  PreviewLoadingView,
+  type PreviewFailureAction,
+} from "./preview-failure.tsx";
 import { PreviewFindBar } from "./preview-find.tsx";
 import { PREVIEW_CRUMBS_COPY, PreviewCrumbs, type PreviewCrumbsExternal } from "./preview-crumbs.tsx";
 import { isAbsolutePath } from "./model.ts";
@@ -101,6 +105,7 @@ import {
   createPreviewReader,
   followSymlinkReader,
   normalizeListing,
+  readAddressActions,
   type GitShowFace,
   type WorkspaceFilesFace, outsideDocumentReader,
 } from "./wire.ts";
@@ -145,8 +150,14 @@ export interface PreviewPaneProps {
    * file's workspace read refuses; absent leaves the pane on the refusal.
    */
   readonly openDocument?: OpenDocument;
-  /** Follows a symbolic link the workspace service refused; absent keeps the refusal. */
-  readonly locate?: SymlinkLocator;
+  /**
+   * Follows a symbolic link the workspace service refused, and reveals a real
+   * address on the desktop.
+   *
+   * Absent keeps the refusal the workspace service already gave, and leaves the
+   * failure block without a reveal move.
+   */
+  readonly locate?: AddressLocator;
   /**
    * The authorized channel behind the breadcrumb flyout outside the workspace.
    *
@@ -222,6 +233,9 @@ export interface PreviewPaneProps {
 /** Copy this pane owns; the entry merges it into the package namespace. */
 export const PREVIEW_COPY = {
   zh: {
+    // The address policy's own words: the failure block labels its actions with
+    // those keys, so the label and the move cannot drift apart.
+    ...FS_ADDRESS_ZH,
     ...PREVIEW_CRUMBS_COPY.zh,
     "preview.crumbs.unavailable": "提交版本的路径没有同级面板",
     "preview.save": "保存",
@@ -241,6 +255,7 @@ export const PREVIEW_COPY = {
     "preview.conflict.copied": "已复制",
   },
   en: {
+    ...FS_ADDRESS_EN,
     ...PREVIEW_CRUMBS_COPY.en,
     "preview.crumbs.unavailable": "Commit versions expose no sibling panels",
     "preview.save": "Save",
@@ -848,19 +863,22 @@ function FamilyBody({
   locate,
   annotate,
 }: RendererBodyProps & { readonly chunk: FamilyChunkModule }) {
-  const readFile = useMemo(() => {
-    const reader = createByteReader(files);
-    if (reader === undefined || sessionId === undefined || locate === undefined) return reader;
-    // The family surface names its own buffers by relative path, so only the
-    // file the pane opened is rewritten; a link inside a document stays a link.
-    return async (scope: string, target: string, signal: AbortSignal) => {
-      if (scope !== sessionId || target !== path) return reader(scope, target, signal);
-      const located = await locate(target, signal);
-      return reader(scope, located?.absolutePath ?? target, signal);
-    };
-  }, [files, sessionId, path, locate]);
+  // The reader owns the link policy, so the surface's own buffers are followed
+  // by the same rule as the file the pane opened: only a refused link crosses,
+  // and only when the locator says it lands on a file.
+  const readFile = useMemo(() => createByteReader(files, locate), [files, locate]);
   if (sessionId === undefined || readFile === undefined) return <UnavailableBody t={t} />;
-  return <chunk.FamilyView path={path} sessionId={sessionId} readFile={readFile} t={t} visible={visible} annotate={annotate} />;
+  return (
+    <chunk.FamilyView
+      path={path}
+      sessionId={sessionId}
+      readFile={readFile}
+      t={t}
+      visible={visible}
+      annotate={annotate}
+      onCopyPath={writeClipboard}
+    />
+  );
 }
 
 /** The built-in body for one binary family. */
@@ -1021,7 +1039,10 @@ export function PreviewPane({
   const [copied, setCopied] = useState(false);
   const [draftCopied, setDraftCopied] = useState(false);
   // A binary file has no page, so the follow that names its target lives here.
-  const [binaryLink, setBinaryLink] = useState<string | undefined>(undefined);
+  // The whole answer is kept, not only the path: a target that is not a file
+  // has to reach the failure block as a link, so the block can name what it
+  // points at instead of reading the target and reporting a generic refusal.
+  const [binaryLink, setBinaryLink] = useState<LocatedAddress | undefined>(undefined);
   // The reload button becomes a confirmation before it drops a dirty draft.
   const [discardArmed, setDiscardArmed] = useState(false);
   // The find bar is a transient surface: opening it is the only state it keeps.
@@ -1038,6 +1059,72 @@ export function PreviewPane({
   const editorSurface = useRef<FindSurface | null>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const draftCopyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // The last recovery move's outcome, shown under the failure block. Kept as
+  // text rather than a bar: the block is where the reader is looking.
+  const [failureNotice, setFailureNotice] = useState<string | undefined>(undefined);
+
+  /**
+   * The recovery moves the failure block may offer.
+   *
+   * A refused link whose target is a folder or is gone will refuse again, so
+   * the block gets the address and the moves that can change something instead
+   * of a retry. Each move appears only when this pane can perform it: opening a
+   * folder needs the file view seam, the desktop reveal needs the session-bound
+   * channel, and the copy always works because the pane owns the clipboard.
+   */
+  const failureActions = useMemo((): readonly PreviewFailureAction[] => {
+    const failure = snapshot.status === "failed" ? snapshot.failure : undefined;
+    const actions = readAddressActions(failure?.actions);
+    if (failure?.address === undefined || failure.targetKind === undefined || actions.length === 0) return [];
+    const reveal = locate?.reveal;
+    const moves: PreviewFailureAction[] = [];
+    for (const action of actions) {
+      if (action.id === "open-directory") {
+        const open = onOpenReference;
+        if (open === undefined) continue;
+        // The action carries the directory it opens. The workspace spelling is
+        // display sugar and must never overwrite that target: a host that
+        // remaps the root would otherwise send the button somewhere else.
+        const target = action.path;
+        moves.push({
+          id: action.id,
+          label: t(action.labelKey),
+          run: () => open(target, "directory", isAbsolutePath(target)),
+        });
+        continue;
+      }
+      if (action.id === "reveal-parent") {
+        if (reveal === undefined) continue;
+        moves.push({
+          id: action.id,
+          label: t(action.labelKey),
+          run: () => {
+            void reveal(action.path).then(
+              ok => setFailureNotice(t(ok ? "preview.link.revealed" : "preview.link.revealFailed")),
+              () => setFailureNotice(t("preview.link.revealFailed")),
+            );
+          },
+        });
+        continue;
+      }
+      moves.push({
+        id: action.id,
+        label: t(action.labelKey),
+        run: () => {
+          void writeClipboard(action.path).then(ok =>
+            setFailureNotice(t(ok ? "preview.link.copied" : "preview.link.copyFailed")),
+          );
+        },
+      });
+    }
+    return moves;
+  }, [snapshot, t, onOpenReference, locate]);
+
+  // A new read starts a new story: yesterday's "copied" would otherwise sit
+  // under a file the reader just switched to.
+  useEffect(() => {
+    if (snapshot.status !== "failed") setFailureNotice(undefined);
+  }, [snapshot.status]);
 
   // The toolbar is a reader of the shared draft, never its owner: `peek` answers
   // only for a session a renderer already acquired, so a plain text or binary
@@ -1140,7 +1227,7 @@ export function PreviewPane({
     let alive = true;
     void (async () => {
       const located = await locate(path, controller.signal);
-      if (alive && !controller.signal.aborted) setBinaryLink(located?.absolutePath);
+      if (alive && !controller.signal.aborted) setBinaryLink(located);
     })();
     return () => {
       alive = false;
@@ -1359,7 +1446,7 @@ export function PreviewPane({
   const commitBinary = binary && revision !== undefined;
   const page = describePage(snapshot);
   const shownPath = snapshot.linkPath ?? path;
-  const linkTarget = binary ? binaryLink : snapshot.linkTarget;
+  const linkTarget = binary ? binaryLink?.absolutePath : snapshot.linkTarget;
   // A commit version lives in the object store and has no directory to list,
   // so its crumb row stays a label there. An absolute path used to be gated the
   // same way because the workspace listing refuses it; the authorized external
@@ -1614,8 +1701,17 @@ export function PreviewPane({
     return createImageLinks({ files, sessionId, documentPath: linkTarget ?? path });
   }, [files, sessionId, path, linkTarget]);
 
+  // The family surface resolves its siblings against the path it is given, so a
+  // link that lands on a real file is handed the target. Any other target is
+  // handed back as the link itself: the byte reader follows it and the failure
+  // block names where it points.
+  const bodyPath = binary
+    ? binaryLink?.kind === "file" && binaryLink.outside !== true
+      ? binaryLink.absolutePath
+      : path
+    : (linkTarget ?? path);
   const bodyProps: RendererBodyProps = {
-    path: linkTarget ?? path,
+    path: bodyPath,
     sessionId,
     files,
     t,
@@ -1695,13 +1791,15 @@ export function PreviewPane({
   } else if (reader === undefined) {
     body = <UnavailableBody t={t} revision={revision} />;
   } else if (snapshot.status === "failed") {
-    body = (
+    const failure = snapshot.failure ?? { kind: "unknown", code: "", message: "" };
+    body =
       <PreviewFailureView
-        failure={snapshot.failure ?? { kind: "unknown", code: "", message: "" }}
+        failure={failure}
         t={t}
         onRetry={() => void loader?.retry()}
-      />
-    );
+        actions={failureActions}
+        notice={failureNotice}
+      />;
   } else if (!textReady) {
     body = <PreviewLoadingView t={t} />;
   } else {

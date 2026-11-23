@@ -60,6 +60,7 @@ import {
   registerFocusCommand,
   type ShortcutRegistryLike,
 } from "./focus.ts";
+import { registerReloadCommand, reloadLabel } from "./reload.ts";
 import { insertStyles } from "./styles.ts";
 import { createWidthWatcher, restoreLayoutWidths, type LayoutScopeLike } from "./layout-adapter.ts";
 import { readLayoutWidths } from "./layout-widths.ts";
@@ -1302,6 +1303,21 @@ export const clientPlugin = {
             message => console.warn(`dsh-better: focus command not registered (${message})`),
           ),
         "dsh-better: focus composer shortcut",
+      );
+      // The page reload the command panel lists as 「面板：重载页面」. It is
+      // declared here, not in the panel, because the chord must work with the
+      // panel closed; the panel only points its row at this command id.
+      scope.effect(
+        () =>
+          registerReloadCommand(
+            scope.shortcuts,
+            () => globalThis.location.reload(),
+            // Bound per call so a locale switch relabels the next catalog
+            // refresh without re-registering the command.
+            () => reloadLabel(ctx.locale.bind?.(NS)),
+            message => console.warn(`dsh-better: reload command not registered (${message})`),
+          ),
+        "dsh-better: reload page shortcut",
       );
     });
   },

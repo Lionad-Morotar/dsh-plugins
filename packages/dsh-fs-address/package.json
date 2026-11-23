@@ -1,0 +1,24 @@
+{
+  "name": "dsh-fs-address",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DeepSeek Harness 文件地址策略共享源码包：链接跟随、目标种类、可行动作与中英文案",
+  "license": "MIT",
+  "author": "Lionad <1806234223@qq.com>",
+  "exports": {
+    "./kind.ts": "./src/kind.ts",
+    "./follow.ts": "./src/follow.ts",
+    "./actions.ts": "./src/actions.ts",
+    "./copy.ts": "./src/copy.ts",
+    "./index.ts": "./src/index.ts",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}
