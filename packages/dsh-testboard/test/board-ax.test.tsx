@@ -48,7 +48,7 @@ const STRINGS = {
   noSession: "no session",
   errorNoSession: "no session",
   errorUnknownWorkspace: "unknown",
-  errorNoVitest: "no vitest",
+  errorNoRunner: "no runner",
   errorNoSubprocess: "no subprocess",
   errorBusy: "busy",
   errorBadScope: "bad scope",

@@ -171,11 +171,11 @@ describe("POST /testboard/api/run", () => {
     expect(response.body).toEqual({ ok: false, error: "busy" });
   });
 
-  it("reports no-vitest when the workspace has no runner", async () => {
-    const { deps } = makeDeps({ startRun: () => ({ ok: false, error: "no-vitest" }) });
+  it("reports no-runner when the workspace cannot run tests", async () => {
+    const { deps } = makeDeps({ startRun: () => ({ ok: false, error: "no-runner" }) });
     const response = await post(deps, "/testboard/api/run", { sessionId: "known", scope: { kind: "all" } });
 
-    expect((response.body as { error: string }).error).toBe("no-vitest");
+    expect((response.body as { error: string }).error).toBe("no-runner");
   });
 
   it("reports no-session for an unknown session", async () => {

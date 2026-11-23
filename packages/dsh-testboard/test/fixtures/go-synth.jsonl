@@ -1,0 +1,32 @@
+{"Time":"2026-11-22T18:05:48.91531+08:00","Action":"start","Package":"probe"}
+{"Time":"2026-11-22T18:05:49.214909+08:00","Action":"run","Package":"probe","Test":"TestPass"}
+{"Time":"2026-11-22T18:05:49.215003+08:00","Action":"output","Package":"probe","Test":"TestPass","Output":"=== RUN   TestPass\n","OutputType":"frame"}
+{"Time":"2026-11-22T18:05:49.215052+08:00","Action":"output","Package":"probe","Test":"TestPass","Output":"    a_test.go:5: hello log\n"}
+{"Time":"2026-11-22T18:05:49.215065+08:00","Action":"output","Package":"probe","Test":"TestPass","Output":"--- PASS: TestPass (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-11-22T18:05:49.215071+08:00","Action":"pass","Package":"probe","Test":"TestPass","Elapsed":0}
+{"Time":"2026-11-22T18:05:49.215077+08:00","Action":"run","Package":"probe","Test":"TestFail"}
+{"Time":"2026-11-22T18:05:49.21508+08:00","Action":"output","Package":"probe","Test":"TestFail","Output":"=== RUN   TestFail\n","OutputType":"frame"}
+{"Time":"2026-11-22T18:05:49.215084+08:00","Action":"output","Package":"probe","Test":"TestFail","Output":"    a_test.go:6: boom 42\n","OutputType":"error"}
+{"Time":"2026-11-22T18:05:49.215089+08:00","Action":"output","Package":"probe","Test":"TestFail","Output":"--- FAIL: TestFail (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-11-22T18:05:49.215092+08:00","Action":"fail","Package":"probe","Test":"TestFail","Elapsed":0}
+{"Time":"2026-11-22T18:05:49.215096+08:00","Action":"run","Package":"probe","Test":"TestSkip"}
+{"Time":"2026-11-22T18:05:49.2151+08:00","Action":"output","Package":"probe","Test":"TestSkip","Output":"=== RUN   TestSkip\n","OutputType":"frame"}
+{"Time":"2026-11-22T18:05:49.215103+08:00","Action":"output","Package":"probe","Test":"TestSkip","Output":"    a_test.go:7: not today\n"}
+{"Time":"2026-11-22T18:05:49.215115+08:00","Action":"output","Package":"probe","Test":"TestSkip","Output":"--- SKIP: TestSkip (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-11-22T18:05:49.21512+08:00","Action":"skip","Package":"probe","Test":"TestSkip","Elapsed":0}
+{"Time":"2026-11-22T18:05:49.215123+08:00","Action":"run","Package":"probe","Test":"TestSub"}
+{"Time":"2026-11-22T18:05:49.215126+08:00","Action":"output","Package":"probe","Test":"TestSub","Output":"=== RUN   TestSub\n","OutputType":"frame"}
+{"Time":"2026-11-22T18:05:49.215129+08:00","Action":"run","Package":"probe","Test":"TestSub/ok"}
+{"Time":"2026-11-22T18:05:49.215136+08:00","Action":"output","Package":"probe","Test":"TestSub/ok","Output":"=== RUN   TestSub/ok\n","OutputType":"frame"}
+{"Time":"2026-11-22T18:05:49.215141+08:00","Action":"output","Package":"probe","Test":"TestSub/ok","Output":"--- PASS: TestSub/ok (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-11-22T18:05:49.215147+08:00","Action":"pass","Package":"probe","Test":"TestSub/ok","Elapsed":0}
+{"Time":"2026-11-22T18:05:49.21515+08:00","Action":"run","Package":"probe","Test":"TestSub/bad"}
+{"Time":"2026-11-22T18:05:49.215153+08:00","Action":"output","Package":"probe","Test":"TestSub/bad","Output":"=== RUN   TestSub/bad\n","OutputType":"frame"}
+{"Time":"2026-11-22T18:05:49.215157+08:00","Action":"output","Package":"probe","Test":"TestSub/bad","Output":"    a_test.go:10: child down\n","OutputType":"error"}
+{"Time":"2026-11-22T18:05:49.21516+08:00","Action":"output","Package":"probe","Test":"TestSub/bad","Output":"--- FAIL: TestSub/bad (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-11-22T18:05:49.215163+08:00","Action":"fail","Package":"probe","Test":"TestSub/bad","Elapsed":0}
+{"Time":"2026-11-22T18:05:49.215166+08:00","Action":"output","Package":"probe","Test":"TestSub","Output":"--- FAIL: TestSub (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-11-22T18:05:49.215173+08:00","Action":"fail","Package":"probe","Test":"TestSub","Elapsed":0}
+{"Time":"2026-11-22T18:05:49.215176+08:00","Action":"output","Package":"probe","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-11-22T18:05:49.215503+08:00","Action":"output","Package":"probe","Output":"FAIL\tprobe\t0.300s\n","OutputType":"frame"}
+{"Time":"2026-11-22T18:05:49.215529+08:00","Action":"fail","Package":"probe","Elapsed":0.3}

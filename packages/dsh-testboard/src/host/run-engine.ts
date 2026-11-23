@@ -1,21 +1,28 @@
 /**
- * The run engine: one vitest process per workspace, one run at a time.
+ * The run engine: one round of tests per workspace, one round at a time.
  *
- * The engine owns the state machine and the temp file; the subprocess service is
- * injected so the whole thing is testable without spawning vitest. Three rules
+ * The engine owns the state machine and the report temp file; the runner seam
+ * says what to spawn and how to read it, and the subprocess service is injected
+ * so the whole thing is testable without spawning a real runner. Four rules
  * shape it:
  *
- * - One active run per workspace. A second `start` answers `busy` instead of
+ * - One active round per workspace. A second `start` answers `busy` instead of
  *   queueing, because a queue would let a reader pile up runs they cannot see.
- * - Two sources of truth, in order. The verbose reporter's stdout is read while
- *   the child runs and drives the live rows; the json report is read once the
- *   child exits and replaces the snapshot, because it carries the statuses and
- *   failure messages the human lines do not. A run that produced no json file is
- *   an error rather than an empty board.
+ * - A round is a list of runner plans, run at once. A mixed workspace is two
+ *   children in the same round, and the board sees one stream: the live cases
+ *   merged by completion time, one snapshot holding both sides.
+ * - Two sources of truth per runner, in order. The live stream drives the rows
+ *   while the child runs; the settled result (`final`) replaces the snapshot,
+ *   because it carries the statuses and failure messages the live lines do not.
+ *   Where that result lives is the plan's business: vitest writes a json file,
+ *   `go test -json` streams it on stdout. A run that produced no result is an
+ *   error rather than an empty board, unless another side did report, in which
+ *   case the round settles partial and names the side that failed.
  * - A file-scoped run merges. Rerunning one file must not blank the other rows,
  *   so its result replaces that file's entry in the existing snapshot instead of
  *   replacing the snapshot.
  */
+import { readdirSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,8 +39,17 @@ import type {
   TestboardError,
   TestboardState,
 } from "../shared.ts";
-import type { PlannedLivePaths } from "./run-plan.ts";
-import { buildVitestArgv, parseVerboseOutput, parseVitestJson, runFailed } from "./vitest.ts";
+import {
+  createRunnerRunState,
+  vitestRunner,
+  type RunnerContext,
+  type RunnerLiveEvent,
+  type RunnerLivePaths,
+  type RunnerPlan,
+  type RunnerResult,
+  type RunnerRunState,
+} from "./runners.ts";
+import { buildVitestArgv, runFailed } from "./vitest.ts";
 
 /** One collected stream read. Mirrors `SubprocessOutputRead` structurally. */
 export interface CollectedRead {
@@ -93,6 +109,99 @@ export interface RunEngine {
   cancel(workspace: string): boolean;
 }
 
+/**
+ * What one round has reported so far, across every side.
+ *
+ * `files` is a set rather than a count because a mixed round has two streams:
+ * the completed-file count is their union, and a file both sides named (a
+ * shared fixture, a mis-rooted path) is still one file.
+ */
+export interface LiveProgress {
+  readonly cases: readonly RunCaseEvent[];
+  readonly failures: readonly RunFailure[];
+  readonly files: ReadonlySet<string>;
+}
+
+/** One settled side, as the merge needs to label it. */
+export interface RunnerSnapshotPart {
+  readonly runner: RunnerPlan["runner"];
+  readonly snapshot: TestSnapshot;
+}
+
+/**
+ * Merge the live halves of a round.
+ *
+ * Cases are ordered by their own completion time, not by the side that printed
+ * them: a reader watching two children wants one timeline, and the chart's
+ * cumulative buckets assume ascending time. The sort is stable, so cases that
+ * finished in the same millisecond keep their arrival order. Failures are
+ * concatenated in side order: they are a feed of red rows, not a timeline, and
+ * each entry already carries its own moment.
+ *
+ * @param parts - one live half per side, in plan order.
+ * @returns the merged half; a single side is returned as it is.
+ */
+export function mergeLiveProgress(parts: readonly LiveProgress[]): LiveProgress {
+  if (parts.length === 1) return parts[0] as LiveProgress;
+  const cases: RunCaseEvent[] = [];
+  const failures: RunFailure[] = [];
+  const files = new Set<string>();
+  for (const part of parts) {
+    cases.push(...part.cases);
+    failures.push(...part.failures);
+    for (const file of part.files) files.add(file);
+  }
+  cases.sort((left, right) => left.atMs - right.atMs);
+  return { cases, failures, files };
+}
+
+/**
+ * Merge the settled snapshots of a round.
+ *
+ * Each side owns a disjoint subtree (vitest projects under one root, Go modules
+ * under another), so the package lists are concatenated in plan order rather
+ * than sorted: the order is the runner order, which is also the order the board
+ * has always shown a monorepo in. A package name both sides used is folded into
+ * one entry so the board's grouping cannot show the same name twice. A board
+ * fed by two runner kinds is marked `mixed`; two modules of one runner keep
+ * that runner as the source.
+ *
+ * @param parts - the settled side snapshots, in plan order.
+ * @returns the merged snapshot, or undefined when no side settled.
+ */
+export function mergeSnapshots(parts: readonly RunnerSnapshotPart[]): TestSnapshot | undefined {
+  if (parts.length === 0) return undefined;
+  if (parts.length === 1) return parts[0]?.snapshot;
+
+  const byPackage = new Map<string, TestFile[]>();
+  for (const part of parts) {
+    for (const pkg of part.snapshot.packages) {
+      const bucket = byPackage.get(pkg.name);
+      if (bucket === undefined) byPackage.set(pkg.name, [...pkg.files]);
+      else bucket.push(...pkg.files);
+    }
+  }
+  const runners = new Set(parts.map(part => part.runner));
+  const first = parts[0]?.snapshot as TestSnapshot;
+  return {
+    ...first,
+    statusSource: runners.size > 1 ? "mixed" : first.statusSource,
+    packages: [...byPackage.entries()].map(([name, files]) => ({ name, files })),
+  };
+}
+
+/** A process-only plan: the shape this engine accepted before the runner seam. */
+export interface LegacyPlannedProcess {
+  readonly argv: readonly string[];
+  readonly cwd: string;
+  readonly cleanup?: () => Promise<void>;
+  /** Where the live reporter's paths sit in the workspace; omitted means the root. */
+  readonly livePaths?: RunnerLivePaths;
+}
+
+/** What a planner may answer: one process, or every process the round needs. */
+export type PlannerResult = RunnerPlan | LegacyPlannedProcess | (RunnerPlan | LegacyPlannedProcess)[];
+
 export interface RunEngineOptions {
   readonly subprocess: SubprocessLike;
   /**
@@ -101,28 +210,32 @@ export interface RunEngineOptions {
    * them and a reader that only knew the path would have to guess which one.
    */
   readonly fileTextOf?: (workspace: string, path: string) => string | undefined;
+  /**
+   * The `_test.go` files in one workspace-relative directory.
+   *
+   * Go maps a test's name to its file by scanning the package's declarations,
+   * so the parse needs a directory listing rather than one file's text. The
+   * default reads the workspace directly; a host that sandboxes reads can
+   * replace it. Omitted by the host half today, which is why it defaults.
+   */
+  readonly testFilesOf?: (workspace: string, directory: string) => readonly string[];
   /** Clock, injectable so a test can pin the wall clock. */
   readonly now?: () => number;
   /**
-   * Turn one run into the process that executes it.
+   * Turn one run into the process or processes that execute it.
    *
    * The default is a single vitest invocation at the workspace root. The host
-   * half replaces it when the workspace is a monorepo whose suite is only
-   * runnable through per-package configs; the engine itself only spawns what it
-   * is given.
+   * half replaces it when the workspace is a monorepo or has a second runner:
+   * a mixed workspace answers one plan per side, and the engine spawns them
+   * together. The pre-seam shape (one process, no live/final) is still accepted
+   * and wrapped as the vitest round it always meant, so a host that has not
+   * moved to `planRuns` keeps working unchanged.
    */
-  readonly plan?: (input: { readonly workspace: string; readonly scope: RunScope; readonly outputFile: string }) => Promise<{
-    readonly argv: readonly string[];
-    readonly cwd: string;
-    readonly cleanup?: () => Promise<void>;
-    /**
-     * Where the live reporter's paths sit in the workspace.
-     *
-     * Omitted means the run prints workspace-relative paths, which is true for a
-     * single-config workspace and for nothing else.
-     */
-    readonly livePaths?: PlannedLivePaths;
-  }>;
+  readonly plan?: (input: {
+    readonly workspace: string;
+    readonly scope: RunScope;
+    readonly outputFile: string;
+  }) => Promise<PlannerResult>;
   /**
    * The board this process does not have, for a run that needs one to patch.
    *
@@ -202,13 +315,12 @@ function incompleteTailBytes(buffer: Buffer): number {
 }
 
 /**
- * How often the engine re-reads the child's collected stdout while it runs.
+ * How often the engine re-reads the children's collected stdout while they run.
  *
  * The host's subprocess service collects a pipe and exposes `readFrom(offset)`,
  * so the text is available incrementally even though nothing pushes it. Polling
  * is what turns that into live rows: without it the board would only learn about
- * a case once the whole suite had finished, which is the behaviour this slice
- * exists to replace.
+ * a case once the whole suite had finished.
  *
  * 200ms is fast enough that a row lights up while the reader is still looking at
  * it, and slow enough that a thousand-case suite costs five parses a second
@@ -236,11 +348,40 @@ interface WorkspaceEntry {
   runCount: number;
 }
 
-/** The live half of a run: what the verbose stream has reported so far. */
-interface LiveProgress {
+/** What one child has reported, in the mutable shape its poll fills in. */
+interface LegLive {
   readonly cases: RunCaseEvent[];
   readonly failures: RunFailure[];
-  completedFiles: number;
+  readonly files: Set<string>;
+}
+
+/** One child of the round, with the per-stream state its reads need. */
+interface Leg {
+  readonly plan: RunnerPlan;
+  readonly handle: SpawnedProcess;
+  readonly state: RunnerRunState;
+  /** Generated project names and the workspace-relative directory each prints from. */
+  readonly projectRoots: ReadonlyMap<string, string>;
+  readonly live: LegLive;
+  /** A line can arrive in two reads; the tail is held until it is complete. */
+  pending: string;
+  /** Byte offset already consumed from the collected stdout. */
+  cursor: number;
+  /** Bytes left over from a read that ended mid-character. */
+  carry: Buffer;
+}
+
+/** One side that did settle, with what it reported. */
+interface SettledLeg {
+  readonly plan: RunnerPlan;
+  readonly result: RunnerResult;
+  readonly exitCode: number | null;
+}
+
+/** One side that did not settle, and the reason the run names it. */
+interface FailedLeg {
+  readonly plan: RunnerPlan;
+  readonly message: string;
 }
 
 /**
@@ -253,7 +394,7 @@ interface LiveProgress {
  * reported any file; a scoped run is only covered by its own file, because
  * "some results" is not the file the reader asked to run.
  *
- * @param snapshot - the report as parsed.
+ * @param snapshot - the report as parsed, or the merged board of a mixed round.
  * @param scope - what the run was asked to cover.
  * @returns whether the report describes the scope.
  */
@@ -263,13 +404,68 @@ export function coversScope(snapshot: TestSnapshot, scope: RunScope): boolean {
 }
 
 /**
+ * The `_test.go` files in one workspace-relative directory, read directly.
+ *
+ * Go's settled report names tests, not files, so the parser scans a package's
+ * declarations to place a case. That scan is a directory listing plus a few file
+ * reads; the engine already reads the report it parses, and this default keeps
+ * the Go half working for a host that only wired `fileTextOf`.
+ *
+ * @param workspace - canonical workspace root.
+ * @param directory - workspace-relative package directory.
+ * @returns the files' workspace-relative paths, or an empty list when unreadable.
+ */
+function defaultTestFilesOf(workspace: string, directory: string): readonly string[] {
+  try {
+    const entries = readdirSync(join(workspace, directory), { withFileTypes: true });
+    const prefix = directory === "" || directory === "." ? "" : `${directory}/`;
+    return entries
+      // A symlinked test file is still a declaration source; the text reader
+      // decides whether it is readable inside the workspace.
+      .filter(entry => (entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith("_test.go"))
+      .map(entry => `${prefix}${entry.name}`);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Whether a planner answered with a process-only plan.
+ * @param value - one entry of a planner's answer.
+ * @returns true when the entry carries the seam's parse half.
+ */
+function isRunnerPlan(value: RunnerPlan | LegacyPlannedProcess): value is RunnerPlan {
+  return "live" in value && typeof (value as RunnerPlan).live === "function";
+}
+
+/**
+ * Normalize a planner's answer into the seam's plans.
+ *
+ * A process-only plan is what this engine accepted before the seam; it could
+ * only have described vitest, so that is how it is wrapped. The wrap goes
+ * through the same vitest runner the seam ships, so a legacy planner's parse and
+ * path mapping are exactly the ones the old engine hardcoded.
+ * @param value - the planner's answer.
+ * @returns the plans to spawn, in the planner's order.
+ */
+function normalizePlans(value: PlannerResult): RunnerPlan[] {
+  const entries: (RunnerPlan | LegacyPlannedProcess)[] = Array.isArray(value) ? value : [value];
+  return entries.map(entry =>
+    isRunnerPlan(entry)
+      ? entry
+      : vitestRunner({ ...entry, livePaths: entry.livePaths ?? { root: "", projects: [] } }),
+  );
+}
+
+/**
  * Create the engine over one subprocess service.
  *
- * @param options - the subprocess seam, an optional file reader and clock.
+ * @param options - the subprocess seam, optional file readers, a planner and a clock.
  * @returns the engine.
  */
 export function createRunEngine(options: RunEngineOptions): RunEngine {
   const now = options.now ?? Date.now;
+  const testFilesOf = options.testFilesOf ?? defaultTestFilesOf;
   const entries = new Map<string, WorkspaceEntry>();
 
   function entryOf(workspace: string): WorkspaceEntry {
@@ -392,7 +588,7 @@ export function createRunEngine(options: RunEngineOptions): RunEngine {
    * Build the run's public state from the live half and the clock.
    *
    * @param base - the immutable facts about this run.
-   * @param live - what the stream has reported.
+   * @param live - what the streams have reported, already merged.
    * @param elapsedMs - wall clock since the run started.
    * @returns the progress object the board reads.
    */
@@ -409,13 +605,29 @@ export function createRunEngine(options: RunEngineOptions): RunEngine {
       runNumber: base.runNumber,
       startedAt: base.startedAt,
       elapsedMs,
-      completedFiles: live.completedFiles,
+      completedFiles: live.files.size,
       totalFiles: base.totalFiles,
       counts: countsOf(live.cases),
       series: seriesOf(live.cases, elapsedMs),
       failures: [...live.failures],
       cases: [...live.cases],
     };
+  }
+
+  /**
+   * The source a patched board should carry.
+   *
+   * A scoped rerun replaces rows, not the board, so the board keeps whatever it
+   * already held. A vitest board patched by a Go rerun is `mixed`; a board that
+   * was still synthetic takes the rerun's real source.
+   * @param previous - the board before the patch.
+   * @param incoming - the rerun's snapshot.
+   * @returns the source the patched board describes.
+   */
+  function sourceOf(previous: TestSnapshot, incoming: TestSnapshot): TestSnapshot["statusSource"] {
+    if (previous.statusSource === incoming.statusSource) return incoming.statusSource;
+    if (previous.statusSource === "synthetic") return incoming.statusSource;
+    return "mixed";
   }
 
   /**
@@ -461,7 +673,7 @@ export function createRunEngine(options: RunEngineOptions): RunEngine {
         files: [...files].sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0)),
       }));
 
-    return { ...incoming, packages };
+    return { ...incoming, statusSource: sourceOf(previous, incoming), packages };
   }
 
   /**
@@ -551,113 +763,193 @@ export function createRunEngine(options: RunEngineOptions): RunEngine {
       startedAt,
       totalFiles: scope.kind === "file" ? 1 : null,
     };
-    const live: LiveProgress = { cases: [], failures: [], completedFiles: 0 };
-    // A line can arrive in two reads; the tail is held until it is complete.
-    let pending = "";
-    const finishedFiles = new Set<string>();
-    // Marked running synchronously so a second `start` in the same tick is busy.
-    entry.run = progressOf(base, live, 0);
+    const elapsed = (): number => Math.max(0, now() - startedAtMs);
 
-    let planned: {
-      argv: readonly string[];
-      cwd: string;
-      cleanup?: () => Promise<void>;
-      livePaths?: PlannedLivePaths;
-    } = {
-      argv: buildVitestArgv({ workspace, scope, outputFile }),
-      cwd: workspace,
-    };
-    // Built once, when the first event is mapped: the projects are known only
-    // after the plan resolved, and every case in the run reads the same table.
-    let projectRoots: Map<string, string> | undefined;
+    const legs: Leg[] = [];
+    const legFailures: FailedLeg[] = [];
+    let plans: RunnerPlan[] = [];
+    // Marked running synchronously so a second `start` in the same tick is busy.
+    entry.run = progressOf(base, mergeLiveProgress([]), 0);
+
+    const live = (): LiveProgress => mergeLiveProgress(legs.map(leg => leg.live));
+
+    const contextOf = (leg: Leg): RunnerContext => ({
+      workspace,
+      state: leg.state,
+      ...(options.fileTextOf === undefined ? {} : { fileTextOf: (path: string) => options.fileTextOf?.(workspace, path) }),
+      testFilesOf: (directory: string) => testFilesOf(workspace, directory),
+      generatedAt: new Date(now()).toISOString(),
+      wallClockMs: elapsed(),
+    });
 
     /**
      * The workspace-relative path one live event's file is at.
      *
-     * The reporter prints a case's file relative to the project it ran in, and
-     * prefixes the line with that project's name when it has one. The plan wrote
-     * those names, so it also says where each project prints from; a project the
-     * plan does not know, and a line with no name at all, print from the run's own
-     * root. The settled report carries absolute paths, so this mapping exists
-     * only for the live half.
+     * A vitest reporter prints a case's file relative to the project it ran in,
+     * and prefixes the line with that project's name when it has one. The plan
+     * wrote those names, so it also says where each project prints from; a
+     * project the plan does not know, and a line with no name at all, print from
+     * the run's own root. A Go plan prints workspace-relative paths already, so
+     * its mapping is the identity.
      *
-     * @param event - one parsed reporter line.
+     * @param leg - the child the event came from.
+     * @param event - one parsed reporter event.
      * @returns the path a row and the source route both key on.
      */
-    const livePathOf = (event: { readonly project?: string; readonly path: string }): string => {
-      const live = planned.livePaths;
-      if (live === undefined) return event.path;
-      if (projectRoots === undefined) {
-        projectRoots = new Map(live.projects.map(project => [project.name, project.directory]));
-      }
+    const livePathOf = (leg: Leg, event: RunnerLiveEvent): string => {
+      const paths = leg.plan.livePaths;
       const directory =
-        event.project === undefined ? live.root : (projectRoots.get(event.project) ?? live.root);
+        event.project === undefined ? paths.root : (leg.projectRoots.get(event.project) ?? paths.root);
       return directory === "" || directory === "." ? event.path : `${directory}/${event.path}`;
     };
 
     /**
-     * Fold one chunk of the verbose stream into the live half.
+     * Fold one chunk of one child's stream into its live half.
      *
      * A chunk can end mid-line, so the trailing partial line is held back until
      * the next read completes it. Without that, a case printed across two reads
      * would be parsed twice as two broken lines and lost.
      *
+     * @param leg - the child the chunk came from.
      * @param chunk - the text read since the last call.
+     * @returns whether anything was reported.
      */
-    const absorb = (chunk: string): void => {
-      const combined = pending + chunk;
+    const absorb = (leg: Leg, chunk: string): boolean => {
+      const combined = leg.pending + chunk;
       const lastBreak = combined.lastIndexOf("\n");
       if (lastBreak === -1) {
-        pending = combined;
-        return;
+        leg.pending = combined;
+        return false;
       }
-      pending = combined.slice(lastBreak + 1);
+      leg.pending = combined.slice(lastBreak + 1);
       const complete = combined.slice(0, lastBreak);
-      for (const event of parseVerboseOutput(complete)) {
-        const atMs = Math.max(0, now() - startedAtMs);
-        const path = livePathOf(event);
+      const events = leg.plan.live(complete, contextOf(leg));
+      for (const event of events) {
+        const atMs = elapsed();
+        const path = livePathOf(leg, event);
         if (event.kind === "case") {
-          live.cases.push({
+          leg.live.cases.push({
             path,
             name: event.name,
             status: event.status,
             durationMs: event.durationMs,
             atMs,
+            ...(event.message === undefined ? {} : { message: event.message }),
           });
-          finishedFiles.add(path);
+          leg.live.files.add(path);
         } else {
-          live.failures.push({ tMs: atMs, path, name: event.name });
+          leg.live.failures.push({ tMs: atMs, path, name: event.name });
         }
       }
-      live.completedFiles = finishedFiles.size;
+      return events.length > 0;
     };
 
     /**
-     * Fold in whatever is left after the child exited.
-     *
-     * `absorb` holds back a trailing partial line, and the reporter's last line
-     * has no newline after it, so without this the final case of every run would
-     * be silently dropped.
+     * Read whatever one child has printed since the last read.
+     * @param leg - the child to drain.
+     * @returns whether anything was reported.
      */
-    const flush = (): void => {
-      if (pending === "") return;
-      const tail = pending;
-      pending = "";
-      absorb(`${tail}\n`);
+    const drain = (leg: Leg): boolean => {
+      const read = readNew(leg.handle.collected.stdout, leg.cursor, leg.carry);
+      leg.cursor = read.next;
+      leg.carry = read.carry;
+      if (read.text === "") return false;
+      return absorb(leg, read.text);
+    };
+
+    /**
+     * Fold in whatever one child left after exiting.
+     *
+     * `absorb` holds back a trailing partial line, and a reporter's last line
+     * has no newline after it, so without this the final case of a run would be
+     * silently dropped.
+     * @param leg - the child to flush.
+     * @returns whether anything was reported.
+     */
+    const flush = (leg: Leg): boolean => {
+      if (leg.pending === "") return false;
+      const tail = leg.pending;
+      leg.pending = "";
+      return absorb(leg, `${tail}\n`);
+    };
+
+    const refresh = (): void => {
+      entry.run = progressOf(base, live(), elapsed());
     };
 
     const settle = (phase: RunPhase, status: RunProgress["status"], message?: string): void => {
-      const elapsedMs = Math.max(0, now() - startedAtMs);
+      const elapsedMs = elapsed();
+      const merged = live();
       entry.run = {
-        ...progressOf(base, live, elapsedMs),
+        ...progressOf(base, merged, elapsedMs),
         status,
         phase,
         elapsedMs,
-        series: seriesOf(live.cases, elapsedMs),
+        series: seriesOf(merged.cases, elapsedMs),
         ...(phase === "running" ? {} : { finishedAt: new Date(now()).toISOString() }),
         ...(message === undefined ? {} : { message }),
       };
       entry.controller = undefined;
+    };
+
+    /**
+     * The runner's name as a message spells it.
+     * @param plan - the side being named.
+     * @returns the runner's label.
+     */
+    const labelOf = (plan: RunnerPlan): string => (plan.runner === "go" ? "go test" : "vitest");
+
+    /**
+     * A failed side's message, labelled when the round had more than one side.
+     *
+     * A single-runner round keeps the message unlabelled: the reader is looking
+     * at that runner's panel, and the old copy named it only when it had to.
+     * @param failure - the side and its reason.
+     * @param sideCount - how many plans the round had.
+     * @returns the message line the run carries.
+     */
+    const failureMessage = (failure: FailedLeg, sideCount: number): string =>
+      sideCount > 1 ? `${labelOf(failure.plan)}: ${failure.message}` : failure.message;
+
+    /**
+     * The explanation a child that produced no result leaves.
+     *
+     * The stderr tail is the only thing the reader can act on (a config error, a
+     * missing binary, a crash); without one, the run says which runner stayed
+     * silent.
+     * @param leg - the child that reported nothing.
+     * @returns the message.
+     */
+    const missingReportMessage = (leg: Leg): string => {
+      const stderr = readStream(leg.handle.collected.stderr).trim();
+      if (stderr !== "") return stderr.split("\n").slice(-8).join("\n");
+      return `${labelOf(leg.plan)} produced no report`;
+    };
+
+    /**
+     * The settled text one child left, or undefined when it left none.
+     *
+     * Where the text lives is the plan's contract: a file reporter writes it to
+     * the temp path when it exits, while `go test -json` streams it on stdout,
+     * where the live half has already read it.
+     * @param leg - the child that exited.
+     * @param exitCode - its exit code.
+     * @returns the text, or undefined when the child produced no report.
+     */
+    const settledTextOf = async (leg: Leg, exitCode: number | null): Promise<string | undefined> => {
+      if (leg.plan.report === "file") {
+        try {
+          return await readFile(outputFile, "utf8");
+        } catch {
+          return undefined;
+        }
+      }
+      const raw = readStream(leg.handle.collected.stdout);
+      // A stream reporter that printed nothing and exited non-zero never
+      // reported either; treating its empty stream as a suite with no tests
+      // would turn a crash into a reading.
+      if (raw.trim() === "" && exitCode !== null && exitCode !== 0) return undefined;
+      return raw;
     };
 
     try {
@@ -673,102 +965,202 @@ export function createRunEngine(options: RunEngineOptions): RunEngine {
           // A cache read that fails is a run without a base, not a failed run.
         }
       }
-      if (options.plan !== undefined) planned = await options.plan({ workspace, scope, outputFile });
-      const handle = options.subprocess.spawn({
-        argv: planned.argv,
-        cwd: planned.cwd,
-        stdio: {
-          // A test run must never wait on input: a prompt with no stdin is a
-          // hang, and a hang is indistinguishable from a slow suite.
-          stdin: "ignore",
-          stdout: { collect: { maxBytes: MAX_STREAM_BYTES } },
-          stderr: { collect: { maxBytes: MAX_STREAM_BYTES } },
-        },
-        graceMs: GRACE_MS,
-        signal: controller.signal,
-      });
 
-      // The stream is read while the child runs, not after it exits: the host
-      // collects a pipe and exposes an offset read, so polling it is what makes
-      // a case visible to a polling client before the suite is over. The timer
-      // is cleared in the `finally` below, and one last read after `done` picks
-      // up whatever landed between the final poll and the exit.
-      let cursor = 0;
-      let carry: Buffer = EMPTY_BUFFER;
-      const stdoutReader = handle.collected.stdout;
-      const drain = (): void => {
-        const read = readNew(stdoutReader, cursor, carry);
-        cursor = read.next;
-        carry = read.carry;
-        if (read.text === "") return;
-        absorb(read.text);
-        entry.run = progressOf(base, live, Math.max(0, now() - startedAtMs));
-      };
-      const poll = setInterval(drain, STREAM_POLL_MS);
+      plans =
+        options.plan === undefined
+          ? [
+              vitestRunner({
+                argv: buildVitestArgv({ workspace, scope, outputFile }),
+                cwd: workspace,
+                livePaths: { root: "", projects: [] },
+              }),
+            ]
+          : normalizePlans(await options.plan({ workspace, scope, outputFile }));
 
-      let exitCode: number | null = null;
-      try {
-        ({ exitCode } = await handle.done);
-      } catch (error) {
-        clearInterval(poll);
-        if (controller.signal.aborted) {
-          settle("cancelled", "cancelled");
-          return;
-        }
-        throw error;
+      if (controller.signal.aborted) {
+        settle("cancelled", "cancelled");
+        return;
       }
-      clearInterval(poll);
-      drain();
-      flush();
-      entry.run = progressOf(base, live, Math.max(0, now() - startedAtMs));
+      if (plans.length === 0) {
+        settle(
+          "error",
+          "error",
+          scope.kind === "file" ? `no runner covers ${scope.path}` : "no runner for this workspace",
+        );
+        return;
+      }
+
+      for (const plan of plans) {
+        try {
+          const handle = options.subprocess.spawn({
+            argv: plan.argv,
+            cwd: plan.cwd,
+            stdio: {
+              // A test run must never wait on input: a prompt with no stdin is a
+              // hang, and a hang is indistinguishable from a slow suite.
+              stdin: "ignore",
+              stdout: { collect: { maxBytes: MAX_STREAM_BYTES } },
+              stderr: { collect: { maxBytes: MAX_STREAM_BYTES } },
+            },
+            graceMs: GRACE_MS,
+            signal: controller.signal,
+          });
+          legs.push({
+            plan,
+            handle,
+            state: createRunnerRunState(),
+            projectRoots: new Map(plan.livePaths.projects.map(project => [project.name, project.directory])),
+            live: { cases: [], failures: [], files: new Set() },
+            pending: "",
+            cursor: 0,
+            carry: EMPTY_BUFFER,
+          });
+        } catch (error) {
+          legFailures.push({ plan, message: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (legs.length === 0) {
+        settle(
+          "error",
+          "error",
+          legFailures.map(failure => failureMessage(failure, plans.length)).join("\n"),
+        );
+        return;
+      }
+
+      // The streams are read while the children run, not after they exit: the
+      // host collects a pipe and exposes an offset read, so polling it is what
+      // makes a case visible to a polling client before the suite is over. One
+      // timer drains every side; the last read after `done` picks up whatever
+      // landed between the final poll and the exit.
+      const poll = setInterval(() => {
+        let changed = false;
+        for (const leg of legs) {
+          if (drain(leg)) changed = true;
+        }
+        if (changed) refresh();
+      }, STREAM_POLL_MS);
+
+      let outcomes: ({ ok: true; exitCode: number | null } | { ok: false; error: unknown })[];
+      try {
+        outcomes = await Promise.all(
+          legs.map(leg =>
+            leg.handle.done.then(
+              value => ({ ok: true as const, exitCode: value.exitCode }),
+              error => ({ ok: false as const, error }),
+            ),
+          ),
+        );
+      } finally {
+        clearInterval(poll);
+      }
+
+      for (const leg of legs) {
+        drain(leg);
+        flush(leg);
+      }
+      refresh();
 
       if (controller.signal.aborted) {
         settle("cancelled", "cancelled");
         return;
       }
 
-      let raw: string;
-      try {
-        raw = await readFile(outputFile, "utf8");
-      } catch {
-        // No report file: the runner died before reporting (a config error, a
-        // missing binary, a crash). The stderr tail is the only explanation the
-        // reader can act on, and the previous snapshot stays on the board.
-        const stderr = readStream(handle.collected.stderr).trim();
-        settle("error", "error", stderr === "" ? "vitest produced no report" : stderr.split("\n").slice(-8).join("\n"));
+      const settled: SettledLeg[] = [];
+      for (let index = 0; index < legs.length; index += 1) {
+        const leg = legs[index];
+        const outcome = outcomes[index];
+        if (leg === undefined || outcome === undefined) continue;
+        if (!outcome.ok) {
+          legFailures.push({
+            plan: leg.plan,
+            message: outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
+          });
+          continue;
+        }
+        const raw = await settledTextOf(leg, outcome.exitCode);
+        if (raw === undefined) {
+          legFailures.push({ plan: leg.plan, message: missingReportMessage(leg) });
+          continue;
+        }
+        try {
+          settled.push({ plan: leg.plan, result: leg.plan.final(raw, contextOf(leg)), exitCode: outcome.exitCode });
+        } catch (error) {
+          legFailures.push({
+            plan: leg.plan,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+
+      // Nothing reported at all: this is the run that broke, not a board with
+      // no rows. A single runner keeps its own wording; a mixed round names
+      // every side that failed.
+      if (settled.length === 0) {
+        settle("error", "error", legFailures.map(failure => failureMessage(failure, plans.length)).join("\n"));
         return;
       }
 
-      const parsed = parseVitestJson(raw, {
-        workspace,
-        ...(options.fileTextOf === undefined ? {} : { fileTextOf: path => options.fileTextOf?.(workspace, path) }),
-        generatedAt: new Date(now()).toISOString(),
-        wallClockMs: Math.max(0, now() - startedAtMs),
-      });
+      const merged = mergeSnapshots(
+        settled.map(leg => ({ runner: leg.plan.runner, snapshot: leg.result.snapshot })),
+      );
+      if (merged === undefined) {
+        settle("error", "error", "no runner reported test results");
+        return;
+      }
+      // A package that did not compile has no rows to paint, so its attribution
+      // is the message: the packages that did build keep their readings (the
+      // `go` reporter does not stop the rest of the run for one broken package).
+      // It also counts as a reading of its own: when every package failed to
+      // build the board is empty by fact, and "no test results" would hide the
+      // compiler's explanation.
+      const buildFailures = settled.flatMap(leg => leg.result.buildFailures ?? []);
       // A report with no results for the scope is not a reading. It means the
       // runner collected nothing to run: a filter that matched no file, a file
       // deleted between the click and the run, a config that now excludes it.
       // Taking it as an empty result would wipe the board and cache a "0 用例"
       // run the reader can only mistake for a broken panel, so the run is
       // reported as an error and the board keeps the reading it had.
-      if (!coversScope(parsed, scope)) {
+      if (!coversScope(merged, scope) && buildFailures.length === 0) {
+        const labels = [...new Set(settled.map(leg => labelOf(leg.plan)))];
+        const label = labels.length === 1 ? (labels[0] as string) : "the runners";
         const message =
           scope.kind === "file"
-            ? `vitest reported no test results for ${scope.path}`
-            : "vitest reported no test results";
-        settle("error", "error", message);
+            ? `${label} reported no test results for ${scope.path}`
+            : `${label} reported no test results`;
+        settle(
+          "error",
+          "error",
+          [message, ...legFailures.map(failure => failureMessage(failure, plans.length))].join("\n"),
+        );
         return;
       }
-      entry.snapshot =
-        scope.kind === "file" ? mergeScoped(entry.snapshot, parsed, scope.path) : parsed;
-      settle("finished", runFailed(parsed, exitCode) ? "failed" : "passed");
+      if (controller.signal.aborted) {
+        settle("cancelled", "cancelled");
+        return;
+      }
+
+      entry.snapshot = scope.kind === "file" ? mergeScoped(entry.snapshot, merged, scope.path) : merged;
+
+      const exitFailed = settled.some(leg => leg.exitCode !== null && leg.exitCode !== 0);
+      const failed =
+        runFailed(merged, exitFailed ? 1 : 0) || buildFailures.length > 0 || legFailures.length > 0;
+      const messageParts = [
+        ...buildFailures.map(failure => `go test could not build ${failure.package}`),
+        ...legFailures.map(failure => failureMessage(failure, plans.length)),
+      ];
+      settle(
+        "finished",
+        failed ? "failed" : "passed",
+        messageParts.length === 0 ? undefined : messageParts.join("\n"),
+      );
       // A full run is the new story. A scoped rerun is a patch to the current
       // one: the board's rows come from the merged snapshot, and the chart's
       // story is the full run with the rerun's verdicts folded in, so a fixed
       // file stops painting the chart red. The first run of either scope becomes
       // the log because there is nothing older to preserve.
       if (scope.kind === "all" || entry.log === undefined) entry.log = entry.run;
-      else entry.log = patchLog(entry.log, parsed, scope.path);
+      else entry.log = patchLog(entry.log, merged, scope.path);
       // Both halves are defined here: the snapshot was just assigned and
       // `settle` just wrote the run. The callback is invoked synchronously so a
       // caller that reads the board in the same tick sees the same result the
@@ -786,7 +1178,7 @@ export function createRunEngine(options: RunEngineOptions): RunEngine {
       // The report is megabytes of JSON nobody reads twice, and a leaked file per
       // run would accumulate in the system temp directory forever.
       await rm(outputFile, { force: true });
-      await planned.cleanup?.();
+      for (const plan of plans) await plan.cleanup?.();
     }
   }
 

@@ -1,28 +1,34 @@
 /**
- * Import a vitest JSON report written outside this host.
+ * Import a machine-readable report written outside this host.
  *
  * The board's own runs are spawned by the run engine, but a reader also runs
- * `pnpm test` from a terminal or an agent. A vitest JSON report is the one
- * machine-readable trace those runs leave behind; this module turns one into
- * the same cache entry the host writes, so an external run joins the history
- * picker instead of being invisible.
+ * `pnpm test` or `go test -json` from a terminal or an agent. Those reports are
+ * the machine-readable trace a run leaves behind; this module turns one into the
+ * same cache entry the host writes, so an external run joins the history picker
+ * instead of being invisible.
  *
  * The contract is a file, not a process: anything that can ask vitest for
- * `--reporter=json --outputFile=<workspace>/logs/testboard/<name>.vitest.json`
- * feeds the board. The file is renamed after a successful import, so a report
- * cannot produce two history entries when the board polls again.
+ * `--reporter=json --outputFile=<workspace>/logs/testboard/<name>.vitest.json`,
+ * or redirect `go test -json` into `<name>.go.json`, feeds the board. The file is
+ * renamed after a successful import, so a report cannot produce two history
+ * entries when the board polls again.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { readdir, readFile, rename } from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 import type { TestFile, TestPackage, TestSnapshot } from "../client/model.ts";
 import type { RunCaseEvent, RunCounts, RunFailure, RunProgress, RunSeriesPoint } from "../shared.ts";
+import { parseGoFinal, type GoModule } from "./go.ts";
+import { resolveGoModules } from "./runners.ts";
 import { parseVitestJson } from "./vitest.ts";
 import { RESULT_ROOT, type CachedResult, type ResultsStore } from "./results-store.ts";
 
-/** The suffix a report must carry to be picked up. */
+/** The suffix a vitest report must carry to be picked up. */
 export const REPORT_SUFFIX = ".vitest.json";
+
+/** The suffix a `go test -json` stream must carry; the file is JSON lines, not JSON. */
+export const GO_REPORT_SUFFIX = ".go.json";
 
 /** The directory reports are dropped into. */
 export const REPORT_ROOT = RESULT_ROOT;
@@ -185,7 +191,14 @@ function mergeSnapshot(snapshot: TestSnapshot, previous: CachedResult | undefine
       else bucket[index] = file;
     }
   }
-  return { ...previous.snapshot, packages: order.map(name => ({ name, files: files.get(name) ?? [] })) };
+  // Two sources on one board is a mixed reading; keeping the previous label would
+  // claim a run of one runner produced rows the other one owns.
+  const statusSource = previous.snapshot.statusSource === snapshot.statusSource ? snapshot.statusSource : "mixed";
+  return {
+    ...previous.snapshot,
+    statusSource,
+    packages: order.map(name => ({ name, files: files.get(name) ?? [] })),
+  };
 }
 
 /**
@@ -253,6 +266,131 @@ export function recordFromReport(
 }
 
 /**
+ * Place every case on the run's clock.
+ *
+ * A go report keeps per-case durations but no timestamps, so each file's cases
+ * follow each other from zero. Files ran in parallel and the report does not say
+ * when, which is the same honest reconstruction the vitest importer makes when
+ * its report carries no stamps.
+ * @param snapshot - the parsed Go reading.
+ * @returns one event per case, in report order.
+ */
+function goCaseClock(snapshot: TestSnapshot): RunCaseEvent[] {
+  const events: RunCaseEvent[] = [];
+  for (const pkg of snapshot.packages) {
+    for (const file of pkg.files) {
+      let offset = 0;
+      for (const entry of file.cases) {
+        events.push({
+          path: file.path,
+          name: entry.name,
+          status: entry.status,
+          durationMs: entry.durationMs,
+          atMs: offset,
+        });
+        offset += entry.durationMs;
+      }
+    }
+  }
+  return events;
+}
+
+/**
+ * The `_test.go` files in one workspace-relative directory.
+ * @param workspace - canonical workspace root.
+ * @param dir - workspace-relative directory, `""` for the root.
+ * @returns the files, spelled workspace-relative.
+ */
+function testFilesIn(workspace: string, dir: string): readonly string[] {
+  try {
+    return readdirSync(join(workspace, dir))
+      .filter(name => name.endsWith("_test.go"))
+      .map(name => posix.join(dir, name));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Convert one `go test -json` stream into a cache record.
+ *
+ * `parseGoFinal` is reused so an imported run reads exactly like a spawned one:
+ * same package mapping, same declaration placement, same subtest handling. The
+ * packages that did not compile have no rows, so the run names them instead;
+ * every other package's readings survive.
+ * @param workspace - the canonical workspace root.
+ * @param raw - the collected JSON-lines stream.
+ * @param modules - the modules the stream's package paths belong to.
+ * @param previous - the last cache entry, for the run number and a partial patch.
+ * @param now - the import clock.
+ * @returns the record, or undefined when the stream holds no reading at all.
+ */
+export function recordFromGoReport(
+  workspace: string,
+  raw: string,
+  modules: readonly GoModule[],
+  previous: CachedResult | undefined,
+  now = new Date(),
+): { readonly run: RunProgress; readonly snapshot: TestSnapshot } | undefined {
+  const snapshot = parseGoFinal(raw, {
+    workspace,
+    modules,
+    fileTextOf: path => {
+      try {
+        return readFileSync(join(workspace, path), "utf8");
+      } catch {
+        return undefined;
+      }
+    },
+    testFilesOf: dir => testFilesIn(workspace, dir),
+    generatedAt: now.toISOString(),
+    wallClockMs: 0,
+  });
+  const events = goCaseClock(snapshot);
+  if (events.length === 0 && snapshot.buildFailures.length === 0) return undefined;
+
+  const counts = countsOf(events);
+  const failures: RunFailure[] = events
+    .filter(entry => entry.status === "failed")
+    .map(entry => ({ tMs: entry.atMs, path: entry.path, name: entry.name }));
+  const summed = events.reduce((sum, entry) => sum + entry.durationMs, 0);
+  const elapsedMs = Math.max(1, summed);
+  const message =
+    snapshot.buildFailures.length === 0
+      ? undefined
+      : snapshot.buildFailures.map(failure => `go test could not build ${failure.package}`).join("\n");
+  const run: RunProgress = {
+    runId: `import-${String(now.getTime())}`,
+    scope: { kind: "all" },
+    status: failures.length === 0 && snapshot.buildFailures.length === 0 ? "passed" : "failed",
+    phase: "finished",
+    runNumber: (previous?.run.runNumber ?? 0) + 1,
+    startedAt: snapshot.generatedAt ?? now.toISOString(),
+    finishedAt: now.toISOString(),
+    elapsedMs,
+    completedFiles: snapshot.packages.reduce((sum, pkg) => sum + pkg.files.length, 0),
+    totalFiles: null,
+    counts,
+    series: seriesOf(events, elapsedMs),
+    failures,
+    cases: events,
+    ...(message === undefined ? {} : { message }),
+  };
+  return { run, snapshot: mergeSnapshot(snapshot, previous) };
+}
+
+/**
+ * Which parser a report file's suffix selects.
+ * @param name - the file name.
+ * @returns the parser kind, or undefined for a file the importer ignores.
+ */
+function reportKindOf(name: string): "vitest" | "go" | undefined {
+  if (name.endsWith(REPORT_SUFFIX)) return "vitest";
+  if (name.endsWith(GO_REPORT_SUFFIX)) return "go";
+  return undefined;
+}
+
+/**
  * Import every report waiting under the workspace's cache root.
  *
  * Reports are claimed by renaming them first, so two concurrent board reads
@@ -272,11 +410,14 @@ export async function importReports(
   let names: string[];
   try {
     names = (await readdir(root, { withFileTypes: true }))
-      .filter(entry => entry.isFile() && entry.name.endsWith(REPORT_SUFFIX))
+      .filter(entry => entry.isFile() && reportKindOf(entry.name) !== undefined)
       .map(entry => entry.name);
   } catch {
     return 0;
   }
+  // A Go stream names packages by import path; the module list is what turns
+  // them back into files. Resolved once per poll, and only when one is waiting.
+  const goModules = names.some(name => reportKindOf(name) === "go") ? await resolveGoModules(workspace) : [];
   let imported = 0;
   let previous = await results.latest(workspace);
   for (const name of names) {
@@ -288,8 +429,11 @@ export async function importReports(
       continue;
     }
     try {
-      const raw: unknown = JSON.parse(await readFile(claimed, "utf8"));
-      const record = recordFromReport(workspace, raw, previous, now);
+      const text = await readFile(claimed, "utf8");
+      const record =
+        reportKindOf(name) === "go"
+          ? recordFromGoReport(workspace, text, goModules, previous, now)
+          : recordFromReport(workspace, JSON.parse(text) as unknown, previous, now);
       if (record === undefined) {
         await rename(claimed, `${source}.bad`);
         continue;
