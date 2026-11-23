@@ -116,9 +116,8 @@ export interface LocatedPath {
   /**
    * The moves the address policy offers for this target, in contract order.
    *
-   * Computed here rather than in the panel because the shared action module
-   * reaches for `node:path` to derive a parent directory, and the client
-   * bundle has no Node builtins. The panel only decides which of these moves
+   * Computed here rather than in the panel because the family chunks must not
+   * carry the action vocabulary. The panel only decides which of these moves
    * it has an entry for.
    */
   readonly actions: readonly AddressAction[];

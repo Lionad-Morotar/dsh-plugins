@@ -18,10 +18,11 @@
  * transport envelope here, so no surface above this module sees a `RemoteResult`.
  */
 import type { AddressAction } from "dsh-fs-address/actions.ts";
+import { followOutcome } from "dsh-fs-address/follow.ts";
 import type { TargetKind } from "dsh-fs-address/kind.ts";
 import type { ReadFile } from "dsh-preview-viewers/contracts.ts";
 
-import type { AddressLocator, OpenResult } from "./document-session.ts";
+import type { AddressLocator, LocatedAddress, OpenResult } from "./document-session.ts";
 import { isAbsolutePath, type FsEntryLike } from "./model.ts";
 import {
   classifyPreviewFailure,
@@ -226,6 +227,31 @@ export class AddressRefusal extends PreviewReadError {
 }
 
 /**
+ * The address to read for a refused link, or the refusal that names its target.
+ *
+ * Both readers meet the same refusal and ask the same question, so the answer
+ * comes from the shared address policy rather than from a second local copy of
+ * "only a file is readable". A locator from a host that predates the kind
+ * answers only the path, and that host could only have followed a file.
+ */
+function followedAddressOf(refusal: PreviewReadError, located: LocatedAddress): string {
+  const outcome = followOutcome({
+    linked: true,
+    address: located.absolutePath,
+    kind: located.kind ?? "file",
+  });
+  if (!outcome.readable) {
+    throw new AddressRefusal(refusal, {
+      address: outcome.address,
+      targetKind: outcome.kind,
+      actions: located.actions ?? [],
+      ...(located.workspacePath === undefined ? {} : { workspacePath: located.workspacePath }),
+    });
+  }
+  return outcome.address;
+}
+
+/**
  * A page reader that follows a symbolic link the workspace service refuses.
  *
  * `workspaceFiles.read` refuses a path whose final component is a link, even
@@ -252,17 +278,9 @@ export function followSymlinkReader(reader: PreviewFiles, locate: AddressLocator
       }
       const located = await locate(path, signal);
       if (located === undefined) throw refusal;
-      const targetKind = located.kind ?? "file";
-      if (targetKind !== "file") {
-        throw new AddressRefusal(refusal, {
-          address: located.absolutePath,
-          targetKind,
-          actions: located.actions ?? [],
-          ...(located.workspacePath === undefined ? {} : { workspacePath: located.workspacePath }),
-        });
-      }
-      const page = normalizePreviewPage(await reader.read(located.absolutePath, range, signal), range.offset ?? 1);
-      return { ...page, linkTarget: located.absolutePath };
+      const address = followedAddressOf(refusal, located);
+      const page = normalizePreviewPage(await reader.read(address, range, signal), range.offset ?? 1);
+      return { ...page, linkTarget: address };
     },
   };
 }
@@ -572,18 +590,7 @@ export function createByteReader(
     }
     const located = await locate(path, signal);
     if (located === undefined) throw refusal;
-    // A locator from a host that predates the kind answers only the path; the
-    // old follow-everything behaviour is the best it can say.
-    const targetKind = located.kind ?? "file";
-    if (targetKind !== "file") {
-      throw new AddressRefusal(refusal, {
-        address: located.absolutePath,
-        targetKind,
-        actions: located.actions ?? [],
-        ...(located.workspacePath === undefined ? {} : { workspacePath: located.workspacePath }),
-      });
-    }
-    return read(sessionId, located.absolutePath, signal);
+    return read(sessionId, followedAddressOf(refusal, located), signal);
   };
 }
 
