@@ -107,6 +107,8 @@ export interface Copy {
     readonly shutdownUnavailable: string;
     /** The host was asked to quit and did not confirm it. */
     readonly shutdownFailed: string;
+    /** The browser refused the navigation, so the old bundle is still on screen. */
+    readonly reloadFailed: string;
     readonly failed: (what: string, code: string | undefined) => string;
   };
 }
@@ -189,6 +191,7 @@ const ZH: Copy = {
     "panel.commands": "指令",
     "panel.switch": "切换",
     "panel.recent": "近期对话",
+    "panel.reload": "重载页面",
     "app.quit": "关闭 DSH",
     "workspace.add": "打开新工作区",
     "session.newInWorkspace": "在当前工作区创建新会话",
@@ -224,6 +227,7 @@ const ZH: Copy = {
     themeSwitched: dark => (dark ? "已切到深色主题" : "已切到浅色主题"),
     shutdownUnavailable: "当前宿主组合没有关闭能力，无法退出 DSH",
     shutdownFailed: "退出请求没有得到宿主确认，DSH 仍在运行",
+    reloadFailed: "页面重载没有生效，浏览器拒绝了这次导航",
     failed: (what, code) => `${what}失败${code === undefined || code === "" ? "" : `：${code}`}`,
   },
   age: elapsed => {
@@ -314,6 +318,7 @@ const EN: Copy = {
     "panel.commands": "Commands",
     "panel.switch": "Switch",
     "panel.recent": "Recent",
+    "panel.reload": "Reload this page",
     "app.quit": "Quit DSH",
     "workspace.add": "Open new workspace",
     "session.newInWorkspace": "New session in this workspace",
@@ -349,6 +354,7 @@ const EN: Copy = {
     themeSwitched: dark => (dark ? "Switched to the dark theme" : "Switched to the light theme"),
     shutdownUnavailable: "This host combination has no shutdown capability, so DSH cannot be quit",
     shutdownFailed: "The quit request was not confirmed by the host; DSH is still running",
+    reloadFailed: "The page did not reload; the browser refused the navigation",
     failed: (what, code) => `${what} failed${code === undefined || code === "" ? "" : `: ${code}`}`,
   },
   age: elapsed => {

@@ -34,6 +34,7 @@ describe("availableCatalog", () => {
       "panel.commands",
       "panel.switch",
       "panel.recent",
+      "panel.reload",
       "workspace.add",
       "session.newInWorkspace",
       "navigate.plugins",
@@ -100,8 +101,8 @@ describe("app.quit", () => {
   it("shows up with no session on screen once the option is on", () => {
     const listed = ids(noSession, { hostShutdown: true });
     expect(listed).toContain("app.quit");
-    // It rides right after the recent-mode row, still inside the panel category.
-    expect(listed.indexOf("app.quit")).toBe(listed.indexOf("panel.recent") + 1);
+    // It closes the panel category, after every row that acts on the panel itself.
+    expect(listed.indexOf("app.quit")).toBe(listed.indexOf("panel.reload") + 1);
   });
 
   it("speaks the confirmation wording while armed, the plain label otherwise", () => {
@@ -142,6 +143,42 @@ describe("panel.recent", () => {
       shortcutId: "command-panel.recent",
     });
     expect(ids(noSession)).toContain("panel.recent");
+  });
+});
+
+describe("panel.reload", () => {
+  /** The panel's own reload row, built the way command mode builds it. */
+  function reloadRows() {
+    const zh = copyFor("zh");
+    return catalogRows(zh, availableCatalog(noSession, { seatSurfaces: true }), new Map());
+  }
+
+  it("lists a reload row that answers to both the English verb and the Chinese words", () => {
+    const entry = CATALOG.find(item => item.id === "panel.reload");
+    expect(entry).toMatchObject({
+      category: "panel",
+      action: { kind: "reload-page" },
+    });
+    expect(entry?.aliases).toEqual(expect.arrayContaining(["reload", "重载", "刷新"]));
+
+    const rows = reloadRows();
+    const row = rows.find(candidate => candidate.key === "catalog:panel.reload");
+    expect(row?.label).toBe("面板：重载页面");
+    for (const query of ["reload", "重载", "刷新"]) {
+      const matched = rankRows(rows, query).filter(candidate => candidate.key === "catalog:panel.reload");
+      expect(matched, query).toHaveLength(1);
+    }
+  });
+
+  it("shows the keycap of the host command the reader binds to it", () => {
+    const hints = new Map([["better.reloadPage", "⌘⇧R"]]);
+    const [row] = catalogRows(
+      copyFor("zh"),
+      CATALOG.filter(entry => entry.id === "panel.reload"),
+      hints,
+    );
+    expect(row?.shortcutId).toBe("better.reloadPage");
+    expect(row?.hint).toBe("⌘⇧R");
   });
 });
 

@@ -243,6 +243,13 @@ export interface PanelRuntimeDeps {
   readonly config?: PanelConfig;
   readonly document?: Document;
   readonly now?: () => number;
+  /**
+   * How the reload row leaves the document.
+   *
+   * Injected because a navigation is the one effect a suite cannot observe
+   * without leaving its own page; the default is the browser's own reload.
+   */
+  readonly reload?: () => void;
 }
 
 export interface PanelRuntime {
@@ -266,6 +273,7 @@ export interface PanelRuntime {
 /** Build the panel's runtime against a live client context. */
 export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
   const doc = deps.document ?? globalThis.document;
+  const reloadPage = deps.reload ?? (() => globalThis.location.reload());
   const store = createPanelStore();
   const bridge: { state: BridgeState } = { state: { sessionId: null, inputActions: null } };
   const cache = new Map<string, readonly PanelRow[]>();
@@ -1274,6 +1282,16 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
         return;
       case "open-session":
         acceptSession(row.action.sessionId);
+        return;
+      case "reload-page":
+        // A refused navigation is the only failure this row can report, and it
+        // has to be reported while the panel is still on screen: after a
+        // successful reload there is no panel left to tell.
+        try {
+          reloadPage();
+        } catch {
+          notice(copy().actions.reloadFailed, "error");
+        }
         return;
       case "request-shutdown": {
         const reading = readQuitAccept(store.getSnapshot().model);

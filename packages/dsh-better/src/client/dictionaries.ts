@@ -12,6 +12,7 @@
  * These are what remains legible when it is not.
  */
 import { FOCUS_LABEL_KEY } from "./focus.ts";
+import { RELOAD_LABEL_KEY } from "./reload.ts";
 
 /** Every string this package owns, keyed by locale tag then message key. */
 export const DICTIONARIES: Readonly<Record<string, Readonly<Record<string, string>>>> = Object.freeze({
@@ -31,6 +32,7 @@ export const DICTIONARIES: Readonly<Record<string, Readonly<Record<string, strin
     // Keyed through the constant so the catalog's label and this dictionary
     // cannot drift apart.
     [FOCUS_LABEL_KEY]: "聚焦输入框",
+    [RELOAD_LABEL_KEY]: "重载页面",
     // Attachment clipboard notices. Each names what did not survive the trip, so a
     // partial copy or paste is never silent.
     "attach.copySkipped": "{count} 个附件来自剪贴板、没有本地路径，未复制",
@@ -147,6 +149,7 @@ export const DICTIONARIES: Readonly<Record<string, Readonly<Record<string, strin
     "trigger.fallback": "Select model",
     "trigger.loading": "Loading models…",
     [FOCUS_LABEL_KEY]: "Focus message input",
+    [RELOAD_LABEL_KEY]: "Reload page",
     "attach.copySkipped": "{count} attachment(s) came from the clipboard with no local path and were not copied",
     "attach.pasteMissing": "{count} attachment(s) no longer exist and were not pasted",
     "attach.pasteReferenced": "{count} attachment(s) exceed the read limit and became path references",
