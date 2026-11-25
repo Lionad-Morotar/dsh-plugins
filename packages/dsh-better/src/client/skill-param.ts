@@ -177,10 +177,10 @@ export function paramCompletionText(flag: string): string {
 /**
  * What the parameter panel does with a key.
  *
- * `pass` means the host keeps the key. The movement keys belong to the rows: a
- * list with no matching row has nothing to move to or take, so Up, Down and
- * Right must not stop the composer's own caret work while the screen says there
- * is nothing to select.
+ * `pass` means the host keeps the key. The row gestures belong to the rows: a
+ * list with no matching row has nothing to move to or take, so Up, Down, Right,
+ * Enter and Tab must not stop the composer's own caret work and submit while the
+ * screen says there is nothing to select.
  *
  * Left is the exception, because it edits the token rather than the list: the
  * token is there whether or not any row matches it, and a prefix such as
@@ -190,19 +190,26 @@ export function paramCompletionText(flag: string): string {
  * when the list is closed too: dismissing the panel is how a user says "not
  * this list", not "stop editing this token".
  *
- * The choice gesture is Right alone. Enter keeps submitting the draft and Tab
- * keeps moving focus: a flag left half-typed must stay a draft the user can
- * leave by sending, and the click and Right both already take a row.
+ * The choice gesture is Enter, Tab and Right. Enter and Tab are what a user
+ * reaches for when a list has a highlighted row: the catalogue panel next door
+ * already answers both, and a list that only takes a row on Right reads as one
+ * that does not take a row at all. The completion leaves a trailing space, which
+ * ends the token and closes the list, so sending is one keystroke later rather
+ * than lost: the panel that just took Enter is no longer on screen when the
+ * second Enter arrives.
  *
  * A composing key belongs to the input method, which may be using it to walk
- * its own candidate window.
+ * its own candidate window. A chorded key belongs to the host: Shift+Enter is a
+ * newline, Shift+Arrow extends a selection, Meta+Right jumps to the line's end,
+ * and none of those were advertised by the panel.
  * @param key - the key that was pressed.
  * @param params - the skill's parameters, unfiltered.
  * @param query - the token being typed.
  * @param composing - whether an input method is composing.
  * @param listOpen - whether the candidate list is on screen; row gestures need it.
- * @returns `insert` for Right with a row to take, `move` for an arrow with a
- *   row to move to, `delete` for the Left backtrack, `pass` for everything the
+ * @param chord - whether Shift, Meta, Ctrl or Alt is held; such a key is the host's.
+ * @returns `insert` for a take key with a row to take, `move` for an arrow with
+ *   a row to move to, `delete` for the Left backtrack, `pass` for everything the
  *   host should keep.
  */
 export function paramKeyAction(
@@ -211,13 +218,17 @@ export function paramKeyAction(
   query: string,
   composing: boolean,
   listOpen = true,
+  chord = false,
 ): "insert" | "move" | "delete" | "pass" {
   if (composing) return "pass";
-  if (key !== "ArrowUp" && key !== "ArrowDown" && key !== "ArrowLeft" && key !== "ArrowRight") return "pass";
+  if (chord) return "pass";
+  const known = key === "ArrowUp" || key === "ArrowDown" || key === "ArrowLeft" || key === "ArrowRight"
+    || key === "Enter" || key === "Tab";
+  if (!known) return "pass";
   if (key === "ArrowLeft") return "delete";
   if (!listOpen) return "pass";
   if (filterParams(params, query).length === 0) return "pass";
-  if (key === "ArrowRight") return "insert";
+  if (key === "ArrowRight" || key === "Enter" || key === "Tab") return "insert";
   return "move";
 }
 

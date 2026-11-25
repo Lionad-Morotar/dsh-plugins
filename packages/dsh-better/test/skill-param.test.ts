@@ -259,7 +259,7 @@ describe("paramCompletionText", () => {
 describe("paramKeyAction", () => {
   const PARAMS: readonly SkillParam[] = [param("--search"), param("--hear")];
 
-  it("claims the arrows when a row matches", () => {
+  it("claims the movement keys when a row matches", () => {
     expect(paramKeyAction("ArrowDown", PARAMS, "--s", false)).toBe("move");
     expect(paramKeyAction("ArrowUp", PARAMS, "--s", false)).toBe("move");
   });
@@ -287,6 +287,23 @@ describe("paramKeyAction", () => {
     }
   });
 
+  it("claims Enter and Tab as take keys", () => {
+    // A list with a highlighted row is taken with the keys a user already uses
+    // for that everywhere else — the catalogue panel next door answers both, and
+    // a list that only answers Right reads as one that cannot be taken at all.
+    expect(paramKeyAction("Enter", PARAMS, "--s", false)).toBe("insert");
+    expect(paramKeyAction("Tab", PARAMS, "--s", false)).toBe("insert");
+  });
+
+  it("leaves the chords to the host", () => {
+    // Shift+Enter is a newline, Shift+Tab walks focus back, Meta+Right jumps to
+    // the line's end, Shift+Arrow extends a selection. The panel never
+    // advertised any of them.
+    for (const key of ["Enter", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]) {
+      expect(paramKeyAction(key, PARAMS, "--s", false, true, true)).toBe("pass");
+    }
+  });
+
   it("keeps Left as the way back from a prefix that matches nothing", () => {
     // `--zzz` paints no rows, so there is nothing to select; deleting one
     // character is still the only gesture that walks back to a prefix that does
@@ -307,7 +324,7 @@ describe("paramKeyAction", () => {
     // Movement and acceptance belong to rows that are on screen. With the list
     // closed they are the composer's, including Up and Down for the caret and
     // Right for a plain caret move.
-    for (const key of ["ArrowUp", "ArrowDown", "ArrowRight"]) {
+    for (const key of ["ArrowUp", "ArrowDown", "ArrowRight", "Enter", "Tab"]) {
       expect(paramKeyAction(key, PARAMS, "--s", false, false)).toBe("pass");
     }
   });
@@ -318,17 +335,11 @@ describe("paramKeyAction", () => {
     }
   });
 
-  it("leaves Enter and Tab to the host so the draft can still be sent", () => {
-    // The composer's Enter submits; Tab moves focus. The panel's choice gesture
-    // is Right alone: swallowing Enter would turn every half-typed flag into a
-    // draft the user cannot leave by sending.
-    expect(paramKeyAction("Enter", PARAMS, "--s", false)).toBe("pass");
-    expect(paramKeyAction("Tab", PARAMS, "--s", false)).toBe("pass");
-  });
-
   it("claims nothing for the rows of an empty parameter list", () => {
     expect(paramKeyAction("ArrowDown", [], "--", false)).toBe("pass");
     expect(paramKeyAction("ArrowRight", [], "--", false)).toBe("pass");
+    expect(paramKeyAction("Enter", [], "--", false)).toBe("pass");
+    expect(paramKeyAction("Tab", [], "--", false)).toBe("pass");
     // Left still unwinds the token itself: a skill with no declared parameters
     // is a skill whose flag list is empty, not a draft with no token being typed.
     expect(paramKeyAction("ArrowLeft", [], "--", false)).toBe("delete");

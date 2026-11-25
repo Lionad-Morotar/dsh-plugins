@@ -1151,13 +1151,14 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
       return () => doc.removeEventListener("keydown", onKey);
     }, [doc, paramOpen]);
 
-    // The candidate list answers the arrows while it is on screen. Up and Down
-    // walk the rows, Right takes the highlighted one, and Left unwinds one
-    // character of the token — the panel is only ever open on a token at the end
-    // of the draft, so that is the character the user just typed, and a caret
-    // that slid back into the text would be a caret the panel cannot anchor to
-    // anyway. Claimed keys are cancelled in the capture phase so the composer
-    // does not also move its caret or hand them to a shortcut underneath.
+    // The candidate list answers the arrows and the two take keys while it is on
+    // screen. Up and Down walk the rows, Right, Enter and Tab take the
+    // highlighted one, and Left unwinds one character of the token — the panel is
+    // only ever open on a token at the end of the draft, so that is the character
+    // the user just typed, and a caret that slid back into the text would be a
+    // caret the panel cannot anchor to anyway. Claimed keys are cancelled in the
+    // capture phase so the composer does not also move its caret, submit the
+    // draft or hand them to a shortcut underneath.
     //
     // Left survives a closed list: dismissing the panel (Escape, a click
     // elsewhere, or the trailing space a completion leaves behind) must not
@@ -1166,13 +1167,22 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
     useEffect(() => {
       if (doc === undefined || !paramEditing || paramMatch === undefined) return;
       const onKey = (event: KeyboardEvent): void => {
-        const action = paramKeyAction(event.key, profile?.params ?? [], paramMatch.query, event.isComposing, paramOpen);
+        // A chord is the host's: Shift+Enter opens a newline, Shift+Tab walks
+        // focus backward, Meta+Right jumps to the line's end.
+        const chord = event.shiftKey || event.metaKey || event.ctrlKey || event.altKey;
+        const action = paramKeyAction(
+          event.key,
+          profile?.params ?? [],
+          paramMatch.query,
+          event.isComposing,
+          paramOpen,
+          chord,
+        );
         if (action === "pass") return;
-        event.preventDefault();
-        event.stopPropagation();
-        const candidates = filterParams(profile?.params ?? [], paramMatch.query);
         if (action === "move") {
-          const count = candidates.length;
+          event.preventDefault();
+          event.stopPropagation();
+          const count = filterParams(profile?.params ?? [], paramMatch.query).length;
           const direction = event.key === "ArrowUp" ? "up" : "down";
           // Step from the painted row; stepping from unset would treat the
           // first ArrowUp as a move onto row 0.
@@ -1181,10 +1191,16 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
         }
         const actions = actionsRef.current;
         const captured = actions?.captureInsertion?.();
+        // Taking a row and backing out of a character both land as text. A host
+        // that cannot insert keeps the key: eating Enter for a completion that
+        // never arrives would turn the submit key into a dead one.
         if (actions?.insertText === undefined || captured === undefined) return;
+        event.preventDefault();
+        event.stopPropagation();
         if (action === "insert") {
-          // The row Right takes is the row the paint marks, and a click and a
-          // keypress land through the same revision-checked span.
+          // The row a take key takes is the row the paint marks, and a click and
+          // a keypress land through the same revision-checked span.
+          const candidates = filterParams(profile?.params ?? [], paramMatch.query);
           const index = catalogHighlight(paramIndex, candidates.length);
           const param = index === undefined ? undefined : candidates[index];
           if (param === undefined) return;
