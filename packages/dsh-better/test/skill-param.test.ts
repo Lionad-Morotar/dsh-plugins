@@ -21,6 +21,7 @@ import {
   paramCompletionSpan,
   paramCompletionText,
   paramKeyAction,
+  pressDismissesList,
 } from "../src/client/skill-param.ts";
 import type { OccurrenceLike, ParamDraftMatch } from "../src/client/skill-param.ts";
 import type { SkillParam } from "../src/skill-profile.ts";
@@ -343,6 +344,24 @@ describe("paramKeyAction", () => {
     // Left still unwinds the token itself: a skill with no declared parameters
     // is a skill whose flag list is empty, not a draft with no token being typed.
     expect(paramKeyAction("ArrowLeft", [], "--", false)).toBe("delete");
+  });
+});
+
+describe("pressDismissesList", () => {
+  it("keeps the list when the press lands on one of its rows", () => {
+    expect(pressDismissesList({ onList: true, inDraft: false })).toBe(false);
+  });
+
+  it("keeps the list when the press lands inside the draft", () => {
+    // Clicking back into the composer to keep typing is not looking away. The
+    // press lands on a paragraph of the editor, which is not the list, so a
+    // "not on the list" test alone shuts the list on the draft being edited and
+    // the next gesture goes to nothing.
+    expect(pressDismissesList({ onList: false, inDraft: true })).toBe(false);
+  });
+
+  it("closes the list when the press leaves the draft entirely", () => {
+    expect(pressDismissesList({ onList: false, inDraft: false })).toBe(true);
   });
 });
 

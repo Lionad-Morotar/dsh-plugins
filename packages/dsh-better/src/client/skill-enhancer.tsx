@@ -44,6 +44,7 @@ import {
   paramCompletionSpan,
   paramCompletionText,
   paramKeyAction,
+  pressDismissesList,
   type OccurrenceLike,
   type ParamDraftMatch,
 } from "./skill-param.ts";
@@ -856,20 +857,32 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
     const [hovered, setHovered] = useState<string | undefined>(undefined);
     const [box, setBox] = useState<TokenBox | undefined>(undefined);
     const [usage, setUsage] = useState<{ session: number; workspace?: number } | undefined>(undefined);
-    // The draft the user dismissed the candidate list on. Storing the draft rather
-    // than a boolean is what makes the list reopen on the next keystroke: any edit
-    // changes the string, so the dismissal cannot outlive the text it applied to.
-    const [paramDismissed, setParamDismissed] = useState<string | undefined>(undefined);
+    // Closing the list is a statement about this moment, not about this text.
+    // Keying it on the draft string looked like the same thing, until a user
+    // unwound the token with Left and typed the character back: the edit really
+    // happened, but the string returned to the one that was closed on, so the
+    // list stayed shut for a draft the user was actively editing. Any edit now
+    // reopens it, which is what "I am still working on this token" means.
+    const [paramClosed, setParamClosed] = useState(false);
     const [paramBox, setParamBox] = useState<TokenBox | undefined>(undefined);
     // The row the keyboard highlight sits on. The pointer never moves it: a row
     // that jumped under a stationary pointer would take a click meant for the
     // row the user was reading.
     const [paramIndex, setParamIndex] = useState<number | undefined>(undefined);
-    // The same dismissal rule as the flag list, kept separate because the two
-    // panels close independently: dismissing one must not reopen the other.
-    const [catalogDismissed, setCatalogDismissed] = useState<string | undefined>(undefined);
+    // The same rule as the flag list, kept separate because the two panels close
+    // independently: dismissing one must not reopen the other.
+    const [catalogClosed, setCatalogClosed] = useState(false);
     const [catalogBox, setCatalogBox] = useState<TokenBox | undefined>(undefined);
     const [catalogIndex, setCatalogIndex] = useState<number | undefined>(undefined);
+
+    // An edit cancels both dismissals. This runs after the render that follows a
+    // keystroke, so the list can paint one frame late; it never paints a frame
+    // the user cannot act on, because the keys read the same draft the effect
+    // was scheduled from.
+    useEffect(() => {
+      setParamClosed(false);
+      setCatalogClosed(false);
+    }, [draft]);
 
     // The catalogue is fetched once per session and kept: it changes only when the
     // workspace does, and a refetch per keystroke would hammer the host.
@@ -903,7 +916,7 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
     // replaces the ghost rather than joining it, because both hang off the same
     // caret and two overlays there would fight for the same space.
     const paramMatch = matchParamDraft(draft, name => names.has(name));
-    const paramOpen = paramMatch !== undefined && !composerBusy(phase) && paramDismissed !== draft;
+    const paramOpen = paramMatch !== undefined && !composerBusy(phase) && !paramClosed;
     // Editing a parameter is a wider state than showing its list: the token is
     // still being typed after the list was dismissed, and Left has to keep
     // unwinding it then. Everything that moves or takes a row still needs the
@@ -919,7 +932,7 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
     const catalogOpen = catalogMatch !== undefined
       && catalogEntries.length > 0
       && !composerBusy(phase)
-      && catalogDismissed !== draft
+      && !catalogClosed
       // The flag list owns a trailing `--`; two panels would fight for the caret.
       && !paramOpen;
 
@@ -1145,7 +1158,7 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
     useEffect(() => {
       if (doc === undefined || !paramOpen) return;
       const onKey = (event: KeyboardEvent): void => {
-        if (event.key === "Escape") setParamDismissed(draftRef.current);
+        if (event.key === "Escape") setParamClosed(true);
       };
       doc.addEventListener("keydown", onKey);
       return () => doc.removeEventListener("keydown", onKey);
@@ -1222,13 +1235,22 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
     // A pointerdown outside the list closes it. Capture phase, because the row's
     // own handler cancels the event's default action and a bubble-phase listener
     // would miss a click that lands on a row.
+    //
+    // A press inside the composer is not "outside". It is the reader coming back
+    // to the draft, and it lands on a paragraph of the editor rather than on the
+    // list, which the old test read as looking away: clicking into the draft to
+    // keep typing closed the list and remembered that draft as the one not to
+    // open on, so the very next gesture was dead. Only a press that leaves the
+    // draft entirely counts as dismissal.
     useEffect(() => {
       if (doc === undefined || !paramOpen) return;
       const onDown = (event: Event): void => {
         const node = paramNodeRef.current;
         const target = event.target;
-        if (node !== undefined && target instanceof Node && node.contains(target)) return;
-        setParamDismissed(draftRef.current);
+        const landed = target instanceof Node ? target : null;
+        const onList = node !== undefined && landed !== null && node.contains(landed);
+        if (!pressDismissesList({ onList, inDraft: inComposer(landed) })) return;
+        setParamClosed(true);
       };
       doc.addEventListener("pointerdown", onDown, true);
       return () => doc.removeEventListener("pointerdown", onDown, true);
@@ -1289,7 +1311,7 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
       const onKey = (event: KeyboardEvent): void => {
         // Escape closes it; the draft is recorded so the next keystroke reopens.
         if (event.key === "Escape") {
-          setCatalogDismissed(draftRef.current);
+          setCatalogClosed(true);
           return;
         }
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown" && event.key !== "Enter" && event.key !== "Tab") return;
@@ -1333,8 +1355,12 @@ export function createSkillEnhancer(deps: SkillEnhancerDeps): (props: SkillEnhan
       const onDown = (event: Event): void => {
         const node = catalogNodeRef.current;
         const target = event.target;
-        if (node !== undefined && target instanceof Node && node.contains(target)) return;
-        setCatalogDismissed(draftRef.current);
+        const landed = target instanceof Node ? target : null;
+        const onList = node !== undefined && landed !== null && node.contains(landed);
+        // Same rule as the flag list: a press in the draft is the reader coming
+        // back to it, not walking away from the list.
+        if (!pressDismissesList({ onList, inDraft: inComposer(landed) })) return;
+        setCatalogClosed(true);
       };
       doc.addEventListener("pointerdown", onDown, true);
       return () => doc.removeEventListener("pointerdown", onDown, true);

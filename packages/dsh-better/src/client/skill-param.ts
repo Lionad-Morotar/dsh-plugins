@@ -232,6 +232,30 @@ export function paramKeyAction(
   return "move";
 }
 
+/** Where a pointer press landed, relative to the two surfaces that matter. */
+export interface PressTarget {
+  /** The press is on the candidate list itself, e.g. the row being clicked. */
+  readonly onList: boolean;
+  /** The press is inside the draft the list hangs from. */
+  readonly inDraft: boolean;
+}
+
+/**
+ * Whether a press on the page ends the list.
+ *
+ * The list closes when the reader looks away, and looking away is a press that
+ * is neither on the list nor in the draft. A press inside the draft is the
+ * reader coming back to keep typing, and it lands on a paragraph of the editor
+ * rather than on the list, so a "not on the list" test alone reads every click
+ * into the composer as walking away: the list shuts on a draft the reader is
+ * about to edit, and the first gesture after it goes to nothing.
+ * @param target - where the press landed.
+ * @returns true when the list should close.
+ */
+export function pressDismissesList(target: PressTarget): boolean {
+  return !target.onList && !target.inDraft;
+}
+
 /**
  * The span that deletes the draft's last character, in detect coordinates.
  *
