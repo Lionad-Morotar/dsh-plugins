@@ -9,6 +9,7 @@ import { fail, runFailure } from "./failure.ts";
 import type { GitRunner } from "./git.ts";
 import { assignLanes } from "./lanes.ts";
 import { parseLog } from "./parse.ts";
+import { isRevisionName } from "../shared.ts";
 import type { GitQueryRequest, GitQueryResult } from "./types.ts";
 
 export interface QueryOptions {
@@ -20,8 +21,6 @@ export interface QueryOptions {
 const MAX_LIMIT = 5000;
 const MAX_SKIP = 1_000_000;
 const LOG_FORMAT = "--pretty=format:%H|%P|%an|%at|%s";
-/** A ref accepted as a revision argument: no revision syntax, no leading dash. */
-const SAFE_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
 
 function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
   if (value === undefined || !Number.isFinite(value)) return fallback;
@@ -35,6 +34,28 @@ function cleanFilter(value: string | undefined): string | undefined {
   return trimmed;
 }
 
+/**
+ * How many commits the scope holds, for the header's `loaded / total` reading.
+ *
+ * Only the first page asks: a later page is extending a list whose total the
+ * caller already has, and a second process per page would buy nothing. The
+ * count is best effort — a failed probe leaves the field absent and the caller
+ * falls back to what it has loaded, which is a smaller lie than a failed page.
+ */
+async function readScopeTotal(
+  options: QueryOptions,
+  cwd: string,
+  ref: string | undefined,
+  skip: number,
+  signal?: AbortSignal,
+): Promise<number | undefined> {
+  if (ref === undefined || skip !== 0) return undefined;
+  const result = await options.runner.run(["rev-list", "--count", "--end-of-options", ref], { cwd, signal });
+  if (result.exitCode !== 0 || result.timedOut || result.cancelled) return undefined;
+  const total = Number.parseInt(result.stdout.trim(), 10);
+  return Number.isFinite(total) ? total : undefined;
+}
+
 /** Run one paged history query against a repository root. */
 export async function collectQuery(
   options: QueryOptions,
@@ -43,7 +64,7 @@ export async function collectQuery(
 ): Promise<GitQueryResult> {
   const cwd = request.cwd ?? options.cwd;
   const ref = request.ref === undefined ? undefined : request.ref.trim();
-  if (ref !== undefined && (ref === "" || ref.length > 512 || !SAFE_REF.test(ref) || ref.includes(".."))) {
+  if (ref !== undefined && (ref === "" || ref.length > 512 || !isRevisionName(ref))) {
     return { ok: false, error: { code: "invalid-request", message: "ref must be a branch, tag or commit name" } };
   }
   const limit = clampInt(request.limit, options.defaultLimit, 1, MAX_LIMIT);
@@ -68,5 +89,14 @@ export async function collectQuery(
   const parsed = parseLog(result.stdout);
   const hasMore = parsed.length > limit;
   const commits = parsed.slice(0, limit);
-  return { ok: true, page: { commits, lanes: assignLanes(commits), hasMore } };
+  const total = await readScopeTotal(options, cwd, ref, skip, signal);
+  return {
+    ok: true,
+    page: {
+      commits,
+      lanes: assignLanes(commits),
+      hasMore,
+      ...(total === undefined ? {} : { total }),
+    },
+  };
 }

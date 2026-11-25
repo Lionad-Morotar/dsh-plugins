@@ -14,7 +14,7 @@ const STYLE_ID = "dsh-git-explorer-styles";
 export const GIT_STYLES = `
 /* The token block is shared with the hover card because the card portals out of
    .gx-root and would otherwise lose the theme variables with it. */
-.gx-root, .gx-preview, .gx-workspace-panel {
+.gx-root, .gx-preview, .gx-workspace-panel, .gx-scope-panel {
   --gx-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --gx-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   /* The host's own axes: body text for the interface, code size for monospace
@@ -258,17 +258,37 @@ body.dsh-resize-dragging.dsh-resize-y { cursor: row-resize; }
 }
 .gx-pane-head .gx-count { color: var(--gx-caption); font-weight: 400; font-variant-numeric: tabular-nums; }
 .gx-pane-head .gx-spacer { flex: 1; }
-/* The filter seat sits in the header, so it keeps the header's type scale and
-   only grows a hairline: a full input chrome would outweigh the row list. */
-.gx-filter {
-  flex: none;
-  width: 132px;
+/* The scope and the search are one control: the bar draws the chrome and the
+   two children only draw their own contents, so the pair reads as "this list,
+   narrowed to this branch, containing these words" instead of two filters. */
+.gx-filterbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 420px;
   height: calc(var(--gx-fs) * 1.4286);
-  padding: 0 6px;
+  padding: 0 4px;
   box-sizing: border-box;
   border: 1px solid transparent;
   border-radius: 5px;
   background: color-mix(in srgb, currentColor 7%, transparent);
+}
+.gx-filterbar:hover { background: color-mix(in srgb, currentColor 11%, transparent); }
+.gx-filterbar:focus-within { border-color: var(--gx-accent); background: transparent; }
+/* The filter seat sits in the header, so it keeps the header's type scale and
+   only grows a hairline: a full input chrome would outweigh the row list. */
+.gx-filter {
+  flex: 1 1 auto;
+  min-width: 72px;
+  width: 172px;
+  height: 100%;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
   color: var(--gx-text);
   font: inherit;
   font-size: calc(var(--gx-fs) * 0.7857);
@@ -277,8 +297,119 @@ body.dsh-resize-dragging.dsh-resize-y { cursor: row-resize; }
   outline: none;
 }
 .gx-filter::placeholder { color: var(--gx-caption); }
-.gx-filter:hover { background: color-mix(in srgb, currentColor 11%, transparent); }
-.gx-filter:focus { border-color: var(--gx-accent); background: transparent; }
+/* The preview-scope trigger reads as a prefix on the filter bar, not as a second
+   toolbar: it borrows the bar's chrome and only paints its own text weight. */
+.gx-scope { position: relative; display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; }
+.gx-scope-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 190px;
+  height: 100%;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 4px;
+  background: 0 0;
+  color: var(--gx-text-3);
+  font: inherit;
+  font-weight: 400;
+  cursor: pointer;
+}
+.gx-scope-trigger:hover,
+.gx-scope-trigger:focus-visible,
+.gx-scope-trigger[aria-expanded="true"] { color: var(--gx-text); }
+.gx-scope-trigger:focus-visible { outline: 2px solid var(--gx-accent); outline-offset: -2px; }
+/* A scoped list is a narrowed one: the name carries the accent the rows do. */
+.gx-scope-trigger[data-scoped="true"] { color: var(--gx-accent); }
+.gx-scope-glyph, .gx-scope-chevron { flex: none; display: block; }
+.gx-scope-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A hairline between the two halves: without it "develop 搜索" reads as one
+   run of text once the scope is set. */
+.gx-filterbar .gx-scope::after {
+  content: "";
+  flex: none;
+  align-self: center;
+  width: 1px;
+  height: calc(var(--gx-fs) * 0.8571);
+  margin: 0 2px;
+  background: currentColor;
+  opacity: .18;
+}
+.gx-scope-panel {
+  position: fixed;
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 320px;
+  max-width: min(420px, 100vw - 32px);
+  padding: 4px;
+  box-sizing: border-box;
+  overflow: hidden;
+  border-radius: var(--dsw-radius-lg, 10px);
+  /* A popup is opaque: a frosted fill only reads as glass while the surface
+     behind it is opaque, and a skin may publish the layer-2 token with alpha. */
+  background: var(--gx-panel-2);
+  background: color-mix(in srgb, var(--gx-panel-2) 100%, transparent);
+  border: 1px solid var(--gx-border);
+  box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgb(0 0 0 / 24%));
+  color: var(--gx-text);
+  font-family: var(--gx-font);
+  font-size: calc(var(--gx-fs) * 0.7857);
+}
+.gx-scope-search {
+  flex: none;
+  height: calc(var(--gx-fs) * 1.7143);
+  padding: 0 8px;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  color: var(--gx-text);
+  font: inherit;
+  font-weight: 400;
+}
+.gx-scope-search:focus { border-color: var(--gx-accent); background: transparent; outline: none; }
+.gx-scope-search::placeholder { color: var(--gx-caption); }
+.gx-scope-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.gx-scope-band { display: flex; flex-direction: column; gap: 1px; padding: 2px 0; }
+.gx-scope-band-label {
+  padding: 2px 8px;
+  color: var(--gx-caption);
+  font-size: calc(var(--gx-fs) * 0.7143);
+  font-weight: 600;
+  letter-spacing: .02em;
+  text-transform: uppercase;
+}
+.gx-scope-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: 0 0;
+  color: var(--gx-text-2);
+  font: inherit;
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+}
+.gx-scope-row[data-active="true"] { background: var(--gx-hover); color: var(--gx-text); }
+.gx-scope-row[data-selected="true"] { color: var(--gx-accent); }
+.gx-scope-row-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gx-scope-tag {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 999px;
+  color: var(--gx-caption);
+  font-size: calc(var(--gx-fs) * 0.7143);
+}
+.gx-scope-check { flex: none; color: var(--gx-accent); }
+.gx-scope-hint, .gx-scope-nomatch { padding: 8px; color: var(--gx-caption); font-weight: 400; }
 /* The search reads as an input rather than as a text field with a control bar:
    the native cancel affordance is the only chrome the seat needs. */
 .gx-filter::-webkit-search-cancel-button { cursor: pointer; }

@@ -26,6 +26,7 @@ import {
 } from "./commit-menu.ts";
 import { useRowHeight } from "./font-scale.ts";
 import { truncateRefName } from "./ref-label.ts";
+import { ScopePicker } from "./scope-picker.tsx";
 import type { GitCommitNode, GitRef } from "../host/types.ts";
 import { GraphSvg } from "./graph.tsx";
 import {
@@ -110,6 +111,21 @@ function columnWidthStorage(): PaneWidthStorage | null {
   }
 }
 
+/**
+ * What the header's preview-scope trigger needs.
+ *
+ * It is one object rather than three props because the three only ever mean
+ * something together: a ref with no inventory has nothing to pick from, and an
+ * inventory with no callback would draw a control that cannot move the list.
+ */
+export interface HistoryScopeFace {
+  /** The ref the list is scoped to, or undefined for every ref. */
+  readonly ref: string | undefined;
+  /** Every ref the snapshot reported, in the order the panel bands them. */
+  readonly refs: readonly GitRef[];
+  readonly onPick: (ref: string | undefined) => void;
+}
+
 /** Props one history pane mount reads. */
 export interface HistoryPaneProps {
   readonly commits: readonly GitCommitNode[];
@@ -122,10 +138,26 @@ export interface HistoryPaneProps {
   readonly loadError: string | undefined;
   readonly searching: boolean;
   readonly search: string;
+  /**
+   * The preview scope, when the pane may show one.
+   *
+   * Omitted by any mount with no ref inventory to offer: the trigger without a
+   * list of names would be a control that opens an empty panel, which is worse
+   * than no control at all.
+   */
+  readonly scope?: HistoryScopeFace;
   readonly t: Translate;
   readonly onSelect: (hash: string) => void;
   readonly onLoadMore: () => void;
   readonly onSearch: (query: string) => void;
+  /**
+   * Commit a `branch:<name>` token the reader finished typing.
+   *
+   * Enter is the keyboard's equivalent of the space that commits the token in
+   * the box; without it a reader who never types a trailing space would leave
+   * the name as search text and wonder why the list did not move.
+   */
+  readonly onCommitScope?: () => void;
   /** Empty-repository copy replaces the list when the repo has no commit yet. */
   readonly emptyTitle?: string;
   readonly emptyDescription?: string;
@@ -574,7 +606,7 @@ function ColumnHeader({
  * @returns the pane element.
  */
 export function HistoryPane(props: HistoryPaneProps) {
-  const { commits, graph, selectedHash, headHash, total, hasMore, loadingMore, loadError, searching, search, t, onSelect, onLoadMore, onSearch, onSelectUncommitted, onCommitMenu, onRefMenu, memory } = props;
+  const { commits, graph, selectedHash, headHash, total, hasMore, loadingMore, loadError, searching, search, scope, t, onSelect, onLoadMore, onSearch, onCommitScope, onSelectUncommitted, onCommitMenu, onRefMenu, memory } = props;
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(0);
@@ -861,7 +893,10 @@ export function HistoryPane(props: HistoryPaneProps) {
   // An empty list means two different things: the repository has no commit, or
   // the current query matched none. The query is what decides, not the in-flight
   // flag, because the flag is already false by the time the empty page lands.
-  const queried = search.trim() !== "";
+  // A scoped list is a query even when the box carries no search text of its
+  // own: `branch:develop` alone narrows the list to one branch's commits, and
+  // the empty state must say "no match" rather than "no commits yet".
+  const queried = search.trim() !== "" || scope?.ref !== undefined;
   const emptyLabel = queried ? t("history.noMatch") : (props.emptyTitle ?? t("history.empty"));
   const emptyDescription = queried ? undefined : props.emptyDescription;
 
@@ -871,16 +906,31 @@ export function HistoryPane(props: HistoryPaneProps) {
         <span>{t("history.title")}</span>
         <span className="gx-count">{`${String(commits.length)} / ${String(total)}`}</span>
         <span className="gx-spacer" />
-        <input
-          className="gx-filter"
-          type="search"
-          value={search}
-          spellCheck={false}
-          placeholder={t("history.search")}
-          aria-label={t("history.search")}
-          data-testid="gx-history-search"
-          onChange={event => onSearch(event.currentTarget.value)}
-        />
+        {/* The scope and the search share one bar because they are one
+            question: which commits are on screen. Two separately-styled
+            controls would read as two filters that could disagree. */}
+        <div className="gx-filterbar">
+          {scope === undefined ? null : (
+            <ScopePicker current={scope.ref} refs={scope.refs} t={t} onPick={scope.onPick} />
+          )}
+          <input
+            className="gx-filter"
+            type="search"
+            value={search}
+            spellCheck={false}
+            placeholder={t("history.search")}
+            aria-label={t("history.search")}
+            title={t("history.searchHint")}
+            data-testid="gx-history-search"
+            onChange={event => onSearch(event.currentTarget.value)}
+            onKeyDown={event => {
+              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+              if (onCommitScope === undefined) return;
+              event.preventDefault();
+              onCommitScope();
+            }}
+          />
+        </div>
       </header>
       {/* Three cases, not two. A repository with no commits yet can still have a
           working tree worth showing: a fresh `git init` with staged or untracked

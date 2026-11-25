@@ -177,6 +177,14 @@ export interface GitQueryPage {
   readonly commits: readonly GitCommit[];
   readonly lanes: readonly import("./lanes.ts").LaneRow[];
   readonly hasMore: boolean;
+  /**
+   * Commits the scoped ref holds, on the first page of a scoped query only.
+   *
+   * Absent for the all-refs walk (the snapshot already carries that count) and
+   * for later pages (the caller has it), so a reader never pays a second
+   * `rev-list` per page for a number already on screen.
+   */
+  readonly total?: number;
 }
 
 export type GitQueryResult =

@@ -50,7 +50,8 @@ import {
   type CommitMenuTarget,
   type RefMenuTarget,
 } from "./commit-menu.ts";
-import { pageQuery } from "./history-query.ts";
+import { pageQuery, queryKey } from "./history-query.ts";
+import { completesScopeToken, takeScopeToken } from "./ref-scope.ts";
 import type { Translate } from "./copy.ts";
 import { createViewMemoryRegistry } from "./view-memory.ts";
 import {
@@ -99,6 +100,15 @@ import { VIEW_ID } from "../shared.ts";
  * "about to search".
  */
 const SEARCH_DEBOUNCE_MS = 250;
+
+/**
+ * The key of "no scope, no words": the snapshot page itself.
+ *
+ * Named rather than written as `""` because `loadedQuery` starts here: without a
+ * shared spelling the first paint would look like a query that changed and
+ * re-apply the snapshot page once for nothing.
+ */
+const SNAPSHOT_QUERY = queryKey(undefined, "");
 
 /** What the action endpoint answered it can do; the menu is built from this. */
 interface WriteCapabilities {
@@ -659,11 +669,20 @@ export function createGitExplorerView(wiring: ViewWiring) {
     // the whole repository, because filtering the loaded page would report an
     // empty list whenever the only match sits on a page not fetched yet.
     const [search, setSearch] = useState(() => memory.history.search ?? "");
+    // The ref the list previews, or undefined for every ref. It is a value of
+    // its own rather than text in the box: the panel's chip names the scope, and
+    // the box holds only the words, so the same name never shows up twice.
+    const [previewRef, setPreviewRef] = useState<string | undefined>(() => memory.history.scope);
     const [searching, setSearching] = useState(false);
-    // What the loaded `commits` are actually a page of. `loadMore` must repeat
-    // this query and not the input box's current text, or a page in flight while
-    // the reader keeps typing appends commits from a different search.
-    const loadedQuery = useRef("");
+    // How many commits the scoped ref holds. Absent while the list walks every
+    // ref, and while a freshly scoped page is still in flight: the header then
+    // falls back to what is loaded rather than borrowing the all-refs count.
+    const [scopeTotal, setScopeTotal] = useState<number | undefined>(undefined);
+    // What the loaded `commits` are actually a page of, as `queryKey` spells it.
+    // `loadMore` repeats this query and not the box's current text, or a page in
+    // flight while the reader keeps typing appends commits from a different
+    // search — or another branch's commits under a scoped list.
+    const loadedQuery = useRef(SNAPSHOT_QUERY);
     // Each query bump supersedes the previous one; a slower earlier response
     // must not overwrite a newer one's rows.
     const queryToken = useRef(0);
@@ -734,6 +753,10 @@ export function createGitExplorerView(wiring: ViewWiring) {
         // An explicit jump outranks the entry claim: the caller asked for one
         // commit, so the pane must not also move focus to the changes list.
         setClaimFocus(false);
+        // The caller named one commit, not a branch. A scope that does not
+        // contain it would leave the list without the row the detail pane is
+        // showing, so the scope gives way and the search words stay.
+        setPreviewRef(undefined);
       },
       [selectRow],
     );
@@ -969,10 +992,13 @@ export function createGitExplorerView(wiring: ViewWiring) {
       // A returning mount is the exception: it re-runs the remembered search
       // once this page paints, so the box and the rows stay one statement.
       queryToken.current += 1;
-      loadedQuery.current = "";
+      loadedQuery.current = SNAPSHOT_QUERY;
       if (restoringSearch.current) restoringSearch.current = false;
       else setSearch("");
       setSearching(false);
+      // The scope count belongs to the page that was just dropped; leaving it
+      // standing would let a stale total sit under a freshly reloaded list.
+      setScopeTotal(undefined);
       Promise.resolve()
         .then(() => remote.snapshot({ sessionId }))
         .then(transport => {
@@ -1043,6 +1069,11 @@ export function createGitExplorerView(wiring: ViewWiring) {
       if (search === "") delete memory.history.search;
       else memory.history.search = search;
     }, [memory, search]);
+
+    useEffect(() => {
+      if (previewRef === undefined) delete memory.history.scope;
+      else memory.history.scope = previewRef;
+    }, [memory, previewRef]);
 
     // The command panel jumps with `commit:<hash>`: consume the shell's request
     // once and select the commit. The host clears its request only after the
@@ -1121,18 +1152,22 @@ export function createGitExplorerView(wiring: ViewWiring) {
       return map;
     }, [snapshot]);
 
-    // The history search swaps the list's source: one host query with `--grep`,
-    // replacing both rows and graph, so lanes are laid out from the filtered page
-    // exactly as they are from the snapshot page. Clearing the box restores the
-    // snapshot page the view already holds, which is why that page is kept: going
-    // back to the repository for it would re-fetch a page this view already paid
-    // for, and would come back thinner (one page) than what was on screen before
-    // the search started.
+    // The history search swaps the list's source: one host query with `--grep`
+    // and, when the box names a ref, that ref instead of `--all`. Rows *and*
+    // graph are replaced together, so lanes are laid out from the filtered page
+    // exactly as they are from the snapshot page: a graph drawn over the
+    // unfiltered history would show edges to parents the list no longer holds.
+    // Clearing the box restores the snapshot page the view already holds, which
+    // is why that page is kept: going back to the repository for it would
+    // re-fetch a page this view already paid for, and would come back thinner
+    // (one page) than what was on screen before the search started.
     useEffect(() => {
       if (sessionId === undefined || remote === undefined) return;
       if (load.kind !== "ready") return;
-      const query = search.trim();
-      if (query === loadedQuery.current) return;
+      // The comparison is on what the query *is*, not on what the box says: a
+      // token being typed or a trailing space must not spawn a second `git log`.
+      const key = queryKey(previewRef, search);
+      if (key === loadedQuery.current) return;
       const requested = sessionId;
       // Each keystroke supersedes the previous one, so the token is bumped at
       // once; the query itself waits out the typing because every search is a
@@ -1142,13 +1177,14 @@ export function createGitExplorerView(wiring: ViewWiring) {
       queryToken.current = token;
       setLoadError(undefined);
       setLoadingMore(false);
-      // Clearing the box is not a query: the page the view already holds *is*
-      // the snapshot list, so restoring it is a state change rather than a round
-      // trip that would come back with one page instead of what was there before
-      // the search started.
-      if (query === "") {
-        loadedQuery.current = "";
+      // An empty scope and an empty search is not a query: the page the view
+      // already holds *is* the snapshot list, so restoring it is a state change
+      // rather than a round trip that would come back with one page instead of
+      // what was there before the search started.
+      if (previewRef === undefined && search.trim() === "") {
+        loadedQuery.current = SNAPSHOT_QUERY;
         setSearching(false);
+        setScopeTotal(undefined);
         const first = load.snapshot.commits;
         setCommits(first);
         setHasMore(first.length < load.snapshot.counts.commits);
@@ -1160,9 +1196,9 @@ export function createGitExplorerView(wiring: ViewWiring) {
       }
       setSearching(true);
       const timer = setTimeout(() => {
-        loadedQuery.current = query;
+        loadedQuery.current = key;
         Promise.resolve()
-          .then(() => remote.query(pageQuery(sessionId, query, 0)))
+          .then(() => remote.query(pageQuery(sessionId, previewRef, search, 0)))
           .then(transport => {
             // A newer query (or a session switch) owns the list by now; letting
             // this page land would replace newer results with older ones.
@@ -1181,6 +1217,9 @@ export function createGitExplorerView(wiring: ViewWiring) {
             const refs = refsByHash;
             setCommits(page.commits.map(commit => ({ ...commit, refs: refs.get(commit.hash) ?? [] })));
             setHasMore(page.hasMore);
+            // A scoped page counts its own scope; the all-refs walk leaves this
+            // undefined and the header keeps reading the snapshot's count.
+            setScopeTotal(page.total);
             setSelected(previous => {
               if (previous === UNCOMMITTED) return previous;
               if (previous !== undefined && page.commits.some(commit => commit.hash === previous)) return previous;
@@ -1197,21 +1236,60 @@ export function createGitExplorerView(wiring: ViewWiring) {
       return () => {
         clearTimeout(timer);
       };
-    }, [search, sessionId, remote, load.kind, refsByHash]);
+    }, [search, previewRef, sessionId, remote, load.kind, refsByHash]);
+
+    /**
+     * Set the preview scope from the header picker.
+     *
+     * The search words survive: a reader who filtered to "资源分享" and then
+     * asked to see just one branch means both, and dropping the words would
+     * quietly widen the list they were narrowing. A token they were still
+     * typing does go — the picker just answered the question it was asking.
+     */
+    const pickScope = useCallback((ref: string | undefined): void => {
+      setPreviewRef(ref);
+      setSearch(previous => takeScopeToken(previous)?.search ?? previous);
+    }, []);
+
+    /**
+     * Type into the search box.
+     *
+     * A space right after a complete `branch:<name>` token is the reader saying
+     * "that is the name": the token becomes the scope and leaves the box, so the
+     * list ends up with one spelling of the branch on screen instead of two.
+     */
+    const changeSearch = useCallback((value: string): void => {
+      if (completesScopeToken(value)) {
+        const token = takeScopeToken(value);
+        if (token !== undefined) {
+          setPreviewRef(token.ref);
+          setSearch(token.search);
+          return;
+        }
+      }
+      setSearch(value);
+    }, []);
+
+    /** Commit a token that the reader finished with Enter instead of a space. */
+    const commitScopeToken = useCallback((): void => {
+      const token = takeScopeToken(search);
+      if (token === undefined) return;
+      setPreviewRef(token.ref);
+      setSearch(token.search);
+    }, [search]);
 
     const loadMore = useCallback((): void => {
       if (sessionId === undefined || remote === undefined || !hasMore || loadingMore) return;
       const requested = sessionId;
       // The page being extended is the one on screen, so it repeats the query
-      // that produced it. Reading the input box here instead would append
-      // unfiltered commits under a filtered list whenever the reader edits the
-      // box while a page is loading.
-      const query = loadedQuery.current;
+      // that produced it — scope included. Reading the input box here instead
+      // would append another branch's commits under a scoped list whenever the
+      // reader edits the box while a page is loading.
       const token = queryToken.current;
       setLoadingMore(true);
       setLoadError(undefined);
       Promise.resolve()
-        .then(() => remote.query(pageQuery(sessionId, query, commits.length)))
+        .then(() => remote.query(pageQuery(sessionId, previewRef, search, commits.length)))
         .then(transport => {
           // The user may have switched conversations while this page was in
           // flight; appending it would mix two repositories in one list. A new
@@ -1680,17 +1758,19 @@ export function createGitExplorerView(wiring: ViewWiring) {
                 graph={graph}
                 selectedHash={selected}
                 headHash={load.snapshot.head?.hash ?? null}
-                total={load.snapshot.counts.commits}
+                total={previewRef === undefined ? load.snapshot.counts.commits : (scopeTotal ?? commits.length)}
                 hasMore={hasMore}
                 loadingMore={loadingMore}
                 loadError={loadError}
                 searching={searching}
                 search={search}
+                scope={{ ref: previewRef, refs: load.snapshot.branches, onPick: pickScope }}
                 t={t}
                 onSelect={selectRow}
                 onLoadMore={loadMore}
-                onSearch={setSearch}
-                workingTree={workingTree}
+                onSearch={changeSearch}
+                onCommitScope={commitScopeToken}
+                workingTree={previewRef === undefined ? workingTree : undefined}
                 onSelectUncommitted={() => selectRow(UNCOMMITTED)}
                 onCommitMenu={openCommitMenu}
                 onRefMenu={openRefMenu}

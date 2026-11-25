@@ -30,6 +30,13 @@ export interface HistoryMemory {
   scrollTop?: number;
   /** The active host-side history search, or absent when the box is empty. */
   search?: string;
+  /**
+   * The ref the list previews, or absent when it walks every ref.
+   *
+   * Kept apart from {@link search} because it is its own value: the chip names
+   * it, the box does not.
+   */
+  scope?: string;
 }
 
 /** Left column filter, cursor and scroll. */

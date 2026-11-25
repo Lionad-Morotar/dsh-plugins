@@ -258,4 +258,89 @@ describe("collectQuery", () => {
       error: { code: "invalid-request", message: "ref must be a branch, tag or commit name" },
     });
   });
+
+  it("walks one ref instead of every ref when the caller scoped the list", async () => {
+    const seen: string[][] = [];
+    const runner: GitRunner = {
+      async run(args) {
+        seen.push([...args]);
+        return ok(["git", ...args], args[0] === "rev-list" ? "7\n" : LOG);
+      },
+    };
+    const result = await collectQuery(
+      { runner, cwd: "/repo", defaultLimit: 200 },
+      { ref: "origin/feature/resource-share" },
+    );
+    expect(result.ok).toBe(true);
+    const log = seen.find(args => args[0] === "log") ?? [];
+    expect(log).not.toContain("--all");
+    expect(log).toContain("--end-of-options");
+    expect(log).toContain("origin/feature/resource-share");
+    // `--end-of-options` and the ref are one pair: a name that starts with a
+    // dash can never be read as an option of its own.
+    expect(log.indexOf("--end-of-options")).toBe(log.indexOf("origin/feature/resource-share") - 1);
+  });
+
+  it("reports how many commits the scope holds on its first page", async () => {
+    const result = await collectQuery(
+      { runner: fakeRunner(), cwd: "/repo", defaultLimit: 200 },
+      { ref: "develop" },
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.page.total).toBe(3);
+  });
+
+  it("leaves the total off later pages, which already have it", async () => {
+    // A second `rev-list` per page would be a process for a number the reader
+    // is already looking at.
+    const seen: string[][] = [];
+    const runner: GitRunner = {
+      async run(args) {
+        seen.push([...args]);
+        return ok(["git", ...args], LOG);
+      },
+    };
+    const result = await collectQuery(
+      { runner, cwd: "/repo", defaultLimit: 200 },
+      { ref: "develop", skip: 100 },
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect("total" in result.page).toBe(false);
+    expect(seen.some(args => args[0] === "rev-list")).toBe(false);
+  });
+
+  it("leaves the total off the all-refs walk, which the snapshot already counted", async () => {
+    const seen: string[][] = [];
+    const runner: GitRunner = {
+      async run(args) {
+        seen.push([...args]);
+        return ok(["git", ...args], LOG);
+      },
+    };
+    const result = await collectQuery({ runner, cwd: "/repo", defaultLimit: 200 }, { search: "fix" });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect("total" in result.page).toBe(false);
+    expect(seen.some(args => args[0] === "rev-list")).toBe(false);
+  });
+
+  it("keeps the page when the count probe fails", async () => {
+    // The total is a reading, not the page: a repository that refuses the count
+    // still has history to show.
+    const runner: GitRunner = {
+      async run(args) {
+        if (args[0] === "rev-list") {
+          return { argv: ["git", ...args], exitCode: 128, stdout: "", stderr: "bad", timedOut: false, cancelled: false, stdoutLossy: false };
+        }
+        return ok(["git", ...args], LOG);
+      },
+    };
+    const result = await collectQuery({ runner, cwd: "/repo", defaultLimit: 200 }, { ref: "develop" });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.page.commits).toHaveLength(3);
+    expect("total" in result.page).toBe(false);
+  });
 });

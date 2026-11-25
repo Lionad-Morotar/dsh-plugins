@@ -1923,11 +1923,18 @@ function assignLanes(commits) {
   return rows;
 }
 
+// src/shared.ts
+var PACKAGE_NAME = "dsh-git-explorer";
+var REVISION_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
+function isRevisionName(value) {
+  return REVISION_NAME.test(value) && !value.includes("..");
+}
+var GIT_SERVICE = "gitExplorer";
+
 // src/host/query.ts
 var MAX_LIMIT = 5e3;
 var MAX_SKIP = 1e6;
 var LOG_FORMAT = "--pretty=format:%H|%P|%an|%at|%s";
-var SAFE_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
 function clampInt(value, fallback, min, max) {
   if (value === void 0 || !Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, Math.trunc(value)));
@@ -1938,10 +1945,17 @@ function cleanFilter(value) {
   if (trimmed === "" || trimmed.includes("\0")) return void 0;
   return trimmed;
 }
+async function readScopeTotal(options, cwd, ref, skip, signal) {
+  if (ref === void 0 || skip !== 0) return void 0;
+  const result = await options.runner.run(["rev-list", "--count", "--end-of-options", ref], { cwd, signal });
+  if (result.exitCode !== 0 || result.timedOut || result.cancelled) return void 0;
+  const total = Number.parseInt(result.stdout.trim(), 10);
+  return Number.isFinite(total) ? total : void 0;
+}
 async function collectQuery(options, request = {}, signal) {
   const cwd = request.cwd ?? options.cwd;
   const ref = request.ref === void 0 ? void 0 : request.ref.trim();
-  if (ref !== void 0 && (ref === "" || ref.length > 512 || !SAFE_REF.test(ref) || ref.includes(".."))) {
+  if (ref !== void 0 && (ref === "" || ref.length > 512 || !isRevisionName(ref))) {
     return { ok: false, error: { code: "invalid-request", message: "ref must be a branch, tag or commit name" } };
   }
   const limit = clampInt(request.limit, options.defaultLimit, 1, MAX_LIMIT);
@@ -1961,7 +1975,16 @@ async function collectQuery(options, request = {}, signal) {
   const parsed = parseLog(result.stdout);
   const hasMore = parsed.length > limit;
   const commits = parsed.slice(0, limit);
-  return { ok: true, page: { commits, lanes: assignLanes(commits), hasMore } };
+  const total = await readScopeTotal(options, cwd, ref, skip, signal);
+  return {
+    ok: true,
+    page: {
+      commits,
+      lanes: assignLanes(commits),
+      hasMore,
+      ...total === void 0 ? {} : { total }
+    }
+  };
 }
 
 // src/host/show.ts
@@ -2274,10 +2297,6 @@ async function collectSnapshot(options, request = {}, signal) {
     }
   };
 }
-
-// src/shared.ts
-var PACKAGE_NAME = "dsh-git-explorer";
-var GIT_SERVICE = "gitExplorer";
 
 // src/index.ts
 var name = PACKAGE_NAME;
