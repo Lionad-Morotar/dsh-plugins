@@ -33,6 +33,7 @@ window.__ModuleLoader__.load({
 }
 .dsh-mc-row-badge {
   flex: none;
+  white-space: nowrap;
   margin-left: auto;
   padding: 1px 8px;
   font-size: 12px;

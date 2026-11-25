@@ -594,6 +594,13 @@ const STYLESHEET = `[data-testid="pr-explorer"] {
   font-size: calc(var(--dsh-content-font-size, 14px) * 12 / 14);
   color: var(--dsw-alias-label-tertiary, #a39c91);
 }
+/* The summary is a row of readouts, not a paragraph: each one is a single
+   short phrase and stays on one line when the view narrows. */
+[data-testid="pr-explorer"] [data-rm="summary"] > span,
+[data-testid="pr-explorer"] [data-rm="base-label"] {
+  white-space: nowrap;
+}
+
 `;
 
 /**

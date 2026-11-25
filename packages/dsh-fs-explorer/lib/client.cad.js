@@ -12718,6 +12718,7 @@ void main() {
 
 .preview-more-action {
   flex: 0 0 auto;
+  white-space: nowrap;
   padding: 2px 8px;
   border: 1px solid var(--dsw-alias-border-l3, currentColor);
   border-radius: 4px;

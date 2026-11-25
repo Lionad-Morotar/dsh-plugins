@@ -138,6 +138,9 @@ export const SKILL_ENHANCER_SHEET = `
 }
 .dsh-better-skill-panel-counts {
   display: flex;
+  /* One line: the row is two counters, and the panel is narrow enough that a
+     wrap would read as a second, unrelated row. */
+  white-space: nowrap;
   gap: 12px;
   color: var(--dsw-alias-label-secondary);
   font-size: 11px;

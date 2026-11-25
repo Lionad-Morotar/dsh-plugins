@@ -106,6 +106,14 @@ body.dsh-resize-dragging.dsh-resize-x {
 body.dsh-resize-dragging.dsh-resize-y {
   cursor: row-resize;
 }
+/* Identity chips and the summary readouts are one word each; a narrow review
+   pane ellipsizes the elastic tracks instead of folding a label onto two lines. */
+[data-testid="pr-review"] [data-rm="summary"] > span,
+[data-testid="pr-review"] [data-rm="meta"] > span,
+[data-testid="pr-review"] [data-rm="label"] {
+  white-space: nowrap;
+}
+
 `;
 
 /**

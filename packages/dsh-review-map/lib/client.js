@@ -130,10 +130,12 @@ window.__ModuleLoader__.load({
 [data-testid="review-map"] [data-rm="stat-label"] {
   font-size: calc(var(--dsh-content-font-size, 14px) * 12 / 14);
   color: var(--dsw-alias-label-tertiary, #a39c91);
+  white-space: nowrap;
 }
 
 [data-testid="review-map"] [data-rm="stat-value"] {
   font-family: var(--rm-mono);
+  white-space: nowrap;
   font-size: calc(var(--dsh-content-font-size, 14px) * 16 / 14);
   font-weight: 600;
   color: var(--dsw-alias-label-primary, #14110d);

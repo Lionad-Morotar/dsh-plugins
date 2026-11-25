@@ -137,6 +137,7 @@ fn fs_main(in : VertexOutput) -> @location(0) vec4<f32> {
 
 .preview-more-action {
   flex: 0 0 auto;
+  white-space: nowrap;
   padding: 2px 8px;
   border: 1px solid var(--dsw-alias-border-l3, currentColor);
   border-radius: 4px;

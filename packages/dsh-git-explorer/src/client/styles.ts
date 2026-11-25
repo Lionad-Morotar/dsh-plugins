@@ -257,7 +257,33 @@ body.dsh-resize-dragging.dsh-resize-y { cursor: row-resize; }
   letter-spacing: .02em;
 }
 .gx-pane-head .gx-count { color: var(--gx-caption); font-weight: 400; font-variant-numeric: tabular-nums; }
-.gx-pane-head .gx-spacer { flex: 1; }
+/* A header label is a word, not an elastic track. A CJK title's min-content
+   width is a single character, so a header that runs short of room folds 「变更」
+   into two lines and shifts every row under it. Labels keep their width; the
+   elastic part of a header is the spacer, and in the history header the filter
+   bar, which has a floor of its own. */
+.gx-pane-head > span { flex: none; white-space: nowrap; }
+.gx-pane-head > span.gx-spacer { flex: 1 1 auto; }
+/* The same rule for every other structural row in the panel: the header's
+   counters, the footer's reading, the detail head and its meta line, the group
+   count. A row that runs out of room must take the width from whatever can
+   ellipsize, never fold a two-character label onto a second line. CJK text's
+   min-content width is one character, so that fold is always available and
+   always wrong here. The elastic members are excluded by name. */
+.gx-head-meta > span,
+.gx-loadbar > span:not(.gx-spacer),
+.gx-detail-head > span:not(.gx-spacer),
+.gx-detail-meta > span,
+.gx-group-head .gx-count {
+  flex: none;
+  white-space: nowrap;
+}
+/* The load error is the one footer member that may be long: it ellipsizes
+   instead of pushing the reading off the row. The child combinator keeps this
+   specific enough to beat the blanket rule above. */
+.gx-loadbar > span.gx-del { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Buttons carry words, not tracks. */
+.gx-btn, .gx-linkbtn, .gx-refbtn { white-space: nowrap; }
 /* The scope and the search are one control: the bar draws the chrome and the
    two children only draw their own contents, so the pair reads as "this list,
    narrowed to this branch, containing these words" instead of two filters. */
@@ -280,15 +306,14 @@ body.dsh-resize-dragging.dsh-resize-y { cursor: row-resize; }
 /* The filter seat sits in the header, so it keeps the header's type scale and
    only grows a hairline: a full input chrome would outweigh the row list. */
 .gx-filter {
-  flex: 1 1 auto;
-  min-width: 72px;
-  width: 172px;
-  height: 100%;
-  padding: 0 4px;
+  flex: none;
+  width: 132px;
+  height: calc(var(--gx-fs) * 1.4286);
+  padding: 0 6px;
   box-sizing: border-box;
   border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
   color: var(--gx-text);
   font: inherit;
   font-size: calc(var(--gx-fs) * 0.7857);
@@ -297,6 +322,22 @@ body.dsh-resize-dragging.dsh-resize-y { cursor: row-resize; }
   outline: none;
 }
 .gx-filter::placeholder { color: var(--gx-caption); }
+.gx-filter:hover { background: color-mix(in srgb, currentColor 11%, transparent); }
+.gx-filter:focus { border-color: var(--gx-accent); background: transparent; }
+/* Inside the history's filter bar the chrome belongs to the bar, so the field
+   stops drawing its own box and becomes the elastic part: it is what grows with
+   a wide header and gives way first on a narrow one. */
+.gx-filterbar .gx-filter {
+  flex: 1 1 auto;
+  min-width: 72px;
+  width: 172px;
+  height: 100%;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: transparent;
+}
+.gx-filterbar .gx-filter:hover,
+.gx-filterbar .gx-filter:focus { border-color: transparent; background: transparent; }
 /* The preview-scope trigger reads as a prefix on the filter bar, not as a second
    toolbar: it borrows the bar's chrome and only paints its own text weight. */
 .gx-scope { position: relative; display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; }

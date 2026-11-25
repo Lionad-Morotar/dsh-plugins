@@ -204,6 +204,7 @@ body[data-ds-dark-theme] [data-testid="testboard"] {
 }
 
 [data-tst="chart-legend"] > span {
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -338,7 +339,11 @@ body[data-ds-dark-theme] [data-testid="testboard"] {
   overflow: hidden;
 }
 
+/* Toolbar segments and meta chips are words: a narrow board ellipsizes the
+   elastic search field, it never folds 「失败优先」 onto two lines. */
 [data-tst="segment"] {
+  flex: none;
+  white-space: nowrap;
   appearance: none;
   border: 0;
   padding: 3px 10px;

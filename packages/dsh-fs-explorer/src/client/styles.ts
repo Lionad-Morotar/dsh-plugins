@@ -237,6 +237,13 @@ export const FS_STYLES = `
 .fx-bookmark-picker-list {
   display: flex; flex-direction: column; gap: 1px; max-height: 30vh; overflow-y: auto; padding: 2px 0; border-top: 1px solid var(--fx-border-soft); border-bottom: 1px solid var(--fx-border-soft); }
 .fx-bookmark-picker-actions { display: flex; justify-content: flex-end; gap: 6px; }
+/* The header's own labels are words, not tracks. flex none keeps the pill and the
+   count at their natural width so the elastic bookmark bar is what gives way;
+   without the nowrap a tight window folds 「工作区」 into a two-line pill. */
+.fx-scope { flex: none; white-space: nowrap; }
+.fx-head-meta > span { flex: none; white-space: nowrap; }
+.fx-bookmark-picker-head strong,
+.fx-name-prompt-head strong { white-space: nowrap; }
 .fx-head-meta {
   margin-left: auto;
   display: flex;

@@ -173,7 +173,10 @@ body[${he}] [data-ascii-rest-gui] .lil-gui {
   display: block;
 }
 
+/* The preview's overlay caption is one line of short facts; a narrow card must
+   drop or clip them, not fold a two-character label. */
 .ascii-rest-preview__meta {
+  white-space: nowrap;
   position: absolute;
   left: 12px;
   bottom: 10px;

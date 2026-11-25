@@ -133,10 +133,13 @@
 }
 
 /* Section labels over the live rows, the runnable scripts and the settled tail. */
+/* Section and tree lines hold short labels; a panel that narrows must ellipsize
+   the names (they already do) rather than fold 「可启动脚本」 onto a second line. */
 [data-repo-tasks] .sectionHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  white-space: nowrap;
   margin: 4px 4px 1px;
   padding: 4px 0 3px;
   border-top: 0.5px solid var(--dsw-alias-border-l1);
@@ -404,6 +407,7 @@
 
 [data-repo-tasks] .treeHeader {
   display: flex;
+  white-space: nowrap;
   gap: 6px;
   align-items: center;
   box-sizing: border-box;
