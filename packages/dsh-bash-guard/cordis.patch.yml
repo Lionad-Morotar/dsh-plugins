@@ -1,0 +1,7 @@
+# 给 bash 工具挂一层按作用域的允许/拒绝表。规则文件是运行时 SOT，改完即生效，
+# 不需要重启宿主；这里只负责把插件挂上。
+- insert:
+    - id: bash-guard
+      name: 'dsh-bash-guard'
+      config:
+        rulesFile: '~/.dsh/bash-guard/rules.json'
