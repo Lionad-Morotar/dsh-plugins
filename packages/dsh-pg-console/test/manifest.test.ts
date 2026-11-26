@@ -17,9 +17,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { HOST_VERSION } from "../src/shared.ts";
+
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const manifest = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as Record<string, never> & {
   name: string;
+  version: string;
   main: string;
   license: string;
   exports: Record<string, string>;
@@ -69,6 +72,13 @@ describe("the package manifest", () => {
     const patch = readFileSync(join(packageRoot, "cordis.patch.yml"), "utf8");
     expect(patch).toContain("id: pg-console");
     expect(patch).toContain(`name: '${manifest.name}'`);
+  });
+
+  it("reports a health version that matches the manifest", () => {
+    // The host half is bundled and cannot read its own manifest at runtime, so
+    // the constant is the source the health route reports; this is the guard
+    // that keeps it from drifting when the package version moves.
+    expect(HOST_VERSION).toBe(manifest.version);
   });
 });
 

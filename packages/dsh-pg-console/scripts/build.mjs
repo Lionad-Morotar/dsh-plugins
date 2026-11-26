@@ -29,8 +29,17 @@ const libRoot = join(packageRoot, "lib");
 const require = createRequire(join(packageRoot, "package.json"));
 const manifest = require(join(packageRoot, "package.json"));
 
-/** Host-half platform packages: the Harness install provides its own copies. */
-const HOST_EXTERNALS = ["@deepseek-ai/*"];
+/**
+ * Host-half platform packages: the Harness install provides its own copies.
+ *
+ * `pg` is external for the same reason it is imported lazily: the driver is a
+ * runtime dependency of the installed package, not a build product, and a host
+ * that ships without it must load this half and answer `driver-unavailable`
+ * rather than fail at import time. `zod` stays external the way `dsh-arch`
+ * keeps it: it is a declared dependency and bundling it would put a second copy
+ * of the validator in every install.
+ */
+const HOST_EXTERNALS = ["@deepseek-ai/*", "pg", "zod"];
 
 /** Platform modules the host seeds for a third-party client bundle. */
 const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-ai/dsh-client-ui-primitives"];
@@ -55,7 +64,7 @@ const CLIENT_MAX_BYTES = 56 * 1024;
  * would leave a working tab with no colours). The ModuleLoader marker is the
  * wrapper the browser evaluates.
  */
-const REQUIRED_LITERALS = ["conversation.view", "pg-console", "data-ds-dark-theme", "--pgc-", "__ModuleLoader__"];
+const REQUIRED_LITERALS = ["conversation.view", "pg-console", "data-ds-dark-theme", "data-pgc-overview", "--pgc-", "__ModuleLoader__"];
 
 /**
  * The ModuleLoader wrapper for the client half.

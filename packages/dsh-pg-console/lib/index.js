@@ -1,14 +1,1268 @@
 import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);
 
+// src/index.ts
+import { realpath } from "node:fs/promises";
+
+// src/host/env.ts
+import { readFile, stat } from "node:fs/promises";
+var MAX_ENV_BYTES = 1024 * 1024;
+var EnvError = class extends Error {
+  code;
+  context;
+  constructor(code, message, context = {}) {
+    super(message);
+    this.name = "EnvError";
+    this.code = code;
+    this.context = context;
+  }
+};
+var KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+var URL_PATTERN = /^postgres(?:ql)?:\/\//iu;
+function errorCode(error) {
+  return typeof error === "object" && error !== null && "code" in error ? error.code : void 0;
+}
+async function readEnvText(file) {
+  let size;
+  try {
+    const info = await stat(file);
+    if (!info.isFile()) {
+      throw new EnvError("env-file-not-found", `${file} is not a regular file`, { file });
+    }
+    size = info.size;
+  } catch (error) {
+    if (error instanceof EnvError) throw error;
+    const code = errorCode(error);
+    throw new EnvError(
+      "env-file-not-found",
+      code === "ENOENT" ? `${file} does not exist` : `cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`,
+      { file }
+    );
+  }
+  if (size > MAX_ENV_BYTES) {
+    throw new EnvError("env-parse-failed", `${file} is larger than ${String(MAX_ENV_BYTES)} bytes`, { file });
+  }
+  try {
+    return await readFile(file, "utf8");
+  } catch (error) {
+    throw new EnvError(
+      "env-file-not-found",
+      `cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`,
+      { file }
+    );
+  }
+}
+function parseEnvEntries(text) {
+  const byKey = /* @__PURE__ */ new Map();
+  const lines = text.replace(/^﻿/u, "").split(/\r?\n/u);
+  for (const rawLine of lines) {
+    let line = rawLine.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    if (line.startsWith("export ")) line = line.slice("export ".length).trim();
+    const equals = line.indexOf("=");
+    if (equals <= 0) continue;
+    const key = line.slice(0, equals).trim();
+    if (!KEY_PATTERN.test(key)) continue;
+    let value = line.slice(equals + 1).trim();
+    if (value.length >= 2) {
+      const first = value[0];
+      const last = value[value.length - 1];
+      if (first === "'" && last === "'" || first === '"' && last === '"') value = value.slice(1, -1);
+    }
+    if (!URL_PATTERN.test(value)) continue;
+    byKey.set(key, value);
+  }
+  return [...byKey.entries()].map(([key, value]) => ({ key, value }));
+}
+function parseUrl(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return { parseError: "value is not a valid URL" };
+  }
+  if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") {
+    return { parseError: `unsupported scheme ${url.protocol}` };
+  }
+  const host = url.hostname;
+  if (host === "") return { parseError: "URL has no host" };
+  const user = decodeURIComponent(url.username);
+  if (user === "") return { parseError: "URL has no user" };
+  const database = decodeURIComponent(url.pathname.replace(/^\//u, ""));
+  const port = url.port === "" ? 5432 : Number(url.port);
+  return {
+    host,
+    port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : 5432,
+    user,
+    password: decodeURIComponent(url.password),
+    database
+  };
+}
+function isParseFailure(value) {
+  return "parseError" in value;
+}
+async function readEnvCandidates(file) {
+  const entries = parseEnvEntries(await readEnvText(file));
+  return entries.map((entry) => {
+    const parsed = parseUrl(entry.value);
+    if (isParseFailure(parsed)) {
+      return { key: entry.key, host: "", port: 5432, database: "", user: "", hasPassword: false, parseError: parsed.parseError };
+    }
+    return {
+      key: entry.key,
+      host: parsed.host,
+      port: parsed.port,
+      database: parsed.database,
+      user: parsed.user,
+      hasPassword: parsed.password !== ""
+    };
+  });
+}
+async function resolveEnvReference(file, key) {
+  const entries = parseEnvEntries(await readEnvText(file));
+  const entry = entries.find((candidate) => candidate.key === key);
+  if (entry === void 0) {
+    throw new EnvError("env-parse-failed", `${file} has no PostgreSQL URL under ${key}`, { file, key });
+  }
+  const parsed = parseUrl(entry.value);
+  if (isParseFailure(parsed)) {
+    throw new EnvError("env-parse-failed", `${key} in ${file}: ${parsed.parseError}`, { file, key });
+  }
+  return parsed;
+}
+
+// src/host/pg.ts
+var cachedDriver = null;
+async function loadPgModule() {
+  if (cachedDriver !== null) return cachedDriver ?? void 0;
+  try {
+    const specifier = "pg";
+    const module = await import(specifier);
+    cachedDriver = module.default ?? module;
+  } catch {
+    cachedDriver = void 0;
+  }
+  return cachedDriver ?? void 0;
+}
+function sslOption(mode) {
+  if (mode === "disable") return false;
+  if (mode === "require") return { rejectUnauthorized: false };
+  return void 0;
+}
+function sqlStateOf(error) {
+  if (typeof error !== "object" || error === null) return void 0;
+  const code = error.code;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/u.test(code) ? code : void 0;
+}
+function stringField(error, field) {
+  if (typeof error !== "object" || error === null) return void 0;
+  const value = error[field];
+  return typeof value === "string" && value !== "" ? value : void 0;
+}
+function toPgFailure(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  const retryWithTls = /SSL required|no encryption/iu.test(message);
+  const sqlState = sqlStateOf(error);
+  if (sqlState !== void 0) {
+    const wire = {
+      kind: "pg",
+      message,
+      sqlState,
+      severity: stringField(error, "severity"),
+      detail: stringField(error, "detail"),
+      hint: stringField(error, "hint"),
+      position: stringField(error, "position"),
+      internalPosition: stringField(error, "internalPosition"),
+      internalQuery: stringField(error, "internalQuery"),
+      where: stringField(error, "where"),
+      schema: stringField(error, "schema"),
+      table: stringField(error, "table"),
+      column: stringField(error, "column"),
+      dataType: stringField(error, "dataType"),
+      constraint: stringField(error, "constraint"),
+      file: stringField(error, "file"),
+      line: stringField(error, "line"),
+      routine: stringField(error, "routine")
+    };
+    return { ok: false, error: wire, retryWithTls };
+  }
+  const code = stringField(error, "code");
+  const context = {};
+  if (code !== void 0) context.code = code;
+  return {
+    ok: false,
+    error: { kind: "gateway", code: "connect-failed", message, context },
+    retryWithTls
+  };
+}
+var DEFAULT_CONNECT_TIMEOUT_MS = 5e3;
+function clientConfig(target, ssl, connectTimeoutMs) {
+  return {
+    host: target.host,
+    port: target.port,
+    user: target.user,
+    password: target.password,
+    database: target.database,
+    ...ssl === void 0 ? {} : { ssl },
+    connectionTimeoutMillis: connectTimeoutMs,
+    application_name: "dsh-pg-console"
+  };
+}
+async function withClient(target, options, run) {
+  const driver = await (options.loadDriver ?? loadPgModule)();
+  if (driver === void 0) {
+    return {
+      ok: false,
+      error: {
+        kind: "gateway",
+        code: "driver-unavailable",
+        message: "the pg driver could not be loaded on the host"
+      },
+      retryWithTls: false
+    };
+  }
+  const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+  const attempt = async (ssl) => {
+    const client = new driver.Client(clientConfig(target, ssl, connectTimeoutMs));
+    client.on("error", () => void 0);
+    try {
+      await client.connect();
+      return { ok: true, value: await run(client) };
+    } catch (error) {
+      return toPgFailure(error);
+    } finally {
+      await client.end().catch(() => void 0);
+    }
+  };
+  if (target.ssl !== "prefer") return await attempt(sslOption(target.ssl));
+  const plain = await attempt(void 0);
+  if (plain.ok) return plain;
+  return plain.retryWithTls ? await attempt({ rejectUnauthorized: false }) : plain;
+}
+async function probeConnection(target, database, options = {}) {
+  const connected = { ...target, database: database ?? (target.database !== "" ? target.database : "postgres") };
+  const answer = await withClient(connected, options, async (client) => {
+    const version = await client.query("SHOW server_version");
+    const row = version.rows[0];
+    const serverVersion = typeof row === "object" && row !== null && typeof row.server_version === "string" ? row.server_version : "";
+    if (database === void 0) return { serverVersion };
+    const databases = await client.query("SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname");
+    return {
+      serverVersion,
+      databases: databases.rows.map(nameOf).filter((name2) => name2 !== void 0)
+    };
+  });
+  if (!answer.ok) return { ok: false, body: { ok: false, error: answer.error } };
+  return { ok: true, body: { ok: true, ...answer.value } };
+}
+function nameOf(row) {
+  if (typeof row !== "object" || row === null) return void 0;
+  const datname = row.datname;
+  return typeof datname === "string" ? { name: datname } : void 0;
+}
+async function listDatabases(target, options = {}) {
+  const candidates = ["postgres", "template1"];
+  let lastFailure;
+  for (const database of candidates) {
+    const attempt = await withClient({ ...target, database }, options, async (client) => {
+      const result = await client.query("SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname");
+      return result.rows.map(nameOf).filter((name2) => name2 !== void 0);
+    });
+    if (attempt.ok) {
+      return {
+        ok: true,
+        body: { ok: true, databases: attempt.value, maintenanceDb: database }
+      };
+    }
+    lastFailure = attempt;
+    if (attempt.error.kind === "pg" && attempt.error.sqlState !== "3D000") {
+      return { ok: false, body: { ok: false, error: attempt.error } };
+    }
+  }
+  const detail = lastFailure === void 0 ? "no maintenance database could be reached" : lastFailure.error.message;
+  return {
+    ok: false,
+    body: {
+      ok: false,
+      error: { kind: "gateway", code: "maintenance-db-unavailable", message: detail }
+    }
+  };
+}
+
+// src/host/registry.ts
+import { randomUUID } from "node:crypto";
+function refuse(code, message, context) {
+  return { ok: false, error: { kind: "gateway", code, message, ...context === void 0 ? {} : { context } } };
+}
+function envRefusal(error) {
+  return refuse(error.code, error.message, error.context);
+}
+async function toWireInstance(record) {
+  if (record.credential.kind === "inline") {
+    return {
+      id: record.id,
+      label: record.label,
+      host: record.host,
+      port: record.port,
+      user: record.user,
+      ssl: record.ssl,
+      credential: { kind: "inline", hasPassword: record.credential.password !== "" }
+    };
+  }
+  let hasPassword = false;
+  try {
+    hasPassword = (await resolveEnvReference(record.credential.file, record.credential.key)).password !== "";
+  } catch {
+  }
+  return {
+    id: record.id,
+    label: record.label,
+    host: record.host,
+    port: record.port,
+    user: record.user,
+    ssl: record.ssl,
+    credential: { kind: "env", file: record.credential.file, key: record.credential.key, hasPassword }
+  };
+}
+function toWireEntry(record) {
+  return {
+    id: record.id,
+    instanceId: record.instanceId,
+    database: record.database,
+    ...record.label === void 0 ? {} : { label: record.label },
+    readOnly: record.readOnly,
+    ...record.searchPath === void 0 ? {} : { searchPath: record.searchPath }
+  };
+}
+function createRegistryService(options) {
+  const { store, hooks } = options;
+  const newId = options.newId ?? (() => randomUUID());
+  const overrides = /* @__PURE__ */ new Map();
+  let ready;
+  const prepare = () => {
+    ready ??= (async () => {
+      const entries = await store.loadEntries();
+      await store.sweepOrphans(entries.map((entry) => entry.id));
+    })().catch(() => void 0);
+    return ready;
+  };
+  const findEntry = async (id) => {
+    const entries = await store.loadEntries();
+    return entries.find((entry) => entry.id === id);
+  };
+  const findInstance = async (id) => {
+    const instances = await store.loadInstances();
+    return instances.find((instance) => instance.id === id);
+  };
+  const dropOverridesFor = (entryId) => {
+    for (const [sessionId, overridden] of overrides) {
+      if (overridden === entryId) overrides.delete(sessionId);
+    }
+  };
+  const cascadeEntry = async (entry) => {
+    const history = await store.countHistory(entry.id);
+    const sessionConfig = await store.countSessionConfig(entry.id);
+    const released = await hooks.releaseEntry(entry.id);
+    await store.deleteEntry(entry.id);
+    dropOverridesFor(entry.id);
+    return { history, sessionConfig, released };
+  };
+  const service = {
+    async read() {
+      await prepare();
+      const [instances, entries, bindings] = await Promise.all([
+        store.loadInstances(),
+        store.loadEntries(),
+        store.loadBindings()
+      ]);
+      return {
+        ok: true,
+        instances: await Promise.all(instances.map(toWireInstance)),
+        entries: entries.map(toWireEntry),
+        bindings: bindings.map((binding) => ({ workspacePath: binding.workspacePath, entryId: binding.entryId })),
+        storage: store.tier
+      };
+    },
+    async saveInstance(input) {
+      await prepare();
+      const existing = input.id === void 0 ? void 0 : await findInstance(input.id);
+      if (input.id !== void 0 && existing === void 0) {
+        return refuse("instance-not-found", `no instance ${input.id}`);
+      }
+      if (existing === void 0 && input.credential === void 0) {
+        return refuse("env-parse-failed", "a new instance needs a credential");
+      }
+      let credential = existing?.credential;
+      if (input.credential !== void 0) {
+        if (input.credential.kind === "inline") {
+          credential = { kind: "inline", password: input.credential.password };
+        } else {
+          const key = input.credential.key ?? "DATABASE_URL";
+          try {
+            await resolveEnvReference(input.credential.file, key);
+          } catch (error) {
+            if (error instanceof EnvError) return envRefusal(error);
+            throw error;
+          }
+          credential = { kind: "env", file: input.credential.file, key };
+        }
+      }
+      if (credential === void 0) return refuse("env-parse-failed", "a new instance needs a credential");
+      const record = {
+        id: existing?.id ?? newId(),
+        label: input.label,
+        host: input.host,
+        port: input.port ?? 5432,
+        user: input.user,
+        ssl: input.ssl ?? "prefer",
+        credential
+      };
+      await store.putInstance(record);
+      return { ok: true, instance: await toWireInstance(record) };
+    },
+    async deleteInstance(id) {
+      await prepare();
+      const instance = await findInstance(id);
+      if (instance === void 0) return refuse("instance-not-found", `no instance ${id}`);
+      const children = (await store.loadEntries()).filter((entry) => entry.instanceId === id);
+      let history = 0;
+      let sessionConfig = 0;
+      for (const entry of children) {
+        const counts = await cascadeEntry(entry);
+        history += counts.history;
+        sessionConfig += counts.sessionConfig;
+      }
+      await store.deleteInstance(id);
+      return { ok: true, cascaded: { entries: children.length, history, sessionConfig } };
+    },
+    async saveEntry(input) {
+      await prepare();
+      const instance = await findInstance(input.instanceId);
+      if (instance === void 0) return refuse("instance-not-found", `no instance ${input.instanceId}`);
+      const existing = input.id === void 0 ? void 0 : await findEntry(input.id);
+      if (input.id !== void 0 && existing === void 0) {
+        return refuse("entry-not-found", `no entry ${input.id}`);
+      }
+      const record = {
+        id: existing?.id ?? newId(),
+        instanceId: input.instanceId,
+        database: input.database,
+        ...input.label === void 0 || input.label === "" ? {} : { label: input.label },
+        readOnly: input.readOnly ?? existing?.readOnly ?? false,
+        ...input.searchPath === void 0 || input.searchPath === "" ? {} : { searchPath: input.searchPath }
+      };
+      await store.putEntry(record);
+      return { ok: true, entry: toWireEntry(record) };
+    },
+    async deleteEntry(id) {
+      await prepare();
+      const entry = await findEntry(id);
+      if (entry === void 0) return refuse("entry-not-found", `no entry ${id}`);
+      const counts = await cascadeEntry(entry);
+      return { ok: true, cascaded: { history: counts.history, sessionConfig: counts.sessionConfig }, released: counts.released };
+    },
+    async resolveBinding(sessionId) {
+      await prepare();
+      const workspacePath = await hooks.resolveWorkspace(sessionId).catch(() => void 0);
+      if (workspacePath === void 0) {
+        return { ok: true, entryId: null, source: "none", workspacePath: null, reason: "no-session" };
+      }
+      const overridden = overrides.get(sessionId);
+      if (overridden !== void 0 && await findEntry(overridden) !== void 0) {
+        return { ok: true, entryId: overridden, source: "override", workspacePath };
+      }
+      if (overridden !== void 0) overrides.delete(sessionId);
+      const binding = (await store.loadBindings()).find((candidate) => candidate.workspacePath === workspacePath);
+      if (binding !== void 0 && await findEntry(binding.entryId) !== void 0) {
+        return { ok: true, entryId: binding.entryId, source: "workspace", workspacePath };
+      }
+      return { ok: true, entryId: null, source: "none", workspacePath };
+    },
+    async setBinding(sessionId, entryId) {
+      await prepare();
+      const entry = await findEntry(entryId);
+      if (entry === void 0) return refuse("entry-not-found", `no entry ${entryId}`);
+      const workspacePath = await hooks.resolveWorkspace(sessionId).catch(() => void 0);
+      if (workspacePath === void 0) {
+        return { ok: false, protocol: "sessionId does not resolve to a workspace" };
+      }
+      await store.putBinding(workspacePath, entryId);
+      return { ok: true, workspacePath, entryId };
+    },
+    async setOverride(sessionId, entryId) {
+      await prepare();
+      if (entryId === null) {
+        overrides.delete(sessionId);
+        return { ok: true, entryId: null };
+      }
+      const entry = await findEntry(entryId);
+      if (entry === void 0) return refuse("entry-not-found", `no entry ${entryId}`);
+      overrides.set(sessionId, entryId);
+      return { ok: true, entryId };
+    },
+    async instanceRecord(id) {
+      await prepare();
+      return await findInstance(id);
+    },
+    async connectionTarget(instance, database) {
+      if (instance.credential.kind === "inline") {
+        return {
+          host: instance.host,
+          port: instance.port,
+          user: instance.user,
+          password: instance.credential.password,
+          database: database ?? "",
+          ssl: instance.ssl
+        };
+      }
+      try {
+        const resolved = await resolveEnvReference(instance.credential.file, instance.credential.key);
+        return {
+          host: instance.host,
+          port: instance.port,
+          user: instance.user,
+          password: resolved.password,
+          database: database ?? resolved.database,
+          ssl: instance.ssl
+        };
+      } catch (error) {
+        if (error instanceof EnvError) return envRefusal(error);
+        throw error;
+      }
+    },
+    async close() {
+      await store.close();
+    }
+  };
+  return service;
+}
+
 // src/shared.ts
 var PACKAGE_NAME = "dsh-pg-console";
 var ROUTE_PREFIX = "/pg-console/api";
+var HOST_VERSION = "0.1.0";
 var HEALTH_PATH = `${ROUTE_PREFIX}/health`;
+
+// src/host/routes.ts
+var MAX_BODY_BYTES = 1024 * 1024;
+function protocol(status, message) {
+  return { status, body: { error: { kind: "protocol", message } } };
+}
+function domain(body) {
+  return { status: 200, body };
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function nonEmptyString(value) {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : void 0;
+}
+function optionalString(value) {
+  if (value === void 0 || value === null) return void 0;
+  return typeof value === "string" ? value : null;
+}
+function portOf(value) {
+  if (value === void 0) return void 0;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 65535) return null;
+  return value;
+}
+function sslOf(value) {
+  if (value === void 0) return void 0;
+  return value === "disable" || value === "prefer" || value === "require" ? value : null;
+}
+function credentialOf(value) {
+  if (value === void 0 || value === null) return void 0;
+  if (!isRecord(value)) return null;
+  if (value.kind === "inline") {
+    if (typeof value.password !== "string") return null;
+    return { kind: "inline", password: value.password };
+  }
+  if (value.kind === "env") {
+    const file = nonEmptyString(value.file);
+    if (file === void 0 || !file.startsWith("/")) return null;
+    const key = optionalString(value.key);
+    if (key === null) return null;
+    return { kind: "env", file, ...key === void 0 || key === "" ? {} : { key } };
+  }
+  return null;
+}
+function readInstanceSave(body) {
+  if (!isRecord(body)) return "body must be an object";
+  const id = optionalString(body.id);
+  if (id === null) return "id must be a string";
+  const label = nonEmptyString(body.label);
+  if (label === void 0) return "label is required";
+  const host = nonEmptyString(body.host);
+  if (host === void 0) return "host is required";
+  const user = nonEmptyString(body.user);
+  if (user === void 0) return "user is required";
+  const port = portOf(body.port);
+  if (port === null) return "port must be an integer between 1 and 65535";
+  const ssl = sslOf(body.ssl);
+  if (ssl === null) return "ssl must be disable, prefer or require";
+  const credential = credentialOf(body.credential);
+  if (credential === null) return "credential must be {kind:'inline',password} or {kind:'env',file,key?}";
+  return {
+    ...id === void 0 || id === "" ? {} : { id },
+    label,
+    host,
+    ...port === void 0 ? {} : { port },
+    user,
+    ...credential === void 0 ? {} : { credential },
+    ...ssl === void 0 ? {} : { ssl }
+  };
+}
+function readEntrySave(body) {
+  if (!isRecord(body)) return "body must be an object";
+  const id = optionalString(body.id);
+  if (id === null) return "id must be a string";
+  const instanceId = nonEmptyString(body.instanceId);
+  if (instanceId === void 0) return "instanceId is required";
+  const database = nonEmptyString(body.database);
+  if (database === void 0) return "database is required";
+  const label = optionalString(body.label);
+  if (label === null) return "label must be a string";
+  const searchPath = optionalString(body.searchPath);
+  if (searchPath === null) return "searchPath must be a string";
+  const readOnly = body.readOnly;
+  if (readOnly !== void 0 && typeof readOnly !== "boolean") return "readOnly must be a boolean";
+  return {
+    ...id === void 0 || id === "" ? {} : { id },
+    instanceId,
+    database,
+    ...label === void 0 || label === "" ? {} : { label },
+    ...readOnly === void 0 ? {} : { readOnly },
+    ...searchPath === void 0 || searchPath === "" ? {} : { searchPath }
+  };
+}
+function sessionIdOf(url) {
+  return nonEmptyString(url.searchParams.get("sessionId"));
+}
+function envFailure(error) {
+  return { ok: false, error: { kind: "gateway", code: error.code, message: error.message, context: error.context } };
+}
+async function handleRequest(deps, request) {
+  const url = new URL(request.url, "http://pg-console.local");
+  const suffix = url.pathname.slice(ROUTE_PREFIX.length).replace(/^\/+/u, "").replace(/\/+$/u, "");
+  const method = request.method.toUpperCase();
+  try {
+    if (suffix === "health") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on health`);
+      return { status: 200, body: { ok: true, version: deps.version } };
+    }
+    if (suffix === "registry") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on registry`);
+      return { status: 200, body: await deps.registry.read() };
+    }
+    if (suffix === "instance/save") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on instance/save`);
+      const input = readInstanceSave(request.body);
+      if (typeof input === "string") return protocol(400, input);
+      if (input.id === void 0 && input.credential === void 0) return protocol(400, "a new instance needs a credential");
+      return { status: 200, body: await deps.registry.saveInstance(input) };
+    }
+    if (suffix === "instance/delete") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on instance/delete`);
+      const id = isRecord(request.body) ? nonEmptyString(request.body.id) : void 0;
+      if (id === void 0) return protocol(400, "id is required");
+      const body = { id };
+      return { status: 200, body: await deps.registry.deleteInstance(body.id) };
+    }
+    if (suffix === "entry/save") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on entry/save`);
+      const input = readEntrySave(request.body);
+      if (typeof input === "string") return protocol(400, input);
+      return { status: 200, body: await deps.registry.saveEntry(input) };
+    }
+    if (suffix === "entry/delete") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on entry/delete`);
+      const id = isRecord(request.body) ? nonEmptyString(request.body.id) : void 0;
+      if (id === void 0) return protocol(400, "id is required");
+      return { status: 200, body: await deps.registry.deleteEntry(id) };
+    }
+    if (suffix === "binding/resolve") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on binding/resolve`);
+      const sessionId = sessionIdOf(url);
+      if (sessionId === void 0) return protocol(400, "sessionId query parameter is required");
+      return { status: 200, body: await deps.registry.resolveBinding(sessionId) };
+    }
+    if (suffix === "binding/set") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on binding/set`);
+      const body = request.body;
+      if (!isRecord(body)) return protocol(400, "body must be an object");
+      const sessionId = nonEmptyString(body.sessionId);
+      const entryId = nonEmptyString(body.entryId);
+      if (sessionId === void 0) return protocol(400, "sessionId is required");
+      if (entryId === void 0) return protocol(400, "entryId is required");
+      const input = { sessionId, entryId };
+      const answer = await deps.registry.setBinding(input.sessionId, input.entryId);
+      if ("protocol" in answer) return protocol(400, answer.protocol);
+      return { status: 200, body: answer };
+    }
+    if (suffix === "binding/override") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on binding/override`);
+      const body = request.body;
+      if (!isRecord(body)) return protocol(400, "body must be an object");
+      const sessionId = nonEmptyString(body.sessionId);
+      if (sessionId === void 0) return protocol(400, "sessionId is required");
+      if (body.entryId !== null && nonEmptyString(body.entryId) === void 0) {
+        return protocol(400, "entryId must be a string or null");
+      }
+      const input = { sessionId, entryId: body.entryId === null ? null : nonEmptyString(body.entryId) ?? null };
+      return { status: 200, body: await deps.registry.setOverride(input.sessionId, input.entryId) };
+    }
+    if (suffix === "env/candidates") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on env/candidates`);
+      const body = request.body;
+      const file = isRecord(body) ? nonEmptyString(body.file) : void 0;
+      if (file === void 0) return protocol(400, "file is required");
+      const input = { file };
+      try {
+        return { status: 200, body: { ok: true, candidates: await deps.envCandidates(input.file) } };
+      } catch (error) {
+        if (error instanceof EnvError) return domain(envFailure(error));
+        throw error;
+      }
+    }
+    if (suffix === "probe") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on probe`);
+      return await handleProbe(deps, request.body);
+    }
+    if (suffix === "databases") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on databases`);
+      const instanceId = nonEmptyString(url.searchParams.get("instanceId"));
+      if (instanceId === void 0) return protocol(400, "instanceId query parameter is required");
+      const instance = await deps.registry.instanceRecord(instanceId);
+      if (instance === void 0) {
+        return domain({ ok: false, error: { kind: "gateway", code: "instance-not-found", message: `no instance ${instanceId}` } });
+      }
+      const target = await deps.registry.connectionTarget(instance);
+      if ("ok" in target) return domain(target);
+      return { status: 200, body: (await deps.listDatabases(target, {})).body };
+    }
+    return protocol(404, `no pg-console route for ${method} ${url.pathname}`);
+  } catch (error) {
+    return protocol(500, error instanceof Error ? error.message : String(error));
+  }
+}
+async function inlineTarget(deps, instance, database) {
+  const host = nonEmptyString(instance.host);
+  const user = nonEmptyString(instance.user);
+  if (host === void 0 || user === void 0) return { ok: false, error: { kind: "gateway", code: "connect-failed", message: "host and user are required" } };
+  const port = portOf(instance.port);
+  const ssl = sslOf(instance.ssl) ?? "prefer";
+  const credential = credentialOf(instance.credential);
+  if (credential === void 0 || credential === null) {
+    return { ok: false, error: { kind: "gateway", code: "connect-failed", message: "credential is required" } };
+  }
+  if (credential.kind === "inline") {
+    return { host, port: port ?? 5432, user, password: credential.password, database: database ?? "", ssl };
+  }
+  try {
+    const resolved = await deps.resolveEnv(credential.file, credential.key ?? "DATABASE_URL");
+    return { host, port: port ?? 5432, user, password: resolved.password, database: database ?? resolved.database, ssl };
+  } catch (error) {
+    if (error instanceof EnvError) return envFailure(error);
+    throw error;
+  }
+}
+async function handleProbe(deps, body) {
+  if (!isRecord(body)) return protocol(400, "body must be an object");
+  const database = optionalString(body.database);
+  if (database === null) return protocol(400, "database must be a string");
+  const timeout = isRecord(body.options) ? body.options.connectTimeoutMs : void 0;
+  if (timeout !== void 0 && (typeof timeout !== "number" || timeout <= 0)) {
+    return protocol(400, "options.connectTimeoutMs must be a positive number");
+  }
+  const options = timeout === void 0 ? {} : { connectTimeoutMs: timeout };
+  const instanceId = nonEmptyString(body.instanceId);
+  if (instanceId !== void 0) {
+    const record = await deps.registry.instanceRecord(instanceId);
+    if (record === void 0) {
+      return domain({ ok: false, error: { kind: "gateway", code: "instance-not-found", message: `no instance ${instanceId}` } });
+    }
+    const target2 = await deps.registry.connectionTarget(record, database === "" ? void 0 : database);
+    if ("ok" in target2) return domain(target2);
+    const answer2 = await deps.probe(target2, database === "" ? void 0 : database, options);
+    return { status: 200, body: answer2.body };
+  }
+  if (!isRecord(body.instance)) return protocol(400, "instanceId or instance is required");
+  const target = await inlineTarget(deps, body.instance, database === "" ? void 0 : database);
+  if ("ok" in target) return domain(target);
+  const answer = await deps.probe(target, database === "" ? void 0 : database, options);
+  return { status: 200, body: answer.body };
+}
+function registerPgConsoleRoutes(webServer, deps) {
+  return webServer.register({
+    kind: "prefix",
+    path: ROUTE_PREFIX,
+    handler: async (req, res) => {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        sendJson(res, message.includes("too large") ? 413 : 400, { error: { kind: "protocol", message } });
+        return;
+      }
+      const response = await handleRequest(deps, { method: req.method ?? "GET", url: req.url ?? "/", body });
+      sendJson(res, response.status, response.body);
+    }
+  });
+}
+function sendJson(res, status, body) {
+  const text = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(text),
+    "cache-control": "no-store"
+  });
+  res.end(text);
+}
+async function readJsonBody(req) {
+  if (req.method !== "POST") return void 0;
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.byteLength;
+    if (size > MAX_BODY_BYTES) throw new Error("request body too large");
+    chunks.push(buffer);
+  }
+  if (chunks.length === 0) return {};
+  const text = Buffer.concat(chunks).toString("utf8");
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error("request body is not JSON");
+  }
+}
+
+// src/host/storage.ts
+import { randomUUID as randomUUID2 } from "node:crypto";
+import { mkdir, readFile as readFile2, rename, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { z } from "zod";
+var PG_CONSOLE_DOMAIN_NAME = "dsh_pg_console";
+var INSTANCE_TABLE = "instances";
+var ENTRY_TABLE = "entries";
+var BINDING_TABLE = "bindings";
+var HISTORY_TABLE = "history";
+var SESSION_CONFIG_TABLE = "session_config";
+var sslSchema = z.enum(["disable", "prefer", "require"]);
+var credentialSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("inline"), password: z.string() }),
+  z.object({ kind: z.literal("env"), file: z.string(), key: z.string() })
+]);
+var instanceSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  host: z.string(),
+  port: z.number().int(),
+  user: z.string(),
+  ssl: sslSchema,
+  credential: credentialSchema
+});
+var entrySchema = z.object({
+  id: z.string(),
+  instanceId: z.string(),
+  database: z.string(),
+  label: z.string().optional(),
+  readOnly: z.boolean(),
+  searchPath: z.string().optional()
+});
+var bindingSchema = z.object({ version: z.literal(1), entryId: z.string() });
+var PG_CONSOLE_DOMAIN_SPEC = {
+  name: PG_CONSOLE_DOMAIN_NAME,
+  version: 1,
+  invalidRecords: "backup-and-skip",
+  tables: {
+    [INSTANCE_TABLE]: { valueSchema: instanceSchema },
+    [ENTRY_TABLE]: { valueSchema: entrySchema },
+    [BINDING_TABLE]: { valueSchema: bindingSchema },
+    [HISTORY_TABLE]: { valueSchema: z.unknown() },
+    [SESSION_CONFIG_TABLE]: { valueSchema: z.unknown() }
+  }
+};
+function emptyDocument() {
+  return { version: 1, instances: [], entries: [], bindings: {}, history: {}, sessionConfig: {} };
+}
+function historyCount(record) {
+  if (typeof record !== "object" || record === null) return 0;
+  const items = record.items;
+  return Array.isArray(items) ? items.length : 0;
+}
+function sessionConfigCount(record) {
+  if (typeof record !== "object" || record === null) return 0;
+  const gucs = record.gucs;
+  return typeof gucs === "object" && gucs !== null && Object.keys(gucs).length > 0 ? 1 : 0;
+}
+function createQueue() {
+  let tail = Promise.resolve();
+  return (operation) => {
+    const result = tail.then(operation);
+    tail = result.then(
+      () => void 0,
+      () => void 0
+    );
+    return result;
+  };
+}
+function createDocumentStore(tier, read, write) {
+  const enqueue = createQueue();
+  let cached;
+  const load = async () => {
+    cached ??= await read();
+    return cached;
+  };
+  const mutate = async (change) => {
+    await enqueue(async () => {
+      const document = await load();
+      change(document);
+      await write(document);
+    });
+  };
+  return {
+    tier,
+    async loadInstances() {
+      return (await load()).instances;
+    },
+    async loadEntries() {
+      return (await load()).entries;
+    },
+    async loadBindings() {
+      const document = await load();
+      return Object.entries(document.bindings).map(([workspacePath, entryId]) => ({ workspacePath, entryId }));
+    },
+    async putInstance(record) {
+      await mutate((document) => {
+        document.instances = [...document.instances.filter((instance) => instance.id !== record.id), record];
+      });
+    },
+    async deleteInstance(id) {
+      await mutate((document) => {
+        document.instances = document.instances.filter((instance) => instance.id !== id);
+      });
+    },
+    async putEntry(record) {
+      await mutate((document) => {
+        document.entries = [...document.entries.filter((entry) => entry.id !== record.id), record];
+      });
+    },
+    async deleteEntry(id) {
+      await mutate((document) => {
+        document.entries = document.entries.filter((entry) => entry.id !== id);
+        delete document.history[id];
+        delete document.sessionConfig[id];
+        for (const [workspacePath, entryId] of Object.entries(document.bindings)) {
+          if (entryId === id) delete document.bindings[workspacePath];
+        }
+      });
+    },
+    async putBinding(workspacePath, entryId) {
+      await mutate((document) => {
+        document.bindings[workspacePath] = entryId;
+      });
+    },
+    async deleteBinding(workspacePath) {
+      await mutate((document) => {
+        delete document.bindings[workspacePath];
+      });
+    },
+    async countHistory(entryId) {
+      return historyCount((await load()).history[entryId]);
+    },
+    async deleteHistory(entryId) {
+      await mutate((document) => {
+        delete document.history[entryId];
+      });
+    },
+    async countSessionConfig(entryId) {
+      return sessionConfigCount((await load()).sessionConfig[entryId]);
+    },
+    async deleteSessionConfig(entryId) {
+      await mutate((document) => {
+        delete document.sessionConfig[entryId];
+      });
+    },
+    async sweepOrphans(entryIds) {
+      const known = new Set(entryIds);
+      let history = 0;
+      let sessionConfig = 0;
+      await mutate((document) => {
+        for (const key of Object.keys(document.history)) {
+          if (known.has(key)) continue;
+          history += 1;
+          delete document.history[key];
+        }
+        for (const key of Object.keys(document.sessionConfig)) {
+          if (known.has(key)) continue;
+          sessionConfig += 1;
+          delete document.sessionConfig[key];
+        }
+      });
+      return { history, sessionConfig };
+    },
+    async close() {
+    }
+  };
+}
+function registryConfigPath(home = homedir()) {
+  return join(home, ".data", "dsh-pg-console", "registry.json");
+}
+function errorCode2(error) {
+  return typeof error === "object" && error !== null && "code" in error ? error.code : void 0;
+}
+async function openFileStore(path) {
+  const read = async () => {
+    let text;
+    try {
+      text = await readFile2(path, "utf8");
+    } catch (error) {
+      if (errorCode2(error) === "ENOENT") return emptyDocument();
+      throw error;
+    }
+    const parsed = JSON.parse(text);
+    return parseRegistryDocument(parsed);
+  };
+  const write = async (document) => {
+    const directory = dirname(path);
+    const temporary = join(directory, `.${basename(path)}.tmp-${String(process.pid)}-${randomUUID2()}`);
+    try {
+      await mkdir(directory, { recursive: true });
+      await writeFile(temporary, `${JSON.stringify(document, null, 2)}
+`, {
+        encoding: "utf8",
+        mode: 384,
+        flag: "wx"
+      });
+      await rename(temporary, path);
+    } finally {
+      await rm(temporary, { force: true }).catch(() => void 0);
+    }
+  };
+  return createDocumentStore("data", read, write);
+}
+function parseRegistryDocument(value) {
+  if (typeof value !== "object" || value === null) throw new Error("registry: document must be an object");
+  const document = value;
+  if (document.version !== 1) throw new Error("registry: version must be 1");
+  const instances = Array.isArray(document.instances) ? document.instances.map((item) => instanceSchema.parse(item)) : [];
+  const entries = Array.isArray(document.entries) ? document.entries.map((item) => entrySchema.parse(item)) : [];
+  const bindings = {};
+  if (typeof document.bindings === "object" && document.bindings !== null) {
+    for (const [key, entryId] of Object.entries(document.bindings)) {
+      if (typeof entryId === "string") bindings[key] = entryId;
+    }
+  }
+  const history = {};
+  if (typeof document.history === "object" && document.history !== null) Object.assign(history, document.history);
+  const sessionConfig = {};
+  if (typeof document.sessionConfig === "object" && document.sessionConfig !== null) {
+    Object.assign(sessionConfig, document.sessionConfig);
+  }
+  return { version: 1, instances, entries, bindings, history, sessionConfig };
+}
+function createMemoryStore() {
+  const document = emptyDocument();
+  return createDocumentStore("memory", async () => document, async () => void 0);
+}
+async function openDomainStore(storageDomain) {
+  const domain2 = await storageDomain.open(PG_CONSOLE_DOMAIN_SPEC);
+  const instanceTable = domain2.table(INSTANCE_TABLE);
+  const entryTable = domain2.table(ENTRY_TABLE);
+  const bindingTable = domain2.table(BINDING_TABLE);
+  const historyTable = domain2.table(HISTORY_TABLE);
+  const sessionConfigTable = domain2.table(SESSION_CONFIG_TABLE);
+  const instances = /* @__PURE__ */ new Map();
+  for (const [key, value] of instanceTable.entries()) instances.set(key, instanceSchema.parse(value));
+  const entries = /* @__PURE__ */ new Map();
+  for (const [key, value] of entryTable.entries()) entries.set(key, entrySchema.parse(value));
+  const bindings = /* @__PURE__ */ new Map();
+  for (const [key, value] of bindingTable.entries()) bindings.set(key, bindingSchema.parse(value).entryId);
+  const enqueue = createQueue();
+  return {
+    tier: "domain",
+    async loadInstances() {
+      return [...instances.values()];
+    },
+    async loadEntries() {
+      return [...entries.values()];
+    },
+    async loadBindings() {
+      return [...bindings.entries()].map(([workspacePath, entryId]) => ({ workspacePath, entryId }));
+    },
+    async putInstance(record) {
+      await enqueue(async () => {
+        instances.set(record.id, record);
+        await instanceTable.put(record.id, record);
+      });
+    },
+    async deleteInstance(id) {
+      await enqueue(async () => {
+        instances.delete(id);
+        await instanceTable.delete(id);
+      });
+    },
+    async putEntry(record) {
+      await enqueue(async () => {
+        entries.set(record.id, record);
+        await entryTable.put(record.id, record);
+      });
+    },
+    async deleteEntry(id) {
+      await enqueue(async () => {
+        entries.delete(id);
+        await entryTable.delete(id);
+        await historyTable.delete(id);
+        await sessionConfigTable.delete(id);
+        for (const [workspacePath, entryId] of bindings) {
+          if (entryId !== id) continue;
+          bindings.delete(workspacePath);
+          await bindingTable.delete(workspacePath);
+        }
+      });
+    },
+    async putBinding(workspacePath, entryId) {
+      await enqueue(async () => {
+        bindings.set(workspacePath, entryId);
+        await bindingTable.put(workspacePath, { version: 1, entryId });
+      });
+    },
+    async deleteBinding(workspacePath) {
+      await enqueue(async () => {
+        bindings.delete(workspacePath);
+        await bindingTable.delete(workspacePath);
+      });
+    },
+    async countHistory(entryId) {
+      return historyCount(historyTable.get(entryId));
+    },
+    async deleteHistory(entryId) {
+      await historyTable.delete(entryId);
+    },
+    async countSessionConfig(entryId) {
+      return sessionConfigCount(sessionConfigTable.get(entryId));
+    },
+    async deleteSessionConfig(entryId) {
+      await sessionConfigTable.delete(entryId);
+    },
+    async sweepOrphans(entryIds) {
+      const known = new Set(entryIds);
+      let history = 0;
+      let sessionConfig = 0;
+      for (const [key] of historyTable.entries()) {
+        if (known.has(key)) continue;
+        history += 1;
+        await historyTable.delete(key);
+      }
+      for (const [key] of sessionConfigTable.entries()) {
+        if (known.has(key)) continue;
+        sessionConfig += 1;
+        await sessionConfigTable.delete(key);
+      }
+      return { history, sessionConfig };
+    },
+    async close() {
+      await domain2.close();
+    }
+  };
+}
+async function openRegistryStore(options) {
+  let degradedFromDomain;
+  if (options.storageDomain !== void 0) {
+    try {
+      return { store: await openDomainStore(options.storageDomain) };
+    } catch (error) {
+      degradedFromDomain = error instanceof Error ? error.message : String(error);
+    }
+  }
+  try {
+    const store = await openFileStore(options.configPath ?? registryConfigPath());
+    await store.loadInstances();
+    return { store, degradedFromDomain };
+  } catch {
+    return { store: createMemoryStore(), degradedFromDomain };
+  }
+}
 
 // src/index.ts
 var name = PACKAGE_NAME;
-var inject = [];
-function apply(_ctx) {
+var inject = ["sessions", "sessionPersistence"];
+var WEB_SERVER_POLL_MS = 250;
+var WEB_SERVER_WAIT_MS = 15e3;
+function readService(ctx, serviceName) {
+  const value = ctx.get?.(serviceName);
+  return value === null ? void 0 : value;
+}
+async function sessionWorkspace(sessionId, sessions, persistence) {
+  const live = sessions?.get(sessionId)?.header?.cwd;
+  let directory = typeof live === "string" && live !== "" ? live : void 0;
+  if (directory === void 0) {
+    try {
+      const persisted = (await persistence?.stat(sessionId))?.header?.cwd;
+      if (typeof persisted === "string" && persisted !== "") directory = persisted;
+    } catch {
+    }
+  }
+  if (directory === void 0) return void 0;
+  try {
+    return await realpath(directory);
+  } catch {
+    return directory;
+  }
+}
+function whenWebServer(host, register) {
+  const found = () => readService(host, "webServer");
+  const present = found();
+  if (present !== void 0) {
+    register(present);
+    return;
+  }
+  const startedAt = Date.now();
+  const timer = setInterval(() => {
+    const webServer = found();
+    if (webServer === void 0) {
+      if (Date.now() - startedAt > WEB_SERVER_WAIT_MS) clearInterval(timer);
+      return;
+    }
+    clearInterval(timer);
+    register(webServer);
+  }, WEB_SERVER_POLL_MS);
+}
+function apply(ctx) {
+  const host = ctx;
+  whenWebServer(host, (webServer) => {
+    const sessions = readService(host, "sessions");
+    const persistence = readService(host, "sessionPersistence");
+    const storageDomain = readService(host, "storageDomain");
+    void (async () => {
+      const opened = await openRegistryStore({ storageDomain });
+      const registry = createRegistryService({
+        store: opened.store,
+        hooks: {
+          resolveWorkspace: (sessionId) => sessionWorkspace(sessionId, sessions, persistence),
+          // Pools and SQL sessions arrive with the execution slice; until then
+          // an entry owns nothing that could be released, and the count is the
+          // honest zero rather than a promise.
+          releaseEntry: () => ({ executions: 0, sqlSessions: 0 })
+        }
+      });
+      const deps = {
+        registry,
+        envCandidates: readEnvCandidates,
+        resolveEnv: resolveEnvReference,
+        probe: (target, database, options) => probeConnection(target, database, options),
+        listDatabases: (target, options) => listDatabases(target, options),
+        version: HOST_VERSION
+      };
+      const unregister = registerPgConsoleRoutes(webServer, deps);
+      host.effect?.(() => () => {
+        unregister();
+        void registry.close();
+      });
+    })();
+  });
 }
 var index_default = { name, inject, apply };
 export {
@@ -16,5 +1270,6 @@ export {
   apply,
   index_default as default,
   inject,
-  name
+  name,
+  sessionWorkspace
 };

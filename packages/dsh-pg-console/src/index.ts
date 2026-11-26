@@ -1,36 +1,164 @@
 /**
- * Host half.
+ * Host half: `/pg-console/api` — the connection registry, the probe and the
+ * database listing.
  *
- * The console's gateway (pool, registry, execution engine) arrives with the
- * following slices. Until then this half is a mountable plugin object with no
- * services and no routes, which is exactly what makes the client's
- * gateway-unavailable state the honest first frame: the probe asks for
- * `/pg-console/api/health` and the host answers 404.
+ * This half owns every secret the console uses. The browser never receives a
+ * password: the registry read masks it, and the only place a stored credential
+ * is turned back into a password is the moment a connection is dialled here.
  *
- * It is still exported as a real plugin (`{name, inject, apply}`) rather than
- * left empty, because the Loader mounts both halves by package name and a host
- * half with no shape at all fails the mount instead of staying quiet.
+ * The services it needs:
+ *
+ * - `sessions` and `sessionPersistence` are declared in `inject`. A binding is
+ *   keyed by workspace, so resolving one requires the session's directory, and
+ *   a host without the session stores should keep this row pending rather than
+ *   answer bindings that silently never resolve.
+ * - `storageDomain` is NOT declared: it is an optional composition (ticket 04
+ *   pins the degradation chain), read with `ctx.get` on every mount so a host
+ *   without one falls back to `~/.data` instead of staying pending.
+ * - `webServer` is NOT declared either: it arrives after this row activates in
+ *   the desktop composition, so it is polled, bounded, exactly like the
+ *   testboard and terminal-dock halves do.
  */
+import { realpath } from "node:fs/promises";
+
 import type { Context } from "@deepseek-ai/cordis";
 
-import { PACKAGE_NAME } from "./shared.ts";
+import { readEnvCandidates, resolveEnvReference } from "./host/env.ts";
+import { listDatabases, probeConnection } from "./host/pg.ts";
+import { createRegistryService } from "./host/registry.ts";
+import { registerPgConsoleRoutes, type PgConsoleRouteDeps, type WebServerFace } from "./host/routes.ts";
+import { openRegistryStore, type StorageDomainFace } from "./host/storage.ts";
+import { HOST_VERSION, PACKAGE_NAME } from "./shared.ts";
 
 export { PACKAGE_NAME };
 
 /** Loader row name; matches `package.json#name` and the patch row id. */
 export const name = PACKAGE_NAME;
 
-/** No host service is needed yet. */
-export const inject: string[] = [];
+/** Services the host half needs before a binding can resolve. */
+export const inject = ["sessions", "sessionPersistence"];
+
+/** Structural slice of the live session store. */
+interface SessionsFace {
+  get(id: string): { readonly header?: { readonly cwd?: string } } | undefined;
+}
+
+/** Structural slice of the persisted session store. */
+interface SessionPersistenceFace {
+  stat(id: string): Promise<{ readonly header?: { readonly cwd?: string } } | undefined>;
+}
+
+/** Structural slice of the Cordis context this half reads. */
+interface HostContext {
+  get?(serviceName: string): unknown;
+  effect?(setup: () => (() => void | Promise<void>) | Promise<void> | void): void;
+}
+
+/** How often to re-read `webServer` while it is still absent, and for how long. */
+const WEB_SERVER_POLL_MS = 250;
+const WEB_SERVER_WAIT_MS = 15_000;
+
+function readService(ctx: HostContext, serviceName: string): unknown {
+  const value = ctx.get?.(serviceName);
+  return value === null ? undefined : value;
+}
 
 /**
- * Mount the host half.
+ * Resolve one session id to its canonical workspace path.
  *
- * Intentionally empty: nothing to register until the gateway slice lands. The
- * parameter is kept so the signature already matches the shape the Loader calls
- * and later slices do not have to change the export.
- * @param _ctx - the Cordis context the Loader passes in.
+ * The live header wins over the persisted one for the same reason the terminal
+ * dock gives: a session that is on screen is live, and only a history entry
+ * needs the store read from disk. `realpath` makes two spellings of one tree
+ * share a binding (ticket 04: bindings are keyed by realpath, not by branch).
+ * @param sessionId - the DSH session.
+ * @param sessions - live store.
+ * @param persistence - persisted store.
+ * @returns the canonical path, or undefined when the session is unknown.
  */
-export function apply(_ctx: Context): void {}
+export async function sessionWorkspace(
+  sessionId: string,
+  sessions: SessionsFace | undefined,
+  persistence: SessionPersistenceFace | undefined,
+): Promise<string | undefined> {
+  const live = sessions?.get(sessionId)?.header?.cwd;
+  let directory = typeof live === "string" && live !== "" ? live : undefined;
+  if (directory === undefined) {
+    try {
+      const persisted = (await persistence?.stat(sessionId))?.header?.cwd;
+      if (typeof persisted === "string" && persisted !== "") directory = persisted;
+    } catch {
+      // A session being written or rotated is the same outcome as an absent one.
+    }
+  }
+  if (directory === undefined) return undefined;
+  try {
+    return await realpath(directory);
+  } catch {
+    return directory;
+  }
+}
+
+/**
+ * Register the routes once `webServer` exists.
+ * @param host - the context `apply` received.
+ * @param register - mounts the prefix; receives the server it registers on.
+ */
+function whenWebServer(host: HostContext, register: (webServer: WebServerFace) => void): void {
+  const found = (): WebServerFace | undefined => readService(host, "webServer") as WebServerFace | undefined;
+  const present = found();
+  if (present !== undefined) {
+    register(present);
+    return;
+  }
+  const startedAt = Date.now();
+  const timer = setInterval(() => {
+    const webServer = found();
+    if (webServer === undefined) {
+      if (Date.now() - startedAt > WEB_SERVER_WAIT_MS) clearInterval(timer);
+      return;
+    }
+    clearInterval(timer);
+    register(webServer);
+  }, WEB_SERVER_POLL_MS);
+}
+
+export function apply(ctx: Context): void {
+  const host = ctx as unknown as HostContext;
+
+  whenWebServer(host, webServer => {
+    const sessions = readService(host, "sessions") as SessionsFace | undefined;
+    const persistence = readService(host, "sessionPersistence") as SessionPersistenceFace | undefined;
+    const storageDomain = readService(host, "storageDomain") as StorageDomainFace | undefined;
+
+    void (async () => {
+      const opened = await openRegistryStore({ storageDomain });
+      const registry = createRegistryService({
+        store: opened.store,
+        hooks: {
+          resolveWorkspace: sessionId => sessionWorkspace(sessionId, sessions, persistence),
+          // Pools and SQL sessions arrive with the execution slice; until then
+          // an entry owns nothing that could be released, and the count is the
+          // honest zero rather than a promise.
+          releaseEntry: () => ({ executions: 0, sqlSessions: 0 }),
+        },
+      });
+
+      const deps: PgConsoleRouteDeps = {
+        registry,
+        envCandidates: readEnvCandidates,
+        resolveEnv: resolveEnvReference,
+        probe: (target, database, options) => probeConnection(target, database, options),
+        listDatabases: (target, options) => listDatabases(target, options),
+        version: HOST_VERSION,
+      };
+
+      const unregister = registerPgConsoleRoutes(webServer, deps);
+      host.effect?.(() => () => {
+        unregister();
+        void registry.close();
+      });
+    })();
+  });
+}
 
 export default { name, inject, apply };
