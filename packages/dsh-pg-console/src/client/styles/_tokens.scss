@@ -1,0 +1,46 @@
+// The token bridge.
+//
+// Every colour the console draws comes from a `--pgc-*` variable declared here.
+// Two layers sit behind those variables:
+//
+// 1. The host's own semantic tokens (`--dsw-alias-*`) carry the surface, text
+//    and border colours. They are already theme-aware, so the console inherits
+//    a light/dark switch for free and stays legible on any host theme. The
+//    fallbacks are for the standalone preview page, which boots without a host.
+// 2. The console's five semantic accents (strings, numbers, temporals, errors,
+//    brackets) have no host equivalent, so they are declared twice and flipped
+//    on the attribute the host writes to the body.
+//
+// No rule outside this file names a colour. A theme switch therefore changes
+// variables only, and a rule that looks wrong in one theme cannot be fixed by
+// hard-coding a colour that then breaks the other.
+
+.pgc-root {
+  --pgc-bg: var(--dsw-alias-bg-base, #ffffff);
+  --pgc-surface: var(--dsw-alias-bg-layer-2, #f7f7f8);
+  --pgc-text: var(--dsw-alias-label-primary, #1a1a1a);
+  --pgc-muted: var(--dsw-alias-label-secondary, #61666b);
+  --pgc-faint: var(--dsw-alias-label-tertiary, #81858c);
+  --pgc-border: var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
+  --pgc-row-hover: rgba(31, 138, 237, 0.07);
+
+  --pgc-accent: #1f8aed;
+  --pgc-green: #1d8a63;
+  --pgc-orange: #a6741a;
+  --pgc-purple: #791590;
+  --pgc-red: #c12f54;
+  --pgc-bracket: #7c8288;
+  --pgc-diagnostic-bg: rgba(191, 144, 29, 0.1);
+}
+
+body[data-ds-dark-theme] .pgc-root {
+  --pgc-row-hover: rgba(31, 138, 237, 0.16);
+
+  --pgc-accent: #6db3f2;
+  --pgc-green: #2dd8a5;
+  --pgc-orange: #fb9256;
+  --pgc-purple: #b466ce;
+  --pgc-red: #ee464d;
+  --pgc-bracket: #9aa0a6;
+  --pgc-diagnostic-bg: rgba(251, 146, 86, 0.12);
+}
