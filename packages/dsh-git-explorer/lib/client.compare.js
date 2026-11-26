@@ -4,587 +4,381 @@ window.__ModuleLoader__.load({
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
-"use strict";var X=Object.defineProperty;var Je=Object.getOwnPropertyDescriptor;var Qe=Object.getOwnPropertyNames;var Xe=Object.prototype.hasOwnProperty;var Ze=(e,t)=>{for(var i in t)X(e,i,{get:t[i],enumerable:!0})},ea=(e,t,i,o)=>{if(t&&typeof t=="object"||typeof t=="function")for(let d of Qe(t))!Xe.call(e,d)&&d!==i&&X(e,d,{get:()=>t[d],enumerable:!(o=Je(t,d))||o.enumerable});return e};var aa=e=>ea(X({},"__esModule",{value:!0}),e);var la={};Ze(la,{createCompareSurface:()=>Be,ensureStyles:()=>_});module.exports=aa(la);var m=require("react");var Re="data-dsh-compare",ta=`[data-testid="compare-surface"] {
-  position: relative;
+"use strict";var ge=Object.defineProperty;var Et=Object.getOwnPropertyDescriptor;var St=Object.getOwnPropertyNames;var Rt=Object.prototype.hasOwnProperty;var Nt=(e,t)=>{for(var a in t)ge(e,a,{get:t[a],enumerable:!0})},Lt=(e,t,a,r)=>{if(t&&typeof t=="object"||typeof t=="function")for(let i of St(t))!Rt.call(e,i)&&i!==a&&ge(e,i,{get:()=>t[i],enumerable:!(r=Et(t,i))||r.enumerable});return e};var Ft=e=>Lt(ge({},"__esModule",{value:!0}),e);var qt={};Nt(qt,{createCompareSurface:()=>ht,ensureStyles:()=>de});module.exports=Ft(qt);var u=require("react");var $e="data-dsh-compare",Tt=`[data-testid="git-compare"] {
   display: flex;
   flex-direction: column;
-  /* The host only gives the conversation view a definite height when the panel
-     declares itself a composer overlay (see the attribute in view.tsx). Without
-     \`flex: 1 1 auto\` plus \`align-self: stretch\` the panel sits at its content
-     height inside a column flex parent, and \`height: 100%\` then resolves
-     against an auto parent. */
   flex: 1 1 auto;
   align-self: stretch;
   height: 100%;
   min-height: 0;
   box-sizing: border-box;
   overflow: hidden;
-  padding: 22px 26px calc(var(--dsh-composer-height, 140px) + 12px);
-  color: var(--dsw-alias-label-primary, #14110d);
-  background: var(--dsw-alias-bg-layer-1, #ffffff);
-  font-family: var(--dsh-font-sans, ui-sans-serif, system-ui, sans-serif);
-  font-size: var(--dsh-content-font-size, 14px);
+  color: var(--gx-text);
+  font-family: var(--gx-font);
+  font-size: calc(var(--gx-fs) * 0.8571);
   line-height: 1.45;
-
-  /* The two state colours the diff needs, mixed with the surface rather than
-     used at full strength: a solid green block behind every added line is
-     unreadable in a dark theme. */
-  --rm-add: var(--dsw-alias-state-success-primary, #1a7f37);
-  --rm-del: var(--dsw-alias-state-error-primary, #cf222e);
-  --rm-add-bg: color-mix(in srgb, var(--rm-add) 14%, transparent);
-  --rm-del-bg: color-mix(in srgb, var(--rm-del) 14%, transparent);
-  --rm-mono: var(--dsh-font-mono, ui-monospace, SFMono-Regular, monospace);
-  --rm-code: var(--dsh-code-font-size, 11px);
 }
 
-/* Header: identity, the range, the two pickers and the two actions. */
-[data-testid="compare-surface"] [data-rm="header"] {
-  flex: none;
+/* The range bar: the panel header's metrics (same min-height, padding, gap and
+   hairline) so the two strips read as one column of chrome. */
+[data-testid="git-compare"] .gx-compare-bar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
+  gap: 10px;
+  flex: none;
+  min-height: calc(var(--gx-fs) * 2.7143);
+  padding: 6px 12px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--gx-border-soft);
+  font-size: calc(var(--gx-fs) * 0.7857);
 }
 
-[data-testid="compare-surface"] [data-rm="title"] {
-  margin: 0;
-  font-size: calc(var(--dsh-content-font-size, 14px) * 17 / 14);
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary, #14110d);
-}
-
-[data-testid="compare-surface"] [data-rm="repo-name"] {
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary, #14110d);
-}
-
-[data-testid="compare-surface"] [data-rm="range"] {
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  color: var(--dsw-alias-label-secondary, #6b655c);
-  padding: 1px 6px;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
-  border-radius: 4px;
-  white-space: nowrap;
-}
-
-[data-testid="compare-surface"] [data-rm="base-field"],
-[data-testid="compare-surface"] [data-rm="head-field"] {
+[data-testid="git-compare"] .gx-compare-field {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  margin-left: auto;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
-[data-testid="compare-surface"] [data-rm="head-field"] {
-  margin-left: 0;
+[data-testid="git-compare"] .gx-compare-label {
+  flex: none;
+  color: var(--gx-caption);
+  font-size: calc(var(--gx-fs) * 0.7857);
+  white-space: nowrap;
 }
 
-[data-testid="compare-surface"] [data-rm="base-label"],
-[data-testid="compare-surface"] [data-rm="head-label"] {
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-}
-
-[data-testid="compare-surface"] select {
-  font: inherit;
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  color: var(--dsw-alias-label-primary, #14110d);
-  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.02));
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
-  border-radius: 4px;
-  padding: 2px 4px;
+/* The picker borrows the history filter's chrome: a tinted field with no
+   resting border, which turns transparent and grows the focus ring on focus. */
+[data-testid="git-compare"] .gx-compare-select {
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 16em;
-}
-
-[data-testid="compare-surface"] [data-rm="swap"],
-[data-testid="compare-surface"] [data-rm="refresh"] {
-  font: inherit;
-  font-size: calc(var(--dsh-content-font-size, 14px) * 12 / 14);
-  color: var(--dsw-alias-label-secondary, #6b655c);
-  background: transparent;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
-  border-radius: 4px;
-  padding: 2px 8px;
-  cursor: pointer;
-}
-
-[data-testid="compare-surface"] [data-rm="swap"]:disabled,
-[data-testid="compare-surface"] [data-rm="refresh"]:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-/* Summary: the two counts, the file totals and the line totals. */
-[data-testid="compare-surface"] [data-rm="summary"] {
-  flex: none;
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 0;
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  color: var(--dsw-alias-label-secondary, #6b655c);
-  border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
-}
-
-[data-testid="compare-surface"] [data-rm="stat-add"] {
-  color: var(--rm-add);
-}
-
-[data-testid="compare-surface"] [data-rm="stat-del"] {
-  color: var(--rm-del);
-}
-
-[data-testid="compare-surface"] [data-rm="commits-truncated"] {
-  color: var(--dsw-alias-state-warning-primary, #bf8700);
-}
-
-[data-testid="compare-surface"] [data-rm="no-difference"] {
-  flex: none;
-  margin: 24px 0;
-  text-align: center;
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-}
-
-/* Split region: the list, and the detail beside it. */
-[data-testid="compare-surface"] [data-rm="split"] {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: grid;
-  /* Closed: one column, the list takes everything. Open: the list keeps a
-     readable minimum and the detail takes the larger share. Grid rather than
-     flex because the two columns must not fight over a percentage. */
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0;
-}
-
-[data-testid="compare-surface"] [data-rm="split"][data-open="true"] {
-  grid-template-columns: minmax(280px, 1fr) minmax(0, 1.4fr);
-  gap: 14px;
-}
-
-/* A collapsed list leaves the proportional split behind: the rail sizes itself
-   and the reading pane takes the rest. */
-[data-testid="compare-surface"] [data-rm="split"][data-collapsed="true"] {
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 8px;
-}
-
-/* The strip the list leaves behind when it is collapsed. It exists to keep the
-   expand button at the edge the collapse button sat on, and nothing else. */
-[data-testid="compare-surface"] [data-rm="sidebar-rail"] {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding-top: 3px;
-}
-
-[data-testid="compare-surface"] [data-rm="sidebar-toggle"] {
-  font: inherit;
-  line-height: 1;
-  min-width: 22px;
-  min-height: 22px;
-  padding: 2px 4px;
-  color: var(--dsw-alias-label-secondary, #6b655c);
-  background: transparent;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-[data-testid="compare-surface"] [data-rm="sidebar-toggle"]:hover {
-  color: var(--dsw-alias-label-primary, #14110d);
-  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.04));
-}
-
-/* The collapse affordance parks at the tab row's right end: one gesture from
-   the pane it acts on, above the rows rather than among them. */
-[data-testid="compare-surface"] [data-rm="tabs"] [data-rm="sidebar-toggle"] {
-  margin-left: auto;
-}
-
-/* A narrow panel stacks instead of scrolling sideways: a two-column split at this
-   width would leave the diff narrower than its line numbers. */
-@media (max-width: 720px) {
-  [data-testid="compare-surface"] [data-rm="split"][data-open="true"] {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(120px, 0.8fr) minmax(0, 1.2fr);
-  }
-
-  /* The collapsed rail follows the stack: a thin band above the reading pane
-     rather than a sliver beside it. */
-  [data-testid="compare-surface"] [data-rm="split"][data-collapsed="true"] {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-
-  [data-testid="compare-surface"] [data-rm="sidebar-rail"] {
-    flex-direction: row;
-    padding: 2px 0;
-  }
-}
-
-[data-testid="compare-surface"] [data-rm="list"] {
-  min-height: 0;
-  overflow-y: auto;
-  /* No horizontal scroll: a long path is ellipsized, not panned. A list that
-     scrolls sideways hides the churn column, which is the column the sort is
-     about. */
-  overflow-x: hidden;
-}
-
-[data-testid="compare-surface"] [data-rm="tabs"] {
-  display: flex;
-  gap: 2px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
-  position: sticky;
-  top: 0;
-  background: var(--dsw-alias-bg-layer-1, #ffffff);
-  z-index: 1;
-}
-
-[data-testid="compare-surface"] [data-rm="tabs"] button {
-  font: inherit;
-  font-size: calc(var(--dsh-content-font-size, 14px) * 12 / 14);
-  color: var(--dsw-alias-label-secondary, #6b655c);
-  background: transparent;
+  height: calc(var(--gx-fs) * 1.4286);
+  padding: 0 6px;
+  box-sizing: border-box;
   border: 1px solid transparent;
-  border-radius: 4px;
-  padding: 2px 8px;
-  cursor: pointer;
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  color: var(--gx-text);
+  font-family: var(--gx-mono);
+  font-size: calc(var(--gx-fs) * 0.7857);
+  outline: none;
 }
-
-[data-testid="compare-surface"] [data-rm="tabs"] button[aria-selected="true"] {
-  color: var(--dsw-alias-label-primary, #14110d);
-  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.04));
-  border-color: var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.16));
+[data-testid="git-compare"] .gx-compare-select:hover {
+  background: color-mix(in srgb, currentColor 11%, transparent);
 }
-
-/* Rows: one per commit or file, churn on the right. */
-[data-testid="compare-surface"] [data-testid="commit-row"],
-[data-testid="compare-surface"] [data-testid="file-row"] {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 3px 4px;
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
-  cursor: pointer;
+[data-testid="git-compare"] .gx-compare-select:focus {
+  border-color: var(--gx-accent);
+  background: transparent;
 }
+[data-testid="git-compare"] .gx-compare-select:disabled { opacity: .55; }
 
-[data-testid="compare-surface"] [data-testid="commit-row"]:hover,
-[data-testid="compare-surface"] [data-testid="file-row"]:hover {
-  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.03));
-}
-
-[data-testid="compare-surface"] [data-testid="commit-row"][data-selected="true"],
-[data-testid="compare-surface"] [data-testid="file-row"][data-selected="true"] {
-  background: var(--dsw-alias-bg-layer-3, rgba(0, 0, 0, 0.06));
-}
-
-[data-testid="compare-surface"] [data-rm="commit-short"] {
+/* The swap is one glyph: the two pickers beside it already say what it swaps. */
+[data-testid="git-compare"] .gx-compare-swap {
   flex: none;
-  color: var(--dsw-alias-label-tertiary, #a39c91);
+  font-family: var(--gx-mono);
+  font-size: calc(var(--gx-fs) * 0.9286);
+  line-height: 1;
 }
 
-[data-testid="compare-surface"] [data-rm="commit-subject"] {
-  flex: 1 1 auto;
+[data-testid="git-compare"] .gx-compare-spacer { flex: 1 1 auto; min-width: 0; }
+
+/* The readouts are the panel's header-meta row: caption text, tabular numbers,
+   and the two state colours the rest of the panel uses for line counts. */
+[data-testid="git-compare"] .gx-compare-reading {
+  flex: none;
   min-width: 0;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--dsw-alias-label-primary, #14110d);
 }
-
-[data-testid="compare-surface"] [data-rm="commit-meta"] {
-  flex: none;
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-  white-space: nowrap;
-}
-
-[data-testid="compare-surface"] [data-rm="mark"] {
-  flex: none;
-  width: 1.2em;
-  text-align: center;
-  font-weight: 600;
-  color: var(--dsw-alias-label-secondary, #6b655c);
-}
-
-[data-testid="compare-surface"] [data-rm="mark"][data-status="added"] {
-  color: var(--rm-add);
-}
-
-[data-testid="compare-surface"] [data-rm="mark"][data-status="deleted"] {
-  color: var(--rm-del);
-}
-
-[data-testid="compare-surface"] [data-rm="path"] {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-[data-testid="compare-surface"] [data-rm="path-dir"] {
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-}
-
-[data-testid="compare-surface"] [data-rm="path-name"] {
-  color: var(--dsw-alias-label-primary, #14110d);
-}
-
-[data-testid="compare-surface"] [data-rm="path-name"].rm-struck {
-  text-decoration: line-through;
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-}
-
-[data-testid="compare-surface"] [data-rm="churn"] {
+[data-testid="git-compare"] .gx-compare-reading > span {
   flex: none;
   font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-secondary, #6b655c);
   white-space: nowrap;
 }
-
-[data-testid="compare-surface"] [data-rm="churn"][data-note] {
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-  font-style: italic;
+[data-testid="git-compare"] .gx-compare-dot { color: var(--gx-caption); }
+[data-testid="git-compare"] .gx-compare-truncated {
+  color: var(--gx-modified);
+  font-size: calc(var(--gx-fs) * 0.7143);
 }
 
-/* Detail: a header line, then a scrolling body. */
-[data-testid="compare-surface"] [data-rm="detail"] {
-  min-width: 0;
+/* The two panes: the history body's grid, including the handle's own track, so
+   the divider sits in the same 10px gutter the panel uses. */
+[data-testid="git-compare"] .gx-compare-body {
+  display: grid;
+  grid-template-columns: var(--gx-left-col, minmax(240px, 31%)) 10px minmax(0, 1fr);
+  column-gap: 0;
+  row-gap: 10px;
+  flex: 1;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
-  border-radius: 6px;
-  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.02));
-  overflow: hidden;
+  padding: 10px 12px 0;
+  box-sizing: border-box;
+}
+[data-testid="git-compare"] .gx-compare-body[data-sidebar="collapsed"] {
+  grid-template-columns: auto minmax(0, 1fr);
 }
 
-[data-testid="compare-surface"] [data-rm="detail-body"] {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  padding: 6px 8px;
+/* The list pane's tabs sit in the pane head, where the history header puts its
+   title and counters: one row of chrome, then the rows. */
+[data-testid="git-compare"] .gx-compare-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
 }
-
-[data-testid="compare-surface"] [data-rm="detail-empty"],
-[data-testid="compare-surface"] [data-rm="detail-loading"],
-[data-testid="compare-surface"] [data-rm="detail-error"],
-[data-testid="compare-surface"] [data-rm="detail-binary"],
-[data-testid="compare-surface"] [data-rm="detail-truncated"] {
-  margin: 8px 2px;
-  font-size: var(--rm-code);
-  color: var(--dsw-alias-label-secondary, #6b655c);
-}
-
-[data-testid="compare-surface"] [data-rm="detail-error"] {
-  color: var(--dsw-alias-state-error-primary, #cf222e);
-}
-
-[data-testid="compare-surface"] [data-rm="detail-truncated"] {
-  color: var(--dsw-alias-state-warning-primary, #bf8700);
-}
-
-[data-testid="compare-surface"] [data-rm="detail-file-name"] {
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary, #14110d);
-  overflow-wrap: anywhere;
-  padding-bottom: 4px;
-}
-
-/* Commit detail: a compact header, its changed-file list and the picked diff. */
-[data-testid="compare-surface"] [data-rm="commit-files"] {
-  margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
-}
-
-[data-testid="compare-surface"] [data-rm="commit-files-head"] {
-  margin: 0 0 2px;
-  font-size: var(--rm-code);
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-}
-
-[data-testid="compare-surface"] [data-rm="commit-files-list"] {
-  display: flex;
-  flex-direction: column;
-  max-height: min(34vh, 320px);
-  overflow: auto;
-}
-
-[data-testid="compare-surface"] [data-testid="commit-file-row"] {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 3px 4px;
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  color: inherit;
+[data-testid="git-compare"] .gx-compare-tab {
+  height: calc(var(--gx-fs) * 1.4286);
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
   background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
-  text-align: left;
+  color: var(--gx-text-3);
+  font: inherit;
+  font-size: calc(var(--gx-fs) * 0.7857);
+  font-weight: 400;
+  letter-spacing: 0;
   cursor: pointer;
 }
-
-[data-testid="compare-surface"] [data-testid="commit-file-row"]:hover {
-  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.03));
+[data-testid="git-compare"] .gx-compare-tab:hover { background: var(--gx-hover); color: var(--gx-text-2); }
+/* The selected recipe is the mode switch's, so the two tab rows in this panel
+   agree about what "selected" looks like. */
+[data-testid="git-compare"] .gx-compare-tab[aria-selected="true"] {
+  color: var(--gx-text);
+  background: var(--dsw-alias-bg-layer-3, color-mix(in srgb, currentColor 8%, transparent));
+  border-color: var(--dsw-alias-border-l3, color-mix(in srgb, currentColor 18%, transparent));
 }
-
-[data-testid="compare-surface"] [data-testid="commit-file-row"][data-selected="true"] {
-  background: var(--dsw-alias-bg-layer-3, rgba(0, 0, 0, 0.06));
-}
-
-[data-testid="compare-surface"] [data-testid="commit-file-row"]:focus-visible {
-  outline: 2px solid var(--dsw-alias-brand-primary, #14110d);
+[data-testid="git-compare"] .gx-compare-tab:focus-visible {
+  outline: 2px solid var(--gx-accent);
   outline-offset: -2px;
 }
 
-[data-testid="compare-surface"] [data-rm="commit-diff"] {
-  margin-top: 8px;
-  padding-top: 6px;
-  border-top: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
-}
-
-/* Commit metadata: a label column and a value column. */
-[data-testid="compare-surface"] [data-rm="commit-detail-row"] {
+/* Commit rows: one line each, at the history list's row height. The hash keeps
+   the code axis, the subject the body axis, the author and date the caption. */
+[data-testid="git-compare"] .gx-compare-commit {
   display: grid;
-  grid-template-columns: 5em minmax(0, 1fr);
-  gap: 8px;
-  padding: 2px 0;
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-}
-
-[data-testid="compare-surface"] [data-rm="commit-detail-label"] {
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-}
-
-[data-testid="compare-surface"] [data-rm="commit-detail-value"] {
-  color: var(--dsw-alias-label-primary, #14110d);
-  overflow-wrap: anywhere;
-}
-
-/* Diff rows: two number gutters, a sign, then the text. */
-[data-testid="compare-surface"] [data-rm="diff"] {
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  overflow-x: hidden;
-}
-
-[data-testid="compare-surface"] [data-rm="diff-hunk"] {
-  padding: 2px 4px;
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-  background: var(--dsw-alias-bg-layer-3, rgba(0, 0, 0, 0.05));
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-[data-testid="compare-surface"] [data-rm="diff-line"] {
-  display: grid;
-  grid-template-columns: 3.2em 3.2em 1.2em minmax(0, 1fr);
-  align-items: baseline;
-  /* Compact: a diff is read by scanning, and 20px is the tightest line that
-     still separates two rows of a mono face at this size. */
-  line-height: 20px;
-  min-height: 20px;
-}
-
-[data-testid="compare-surface"] [data-rm="diff-old"],
-[data-testid="compare-surface"] [data-rm="diff-new"] {
-  text-align: right;
-  padding-right: 6px;
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-  font-variant-numeric: tabular-nums;
-  user-select: none;
-}
-
-[data-testid="compare-surface"] [data-rm="diff-sign"] {
-  text-align: center;
-  color: var(--dsw-alias-label-secondary, #6b655c);
-  user-select: none;
-}
-
-[data-testid="compare-surface"] [data-rm="diff-text"] {
-  padding-right: 4px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--dsw-alias-label-primary, #14110d);
-}
-
-[data-testid="compare-surface"] [data-rm="diff-line"][data-kind="add"] {
-  background: var(--rm-add-bg);
-}
-
-[data-testid="compare-surface"] [data-rm="diff-line"][data-kind="add"] [data-rm="diff-sign"] {
-  color: var(--rm-add);
-}
-
-[data-testid="compare-surface"] [data-rm="diff-line"][data-kind="del"] {
-  background: var(--rm-del-bg);
-}
-
-[data-testid="compare-surface"] [data-rm="diff-line"][data-kind="del"] [data-rm="diff-sign"] {
-  color: var(--rm-del);
-}
-
-/* States. */
-[data-testid="compare-surface"] [data-rm="loading"],
-[data-testid="compare-surface"] [data-rm="error"] {
-  margin: 24px 0;
-  text-align: center;
-  color: var(--dsw-alias-label-secondary, #6b655c);
-}
-
-[data-testid="compare-surface"] [data-rm="error"] {
-  color: var(--dsw-alias-state-error-primary, #cf222e);
-}
-
-[data-testid="compare-surface"] [data-rm="empty"] {
-  display: flex;
-  flex-direction: column;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 6px;
-  max-width: 34em;
-  margin: auto;
-  padding: 24px;
-  text-align: center;
+  column-gap: 8px;
+  width: 100%;
+  height: var(--gx-row-h);
+  padding: 0 10px 0 8px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--gx-text);
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+[data-testid="git-compare"] .gx-compare-commit:hover { background: var(--gx-hover); }
+[data-testid="git-compare"] .gx-compare-commit[data-selected="true"] {
+  background: var(--gx-active);
+  box-shadow: inset 2px 0 0 var(--gx-accent);
+}
+[data-testid="git-compare"] .gx-compare-commit:focus-visible {
+  outline: 2px solid var(--gx-accent);
+  outline-offset: -2px;
+}
+[data-testid="git-compare"] .gx-compare-hash {
+  min-width: 7ch;
+  color: var(--gx-caption);
+  font-family: var(--gx-mono);
+  font-size: calc(var(--gx-fs-code) * 0.9545);
+}
+[data-testid="git-compare"] .gx-compare-subject {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: calc(var(--gx-fs) * 0.8571);
+}
+[data-testid="git-compare"] .gx-compare-meta {
+  flex: none;
+  color: var(--gx-caption);
+  font-size: calc(var(--gx-fs) * 0.75);
 }
 
-[data-testid="compare-surface"] [data-rm="empty-title"] {
-  margin: 0;
-  font-size: var(--dsh-content-font-size, 14px);
-  color: var(--dsw-alias-label-secondary, #6b655c);
+/* File rows reuse the changes pane's row wholesale; only the extra action
+   column and the struck-through name are the comparison's own. */
+[data-testid="git-compare"] .gx-file.gx-compare-file {
+  grid-template-columns: calc(var(--gx-fs-code) * 1.4545) minmax(0, 1fr) auto auto;
+}
+[data-testid="git-compare"] .gx-compare-file[data-selected="true"] {
+  background: var(--gx-active);
+  box-shadow: inset 2px 0 0 var(--gx-accent);
+}
+/* A deleted path is gone: the strike is the one typographic mark the row can
+   carry without a second column. */
+[data-testid="git-compare"] .gx-compare-file[data-deleted="true"] [data-rm="path-name"] {
+  text-decoration: line-through;
+  color: var(--gx-caption);
+}
+[data-testid="git-compare"] .gx-compare-open {
+  width: calc(var(--gx-fs) * 1.4286);
+  min-width: 0;
+  padding: 0;
+  font-size: calc(var(--gx-fs) * 0.8571);
+  line-height: 1;
 }
 
-[data-testid="compare-surface"] [data-rm="empty-hint"] {
-  margin: 0;
-  font-size: calc(var(--dsh-content-font-size, 14px) * 12 / 14);
-  color: var(--dsw-alias-label-tertiary, #a39c91);
+[data-testid="git-compare"] .gx-compare-rows { display: flex; flex-direction: column; }
+
+/* The detail column: the panel's detail box, sized by the grid instead of the
+   vertical split the history mode uses. */
+[data-testid="git-compare"] .gx-compare-detail {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
 }
-/* The summary is a row of readouts, not a paragraph: each one is a single
-   short phrase and stays on one line when the view narrows. */
-[data-testid="compare-surface"] [data-rm="summary"] > span,
-[data-testid="compare-surface"] [data-rm="base-label"] {
+[data-testid="git-compare"] .gx-compare-detail .gx-detail-body { padding: 0; }
+
+/* The head's title is the elastic member: a long path ellipsizes instead of
+   pushing the status and the actions off the row. The selector outranks the
+   panel's blanket "labels never shrink" rule on specificity. */
+[data-testid="git-compare"] .gx-detail-head .gx-compare-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--gx-text);
+  font-family: var(--gx-mono);
+  font-size: calc(var(--gx-fs-code) * 0.9545);
+  font-weight: 500;
+}
+[data-testid="git-compare"] .gx-compare-status {
+  flex: none;
+  color: var(--gx-caption);
+  font-weight: 400;
+  white-space: nowrap;
+}
+[data-testid="git-compare"] .gx-compare-total {
+  flex: none;
+  font-family: var(--gx-mono);
+  font-size: calc(var(--gx-fs-code) * 0.9545);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
   white-space: nowrap;
 }
 
-`;function _(e=typeof document>"u"?void 0:document){if(e===void 0)return;let t=e.querySelector(`style[${Re}]`);if(t!==null)return t;let i=e.createElement("style");return i.setAttribute(Re,""),i.textContent=ta,e.head.append(i),i}function Fe(e,t){return`dsh-${e}.sidebar-collapsed.${t}`}function De(e,t,i){if(e==null)return!1;try{return e.getItem(Fe(t,i))==="1"}catch{return!1}}function Z(e,t,i,o){if(e==null)return;let d=Fe(t,i);try{o?e.setItem(d,"1"):e.removeItem(d)}catch{}}var Ee={branch:0,remote:1,tag:2};function Te(e,t={}){let i=e.refs.map(d=>({name:d.name,kind:d.kind,isDefault:d.isDefault})),o=new Set(i.map(d=>d.name));for(let d of t.current??[])d===""||o.has(d)||(o.add(d),i.push({name:d,kind:"branch",isDefault:!1}));return i.sort((d,n)=>{let k=Ee[d.kind]-Ee[n.kind];return k!==0?k:d.name<n.name?-1:d.name>n.name?1:0})}function ee(e){let t=e.refs.find(d=>d.kind==="branch")?.name,i=e.defaultBase??t??"HEAD",o=e.head.kind==="branch"?e.head.ref:"HEAD";return i===o?{base:i,head:"HEAD"}:{base:i,head:o}}function Le(e){return[...e]}function ae(e){switch(e){case"added":return"A";case"modified":return"M";case"deleted":return"D";case"renamed":return"R";case"copied":return"C";case"type-changed":return"T";default:return"?"}}function te(e){if(e.binary)return{additions:null,deletions:null,note:"binary"};if(e.status==="unknown")return{additions:null,deletions:null,note:"unknown"};let t=e.additions!==null&&e.additions>0?e.additions:null,i=e.deletions!==null&&e.deletions>0?e.deletions:null;return{additions:t,deletions:i,note:null}}function re(e){let t=[];return e.additions!==null&&t.push(`+${String(e.additions)}`),e.deletions!==null&&t.push(`\u2212${String(e.deletions)}`),t.join(" ")}function ne(e){let t=e.lastIndexOf("/");return t<0?{dir:"",name:e}:{dir:e.slice(0,t+1),name:e.slice(t+1)}}function de(e){let t=i=>(i.additions??0)+(i.deletions??0);return[...e].sort((i,o)=>{let d=t(o)-t(i);return d!==0?d:i.path<o.path?-1:i.path>o.path?1:0})}function Ie(e,t){return`${e}...${t}`}function ze(e){return{ahead:e.reading.ahead,behind:e.reading.behind,files:e.files.summary.files,additions:e.files.summary.additions,deletions:e.files.summary.deletions,commits:e.commits.commits.length,truncatedCommitList:e.commits.truncated}}function ra(e){let t=`@@ -${String(e.oldStart)},${String(e.oldLines)} +${String(e.newStart)},${String(e.newLines)} @@`;return e.heading===void 0||e.heading===""?t:`${t} ${e.heading}`}function na(e){return e==="add"?"+":e==="del"?"\u2212":" "}function Pe(e,t,i,o){return{kind:"line",key:`${String(t??"x")}:${String(i??"x")}`,lineKind:e,oldLine:t,newLine:i,sign:na(e),text:o}}function $e(e){if(e.kind==="binary")return[];if(e.kind==="deleted")return e.lines.map((i,o)=>Pe("del",o+1,null,i));let t=[];for(let i of e.hunks){t.push({kind:"hunk",header:ra(i)});for(let o of i.lines)t.push(Pe(o.kind,o.oldLine,o.newLine,o.text))}return t}function Me(e){return e.path}function Ke(e){return e<1024?`${String(e)} B`:e<1024*1024?`${(e/1024).toFixed(1)} KB`:`${(e/(1024*1024)).toFixed(1)} MB`}function M(e,t){return e.replace(/\{(\w+)\}/gu,(i,o)=>t[o]??i)}var a=require("react/jsx-runtime"),ie="git-explorer:compare";function oe(){if(typeof document>"u")return null;try{return document.defaultView?.localStorage??null}catch{return null}}function Oe(e,t){switch(e){case"added":return t.statusAdded;case"modified":return t.statusModified;case"deleted":return t.statusDeleted;case"renamed":return t.statusRenamed;case"copied":return t.statusCopied;case"type-changed":return t.statusTypeChanged;default:return t.statusUnknown}}function se(e,t){switch(e){case"not-a-repo":return t.errorNotARepo;case"invalid-ref":return t.errorInvalidRef;case"no-merge-base":return t.errorNoMergeBase;case"no-session":return t.errorNoSession;case"too-large":return t.errorTooLarge;case"unreadable":return t.errorUnreadable;case"bad-request":return t.errorBadRequest;default:return t.errorUnknown}}function Ae(e,t){return e==="binary"?t.markBinary:e==="unknown"?t.markUnknown:null}function da({commit:e,selected:t,onSelect:i,onKey:o}){return(0,a.jsxs)("div",{"data-testid":"commit-row","data-hash":e.hash,"data-selected":t?"true":"false",role:"option","aria-selected":t,tabIndex:t?0:-1,onClick:()=>i(e.hash),onKeyDown:d=>o(d,e.hash),children:[(0,a.jsx)("span",{"data-rm":"commit-short",children:e.short}),(0,a.jsx)("span",{"data-rm":"commit-subject",children:e.subject}),(0,a.jsxs)("span",{"data-rm":"commit-meta",children:[e.author," \xB7 ",e.date]})]})}function ia({file:e,strings:t,selected:i,onSelect:o,onKey:d,onOpenInFiles:n}){let k=ne(e.path),E=te(e),K=Ae(E.note,t),l=e.status==="deleted",b=e.oldPath===void 0?void 0:`${e.oldPath} \u2192 ${e.path}`;return(0,a.jsxs)("div",{"data-testid":"file-row","data-path":e.path,"data-status":e.status,"data-deleted":l?"true":void 0,"data-selected":i?"true":"false",role:"option","aria-selected":i,tabIndex:i?0:-1,title:b,"aria-label":b,onClick:()=>o(e.path),onKeyDown:w=>d(w,e.path),children:[(0,a.jsx)("span",{"data-rm":"mark","data-status":e.status,title:Oe(e.status,t),children:ae(e.status)}),(0,a.jsxs)("span",{"data-rm":"path",children:[k.dir===""?null:(0,a.jsx)("span",{"data-rm":"path-dir",children:k.dir}),(0,a.jsx)("span",{"data-rm":"path-name",className:l?"rm-struck":void 0,children:k.name})]}),(0,a.jsx)("span",{"data-rm":"churn","data-note":E.note??void 0,children:K??re(E)}),n===void 0?null:(0,a.jsx)("button",{type:"button","data-rm":"open-in-files","aria-label":t.openInFiles,title:t.openInFiles,onClick:w=>{w.stopPropagation(),n(e.path)},children:"\u2197"})]})}function oa({phase:e,strings:t,bodyRef:i,onOpenInFiles:o,onOpenInGit:d,onSelectCommitFile:n}){return(0,a.jsx)("div",{"data-rm":"detail",children:(0,a.jsxs)("div",{"data-rm":"detail-body",ref:i,children:[e.kind==="none"?(0,a.jsx)("p",{"data-rm":"detail-empty",children:t.detailEmpty}):null,e.kind==="loading"?(0,a.jsx)("p",{"data-rm":"detail-loading",children:t.loading}):null,e.kind==="error"?(0,a.jsx)("p",{"data-rm":"detail-error",children:se(e.code,t)}):null,e.kind==="commit"?(0,a.jsx)(sa,{commit:e.commit,files:e.files,filesReady:e.filesReady,diff:e.diff,strings:t,onSelectFile:n,...e.selectedPath===void 0?{}:{selectedPath:e.selectedPath},...d===void 0?{}:{onOpenInGit:d},...o===void 0?{}:{onOpenInFiles:o}}):null,e.kind==="file"?(0,a.jsx)(He,{diff:e.diff,strings:t,onOpenInFiles:o}):null]})})}function sa({commit:e,files:t,filesReady:i,selectedPath:o,diff:d,strings:n,onSelectFile:k,onOpenInGit:E,onOpenInFiles:K}){return(0,a.jsxs)("div",{"data-testid":"commit-detail",children:[E===void 0?null:(0,a.jsx)("div",{"data-rm":"commit-detail-actions",children:(0,a.jsx)("button",{type:"button","data-rm":"open-in-git",onClick:()=>E(e.hash),children:n.openInGit})}),(0,a.jsxs)("div",{"data-rm":"commit-detail-row",children:[(0,a.jsx)("span",{"data-rm":"commit-detail-label",children:n.commitHash}),(0,a.jsx)("span",{"data-rm":"commit-detail-value",children:e.hash})]}),(0,a.jsxs)("div",{"data-rm":"commit-detail-row",children:[(0,a.jsx)("span",{"data-rm":"commit-detail-label",children:n.commitSubject}),(0,a.jsx)("span",{"data-rm":"commit-detail-value",children:e.subject})]}),(0,a.jsxs)("div",{"data-rm":"commit-detail-row",children:[(0,a.jsx)("span",{"data-rm":"commit-detail-label",children:n.commitAuthor}),(0,a.jsx)("span",{"data-rm":"commit-detail-value",children:e.author})]}),(0,a.jsxs)("div",{"data-rm":"commit-detail-row",children:[(0,a.jsx)("span",{"data-rm":"commit-detail-label",children:n.commitDate}),(0,a.jsx)("span",{"data-rm":"commit-detail-value",children:e.date})]}),e.refs===void 0?null:(0,a.jsxs)("div",{"data-rm":"commit-detail-row",children:[(0,a.jsx)("span",{"data-rm":"commit-detail-label",children:n.commitRefs}),(0,a.jsx)("span",{"data-rm":"commit-detail-value",children:e.refs})]}),i?(0,a.jsxs)("div",{"data-rm":"commit-files",children:[(0,a.jsx)("div",{"data-rm":"commit-files-head",children:M(n.commitFiles,{count:String(t.length)})}),t.length===0?null:(0,a.jsx)("div",{"data-rm":"commit-files-list",role:"listbox","aria-label":M(n.commitFiles,{count:String(t.length)}),children:t.map(l=>{let b=ne(l.path),w=te(l),g=Ae(w.note,n),R=l.path===o;return(0,a.jsxs)("button",{type:"button","data-testid":"commit-file-row","data-path":l.path,"data-status":l.status,"data-selected":R?"true":"false",role:"option","aria-selected":R,onClick:()=>k(l.path),children:[(0,a.jsx)("span",{"data-rm":"mark","data-status":l.status,title:Oe(l.status,n),children:ae(l.status)}),(0,a.jsxs)("span",{"data-rm":"path",children:[b.dir===""?null:(0,a.jsx)("span",{"data-rm":"path-dir",children:b.dir}),(0,a.jsx)("span",{"data-rm":"path-name",children:b.name})]}),(0,a.jsx)("span",{"data-rm":"churn","data-note":w.note??void 0,children:g??re(w)})]},l.path)})})]}):(0,a.jsx)("p",{"data-rm":"detail-loading",children:n.loading}),d.kind==="idle"?null:(0,a.jsxs)("div",{"data-rm":"commit-diff",children:[d.kind==="loading"?(0,a.jsx)("p",{"data-rm":"detail-loading",children:n.loading}):null,d.kind==="root"?(0,a.jsx)("p",{"data-rm":"detail-empty",children:n.commitRoot}):null,d.kind==="empty"?(0,a.jsx)("p",{"data-rm":"detail-empty",children:n.commitEmpty}):null,d.kind==="error"?(0,a.jsx)("p",{"data-rm":"detail-error",children:se(d.code,n)}):null,d.kind==="ready"?(0,a.jsx)(He,{diff:d.diff,strings:n,...K===void 0?{}:{onOpenInFiles:K}}):null]})]})}function He({diff:e,strings:t,onOpenInFiles:i}){let o=Me(e);if(e.kind==="binary"){let n=e.bytes===null?t.detailUnknownSize:Ke(e.bytes);return(0,a.jsxs)("div",{"data-rm":"detail-file",children:[(0,a.jsx)("div",{"data-rm":"detail-file-name",children:o}),i===void 0?null:(0,a.jsx)("button",{type:"button","data-rm":"open-in-files",onClick:()=>i(o),children:t.openInFiles}),(0,a.jsx)("p",{"data-rm":"detail-binary",children:M(t.detailBinary,{size:n})})]})}let d=$e(e);return(0,a.jsxs)("div",{"data-rm":"detail-file",children:[(0,a.jsx)("div",{"data-rm":"detail-file-name",children:o}),i===void 0?null:(0,a.jsx)("button",{type:"button","data-rm":"open-in-files",onClick:()=>i(o),children:t.openInFiles}),e.kind==="text"&&e.truncated?(0,a.jsx)("p",{"data-rm":"detail-truncated",children:t.detailTruncated}):null,(0,a.jsx)("div",{"data-rm":"diff",children:d.map(n=>n.kind==="hunk"?(0,a.jsx)("div",{"data-rm":"diff-hunk",children:n.header},`hunk:${n.header}`):(0,a.jsxs)("div",{"data-rm":"diff-line","data-kind":n.lineKind,children:[(0,a.jsx)("span",{"data-rm":"diff-old",children:n.oldLine??""}),(0,a.jsx)("span",{"data-rm":"diff-new",children:n.newLine??""}),(0,a.jsx)("span",{"data-rm":"diff-sign",children:n.sign}),(0,a.jsx)("span",{"data-rm":"diff-text",children:n.text})]},n.key))})]})}function Be(e={}){return(e.installStyles??_)(),function(i){let{runtime:o,strings:d,memory:n,onOpenInFiles:k,onOpenInGit:E,onExit:K}=i,l=i.sessionId===""?void 0:i.sessionId,[b,w]=(0,m.useState)({kind:"idle"}),[g,R]=(0,m.useState)(()=>n.base),[x,O]=(0,m.useState)(()=>n.head),[C,le]=(0,m.useState)(()=>n.tab??"commits"),[me,A]=(0,m.useState)(()=>n.selectedCommit),[ce,H]=(0,m.useState)(()=>n.selectedFile),[v,f]=(0,m.useState)({kind:"none"}),[Ue,q]=(0,m.useState)(0),I=(0,m.useRef)(0),h=(0,m.useRef)(0),W=(0,m.useRef)(l),Y=(0,m.useRef)(null),B=(0,m.useRef)(n.base!==void 0&&n.head!==void 0),P=(0,m.useRef)(n.tab===void 0?void 0:{tab:n.tab,commit:n.selectedCommit,file:n.selectedFile}),J=(0,m.useCallback)((r,s)=>{I.current+=1;let u=I.current;w({kind:"loading"}),(async()=>{try{let p=await o.loadRefs(r);if(I.current!==u)return;if(!p.ok){w({kind:"error",code:p.error.code});return}let c=s??ee(p.listing),D=B.current&&s!==void 0;R(c.base),O(c.head);let y=await o.loadCompare(r,c.base,c.head);if(I.current!==u||!y.ok&&y.error.code==="invalid-ref"&&D&&(B.current=!1,P.current=void 0,delete n.selectedCommit,delete n.selectedFile,c=ee(p.listing),R(c.base),O(c.head),y=await o.loadCompare(r,c.base,c.head),I.current!==u))return;B.current=!1,n.base=c.base,n.head=c.head,w(y.ok?{kind:"ready",listing:p.listing,compare:y.compare}:{kind:"error",code:y.error.code})}catch{if(I.current!==u)return;w({kind:"error",code:"unreadable"})}})()},[n,o]),Ve=(0,m.useCallback)((r,s,u)=>{h.current+=1;let p=h.current;f({kind:"loading",path:u}),o.loadDiff(r,s.base,s.head,u).then(c=>{h.current===p&&f(c.ok?{kind:"file",diff:c.diff}:{kind:"error",code:c.error.code})},()=>{h.current===p&&f({kind:"error",code:"unreadable"})})},[o]),Ne=(0,m.useCallback)((r,s)=>{h.current+=1;let u=h.current;f({kind:"commit",commit:s,files:[],filesReady:!1,diff:{kind:"idle"}});let p=`${s.hash}^`;o.loadCompare(r,p,s.hash).then(c=>{if(h.current!==u)return;if(!c.ok){let N=c.error.code==="invalid-ref";f({kind:"commit",commit:s,files:[],filesReady:!0,diff:N?{kind:"root"}:{kind:"error",code:c.error.code}});return}let D=de(c.compare.files.files),y=D[0];if(y===void 0){f({kind:"commit",commit:s,files:D,filesReady:!0,diff:{kind:"empty"}});return}f({kind:"commit",commit:s,files:D,filesReady:!0,selectedPath:y.path,diff:{kind:"loading",path:y.path}}),o.loadDiff(r,p,s.hash,y.path).then(N=>{h.current===u&&f({kind:"commit",commit:s,files:D,filesReady:!0,selectedPath:y.path,diff:N.ok?{kind:"ready",diff:N.diff}:{kind:"error",code:N.error.code}})},()=>{h.current===u&&f({kind:"commit",commit:s,files:D,filesReady:!0,selectedPath:y.path,diff:{kind:"error",code:"unreadable"}})})},()=>{h.current===u&&f({kind:"commit",commit:s,files:[],filesReady:!0,diff:{kind:"error",code:"unreadable"}})})},[o]),qe=(0,m.useCallback)(r=>{if(l===void 0||l===""||v.kind!=="commit"||v.commit===void 0)return;let s=v.commit;h.current+=1;let u=h.current;f({...v,selectedPath:r,diff:{kind:"loading",path:r}}),o.loadDiff(l,`${s.hash}^`,s.hash,r).then(p=>{h.current===u&&f({...v,selectedPath:r,diff:p.ok?{kind:"ready",diff:p.diff}:{kind:"error",code:p.error.code}})},()=>{h.current===u&&f({...v,selectedPath:r,diff:{kind:"error",code:"unreadable"}})})},[v,o,l]);(0,m.useEffect)(()=>{if(l===void 0||l===""){I.current+=1,h.current+=1,W.current=l,w({kind:"idle"}),R(void 0),O(void 0),f({kind:"none"}),delete n.base,delete n.head,delete n.selectedCommit,delete n.selectedFile,n.tab="commits",P.current=void 0,B.current=!1;return}if(W.current!==l){W.current=l,h.current+=1,le("commits"),A(void 0),H(void 0),f({kind:"none"}),delete n.base,delete n.head,delete n.selectedCommit,delete n.selectedFile,n.tab="commits",P.current=void 0,B.current=!1,J(l,void 0);return}J(l,g===void 0||x===void 0?void 0:{base:g,head:x})},[l,Ue,J]);let ue=(0,m.useCallback)(r=>{h.current+=1,P.current=void 0,B.current=!1,delete n.selectedCommit,delete n.selectedFile,A(void 0),H(void 0),f({kind:"none"}),R(r.base),O(r.head),q(s=>s+1)},[n]);(0,m.useEffect)(()=>{let r=i.initialPair;r!==void 0&&(i.onFocusConsumed?.(),ue(r))},[i.initialPair,i.onFocusConsumed,ue]),(0,m.useEffect)(()=>{Y.current!==null&&(Y.current.scrollTop=0)},[v.kind==="file"?v.diff.path:"",v.kind==="commit"?v.selectedPath??"":"",v.kind]);let S=b.kind==="ready"?b.compare:void 0,T=b.kind==="ready"?b.listing:void 0,z=T?.root??"",[U,pe]=(0,m.useState)(!1),fe=(0,m.useRef)(null),he=(0,m.useRef)(!1);(0,m.useEffect)(()=>{if(T!==void 0&&fe.current!==z){if(fe.current=z,he.current){Z(oe(),ie,z,U);return}pe(De(oe(),ie,z))}},[T,z,U]);let ye=(0,m.useCallback)(()=>{he.current=!0;let r=!U;T!==void 0&&Z(oe(),ie,z,r),pe(r)},[T,U,z]),be=d.collapseSidebar??"Collapse the list",ge=d.expandSidebar??"Expand the list",Ge=d.exit??"Back to history",$=S===void 0?void 0:ze(S),F=S===void 0?[]:Le(S.commits.commits),L=S===void 0?[]:de(S.files.files),G=T===void 0?[]:Te(T,{current:[g??"",x??""]}),je=S!==void 0&&F.length===0&&L.length===0,ve=(r,s)=>{h.current+=1,P.current=void 0,delete n.selectedCommit,delete n.selectedFile,A(void 0),H(void 0),f({kind:"none"}),r==="base"?R(s):O(s),q(u=>u+1)},_e=()=>{g===void 0||x===void 0||(h.current+=1,P.current=void 0,delete n.selectedCommit,delete n.selectedFile,A(void 0),H(void 0),f({kind:"none"}),R(x),O(g),q(r=>r+1))},We=()=>{l===void 0||l===""||g===void 0||x===void 0||q(r=>r+1)},V=(r,s)=>{if(r==="commits"){n.selectedCommit=s,A(s);let u=F.find(p=>p.hash===s);if(u!==void 0){if(l===void 0||l===""){h.current+=1,f({kind:"commit",commit:u,files:[],filesReady:!1,diff:{kind:"idle"}});return}Ne(l,u)}return}n.selectedFile=s,H(s),!(l===void 0||l===""||g===void 0||x===void 0)&&Ve(l,{base:g,head:x},s)};(0,m.useEffect)(()=>{let r=P.current;if(!(r===void 0||S===void 0)){if(P.current=void 0,r.tab==="commits"&&r.commit!==void 0&&F.some(s=>s.hash===r.commit)){V("commits",r.commit);return}r.tab==="files"&&r.file!==void 0&&L.some(s=>s.path===r.file)&&V("files",r.file)}},[S,F,L,V]);let Q=C==="commits"?F:L,we=F.some(r=>r.hash===me)?me:F[0]?.hash,xe=L.some(r=>r.path===ce)?ce:L[0]?.path,j=r=>{if(Q.length===0)return;let s=C==="commits"?F.findIndex(y=>y.hash===we):L.findIndex(y=>y.path===xe),u=Math.min(Q.length-1,Math.max(0,(s<0?0:s)+r)),p=Q[u];if(p===void 0)return;let c=C==="commits"?p.hash:p.path;C==="commits"?(n.selectedCommit=c,A(c)):(n.selectedFile=c,H(c));let D=C==="commits"?`[data-testid="commit-row"][data-hash="${CSS.escape(c)}"]`:`[data-testid="file-row"][data-path="${CSS.escape(c)}"]`;document.querySelector(D)?.focus()},ke=(r,s)=>{if(r.key==="Enter"||r.key===" "){r.preventDefault(),V(C,s);return}if(r.key==="ArrowDown"){r.preventDefault(),j(1);return}if(r.key==="ArrowUp"){r.preventDefault(),j(-1);return}let u=r.altKey||r.ctrlKey||r.metaKey||r.shiftKey;if(r.key==="PageDown"&&!u){r.preventDefault(),j(10);return}r.key==="PageUp"&&!u&&(r.preventDefault(),j(-10))},Ce=r=>{k?.(r)},Ye=r=>{E(r)},Se=r=>{r!==C&&(n.tab=r,le(r),f({kind:"none"}))};return(0,a.jsxs)("div",{"data-testid":"compare-surface","data-conversation-composer-overlay":"",children:[(0,a.jsxs)("div",{"data-rm":"header",children:[(0,a.jsx)("h2",{"data-rm":"title",children:d.title}),(0,a.jsx)("span",{"data-rm":"repo-name",children:T?.repo??d.repoFallback}),g===void 0||x===void 0?null:(0,a.jsx)("span",{"data-rm":"range",children:Ie(g,x)}),(0,a.jsxs)("label",{"data-rm":"base-field",children:[(0,a.jsx)("span",{"data-rm":"base-label",children:d.baseLabel}),(0,a.jsx)("select",{"data-rm":"base",value:g??"",onChange:r=>ve("base",r.target.value),disabled:G.length===0,children:G.map(r=>(0,a.jsx)("option",{value:r.name,children:r.name},`base:${r.name}`))})]}),(0,a.jsx)("button",{type:"button","data-rm":"swap",onClick:_e,disabled:g===void 0||x===void 0,children:d.swap}),(0,a.jsxs)("label",{"data-rm":"head-field",children:[(0,a.jsx)("span",{"data-rm":"head-label",children:d.headLabel}),(0,a.jsx)("select",{"data-rm":"head",value:x??"",onChange:r=>ve("head",r.target.value),disabled:G.length===0,children:G.map(r=>(0,a.jsx)("option",{value:r.name,children:r.name},`head:${r.name}`))})]}),(0,a.jsx)("button",{type:"button","data-rm":"refresh",onClick:We,disabled:g===void 0||x===void 0,children:d.refresh}),(0,a.jsx)("button",{type:"button","data-rm":"exit",onClick:K,children:Ge})]}),b.kind==="idle"?(0,a.jsxs)("div",{"data-rm":"empty",children:[(0,a.jsx)("p",{"data-rm":"empty-title",children:d.empty}),(0,a.jsx)("p",{"data-rm":"empty-hint",children:d.emptyHint})]}):null,b.kind==="loading"?(0,a.jsx)("p",{"data-rm":"loading",children:d.loading}):null,b.kind==="error"?(0,a.jsx)("p",{"data-rm":"error",children:se(b.code,d)}):null,S!==void 0&&$!==void 0?(0,a.jsxs)(a.Fragment,{children:[(0,a.jsxs)("div",{"data-rm":"summary",children:[(0,a.jsx)("span",{"data-rm":"ahead",children:M(d.ahead,{count:String($.ahead)})}),(0,a.jsx)("span",{"data-rm":"behind",children:M(d.behind,{count:String($.behind)})}),(0,a.jsx)("span",{"data-rm":"files-count",children:M(d.filesCount,{count:String($.files)})}),(0,a.jsxs)("span",{"data-rm":"lines",children:[(0,a.jsxs)("span",{"data-rm":"stat-add",children:["+",$.additions]})," ",(0,a.jsxs)("span",{"data-rm":"stat-del",children:["\u2212",$.deletions]})]}),$.truncatedCommitList?(0,a.jsx)("span",{"data-rm":"commits-truncated",children:d.commitsTruncated}):null]}),je?(0,a.jsx)("p",{"data-rm":"no-difference",children:d.noDifference}):null,(0,a.jsxs)("div",{"data-rm":"split","data-open":v.kind==="none"?"false":"true","data-collapsed":U?"true":"false",children:[U?(0,a.jsx)("div",{"data-rm":"sidebar-rail","data-testid":"compare-sidebar-rail",children:(0,a.jsx)("button",{type:"button","data-rm":"sidebar-toggle","data-testid":"compare-sidebar-expand","aria-label":ge,title:ge,"aria-expanded":"false",onClick:ye,children:"\xBB"})}):(0,a.jsxs)("div",{"data-rm":"list","data-page-keys":"bare",children:[(0,a.jsxs)("div",{"data-rm":"tabs",role:"tablist",children:[(0,a.jsx)("button",{type:"button",role:"tab","data-rm":"tab-commits","aria-selected":C==="commits",onClick:()=>Se("commits"),children:d.tabCommits}),(0,a.jsx)("button",{type:"button",role:"tab","data-rm":"tab-files","aria-selected":C==="files",onClick:()=>Se("files"),children:d.tabFiles}),(0,a.jsx)("button",{type:"button","data-rm":"sidebar-toggle","data-testid":"compare-sidebar-collapse","aria-label":be,title:be,"aria-expanded":"true",onClick:ye,children:"\xAB"})]}),(0,a.jsx)("div",{"data-rm":"rows",role:"listbox","aria-label":C==="commits"?d.tabCommits:d.tabFiles,children:C==="commits"?F.map(r=>(0,a.jsx)(da,{commit:r,selected:r.hash===we,onSelect:s=>V("commits",s),onKey:ke},r.hash)):L.map(r=>(0,a.jsx)(ia,{file:r,strings:d,selected:r.path===xe,onSelect:s=>V("files",s),onKey:ke,...k===void 0?{}:{onOpenInFiles:Ce}},r.path))})]}),(0,a.jsx)(oa,{phase:v,strings:d,bodyRef:Y,onSelectCommitFile:qe,...k===void 0?{}:{onOpenInFiles:Ce},onOpenInGit:Ye})]})]}):null]})}}
+/* Commit metadata: caption labels in a fixed column, values beside them. */
+[data-testid="git-compare"] .gx-compare-meta-block { padding: 8px 10px 10px; }
+[data-testid="git-compare"] .gx-compare-kv {
+  display: grid;
+  grid-template-columns: calc(var(--gx-fs) * 4.2857) minmax(0, 1fr);
+  gap: 8px;
+  padding: 1px 0;
+  font-size: calc(var(--gx-fs) * 0.7857);
+}
+[data-testid="git-compare"] .gx-compare-kv-label { color: var(--gx-caption); }
+[data-testid="git-compare"] .gx-compare-kv-value {
+  color: var(--gx-text-2);
+  font-family: var(--gx-mono);
+  font-size: calc(var(--gx-fs-code) * 0.9545);
+  overflow-wrap: anywhere;
+}
+
+/* The commit's changed files, under its metadata and above the picked diff. */
+[data-testid="git-compare"] .gx-compare-files {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--gx-border-soft);
+}
+[data-testid="git-compare"] .gx-compare-files-title {
+  padding: 0 10px 2px;
+  color: var(--gx-caption);
+  font-size: calc(var(--gx-fs) * 0.7143);
+  letter-spacing: .02em;
+}
+[data-testid="git-compare"] .gx-compare-files-list {
+  display: flex;
+  flex-direction: column;
+  max-height: min(32vh, 320px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+[data-testid="git-compare"] .gx-compare-commit-diff {
+  margin-top: 8px;
+  border-top: 1px solid var(--gx-border-soft);
+}
+
+/* Diff rows: two number gutters, a sign, then the text. The metrics are the
+   code axis' own em values, so the gutter widens with the font size instead of
+   clipping four-digit line numbers. */
+[data-testid="git-compare"] .gx-compare-diff {
+  font-family: var(--gx-mono);
+  font-size: calc(var(--gx-fs-code) * 0.9545);
+  overflow-x: hidden;
+}
+[data-testid="git-compare"] .gx-compare-hunk {
+  padding: 2px 10px;
+  background: var(--gx-panel-2);
+  color: var(--gx-caption);
+  font-size: calc(var(--gx-fs-code) * 0.9545);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[data-testid="git-compare"] .gx-compare-line {
+  display: grid;
+  grid-template-columns: calc(var(--gx-fs-code) * 3.2) calc(var(--gx-fs-code) * 3.2) calc(var(--gx-fs-code) * 1.2) minmax(0, 1fr);
+  align-items: baseline;
+  line-height: calc(var(--gx-fs-code) * 1.8182);
+  min-height: calc(var(--gx-fs-code) * 1.8182);
+  padding: 0 10px 0 2px;
+}
+[data-testid="git-compare"] .gx-compare-old,
+[data-testid="git-compare"] .gx-compare-new {
+  padding-right: 6px;
+  color: var(--gx-caption);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  user-select: none;
+}
+[data-testid="git-compare"] .gx-compare-sign {
+  color: var(--gx-text-2);
+  text-align: center;
+  user-select: none;
+}
+[data-testid="git-compare"] .gx-compare-text {
+  padding-right: 4px;
+  color: var(--gx-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* The row tints are the two state colours at the same low mix the panel's own
+   washes use, so a theme switch moves them with everything else. */
+[data-testid="git-compare"] .gx-compare-line[data-kind="add"] {
+  background: color-mix(in srgb, var(--gx-added) 14%, transparent);
+}
+[data-testid="git-compare"] .gx-compare-line[data-kind="add"] .gx-compare-sign { color: var(--gx-added); }
+[data-testid="git-compare"] .gx-compare-line[data-kind="del"] {
+  background: color-mix(in srgb, var(--gx-deleted) 14%, transparent);
+}
+[data-testid="git-compare"] .gx-compare-line[data-kind="del"] .gx-compare-sign { color: var(--gx-deleted); }
+
+/* States. The panel's empty box is the shape; these are its compact variants,
+   because a notice under a head must not push the diff off the pane. */
+[data-testid="git-compare"] .gx-compare-state { flex: 1 1 auto; }
+[data-testid="git-compare"] .gx-compare-notice {
+  flex: none;
+  min-height: 0;
+  margin: 8px 10px;
+  padding: 6px 10px;
+}
+[data-testid="git-compare"] .gx-compare-note {
+  margin: 8px 10px;
+  color: var(--gx-caption);
+  font-size: calc(var(--gx-fs) * 0.7857);
+}
+
+`;function de(e=typeof document>"u"?void 0:document){if(e===void 0)return;let t=e.querySelector(`style[${$e}]`);if(t!==null)return t;let a=e.createElement("style");return a.setAttribute($e,""),a.textContent=Tt,e.head.append(a),a}var Ve="git-explorer";var xe="git-explorer.leftColumnWidth";function zt(e){return Math.min(560,Math.max(240,e))}function Ge(e){if(e==null)return null;let t;try{t=e.getItem(xe)}catch{return null}if(t===null)return null;let a=Number(t);return!Number.isFinite(a)||a<240||a>560?null:a}function Ye(e,t){let a=Math.round(zt(t));if(e!=null)try{e.setItem(xe,String(a))}catch{}return a}function qe(e){if(e!=null)try{e.removeItem(xe)}catch{}}function je(e,t){if(!Number.isFinite(e)||!Number.isFinite(t)||t<=0)return 0;let a=Math.abs(e);if(a===0)return 0;let r=a<=t?a/t/(1+a/t):1/(1+t/a),i=t*r;return(!Number.isFinite(i)||i>=t)&&(i=Dt(t)),e<0?-i:i}function Xe(e){switch(e){case"pane":return 16;case"column":return 8;case"height":return 12}}function Dt(e){let t=e*(1-Number.EPSILON);return t<e?t:e>Number.MIN_VALUE?e-Number.MIN_VALUE:0}var Pt={value:0,elastic:0,overdraft:0};function Qe(e){let t=null;return{move(a){if(t!==null)return{...Pt};let r=Ze(a,e.bounds),i=a-r;return{value:r,overdraft:i,elastic:je(i,e.limit??16)}},finish(a){return t!==null||(t=It(a,e.base)?{kind:"restore"}:{kind:"commit",value:Ze(a,e.bounds)}),t},cancel(){return t!==null||(t={kind:"cancel"}),t}}}function It(e,t){return Math.round(e)===Math.round(t)}function Ze(e,t){return Math.min(Math.max(e,t.min),t.max)}function Je(e,t,a){if(t)return null;switch(e){case"Home":return{kind:"min"};case"End":return{kind:"max"};case"Backspace":case"Delete":return{kind:"reset"};case"ArrowLeft":return a==="x"?{kind:"nudge",delta:-16}:null;case"ArrowRight":return a==="x"?{kind:"nudge",delta:16}:null;case"ArrowUp":return a==="y"?{kind:"nudge",delta:-16}:null;case"ArrowDown":return a==="y"?{kind:"nudge",delta:16}:null;default:return null}}var he="data-dsh-resize-handle",At=`
+[data-dsh-resize-handle]{--dsh-resize-elastic:0px;}
+[data-dsh-resize-handle][data-dsh-resize-axis="x"]{transform:translate3d(var(--dsh-resize-elastic),0,0);}
+[data-dsh-resize-handle][data-dsh-resize-axis="y"]{transform:translate3d(0,var(--dsh-resize-elastic),0);}
+@media (prefers-reduced-motion: reduce){[data-dsh-resize-handle]{transform:none !important;}}
+@media print{[data-dsh-resize-handle]{transform:none !important;}}
+`,se=Symbol.for("dsh-resize.style-references");function et(e){let t=e.head.querySelector("style[data-dsh-resize-style]");t===null&&(t=e.createElement("style"),t.setAttribute("data-dsh-resize-style",""),t.textContent=At,e.head.append(t));let a=t;a[se]=(a[se]??0)+1;let r=!1;return()=>{if(r)return;r=!0;let i=(a[se]??1)-1;a[se]=i,i===0&&a.remove()}}var ce=new WeakMap,be="--dsh-resize-elastic",Mt="(prefers-reduced-motion: reduce)",_t=220;function te(e){let t=e.pointerId;return typeof t=="number"?t:null}function tt(e,t){return Math.min(Math.max(e,t.min),t.max)}function ye(e,t){return t==="x"?e.clientX:e.clientY}function le(e,t,a=16){if(e!==null&&typeof e.requestAnimationFrame=="function"){let i=e.requestAnimationFrame(t);return{cancel:()=>{typeof e.cancelAnimationFrame=="function"&&e.cancelAnimationFrame(i)}}}let r=setTimeout(()=>t(at(e)),a);return{cancel:()=>clearTimeout(r)}}function at(e){return e!==null&&typeof e.performance?.now=="function"?e.performance.now():Date.now()}function Ot(e,t){let a=ce.get(e);a===void 0&&(a={total:0,x:0,y:0},ce.set(e,a)),a.total+=1,a[t]+=1,e.body?.classList.add("dsh-resize-dragging",`dsh-resize-${t}`)}function nt(e,t){let a=ce.get(e);if(a===void 0)return;a.total=Math.max(0,a.total-1),a[t]=Math.max(0,a[t]-1);let r=e.body;a.total===0&&r?.classList.remove("dsh-resize-dragging"),a[t]===0&&r?.classList.remove(`dsh-resize-${t}`),a.total===0&&ce.delete(e)}function rt(e,t){let a=e.ownerDocument,r=a.defaultView,i=et(a),o=null,m=null,E=null,b=null,p=null,C=0,w=!1;e.setAttribute(he,""),e.setAttribute("data-dsh-resize-axis",t.axis),e.setAttribute("role","separator"),e.setAttribute("aria-orientation",t.axis==="x"?"vertical":"horizontal"),e.setAttribute("aria-label",t.label),I();function S(){if(r===null||typeof r.matchMedia!="function")return!1;try{return r.matchMedia(Mt).matches}catch{return!1}}function z(s){let l=S()?0:s;if(C=l,t.onElastic!==void 0){t.onElastic(l);return}e.style.setProperty(be,`${l}px`)}function F(){b?.cancel(),b=null,C=0,t.onElastic?.(0),e.style.setProperty(be,"0px")}function H(){b?.cancel(),b=null,(C!==0||e.style.getPropertyValue(be)!=="")&&z(0)}function L(){let s=C;if(s===0||S()){z(0);return}b?.cancel();let l=at(r),f,g=_=>{if(b!==f)return;let P=Math.min(1,Math.max(0,(_-l)/_t));if(P>=1){b=null,z(0);return}z(s*(1-P)**3),f=le(r,g),b=f};f=le(r,g),b=f}function J(){let s=t.bounds();return{min:t.valuemin??s.min,max:t.valuemax??s.max}}function I(){let s=J();e.setAttribute("aria-valuemin",String(s.min)),e.setAttribute("aria-valuemax",String(s.max)),A(void 0,s)}function D(){w||p!==null||(p=le(r,()=>{p=null,w||I()},0))}function A(s,l=J()){let f=s===void 0?o?.previewValue??t.value():s;e.setAttribute("aria-valuenow",String(tt(f??t.measure(),l)))}function B(s,l){return s.base+s.direction*(l-s.startPosition)}function N(s,l){let f=B(s,l),g=s.session.move(f);s.previewValue=g.value,A(g.value),t.preview(g.value),z(g.elastic*s.direction)}function v(){E?.cancel(),E=null,m=null}function pe(){let s=o,l=m;m=null,!(s===null||l===null)&&N(s,l)}function G(s){if(typeof e.releasePointerCapture=="function")try{e.releasePointerCapture(s.pointerId)}catch{}}function W(s){let l=o;if(l===null||te(s)!==l.pointerId)return;v();let f=ye(s,l.axis);N(l,f);let g=l.session.finish(B(l,f));o=null,nt(a,l.axis),G(l),g.kind==="commit"?(t.commit(g.value),A(g.value)):(t.restore(l.rest),A()),D(),L()}function y(s){let l=o;l!==null&&(v(),o=null,l.session.cancel(),nt(a,l.axis),G(l),t.restore(l.rest),A(),D(),s&&L())}function q(s){if(w||s.button!==0||o!==null||t.disabled?.()===!0)return;let l=te(s);if(l===null||(s.preventDefault(),typeof e.setPointerCapture!="function"))return;try{e.setPointerCapture(l)}catch{return}H();let f=t.measure(),g=t.value(),_=t.bounds(),P=f===0?g??_.min:f;o={pointerId:l,startPosition:ye(s,t.axis),base:P,direction:t.direction??1,axis:t.axis,previewValue:null,rest:g,session:Qe({base:P,rest:g,bounds:_,limit:t.limit??Xe("pane")})},Ot(a,t.axis)}function j(s){let l=o;if(l===null||te(s)!==l.pointerId||(m=ye(s,l.axis),E!==null))return;let f;f=le(r,()=>{E===f&&(E=null,pe())}),E=f}function K(s){W(s)}function M(s){let l=o;l===null||te(s)!==l.pointerId||y(!0)}function X(s){let l=o;l===null||te(s)!==l.pointerId||y(!0)}function ne(s){w||o===null||s.key!=="Escape"||(s.preventDefault(),s.stopPropagation(),y(!0))}function ae(s){if(w||s.isComposing||s.keyCode===229||o!==null)return;let l=s.altKey||s.ctrlKey||s.metaKey||s.shiftKey,f=Je(s.key,l,t.axis);if(f===null)return;if(s.preventDefault(),s.stopPropagation(),f.kind==="reset"){t.onReset?.(),A(),D();return}let g=t.bounds(),_=t.direction??1,P=f.kind==="min"?_===1?g.min:g.max:f.kind==="max"?_===1?g.max:g.min:tt(t.measure()+f.delta*_,g);t.commit(P),A(P),D()}function re(){w||(t.onReset?.(),A(),D())}return e.addEventListener("pointerenter",I),e.addEventListener("focus",I),e.addEventListener("pointerdown",q),e.addEventListener("pointermove",j),e.addEventListener("pointerup",K),e.addEventListener("pointercancel",M),e.addEventListener("lostpointercapture",X),e.addEventListener("keydown",ae),e.addEventListener("dblclick",re),r?.addEventListener("keydown",ne,!0),r?.addEventListener("resize",I),()=>{w||(w=!0,e.removeEventListener("pointerenter",I),e.removeEventListener("focus",I),e.removeEventListener("pointerdown",q),e.removeEventListener("pointermove",j),e.removeEventListener("pointerup",K),e.removeEventListener("pointercancel",M),e.removeEventListener("lostpointercapture",X),e.removeEventListener("keydown",ae),e.removeEventListener("dblclick",re),r?.removeEventListener("keydown",ne,!0),r?.removeEventListener("resize",I),p?.cancel(),p=null,v(),o!==null&&y(!1),H(),F(),e.removeAttribute(he),e.removeAttribute("data-dsh-resize-axis"),i())}}function it(e,t){return`dsh-${e}.sidebar-collapsed.${t}`}function ot(e,t,a){if(e==null)return!1;try{return e.getItem(it(t,a))==="1"}catch{return!1}}function ve(e,t,a,r){if(e==null)return;let i=it(t,a);try{r?e.setItem(i,"1"):e.removeItem(i)}catch{}}var dt={branch:0,remote:1,tag:2};function lt(e,t={}){let a=e.refs.map(i=>({name:i.name,kind:i.kind,isDefault:i.isDefault})),r=new Set(a.map(i=>i.name));for(let i of t.current??[])i===""||r.has(i)||(r.add(i),a.push({name:i,kind:"branch",isDefault:!1}));return a.sort((i,o)=>{let m=dt[i.kind]-dt[o.kind];return m!==0?m:i.name<o.name?-1:i.name>o.name?1:0})}function ke(e){let t=e.refs.find(i=>i.kind==="branch")?.name,a=e.defaultBase??t??"HEAD",r=e.head.kind==="branch"?e.head.ref:"HEAD";return a===r?{base:a,head:"HEAD"}:{base:a,head:r}}function ct(e){return[...e]}function Ce(e){switch(e){case"added":return"A";case"modified":return"M";case"deleted":return"D";case"renamed":return"R";case"copied":return"C";case"type-changed":return"T";default:return"?"}}function ue(e){if(e.binary)return{additions:null,deletions:null,note:"binary"};if(e.status==="unknown")return{additions:null,deletions:null,note:"unknown"};let t=e.additions!==null&&e.additions>0?e.additions:null,a=e.deletions!==null&&e.deletions>0?e.deletions:null;return{additions:t,deletions:a,note:null}}function ut(e){let t=[];return e.additions!==null&&t.push(`+${String(e.additions)}`),e.deletions!==null&&t.push(`\u2212${String(e.deletions)}`),t.join(" ")}function we(e){let t=e.lastIndexOf("/");return t<0?{dir:"",name:e}:{dir:e.slice(0,t+1),name:e.slice(t+1)}}function Ee(e){let t=a=>(a.additions??0)+(a.deletions??0);return[...e].sort((a,r)=>{let i=t(r)-t(a);return i!==0?i:a.path<r.path?-1:a.path>r.path?1:0})}function mt(e){return{ahead:e.reading.ahead,behind:e.reading.behind,files:e.files.summary.files,additions:e.files.summary.additions,deletions:e.files.summary.deletions,commits:e.commits.commits.length,truncatedCommitList:e.commits.truncated}}function Ht(e){let t=`@@ -${String(e.oldStart)},${String(e.oldLines)} +${String(e.newStart)},${String(e.newLines)} @@`;return e.heading===void 0||e.heading===""?t:`${t} ${e.heading}`}function Bt(e){return e==="add"?"+":e==="del"?"\u2212":" "}function st(e,t,a,r){return{kind:"line",key:`${String(t??"x")}:${String(a??"x")}`,lineKind:e,oldLine:t,newLine:a,sign:Bt(e),text:r}}function pt(e){if(e.kind==="binary")return[];if(e.kind==="deleted")return e.lines.map((a,r)=>st("del",r+1,null,a));let t=[];for(let a of e.hunks){t.push({kind:"hunk",header:Ht(a)});for(let r of a.lines)t.push(st(r.kind,r.oldLine,r.newLine,r.text))}return t}function Se(e){return e.path}function ft(e){return e<1024?`${String(e)} B`:e<1024*1024?`${(e/1024).toFixed(1)} KB`:`${(e/(1024*1024)).toFixed(1)} MB`}function Y(e,t){return e.replace(/\{(\w+)\}/gu,(a,r)=>t[r]??a)}var n=require("react/jsx-runtime"),Ne=Ve,Wt=()=>typeof window>"u"||window.matchMedia("(max-width: 720px)").matches;function me(){if(typeof document>"u")return null;try{return document.defaultView?.localStorage??null}catch{return null}}function Le(e,t){switch(e){case"added":return t.statusAdded;case"modified":return t.statusModified;case"deleted":return t.statusDeleted;case"renamed":return t.statusRenamed;case"copied":return t.statusCopied;case"type-changed":return t.statusTypeChanged;default:return t.statusUnknown}}function Fe(e,t){switch(e){case"not-a-repo":return t.errorNotARepo;case"invalid-ref":return t.errorInvalidRef;case"no-merge-base":return t.errorNoMergeBase;case"no-session":return t.errorNoSession;case"too-large":return t.errorTooLarge;case"unreadable":return t.errorUnreadable;case"bad-request":return t.errorBadRequest;default:return t.errorUnknown}}function Te(e,t){return e==="binary"?t.markBinary:e==="unknown"?t.markUnknown:null}function Kt({commit:e,selected:t,onSelect:a,onKey:r}){return(0,n.jsxs)("div",{className:"gx-compare-commit","data-testid":"commit-row","data-hash":e.hash,"data-selected":t?"true":"false",role:"option","aria-selected":t,tabIndex:t?0:-1,onClick:()=>a(e.hash),onKeyDown:i=>r(i,e.hash),children:[(0,n.jsx)("span",{className:"gx-compare-hash","data-rm":"commit-short",children:e.short}),(0,n.jsx)("span",{className:"gx-compare-subject","data-rm":"commit-subject",children:e.subject}),(0,n.jsxs)("span",{className:"gx-compare-meta","data-rm":"commit-meta",children:[e.author," \xB7 ",e.date]})]})}function ze({churn:e}){let t=ut(e).split(" "),a=e.additions===null?void 0:t[0],r=e.deletions===null?void 0:t[e.additions===null?0:1];return(0,n.jsxs)(n.Fragment,{children:[a===void 0?null:(0,n.jsx)("span",{className:"gx-add",children:a}),a===void 0||r===void 0?null:" ",r===void 0?null:(0,n.jsx)("span",{className:"gx-del",children:r})]})}function Ut({file:e,strings:t,selected:a,onSelect:r,onKey:i,onOpenInFiles:o}){let m=we(e.path),E=ue(e),b=Te(E.note,t),p=e.status==="deleted",C=e.oldPath===void 0?void 0:`${e.oldPath} \u2192 ${e.path}`;return(0,n.jsxs)("div",{className:"gx-file gx-compare-file","data-testid":"file-row","data-path":e.path,"data-status":e.status,"data-deleted":p?"true":void 0,"data-selected":a?"true":"false",role:"option","aria-selected":a,tabIndex:a?0:-1,title:C,"aria-label":C,onClick:()=>r(e.path),onKeyDown:w=>i(w,e.path),children:[(0,n.jsx)("span",{className:"gx-badge","data-rm":"mark","data-status":e.status,title:Le(e.status,t),children:Ce(e.status)}),(0,n.jsxs)("span",{className:"gx-file-name","data-rm":"path",children:[m.dir===""?null:(0,n.jsx)("span",{className:"gx-file-dir",children:m.dir}),(0,n.jsx)("span",{"data-rm":"path-name",children:m.name})]}),(0,n.jsx)("span",{className:"gx-file-stats","data-rm":"churn","data-note":E.note??void 0,children:b??(0,n.jsx)(ze,{churn:E})}),o===void 0?null:(0,n.jsx)("button",{type:"button",className:"gx-btn gx-compare-open","data-rm":"open-in-files","aria-label":t.openInFiles,title:t.openInFiles,onClick:w=>{w.stopPropagation(),o(e.path)},children:"\u2197"})]})}function $t(e){let t=(0,u.useRef)(null),a=(0,u.useRef)(e);a.current=e;let r=(0,u.useRef)(void 0),i=(0,u.useRef)(null);if(i.current===null){let o=()=>a.current;i.current={axis:"x",direction:1,bounds:()=>({min:240,max:560}),measure:()=>{r.current=o().width;let m=t.current?.previousElementSibling,E=m instanceof HTMLElement?m.getBoundingClientRect().width:0;return E===0?o().width??240:E},value:()=>o().width,preview:m=>o().onWidth(m),commit:m=>{let E=o();E.onWidth(Ye(E.storage,m)),r.current=void 0},restore:m=>{o().onWidth(m),r.current=void 0},onReset:()=>{let m=o();qe(m.storage),m.onWidth(null),r.current=void 0},disabled:Wt,label:e.label,valuemin:240,valuemax:560}}return(0,u.useEffect)(()=>{let o=t.current,m=i.current;if(!(o===null||m===null))return rt(o,m)},[]),(0,n.jsx)("div",{ref:t,className:"gx-pane-handle",title:e.label,tabIndex:0,"data-testid":"compare-pane-handle"})}function O(e){let t=e.attribute===void 0?{}:{"data-rm":e.attribute};return(0,n.jsxs)("div",{className:e.compact===!0?"gx-empty gx-compare-notice":"gx-empty gx-compare-state",role:"note",...t,children:[(0,n.jsx)("strong",{children:e.title}),e.description===void 0?null:(0,n.jsx)("span",{children:e.description}),e.action===void 0?null:(0,n.jsx)("button",{type:"button",className:"gx-btn",onClick:e.action.onAction,children:e.action.label})]})}function Vt({phase:e,strings:t,onOpenInFiles:a,onOpenInGit:r}){if(e.kind==="file"){let i=e.file,o=i===void 0?void 0:ue(i),m=o===void 0?null:Te(o.note,t);return(0,n.jsxs)("div",{className:"gx-detail-head",children:[(0,n.jsx)("span",{className:"gx-compare-title","data-rm":"detail-file-name",children:Se(e.diff)}),i===void 0?null:(0,n.jsx)("span",{className:"gx-compare-status",children:Le(i.status,t)}),o===void 0?null:(0,n.jsx)("span",{className:"gx-compare-total","data-rm":"detail-churn",children:m??(0,n.jsx)(ze,{churn:o})}),a===void 0?null:(0,n.jsx)("button",{type:"button",className:"gx-btn","data-rm":"open-in-files",onClick:()=>a(Se(e.diff)),children:t.openInFiles})]})}return e.kind==="commit"?(0,n.jsxs)("div",{className:"gx-detail-head",children:[(0,n.jsx)("span",{className:"gx-compare-title","data-rm":"detail-file-name",children:e.commit.short}),r===void 0?null:(0,n.jsx)("button",{type:"button",className:"gx-btn","data-rm":"open-in-git",onClick:()=>r(e.commit.hash),children:t.openInGit})]}):null}function Gt({phase:e,strings:t,bodyRef:a,onOpenInFiles:r,onOpenInGit:i,onSelectCommitFile:o}){return(0,n.jsxs)("div",{className:"gx-detail gx-compare-detail","data-rm":"detail",children:[(0,n.jsx)(Vt,{phase:e,strings:t,...r===void 0?{}:{onOpenInFiles:r},...i===void 0?{}:{onOpenInGit:i}}),(0,n.jsxs)("div",{className:"gx-detail-body","data-rm":"detail-body",ref:a,children:[e.kind==="none"?(0,n.jsx)(O,{title:t.detailEmpty,attribute:"detail-empty"}):null,e.kind==="loading"?(0,n.jsx)("p",{className:"gx-compare-note","data-rm":"detail-loading",children:t.loading}):null,e.kind==="error"?(0,n.jsx)(O,{title:Fe(e.code,t),attribute:"detail-error",compact:!0}):null,e.kind==="commit"?(0,n.jsx)(Yt,{commit:e.commit,files:e.files,filesReady:e.filesReady,diff:e.diff,strings:t,onSelectFile:o,...e.selectedPath===void 0?{}:{selectedPath:e.selectedPath},...r===void 0?{}:{onOpenInFiles:r}}):null,e.kind==="file"?(0,n.jsx)(xt,{diff:e.diff,strings:t}):null]})]})}function Yt({commit:e,files:t,filesReady:a,selectedPath:r,diff:i,strings:o,onSelectFile:m,onOpenInFiles:E}){return(0,n.jsxs)("div",{"data-testid":"commit-detail",children:[(0,n.jsxs)("div",{className:"gx-compare-meta-block",children:[(0,n.jsxs)("div",{className:"gx-compare-kv",children:[(0,n.jsx)("span",{className:"gx-compare-kv-label",children:o.commitHash}),(0,n.jsx)("span",{className:"gx-compare-kv-value","data-rm":"commit-detail-value",children:e.hash})]}),(0,n.jsxs)("div",{className:"gx-compare-kv",children:[(0,n.jsx)("span",{className:"gx-compare-kv-label",children:o.commitSubject}),(0,n.jsx)("span",{className:"gx-compare-kv-value",children:e.subject})]}),(0,n.jsxs)("div",{className:"gx-compare-kv",children:[(0,n.jsx)("span",{className:"gx-compare-kv-label",children:o.commitAuthor}),(0,n.jsx)("span",{className:"gx-compare-kv-value",children:e.author})]}),(0,n.jsxs)("div",{className:"gx-compare-kv",children:[(0,n.jsx)("span",{className:"gx-compare-kv-label",children:o.commitDate}),(0,n.jsx)("span",{className:"gx-compare-kv-value",children:e.date})]}),e.refs===void 0?null:(0,n.jsxs)("div",{className:"gx-compare-kv",children:[(0,n.jsx)("span",{className:"gx-compare-kv-label",children:o.commitRefs}),(0,n.jsx)("span",{className:"gx-compare-kv-value",children:e.refs})]})]}),a?(0,n.jsxs)("div",{className:"gx-compare-files",children:[(0,n.jsx)("div",{className:"gx-compare-files-title",children:Y(o.commitFiles,{count:String(t.length)})}),t.length===0?null:(0,n.jsx)("div",{className:"gx-compare-files-list",role:"listbox","aria-label":Y(o.commitFiles,{count:String(t.length)}),children:t.map(b=>{let p=we(b.path),C=ue(b),w=Te(C.note,o),S=b.path===r;return(0,n.jsxs)("button",{type:"button",className:"gx-file gx-compare-file","data-testid":"commit-file-row","data-path":b.path,"data-status":b.status,"data-deleted":b.status==="deleted"?"true":void 0,"data-selected":S?"true":"false",role:"option","aria-selected":S,onClick:()=>m(b.path),children:[(0,n.jsx)("span",{className:"gx-badge","data-rm":"mark","data-status":b.status,title:Le(b.status,o),children:Ce(b.status)}),(0,n.jsxs)("span",{className:"gx-file-name","data-rm":"path",children:[p.dir===""?null:(0,n.jsx)("span",{className:"gx-file-dir",children:p.dir}),(0,n.jsx)("span",{"data-rm":"path-name",children:p.name})]}),(0,n.jsx)("span",{className:"gx-file-stats","data-rm":"churn","data-note":C.note??void 0,children:w??(0,n.jsx)(ze,{churn:C})})]},b.path)})})]}):(0,n.jsx)("p",{className:"gx-compare-note","data-rm":"detail-loading",children:o.loading}),i.kind==="idle"?null:(0,n.jsxs)("div",{className:"gx-compare-commit-diff",children:[i.kind==="loading"?(0,n.jsx)("p",{className:"gx-compare-note","data-rm":"detail-loading",children:o.loading}):null,i.kind==="root"?(0,n.jsx)(O,{title:o.commitRoot,attribute:"detail-empty",compact:!0}):null,i.kind==="empty"?(0,n.jsx)(O,{title:o.commitEmpty,attribute:"detail-empty",compact:!0}):null,i.kind==="error"?(0,n.jsx)(O,{title:Fe(i.code,o),attribute:"detail-error",compact:!0}):null,i.kind==="ready"?(0,n.jsx)(xt,{diff:i.diff,strings:o}):null]})]})}function xt({diff:e,strings:t}){if(e.kind==="binary"){let r=e.bytes===null?t.detailUnknownSize:ft(e.bytes);return(0,n.jsx)(O,{title:Y(t.detailBinary,{size:r}),attribute:"detail-binary",compact:!0})}let a=pt(e);return(0,n.jsxs)("div",{"data-rm":"detail-file",children:[e.kind==="text"&&e.truncated?(0,n.jsx)(O,{title:t.detailTruncated,attribute:"detail-truncated",compact:!0}):null,(0,n.jsx)("div",{className:"gx-compare-diff","data-rm":"diff",children:a.map(r=>r.kind==="hunk"?(0,n.jsx)("div",{className:"gx-compare-hunk","data-rm":"diff-hunk",children:r.header},`hunk:${r.header}`):(0,n.jsxs)("div",{className:"gx-compare-line","data-rm":"diff-line","data-kind":r.lineKind,children:[(0,n.jsx)("span",{className:"gx-compare-old","data-rm":"diff-old",children:r.oldLine??""}),(0,n.jsx)("span",{className:"gx-compare-new","data-rm":"diff-new",children:r.newLine??""}),(0,n.jsx)("span",{className:"gx-compare-sign","data-rm":"diff-sign",children:r.sign}),(0,n.jsx)("span",{className:"gx-compare-text","data-rm":"diff-text",children:r.text})]},r.key))})]})}function ht(e={}){return(e.installStyles??de)(),function(a){let{runtime:r,strings:i,memory:o,onOpenInFiles:m,onOpenInGit:E,onExit:b}=a,p=a.sessionId===""?void 0:a.sessionId,[C,w]=(0,u.useState)({kind:"idle"}),[S,z]=(0,u.useState)(()=>o.base),[F,H]=(0,u.useState)(()=>o.head),[L,J]=(0,u.useState)(()=>o.tab??"commits"),[I,D]=(0,u.useState)(()=>o.selectedCommit),[A,B]=(0,u.useState)(()=>o.selectedFile),[N,v]=(0,u.useState)({kind:"none"}),[pe,G]=(0,u.useState)(0),W=(0,u.useRef)(0),y=(0,u.useRef)(0),q=(0,u.useRef)(p),j=(0,u.useRef)(null),K=(0,u.useRef)(o.base!==void 0&&o.head!==void 0),M=(0,u.useRef)(o.tab===void 0?void 0:{tab:o.tab,commit:o.selectedCommit,file:o.selectedFile}),X=(0,u.useCallback)((d,c)=>{W.current+=1;let x=W.current;w({kind:"loading"}),(async()=>{try{let k=await r.loadRefs(d);if(W.current!==x)return;if(!k.ok){w({kind:"error",code:k.error.code});return}let h=c??ke(k.listing),T=K.current&&c!==void 0;z(h.base),H(h.head);let R=await r.loadCompare(d,h.base,h.head);if(W.current!==x||!R.ok&&R.error.code==="invalid-ref"&&T&&(K.current=!1,M.current=void 0,delete o.selectedCommit,delete o.selectedFile,h=ke(k.listing),z(h.base),H(h.head),R=await r.loadCompare(d,h.base,h.head),W.current!==x))return;K.current=!1,o.base=h.base,o.head=h.head,w(R.ok?{kind:"ready",listing:k.listing,compare:R.compare}:{kind:"error",code:R.error.code})}catch{if(W.current!==x)return;w({kind:"error",code:"unreadable"})}})()},[o,r]),ne=(0,u.useCallback)((d,c,x,k)=>{y.current+=1;let h=y.current;v({kind:"loading",path:x}),r.loadDiff(d,c.base,c.head,x).then(T=>{y.current===h&&v(T.ok?{kind:"file",diff:T.diff,...k===void 0?{}:{file:k}}:{kind:"error",code:T.error.code})},()=>{y.current===h&&v({kind:"error",code:"unreadable"})})},[r]),ae=(0,u.useCallback)((d,c)=>{y.current+=1;let x=y.current;v({kind:"commit",commit:c,files:[],filesReady:!1,diff:{kind:"idle"}});let k=`${c.hash}^`;r.loadCompare(d,k,c.hash).then(h=>{if(y.current!==x)return;if(!h.ok){let ee=h.error.code==="invalid-ref";v({kind:"commit",commit:c,files:[],filesReady:!0,diff:ee?{kind:"root"}:{kind:"error",code:h.error.code}});return}let T=Ee(h.compare.files.files),R=T[0];if(R===void 0){v({kind:"commit",commit:c,files:T,filesReady:!0,diff:{kind:"empty"}});return}v({kind:"commit",commit:c,files:T,filesReady:!0,selectedPath:R.path,diff:{kind:"loading",path:R.path}}),r.loadDiff(d,k,c.hash,R.path).then(ee=>{y.current===x&&v({kind:"commit",commit:c,files:T,filesReady:!0,selectedPath:R.path,diff:ee.ok?{kind:"ready",diff:ee.diff}:{kind:"error",code:ee.error.code}})},()=>{y.current===x&&v({kind:"commit",commit:c,files:T,filesReady:!0,selectedPath:R.path,diff:{kind:"error",code:"unreadable"}})})},()=>{y.current===x&&v({kind:"commit",commit:c,files:[],filesReady:!0,diff:{kind:"error",code:"unreadable"}})})},[r]),re=(0,u.useCallback)(d=>{if(p===void 0||p===""||N.kind!=="commit"||N.commit===void 0)return;let c=N.commit;y.current+=1;let x=y.current;v({...N,selectedPath:d,diff:{kind:"loading",path:d}}),r.loadDiff(p,`${c.hash}^`,c.hash,d).then(k=>{y.current===x&&v({...N,selectedPath:d,diff:k.ok?{kind:"ready",diff:k.diff}:{kind:"error",code:k.error.code}})},()=>{y.current===x&&v({...N,selectedPath:d,diff:{kind:"error",code:"unreadable"}})})},[N,r,p]);(0,u.useEffect)(()=>{if(p===void 0||p===""){W.current+=1,y.current+=1,q.current=p,w({kind:"idle"}),z(void 0),H(void 0),v({kind:"none"}),delete o.base,delete o.head,delete o.selectedCommit,delete o.selectedFile,o.tab="commits",M.current=void 0,K.current=!1;return}if(q.current!==p){q.current=p,y.current+=1,J("commits"),D(void 0),B(void 0),v({kind:"none"}),delete o.base,delete o.head,delete o.selectedCommit,delete o.selectedFile,o.tab="commits",M.current=void 0,K.current=!1,X(p,void 0);return}X(p,S===void 0||F===void 0?void 0:{base:S,head:F})},[p,pe,X]);let s=(0,u.useCallback)(d=>{y.current+=1,M.current=void 0,K.current=!1,delete o.selectedCommit,delete o.selectedFile,D(void 0),B(void 0),v({kind:"none"}),z(d.base),H(d.head),G(c=>c+1)},[o]);(0,u.useEffect)(()=>{let d=a.initialPair;d!==void 0&&(a.onFocusConsumed?.(),s(d))},[a.initialPair,a.onFocusConsumed,s]),(0,u.useEffect)(()=>{j.current!==null&&(j.current.scrollTop=0)},[N.kind==="file"?N.diff.path:"",N.kind==="commit"?N.selectedPath??"":"",N.kind]);let l=C.kind==="ready"?C.compare:void 0,f=C.kind==="ready"?C.listing:void 0,g=f?.root??"",_=(0,u.useMemo)(()=>me(),[]),[P,bt]=(0,u.useState)(()=>Ge(_)),[Z,De]=(0,u.useState)(!1),Pe=(0,u.useRef)(null),Ie=(0,u.useRef)(!1);(0,u.useEffect)(()=>{if(f!==void 0&&Pe.current!==g){if(Pe.current=g,Ie.current){ve(me(),Ne,g,Z);return}De(ot(me(),Ne,g))}},[f,g,Z]);let Ae=(0,u.useCallback)(()=>{Ie.current=!0;let d=!Z;f!==void 0&&ve(me(),Ne,g,d),De(d)},[f,Z,g]),Me=i.collapseSidebar??"Collapse the list",_e=i.expandSidebar??"Expand the list",yt=i.exit??"Back to history",V=l===void 0?void 0:mt(l),U=l===void 0?[]:ct(l.commits.commits),$=l===void 0?[]:Ee(l.files.files),ie=f===void 0?[]:lt(f,{current:[S??"",F??""]}),vt=l!==void 0&&U.length===0&&$.length===0,Oe=(d,c)=>{y.current+=1,M.current=void 0,delete o.selectedCommit,delete o.selectedFile,D(void 0),B(void 0),v({kind:"none"}),d==="base"?z(c):H(c),G(x=>x+1)},kt=()=>{S===void 0||F===void 0||(y.current+=1,M.current=void 0,delete o.selectedCommit,delete o.selectedFile,D(void 0),B(void 0),v({kind:"none"}),z(F),H(S),G(d=>d+1))},Ct=()=>{p===void 0||p===""||S===void 0||F===void 0||G(d=>d+1)},Q=(d,c)=>{if(d==="commits"){o.selectedCommit=c,D(c);let x=U.find(k=>k.hash===c);if(x!==void 0){if(p===void 0||p===""){y.current+=1,v({kind:"commit",commit:x,files:[],filesReady:!1,diff:{kind:"idle"}});return}ae(p,x)}return}o.selectedFile=c,B(c),!(p===void 0||p===""||S===void 0||F===void 0)&&ne(p,{base:S,head:F},c,$.find(x=>x.path===c))};(0,u.useEffect)(()=>{let d=M.current;if(!(d===void 0||l===void 0)){if(M.current=void 0,d.tab==="commits"&&d.commit!==void 0&&U.some(c=>c.hash===d.commit)){Q("commits",d.commit);return}d.tab==="files"&&d.file!==void 0&&$.some(c=>c.path===d.file)&&Q("files",d.file)}},[l,U,$,Q]);let fe=L==="commits"?U:$,He=U.some(d=>d.hash===I)?I:U[0]?.hash,Be=$.some(d=>d.path===A)?A:$[0]?.path,oe=d=>{if(fe.length===0)return;let c=L==="commits"?U.findIndex(R=>R.hash===He):$.findIndex(R=>R.path===Be),x=Math.min(fe.length-1,Math.max(0,(c<0?0:c)+d)),k=fe[x];if(k===void 0)return;let h=L==="commits"?k.hash:k.path;L==="commits"?(o.selectedCommit=h,D(h)):(o.selectedFile=h,B(h));let T=L==="commits"?`[data-testid="commit-row"][data-hash="${CSS.escape(h)}"]`:`[data-testid="file-row"][data-path="${CSS.escape(h)}"]`;document.querySelector(T)?.focus()},We=(d,c)=>{if(d.key==="Enter"||d.key===" "){d.preventDefault(),Q(L,c);return}if(d.key==="ArrowDown"){d.preventDefault(),oe(1);return}if(d.key==="ArrowUp"){d.preventDefault(),oe(-1);return}let x=d.altKey||d.ctrlKey||d.metaKey||d.shiftKey;if(d.key==="PageDown"&&!x){d.preventDefault(),oe(10);return}d.key==="PageUp"&&!x&&(d.preventDefault(),oe(-10))},Ke=d=>{m?.(d)},wt=d=>{E(d)},Ue=d=>{d!==L&&(o.tab=d,J(d),v({kind:"none"}))};return(0,n.jsxs)("div",{"data-testid":"git-compare","data-conversation-composer-overlay":"",children:[(0,n.jsxs)("div",{className:"gx-compare-bar","data-rm":"bar",children:[(0,n.jsxs)("label",{className:"gx-compare-field","data-rm":"base-field",children:[(0,n.jsx)("span",{className:"gx-compare-label","data-rm":"base-label",children:i.baseLabel}),(0,n.jsx)("select",{className:"gx-compare-select","data-rm":"base",value:S??"",onChange:d=>Oe("base",d.target.value),disabled:ie.length===0,children:ie.map(d=>(0,n.jsx)("option",{value:d.name,children:d.name},`base:${d.name}`))})]}),(0,n.jsx)("button",{type:"button",className:"gx-btn gx-compare-swap","data-rm":"swap","aria-label":i.swap,title:i.swap,onClick:kt,disabled:S===void 0||F===void 0,children:"\u21C4"}),(0,n.jsxs)("label",{className:"gx-compare-field","data-rm":"head-field",children:[(0,n.jsx)("span",{className:"gx-compare-label","data-rm":"head-label",children:i.headLabel}),(0,n.jsx)("select",{className:"gx-compare-select","data-rm":"head",value:F??"",onChange:d=>Oe("head",d.target.value),disabled:ie.length===0,children:ie.map(d=>(0,n.jsx)("option",{value:d.name,children:d.name},`head:${d.name}`))})]}),(0,n.jsx)("span",{className:"gx-compare-spacer"}),l===void 0||V===void 0?null:(0,n.jsxs)("div",{className:"gx-head-meta gx-compare-reading","data-rm":"summary",children:[(0,n.jsx)("span",{"data-rm":"ahead",children:Y(i.ahead,{count:String(V.ahead)})}),(0,n.jsx)("span",{"data-rm":"behind",children:Y(i.behind,{count:String(V.behind)})}),(0,n.jsx)("span",{className:"gx-compare-dot","aria-hidden":"true",children:"\xB7"}),(0,n.jsx)("span",{"data-rm":"files-count",children:Y(i.filesCount,{count:String(V.files)})}),(0,n.jsxs)("span",{"data-rm":"lines",children:[(0,n.jsxs)("span",{className:"gx-add","data-rm":"stat-add",children:["+",V.additions]})," ",(0,n.jsxs)("span",{className:"gx-del","data-rm":"stat-del",children:["\u2212",V.deletions]})]}),V.truncatedCommitList?(0,n.jsx)("span",{className:"gx-compare-truncated","data-rm":"commits-truncated",children:i.commitsTruncated}):null]}),(0,n.jsx)("button",{type:"button",className:"gx-btn","data-rm":"refresh","aria-label":i.refresh,title:i.refresh,onClick:Ct,disabled:S===void 0||F===void 0,children:"\u21BB"}),(0,n.jsx)("button",{type:"button",className:"gx-btn","data-rm":"exit",onClick:b,children:yt})]}),C.kind==="idle"?(0,n.jsx)(O,{title:i.empty,description:i.emptyHint,attribute:"empty"}):null,C.kind==="loading"?(0,n.jsx)("div",{className:"gx-skeleton","data-rm":"loading",children:i.loading}):null,C.kind==="error"?(0,n.jsx)(O,{title:Fe(C.code,i),attribute:"error"}):null,l!==void 0&&V!==void 0?(0,n.jsxs)("div",{className:"gx-compare-body","data-sidebar":Z?"collapsed":"open",style:P===null?void 0:{"--gx-left-col":`${P}px`},children:[Z?(0,n.jsx)("div",{className:"gx-sidebar-rail","data-testid":"compare-sidebar-rail",children:(0,n.jsx)("button",{type:"button",className:"gx-btn","data-testid":"compare-sidebar-expand",title:_e,"aria-label":_e,"aria-expanded":"false",onClick:Ae,children:"\xBB"})}):(0,n.jsxs)(n.Fragment,{children:[(0,n.jsxs)("section",{className:"gx-pane",children:[(0,n.jsxs)("header",{className:"gx-pane-head",children:[(0,n.jsxs)("div",{className:"gx-compare-tabs",role:"tablist",children:[(0,n.jsx)("button",{type:"button",role:"tab",className:"gx-compare-tab","data-rm":"tab-commits","data-testid":"compare-tab-commits","aria-selected":L==="commits",onClick:()=>Ue("commits"),children:i.tabCommits}),(0,n.jsx)("button",{type:"button",role:"tab",className:"gx-compare-tab","data-rm":"tab-files","data-testid":"compare-tab-files","aria-selected":L==="files",onClick:()=>Ue("files"),children:i.tabFiles})]}),(0,n.jsx)("span",{className:"gx-spacer"}),(0,n.jsx)("span",{className:"gx-pane-actions",children:(0,n.jsx)("button",{type:"button",className:"gx-btn","data-testid":"compare-sidebar-collapse",title:Me,"aria-label":Me,"aria-expanded":"true",onClick:Ae,children:"\xAB"})})]}),(0,n.jsx)("div",{className:"gx-scroll","data-rm":"list",tabIndex:0,"data-page-keys":"bare",children:(0,n.jsx)("div",{className:"gx-compare-rows","data-rm":"rows",role:"listbox","aria-label":L==="commits"?i.tabCommits:i.tabFiles,children:L==="commits"?U.map(d=>(0,n.jsx)(Kt,{commit:d,selected:d.hash===He,onSelect:c=>Q("commits",c),onKey:We},d.hash)):$.map(d=>(0,n.jsx)(Ut,{file:d,strings:i,selected:d.path===Be,onSelect:c=>Q("files",c),onKey:We,...m===void 0?{}:{onOpenInFiles:Ke}},d.path))})})]}),(0,n.jsx)($t,{width:P,storage:_,label:i.resizeHint??"Resize the list",onWidth:bt})]}),vt?(0,n.jsx)(O,{title:i.noDifference,attribute:"no-difference"}):(0,n.jsx)(Gt,{phase:N,strings:i,bodyRef:j,onSelectCommitFile:re,...m===void 0?{}:{onOpenInFiles:Ke},onOpenInGit:wt})]}):null]})}}
 
     return module.exports.default ?? module.exports;
   }

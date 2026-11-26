@@ -1,607 +1,394 @@
 /**
  * The comparison surface's stylesheet, installed when the chunk is first used.
  *
- * The sheet ships inside the lazy chunk and is inserted by the surface's factory,
- * not by the panel's entry: a reader who never opens compare mode downloads
- * neither the rules nor the markup they style, and the panel's startup bundle
- * stays free of a second skin.
+ * Compare mode is the Git panel's second mode, not a second panel: the sheet
+ * therefore declares no palette and no type scale of its own. Every colour is a
+ * `--gx-*` variable the panel already publishes on `.gx-root`, and every size is
+ * a ratio of `--gx-fs` / `--gx-fs-code`, so the surface follows the host's
+ * font-size preference and its light/dark palettes with the rest of the panel.
  *
- * Every colour is a host semantic token (`--dsw-alias-*`) rather than a literal,
- * so the surface follows the host's light and dark palettes without a second block
- * of rules and without this package owning a palette it would have to keep in
- * sync. The two state colours the diff needs (an addition, a deletion) are the
- * package's own variables, but their values are derived from host tokens too, so
- * a theme switch moves them.
+ * The rules live in the chunk rather than in `styles.ts` because a reader who
+ * never opens compare mode should not download them; the one exception is the
+ * narrow-window stacking, which stays beside the panel's own 720px block so the
+ * two modes cannot drift onto different breakpoints.
  *
- * Type follows the host's two axes: prose on `--dsh-content-font-size`, anything
- * that is an identifier, a path or a line count on `--dsh-code-font-size`. The
- * list and the diff are tables of identifiers, so they are monospace throughout.
+ * Structural classes (`.gx-pane`, `.gx-pane-head`, `.gx-detail`, `.gx-file`,
+ * `.gx-badge`, `.gx-btn`, `.gx-empty`, `.gx-scroll`, `.gx-pane-handle`) are the
+ * panel's and are reused as-is: the point of this sheet is the handful of
+ * comparison-specific boxes, not a parallel vocabulary.
  *
- * The rules live in a template literal rather than a `.css` file imported as text
- * because the chunk has no build-time CSS step: a string literal is shipped
- * verbatim by the bundler, which is what a stylesheet this size needs.
+ * A string literal rather than a `.css` file because the chunk has no build-time
+ * CSS step; the bundler ships the literal verbatim.
  */
 
 const STYLE_ATTRIBUTE = "data-dsh-compare";
 
-const STYLESHEET = `[data-testid="compare-surface"] {
-  position: relative;
+const STYLESHEET = `[data-testid="git-compare"] {
   display: flex;
   flex-direction: column;
-  /* The host only gives the conversation view a definite height when the panel
-     declares itself a composer overlay (see the attribute in view.tsx). Without
-     \`flex: 1 1 auto\` plus \`align-self: stretch\` the panel sits at its content
-     height inside a column flex parent, and \`height: 100%\` then resolves
-     against an auto parent. */
   flex: 1 1 auto;
   align-self: stretch;
   height: 100%;
   min-height: 0;
   box-sizing: border-box;
   overflow: hidden;
-  padding: 22px 26px calc(var(--dsh-composer-height, 140px) + 12px);
-  color: var(--dsw-alias-label-primary, #14110d);
-  background: var(--dsw-alias-bg-layer-1, #ffffff);
-  font-family: var(--dsh-font-sans, ui-sans-serif, system-ui, sans-serif);
-  font-size: var(--dsh-content-font-size, 14px);
+  color: var(--gx-text);
+  font-family: var(--gx-font);
+  font-size: calc(var(--gx-fs) * 0.8571);
   line-height: 1.45;
-
-  /* The two state colours the diff needs, mixed with the surface rather than
-     used at full strength: a solid green block behind every added line is
-     unreadable in a dark theme. */
-  --rm-add: var(--dsw-alias-state-success-primary, #1a7f37);
-  --rm-del: var(--dsw-alias-state-error-primary, #cf222e);
-  --rm-add-bg: color-mix(in srgb, var(--rm-add) 14%, transparent);
-  --rm-del-bg: color-mix(in srgb, var(--rm-del) 14%, transparent);
-  --rm-mono: var(--dsh-font-mono, ui-monospace, SFMono-Regular, monospace);
-  --rm-code: var(--dsh-code-font-size, 11px);
 }
 
-/* Header: identity, the range, the two pickers and the two actions. */
-[data-testid="compare-surface"] [data-rm="header"] {
-  flex: none;
+/* The range bar: the panel header's metrics (same min-height, padding, gap and
+   hairline) so the two strips read as one column of chrome. */
+[data-testid="git-compare"] .gx-compare-bar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
+  gap: 10px;
+  flex: none;
+  min-height: calc(var(--gx-fs) * 2.7143);
+  padding: 6px 12px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--gx-border-soft);
+  font-size: calc(var(--gx-fs) * 0.7857);
 }
 
-[data-testid="compare-surface"] [data-rm="title"] {
-  margin: 0;
-  font-size: calc(var(--dsh-content-font-size, 14px) * 17 / 14);
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary, #14110d);
-}
-
-[data-testid="compare-surface"] [data-rm="repo-name"] {
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary, #14110d);
-}
-
-[data-testid="compare-surface"] [data-rm="range"] {
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  color: var(--dsw-alias-label-secondary, #6b655c);
-  padding: 1px 6px;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
-  border-radius: 4px;
-  white-space: nowrap;
-}
-
-[data-testid="compare-surface"] [data-rm="base-field"],
-[data-testid="compare-surface"] [data-rm="head-field"] {
+[data-testid="git-compare"] .gx-compare-field {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  margin-left: auto;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
-[data-testid="compare-surface"] [data-rm="head-field"] {
-  margin-left: 0;
+[data-testid="git-compare"] .gx-compare-label {
+  flex: none;
+  color: var(--gx-caption);
+  font-size: calc(var(--gx-fs) * 0.7857);
+  white-space: nowrap;
 }
 
-[data-testid="compare-surface"] [data-rm="base-label"],
-[data-testid="compare-surface"] [data-rm="head-label"] {
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-}
-
-[data-testid="compare-surface"] select {
-  font: inherit;
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  color: var(--dsw-alias-label-primary, #14110d);
-  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.02));
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
-  border-radius: 4px;
-  padding: 2px 4px;
+/* The picker borrows the history filter's chrome: a tinted field with no
+   resting border, which turns transparent and grows the focus ring on focus. */
+[data-testid="git-compare"] .gx-compare-select {
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 16em;
-}
-
-[data-testid="compare-surface"] [data-rm="swap"],
-[data-testid="compare-surface"] [data-rm="refresh"] {
-  font: inherit;
-  font-size: calc(var(--dsh-content-font-size, 14px) * 12 / 14);
-  color: var(--dsw-alias-label-secondary, #6b655c);
-  background: transparent;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
-  border-radius: 4px;
-  padding: 2px 8px;
-  cursor: pointer;
-}
-
-[data-testid="compare-surface"] [data-rm="swap"]:disabled,
-[data-testid="compare-surface"] [data-rm="refresh"]:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-/* Summary: the two counts, the file totals and the line totals. */
-[data-testid="compare-surface"] [data-rm="summary"] {
-  flex: none;
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 0;
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  color: var(--dsw-alias-label-secondary, #6b655c);
-  border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
-}
-
-[data-testid="compare-surface"] [data-rm="stat-add"] {
-  color: var(--rm-add);
-}
-
-[data-testid="compare-surface"] [data-rm="stat-del"] {
-  color: var(--rm-del);
-}
-
-[data-testid="compare-surface"] [data-rm="commits-truncated"] {
-  color: var(--dsw-alias-state-warning-primary, #bf8700);
-}
-
-[data-testid="compare-surface"] [data-rm="no-difference"] {
-  flex: none;
-  margin: 24px 0;
-  text-align: center;
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-}
-
-/* Split region: the list, and the detail beside it. */
-[data-testid="compare-surface"] [data-rm="split"] {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: grid;
-  /* Closed: one column, the list takes everything. Open: the list keeps a
-     readable minimum and the detail takes the larger share. Grid rather than
-     flex because the two columns must not fight over a percentage. */
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0;
-}
-
-[data-testid="compare-surface"] [data-rm="split"][data-open="true"] {
-  grid-template-columns: minmax(280px, 1fr) minmax(0, 1.4fr);
-  gap: 14px;
-}
-
-/* A collapsed list leaves the proportional split behind: the rail sizes itself
-   and the reading pane takes the rest. */
-[data-testid="compare-surface"] [data-rm="split"][data-collapsed="true"] {
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 8px;
-}
-
-/* The strip the list leaves behind when it is collapsed. It exists to keep the
-   expand button at the edge the collapse button sat on, and nothing else. */
-[data-testid="compare-surface"] [data-rm="sidebar-rail"] {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding-top: 3px;
-}
-
-[data-testid="compare-surface"] [data-rm="sidebar-toggle"] {
-  font: inherit;
-  line-height: 1;
-  min-width: 22px;
-  min-height: 22px;
-  padding: 2px 4px;
-  color: var(--dsw-alias-label-secondary, #6b655c);
-  background: transparent;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-[data-testid="compare-surface"] [data-rm="sidebar-toggle"]:hover {
-  color: var(--dsw-alias-label-primary, #14110d);
-  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.04));
-}
-
-/* The collapse affordance parks at the tab row's right end: one gesture from
-   the pane it acts on, above the rows rather than among them. */
-[data-testid="compare-surface"] [data-rm="tabs"] [data-rm="sidebar-toggle"] {
-  margin-left: auto;
-}
-
-/* A narrow panel stacks instead of scrolling sideways: a two-column split at this
-   width would leave the diff narrower than its line numbers. */
-@media (max-width: 720px) {
-  [data-testid="compare-surface"] [data-rm="split"][data-open="true"] {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(120px, 0.8fr) minmax(0, 1.2fr);
-  }
-
-  /* The collapsed rail follows the stack: a thin band above the reading pane
-     rather than a sliver beside it. */
-  [data-testid="compare-surface"] [data-rm="split"][data-collapsed="true"] {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-
-  [data-testid="compare-surface"] [data-rm="sidebar-rail"] {
-    flex-direction: row;
-    padding: 2px 0;
-  }
-}
-
-[data-testid="compare-surface"] [data-rm="list"] {
-  min-height: 0;
-  overflow-y: auto;
-  /* No horizontal scroll: a long path is ellipsized, not panned. A list that
-     scrolls sideways hides the churn column, which is the column the sort is
-     about. */
-  overflow-x: hidden;
-}
-
-[data-testid="compare-surface"] [data-rm="tabs"] {
-  display: flex;
-  gap: 2px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
-  position: sticky;
-  top: 0;
-  background: var(--dsw-alias-bg-layer-1, #ffffff);
-  z-index: 1;
-}
-
-[data-testid="compare-surface"] [data-rm="tabs"] button {
-  font: inherit;
-  font-size: calc(var(--dsh-content-font-size, 14px) * 12 / 14);
-  color: var(--dsw-alias-label-secondary, #6b655c);
-  background: transparent;
+  height: calc(var(--gx-fs) * 1.4286);
+  padding: 0 6px;
+  box-sizing: border-box;
   border: 1px solid transparent;
-  border-radius: 4px;
-  padding: 2px 8px;
-  cursor: pointer;
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  color: var(--gx-text);
+  font-family: var(--gx-mono);
+  font-size: calc(var(--gx-fs) * 0.7857);
+  outline: none;
 }
-
-[data-testid="compare-surface"] [data-rm="tabs"] button[aria-selected="true"] {
-  color: var(--dsw-alias-label-primary, #14110d);
-  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.04));
-  border-color: var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.16));
+[data-testid="git-compare"] .gx-compare-select:hover {
+  background: color-mix(in srgb, currentColor 11%, transparent);
 }
-
-/* Rows: one per commit or file, churn on the right. */
-[data-testid="compare-surface"] [data-testid="commit-row"],
-[data-testid="compare-surface"] [data-testid="file-row"] {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 3px 4px;
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
-  cursor: pointer;
+[data-testid="git-compare"] .gx-compare-select:focus {
+  border-color: var(--gx-accent);
+  background: transparent;
 }
+[data-testid="git-compare"] .gx-compare-select:disabled { opacity: .55; }
 
-[data-testid="compare-surface"] [data-testid="commit-row"]:hover,
-[data-testid="compare-surface"] [data-testid="file-row"]:hover {
-  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.03));
-}
-
-[data-testid="compare-surface"] [data-testid="commit-row"][data-selected="true"],
-[data-testid="compare-surface"] [data-testid="file-row"][data-selected="true"] {
-  background: var(--dsw-alias-bg-layer-3, rgba(0, 0, 0, 0.06));
-}
-
-[data-testid="compare-surface"] [data-rm="commit-short"] {
+/* The swap is one glyph: the two pickers beside it already say what it swaps. */
+[data-testid="git-compare"] .gx-compare-swap {
   flex: none;
-  color: var(--dsw-alias-label-tertiary, #a39c91);
+  font-family: var(--gx-mono);
+  font-size: calc(var(--gx-fs) * 0.9286);
+  line-height: 1;
 }
 
-[data-testid="compare-surface"] [data-rm="commit-subject"] {
-  flex: 1 1 auto;
+[data-testid="git-compare"] .gx-compare-spacer { flex: 1 1 auto; min-width: 0; }
+
+/* The readouts are the panel's header-meta row: caption text, tabular numbers,
+   and the two state colours the rest of the panel uses for line counts. */
+[data-testid="git-compare"] .gx-compare-reading {
+  flex: none;
   min-width: 0;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--dsw-alias-label-primary, #14110d);
 }
-
-[data-testid="compare-surface"] [data-rm="commit-meta"] {
-  flex: none;
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-  white-space: nowrap;
-}
-
-[data-testid="compare-surface"] [data-rm="mark"] {
-  flex: none;
-  width: 1.2em;
-  text-align: center;
-  font-weight: 600;
-  color: var(--dsw-alias-label-secondary, #6b655c);
-}
-
-[data-testid="compare-surface"] [data-rm="mark"][data-status="added"] {
-  color: var(--rm-add);
-}
-
-[data-testid="compare-surface"] [data-rm="mark"][data-status="deleted"] {
-  color: var(--rm-del);
-}
-
-[data-testid="compare-surface"] [data-rm="path"] {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-[data-testid="compare-surface"] [data-rm="path-dir"] {
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-}
-
-[data-testid="compare-surface"] [data-rm="path-name"] {
-  color: var(--dsw-alias-label-primary, #14110d);
-}
-
-[data-testid="compare-surface"] [data-rm="path-name"].rm-struck {
-  text-decoration: line-through;
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-}
-
-[data-testid="compare-surface"] [data-rm="churn"] {
+[data-testid="git-compare"] .gx-compare-reading > span {
   flex: none;
   font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-secondary, #6b655c);
   white-space: nowrap;
 }
-
-[data-testid="compare-surface"] [data-rm="churn"][data-note] {
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-  font-style: italic;
+[data-testid="git-compare"] .gx-compare-dot { color: var(--gx-caption); }
+[data-testid="git-compare"] .gx-compare-truncated {
+  color: var(--gx-modified);
+  font-size: calc(var(--gx-fs) * 0.7143);
 }
 
-/* Detail: a header line, then a scrolling body. */
-[data-testid="compare-surface"] [data-rm="detail"] {
-  min-width: 0;
+/* The two panes: the history body's grid, including the handle's own track, so
+   the divider sits in the same 10px gutter the panel uses. */
+[data-testid="git-compare"] .gx-compare-body {
+  display: grid;
+  grid-template-columns: var(--gx-left-col, minmax(240px, 31%)) 10px minmax(0, 1fr);
+  column-gap: 0;
+  row-gap: 10px;
+  flex: 1;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
-  border-radius: 6px;
-  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.02));
-  overflow: hidden;
+  padding: 10px 12px 0;
+  box-sizing: border-box;
+}
+[data-testid="git-compare"] .gx-compare-body[data-sidebar="collapsed"] {
+  grid-template-columns: auto minmax(0, 1fr);
 }
 
-[data-testid="compare-surface"] [data-rm="detail-body"] {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  padding: 6px 8px;
+/* The list pane's tabs sit in the pane head, where the history header puts its
+   title and counters: one row of chrome, then the rows. */
+[data-testid="git-compare"] .gx-compare-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
 }
-
-[data-testid="compare-surface"] [data-rm="detail-empty"],
-[data-testid="compare-surface"] [data-rm="detail-loading"],
-[data-testid="compare-surface"] [data-rm="detail-error"],
-[data-testid="compare-surface"] [data-rm="detail-binary"],
-[data-testid="compare-surface"] [data-rm="detail-truncated"] {
-  margin: 8px 2px;
-  font-size: var(--rm-code);
-  color: var(--dsw-alias-label-secondary, #6b655c);
-}
-
-[data-testid="compare-surface"] [data-rm="detail-error"] {
-  color: var(--dsw-alias-state-error-primary, #cf222e);
-}
-
-[data-testid="compare-surface"] [data-rm="detail-truncated"] {
-  color: var(--dsw-alias-state-warning-primary, #bf8700);
-}
-
-[data-testid="compare-surface"] [data-rm="detail-file-name"] {
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary, #14110d);
-  overflow-wrap: anywhere;
-  padding-bottom: 4px;
-}
-
-/* Commit detail: a compact header, its changed-file list and the picked diff. */
-[data-testid="compare-surface"] [data-rm="commit-files"] {
-  margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
-}
-
-[data-testid="compare-surface"] [data-rm="commit-files-head"] {
-  margin: 0 0 2px;
-  font-size: var(--rm-code);
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-}
-
-[data-testid="compare-surface"] [data-rm="commit-files-list"] {
-  display: flex;
-  flex-direction: column;
-  max-height: min(34vh, 320px);
-  overflow: auto;
-}
-
-[data-testid="compare-surface"] [data-testid="commit-file-row"] {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 3px 4px;
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  color: inherit;
+[data-testid="git-compare"] .gx-compare-tab {
+  height: calc(var(--gx-fs) * 1.4286);
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
   background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
-  text-align: left;
+  color: var(--gx-text-3);
+  font: inherit;
+  font-size: calc(var(--gx-fs) * 0.7857);
+  font-weight: 400;
+  letter-spacing: 0;
   cursor: pointer;
 }
-
-[data-testid="compare-surface"] [data-testid="commit-file-row"]:hover {
-  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.03));
+[data-testid="git-compare"] .gx-compare-tab:hover { background: var(--gx-hover); color: var(--gx-text-2); }
+/* The selected recipe is the mode switch's, so the two tab rows in this panel
+   agree about what "selected" looks like. */
+[data-testid="git-compare"] .gx-compare-tab[aria-selected="true"] {
+  color: var(--gx-text);
+  background: var(--dsw-alias-bg-layer-3, color-mix(in srgb, currentColor 8%, transparent));
+  border-color: var(--dsw-alias-border-l3, color-mix(in srgb, currentColor 18%, transparent));
 }
-
-[data-testid="compare-surface"] [data-testid="commit-file-row"][data-selected="true"] {
-  background: var(--dsw-alias-bg-layer-3, rgba(0, 0, 0, 0.06));
-}
-
-[data-testid="compare-surface"] [data-testid="commit-file-row"]:focus-visible {
-  outline: 2px solid var(--dsw-alias-brand-primary, #14110d);
+[data-testid="git-compare"] .gx-compare-tab:focus-visible {
+  outline: 2px solid var(--gx-accent);
   outline-offset: -2px;
 }
 
-[data-testid="compare-surface"] [data-rm="commit-diff"] {
+/* Commit rows: one line each, at the history list's row height. The hash keeps
+   the code axis, the subject the body axis, the author and date the caption. */
+[data-testid="git-compare"] .gx-compare-commit {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  width: 100%;
+  height: var(--gx-row-h);
+  padding: 0 10px 0 8px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--gx-text);
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+[data-testid="git-compare"] .gx-compare-commit:hover { background: var(--gx-hover); }
+[data-testid="git-compare"] .gx-compare-commit[data-selected="true"] {
+  background: var(--gx-active);
+  box-shadow: inset 2px 0 0 var(--gx-accent);
+}
+[data-testid="git-compare"] .gx-compare-commit:focus-visible {
+  outline: 2px solid var(--gx-accent);
+  outline-offset: -2px;
+}
+[data-testid="git-compare"] .gx-compare-hash {
+  min-width: 7ch;
+  color: var(--gx-caption);
+  font-family: var(--gx-mono);
+  font-size: calc(var(--gx-fs-code) * 0.9545);
+}
+[data-testid="git-compare"] .gx-compare-subject {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: calc(var(--gx-fs) * 0.8571);
+}
+[data-testid="git-compare"] .gx-compare-meta {
+  flex: none;
+  color: var(--gx-caption);
+  font-size: calc(var(--gx-fs) * 0.75);
+}
+
+/* File rows reuse the changes pane's row wholesale; only the extra action
+   column and the struck-through name are the comparison's own. */
+[data-testid="git-compare"] .gx-file.gx-compare-file {
+  grid-template-columns: calc(var(--gx-fs-code) * 1.4545) minmax(0, 1fr) auto auto;
+}
+[data-testid="git-compare"] .gx-compare-file[data-selected="true"] {
+  background: var(--gx-active);
+  box-shadow: inset 2px 0 0 var(--gx-accent);
+}
+/* A deleted path is gone: the strike is the one typographic mark the row can
+   carry without a second column. */
+[data-testid="git-compare"] .gx-compare-file[data-deleted="true"] [data-rm="path-name"] {
+  text-decoration: line-through;
+  color: var(--gx-caption);
+}
+[data-testid="git-compare"] .gx-compare-open {
+  width: calc(var(--gx-fs) * 1.4286);
+  min-width: 0;
+  padding: 0;
+  font-size: calc(var(--gx-fs) * 0.8571);
+  line-height: 1;
+}
+
+[data-testid="git-compare"] .gx-compare-rows { display: flex; flex-direction: column; }
+
+/* The detail column: the panel's detail box, sized by the grid instead of the
+   vertical split the history mode uses. */
+[data-testid="git-compare"] .gx-compare-detail {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+[data-testid="git-compare"] .gx-compare-detail .gx-detail-body { padding: 0; }
+
+/* The head's title is the elastic member: a long path ellipsizes instead of
+   pushing the status and the actions off the row. The selector outranks the
+   panel's blanket "labels never shrink" rule on specificity. */
+[data-testid="git-compare"] .gx-detail-head .gx-compare-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--gx-text);
+  font-family: var(--gx-mono);
+  font-size: calc(var(--gx-fs-code) * 0.9545);
+  font-weight: 500;
+}
+[data-testid="git-compare"] .gx-compare-status {
+  flex: none;
+  color: var(--gx-caption);
+  font-weight: 400;
+  white-space: nowrap;
+}
+[data-testid="git-compare"] .gx-compare-total {
+  flex: none;
+  font-family: var(--gx-mono);
+  font-size: calc(var(--gx-fs-code) * 0.9545);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+/* Commit metadata: caption labels in a fixed column, values beside them. */
+[data-testid="git-compare"] .gx-compare-meta-block { padding: 8px 10px 10px; }
+[data-testid="git-compare"] .gx-compare-kv {
+  display: grid;
+  grid-template-columns: calc(var(--gx-fs) * 4.2857) minmax(0, 1fr);
+  gap: 8px;
+  padding: 1px 0;
+  font-size: calc(var(--gx-fs) * 0.7857);
+}
+[data-testid="git-compare"] .gx-compare-kv-label { color: var(--gx-caption); }
+[data-testid="git-compare"] .gx-compare-kv-value {
+  color: var(--gx-text-2);
+  font-family: var(--gx-mono);
+  font-size: calc(var(--gx-fs-code) * 0.9545);
+  overflow-wrap: anywhere;
+}
+
+/* The commit's changed files, under its metadata and above the picked diff. */
+[data-testid="git-compare"] .gx-compare-files {
   margin-top: 8px;
   padding-top: 6px;
-  border-top: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
+  border-top: 1px solid var(--gx-border-soft);
 }
-
-/* Commit metadata: a label column and a value column. */
-[data-testid="compare-surface"] [data-rm="commit-detail-row"] {
-  display: grid;
-  grid-template-columns: 5em minmax(0, 1fr);
-  gap: 8px;
-  padding: 2px 0;
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
+[data-testid="git-compare"] .gx-compare-files-title {
+  padding: 0 10px 2px;
+  color: var(--gx-caption);
+  font-size: calc(var(--gx-fs) * 0.7143);
+  letter-spacing: .02em;
 }
-
-[data-testid="compare-surface"] [data-rm="commit-detail-label"] {
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-}
-
-[data-testid="compare-surface"] [data-rm="commit-detail-value"] {
-  color: var(--dsw-alias-label-primary, #14110d);
-  overflow-wrap: anywhere;
-}
-
-/* Diff rows: two number gutters, a sign, then the text. */
-[data-testid="compare-surface"] [data-rm="diff"] {
-  font-family: var(--rm-mono);
-  font-size: var(--rm-code);
-  overflow-x: hidden;
-}
-
-[data-testid="compare-surface"] [data-rm="diff-hunk"] {
-  padding: 2px 4px;
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-  background: var(--dsw-alias-bg-layer-3, rgba(0, 0, 0, 0.05));
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-[data-testid="compare-surface"] [data-rm="diff-line"] {
-  display: grid;
-  grid-template-columns: 3.2em 3.2em 1.2em minmax(0, 1fr);
-  align-items: baseline;
-  /* Compact: a diff is read by scanning, and 20px is the tightest line that
-     still separates two rows of a mono face at this size. */
-  line-height: 20px;
-  min-height: 20px;
-}
-
-[data-testid="compare-surface"] [data-rm="diff-old"],
-[data-testid="compare-surface"] [data-rm="diff-new"] {
-  text-align: right;
-  padding-right: 6px;
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-  font-variant-numeric: tabular-nums;
-  user-select: none;
-}
-
-[data-testid="compare-surface"] [data-rm="diff-sign"] {
-  text-align: center;
-  color: var(--dsw-alias-label-secondary, #6b655c);
-  user-select: none;
-}
-
-[data-testid="compare-surface"] [data-rm="diff-text"] {
-  padding-right: 4px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--dsw-alias-label-primary, #14110d);
-}
-
-[data-testid="compare-surface"] [data-rm="diff-line"][data-kind="add"] {
-  background: var(--rm-add-bg);
-}
-
-[data-testid="compare-surface"] [data-rm="diff-line"][data-kind="add"] [data-rm="diff-sign"] {
-  color: var(--rm-add);
-}
-
-[data-testid="compare-surface"] [data-rm="diff-line"][data-kind="del"] {
-  background: var(--rm-del-bg);
-}
-
-[data-testid="compare-surface"] [data-rm="diff-line"][data-kind="del"] [data-rm="diff-sign"] {
-  color: var(--rm-del);
-}
-
-/* States. */
-[data-testid="compare-surface"] [data-rm="loading"],
-[data-testid="compare-surface"] [data-rm="error"] {
-  margin: 24px 0;
-  text-align: center;
-  color: var(--dsw-alias-label-secondary, #6b655c);
-}
-
-[data-testid="compare-surface"] [data-rm="error"] {
-  color: var(--dsw-alias-state-error-primary, #cf222e);
-}
-
-[data-testid="compare-surface"] [data-rm="empty"] {
+[data-testid="git-compare"] .gx-compare-files-list {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  max-width: 34em;
-  margin: auto;
-  padding: 24px;
+  max-height: min(32vh, 320px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+[data-testid="git-compare"] .gx-compare-commit-diff {
+  margin-top: 8px;
+  border-top: 1px solid var(--gx-border-soft);
+}
+
+/* Diff rows: two number gutters, a sign, then the text. The metrics are the
+   code axis' own em values, so the gutter widens with the font size instead of
+   clipping four-digit line numbers. */
+[data-testid="git-compare"] .gx-compare-diff {
+  font-family: var(--gx-mono);
+  font-size: calc(var(--gx-fs-code) * 0.9545);
+  overflow-x: hidden;
+}
+[data-testid="git-compare"] .gx-compare-hunk {
+  padding: 2px 10px;
+  background: var(--gx-panel-2);
+  color: var(--gx-caption);
+  font-size: calc(var(--gx-fs-code) * 0.9545);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[data-testid="git-compare"] .gx-compare-line {
+  display: grid;
+  grid-template-columns: calc(var(--gx-fs-code) * 3.2) calc(var(--gx-fs-code) * 3.2) calc(var(--gx-fs-code) * 1.2) minmax(0, 1fr);
+  align-items: baseline;
+  line-height: calc(var(--gx-fs-code) * 1.8182);
+  min-height: calc(var(--gx-fs-code) * 1.8182);
+  padding: 0 10px 0 2px;
+}
+[data-testid="git-compare"] .gx-compare-old,
+[data-testid="git-compare"] .gx-compare-new {
+  padding-right: 6px;
+  color: var(--gx-caption);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  user-select: none;
+}
+[data-testid="git-compare"] .gx-compare-sign {
+  color: var(--gx-text-2);
   text-align: center;
+  user-select: none;
 }
+[data-testid="git-compare"] .gx-compare-text {
+  padding-right: 4px;
+  color: var(--gx-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* The row tints are the two state colours at the same low mix the panel's own
+   washes use, so a theme switch moves them with everything else. */
+[data-testid="git-compare"] .gx-compare-line[data-kind="add"] {
+  background: color-mix(in srgb, var(--gx-added) 14%, transparent);
+}
+[data-testid="git-compare"] .gx-compare-line[data-kind="add"] .gx-compare-sign { color: var(--gx-added); }
+[data-testid="git-compare"] .gx-compare-line[data-kind="del"] {
+  background: color-mix(in srgb, var(--gx-deleted) 14%, transparent);
+}
+[data-testid="git-compare"] .gx-compare-line[data-kind="del"] .gx-compare-sign { color: var(--gx-deleted); }
 
-[data-testid="compare-surface"] [data-rm="empty-title"] {
-  margin: 0;
-  font-size: var(--dsh-content-font-size, 14px);
-  color: var(--dsw-alias-label-secondary, #6b655c);
+/* States. The panel's empty box is the shape; these are its compact variants,
+   because a notice under a head must not push the diff off the pane. */
+[data-testid="git-compare"] .gx-compare-state { flex: 1 1 auto; }
+[data-testid="git-compare"] .gx-compare-notice {
+  flex: none;
+  min-height: 0;
+  margin: 8px 10px;
+  padding: 6px 10px;
 }
-
-[data-testid="compare-surface"] [data-rm="empty-hint"] {
-  margin: 0;
-  font-size: calc(var(--dsh-content-font-size, 14px) * 12 / 14);
-  color: var(--dsw-alias-label-tertiary, #a39c91);
-}
-/* The summary is a row of readouts, not a paragraph: each one is a single
-   short phrase and stays on one line when the view narrows. */
-[data-testid="compare-surface"] [data-rm="summary"] > span,
-[data-testid="compare-surface"] [data-rm="base-label"] {
-  white-space: nowrap;
+[data-testid="git-compare"] .gx-compare-note {
+  margin: 8px 10px;
+  color: var(--gx-caption);
+  font-size: calc(var(--gx-fs) * 0.7857);
 }
 
 `;

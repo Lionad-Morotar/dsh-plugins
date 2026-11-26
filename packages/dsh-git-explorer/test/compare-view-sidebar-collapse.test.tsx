@@ -194,7 +194,7 @@ describe("comparison sidebar collapse", () => {
 
     expect(host.querySelector('[data-rm="list"]')).toBeNull();
     expect(expandButton()).not.toBeNull();
-    expect(localStorage.getItem("dsh-git-explorer:compare.sidebar-collapsed./repo")).toBe("1");
+    expect(localStorage.getItem("dsh-git-explorer.sidebar-collapsed./repo")).toBe("1");
   });
 
   it("expands back and clears the remembered state", async () => {
@@ -203,11 +203,11 @@ describe("comparison sidebar collapse", () => {
     await click(expandButton());
 
     expect(host.querySelector('[data-rm="list"]')).not.toBeNull();
-    expect(localStorage.getItem("dsh-git-explorer:compare.sidebar-collapsed./repo")).toBeNull();
+    expect(localStorage.getItem("dsh-git-explorer.sidebar-collapsed./repo")).toBeNull();
   });
 
   it("restores a remembered collapse on the next mount", async () => {
-    localStorage.setItem("dsh-git-explorer:compare.sidebar-collapsed./repo", "1");
+    localStorage.setItem("dsh-git-explorer.sidebar-collapsed./repo", "1");
     await show();
 
     expect(host.querySelector('[data-rm="list"]')).toBeNull();
@@ -215,7 +215,7 @@ describe("comparison sidebar collapse", () => {
   });
 
   it("keeps another repository's list open", async () => {
-    localStorage.setItem("dsh-git-explorer:compare.sidebar-collapsed./other", "1");
+    localStorage.setItem("dsh-git-explorer.sidebar-collapsed./other", "1");
     await show();
 
     expect(host.querySelector('[data-rm="list"]')).not.toBeNull();
@@ -229,6 +229,6 @@ describe("comparison sidebar collapse", () => {
     await show("");
     await click(collapseButton());
 
-    expect(localStorage.getItem("dsh-git-explorer:compare.sidebar-collapsed.")).toBe("1");
+    expect(localStorage.getItem("dsh-git-explorer.sidebar-collapsed.")).toBe("1");
   });
 });

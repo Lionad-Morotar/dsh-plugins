@@ -258,7 +258,9 @@ describe("comparison surface session memory", () => {
     expect(select("base").value).toBe("main");
     expect(select("head").value).toBe("feature");
     expect(host.querySelector('[data-rm="tab-commits"]')?.getAttribute("aria-selected")).toBe("true");
-    expect(host.querySelector('[data-rm="split"]')?.getAttribute("data-open")).toBe("false");
+    // The detail pane is a permanent column, so "nothing open" is its empty
+    // state rather than a collapsed split.
+    expect(host.querySelector('[data-rm="detail-empty"]')).not.toBeNull();
   });
 
   it("falls back to the default pair when the remembered ref disappeared", async () => {

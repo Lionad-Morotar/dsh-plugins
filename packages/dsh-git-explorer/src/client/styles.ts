@@ -1301,6 +1301,17 @@ body.dsh-resize-dragging.dsh-resize-y { cursor: row-resize; }
      column rather than a sliver beside it. */
   .gx-body[data-sidebar="collapsed"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .gx-sidebar-rail { flex-direction: row; padding: 2px 6px; }
+  /* Compare mode is the same panel showing a second list, so it stacks on the
+     same breakpoint. Its body lives in the lazy chunk's sheet; only the stacking
+     is here, beside the rule above, because two breakpoints for two modes of one
+     panel would drift apart the first time either moved. */
+  .gx-compare-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(140px, 34%) minmax(0, 1fr); }
+  .gx-compare-body[data-sidebar="collapsed"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  /* The range bar keeps one line: the two counts are the first thing to go,
+     because the file count and the line totals are what the bar is read for. */
+  .gx-compare-reading [data-rm="ahead"],
+  .gx-compare-reading [data-rm="behind"],
+  .gx-compare-reading .gx-compare-dot { display: none; }
   /* The author column leaves the row and the header together: dropping it from
      one template only would shift every later label off its cells. */
   .gx-author, .gx-colhead-author { display: none; }

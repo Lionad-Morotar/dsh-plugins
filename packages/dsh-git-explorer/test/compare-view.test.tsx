@@ -352,7 +352,7 @@ describe("the comparison surface", () => {
     const { runtime } = fakeRuntime({});
     await mount(runtime);
 
-    const panel = host.querySelector<HTMLElement>('[data-testid="compare-surface"]');
+    const panel = host.querySelector<HTMLElement>('[data-testid="git-compare"]');
     expect(panel).not.toBeNull();
     // The host only tightens the conversation view's height when this attribute
     // is present, and the stylesheet's flex chain depends on it.
@@ -398,7 +398,6 @@ describe("the comparison surface", () => {
     });
     await mount(runtime);
 
-    expect(part("range")?.textContent).toBe("main...feature");
     expect(part("ahead")?.textContent).toBe("领先 2");
     expect(part("behind")?.textContent).toBe("落后 1");
     expect(part("summary")?.textContent).toContain("1 文件");
@@ -973,7 +972,7 @@ describe("the comparison surface", () => {
 
     // A listbox may only own options: tabs nested inside one are not exposed as
     // tabs, and a list named after the whole view does not say which list it is.
-    const listbox = (): HTMLElement | null => host.querySelector<HTMLElement>('[data-testid="compare-surface"] [role="listbox"]');
+    const listbox = (): HTMLElement | null => host.querySelector<HTMLElement>('[data-testid="git-compare"] [role="listbox"]');
     expect(host.querySelector('[role="listbox"] [role="tablist"]')).toBeNull();
     expect(listbox()?.getAttribute("aria-label")).toBe("提交");
     expect([...(listbox()?.children ?? [])].map(child => child.getAttribute("role"))).toEqual(["option"]);

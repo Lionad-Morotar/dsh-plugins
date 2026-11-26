@@ -34,11 +34,30 @@
  * keys on to give the conversation view a definite height and to float the
  * composer over it. Without it the panel collapses to its content height.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactElement,
+} from "react";
 
 import { ensureStyles } from "./styles.ts";
 import type { CompareRuntime } from "./runtime.ts";
 import type { CompareTab, CompareViewMemory } from "./view-memory.ts";
+import { VIEW_ID } from "../../shared.ts";
+import {
+  LEFT_COLUMN_MAX_WIDTH,
+  LEFT_COLUMN_MIN_WIDTH,
+  readLeftColumnWidth,
+  resetLeftColumnWidth,
+  saveLeftColumnWidth,
+  type PaneWidthStorage,
+} from "../pane-width.ts";
+import { attachResizeHandle, type ResizeBounds, type ResizeHandleSpec } from "dsh-resize/index.ts";
 import { readSidebarCollapsed, writeSidebarCollapsed, type SidebarCollapseStorage } from "dsh-workbench-core/sidebar-collapse.ts";
 import {
   churnOf,
@@ -48,13 +67,13 @@ import {
   diffTitle,
   fill,
   formatBytes,
-  rangeLabel,
   refOptions,
   sortCommits,
   sortFiles,
   splitPath,
   statusMark,
   summaryReading,
+  type Churn,
 } from "./model.ts";
 import type {
   CommitEntry,
@@ -69,11 +88,19 @@ import type {
 /**
  * The sidebar-collapse key this surface owns.
  *
- * Distinct from the panel's own view id on purpose: the two panes are separate
- * lists, and one key would fold the history column when the reader only meant to
- * fold the comparison's.
+ * The panel's own view id, on purpose: compare mode is the same panel showing a
+ * second list, so folding the left column in one mode must fold it in the other.
+ * Two keys would make the reader's choice depend on which mode they last used.
  */
-const COMPARE_VIEW_ID = "git-explorer:compare";
+const COLLAPSE_VIEW_ID = VIEW_ID;
+
+/**
+ * The narrow-window breakpoint, kept in sync with the media query in the panel's
+ * stylesheet (the comparison body stacks there) and with `PaneResizeHandle`'s own
+ * check. A drag started while stacked would write a width no layout is using.
+ */
+const stackedLayout = (): boolean =>
+  typeof window === "undefined" || window.matchMedia("(max-width: 720px)").matches;
 
 /**
  * Everything the panel tells the surface about the mount it is serving.
@@ -120,6 +147,8 @@ export interface CompareViewStrings {
   readonly expandSidebar?: string;
   /** The way back to history; optional for the same reason. */
   readonly exit?: string;
+  /** The divider's accessible name; optional for the same reason. */
+  readonly resizeHint?: string;
   readonly ahead: string;
   readonly behind: string;
   readonly filesCount: string;
@@ -223,7 +252,8 @@ type DetailPhase =
       readonly diff: CommitDiffState;
     }
   | { readonly kind: "loading"; readonly path: string }
-  | { readonly kind: "file"; readonly diff: CompareFileDiff }
+  /** `file` is the row the reader picked: the diff carries no status or churn. */
+  | { readonly kind: "file"; readonly diff: CompareFileDiff; readonly file?: CompareChangedFile }
   | { readonly kind: "error"; readonly code: CompareErrorCode };
 
 /**
@@ -306,13 +336,14 @@ interface CommitRowProps {
 }
 
 /**
- * One row of the commit list.
+ * One row of the commit list, at the history list's row height.
  * @param props - the commit, its selection and the handlers.
  * @returns the row.
  */
 function CommitRow({ commit, selected, onSelect, onKey }: CommitRowProps): ReactElement {
   return (
     <div
+      className="gx-compare-commit"
       data-testid="commit-row"
       data-hash={commit.hash}
       data-selected={selected ? "true" : "false"}
@@ -322,12 +353,39 @@ function CommitRow({ commit, selected, onSelect, onKey }: CommitRowProps): React
       onClick={() => onSelect(commit.hash)}
       onKeyDown={event => onKey(event, commit.hash)}
     >
-      <span data-rm="commit-short">{commit.short}</span>
-      <span data-rm="commit-subject">{commit.subject}</span>
-      <span data-rm="commit-meta">
+      <span className="gx-compare-hash" data-rm="commit-short">
+        {commit.short}
+      </span>
+      <span className="gx-compare-subject" data-rm="commit-subject">
+        {commit.subject}
+      </span>
+      <span className="gx-compare-meta" data-rm="commit-meta">
         {commit.author} · {commit.date}
       </span>
     </div>
+  );
+}
+
+/**
+ * The churn column, each half in its own state colour.
+ *
+ * The text is the model's: `churnText` owns the signs and the space between
+ * them, and this only splits the one string it returns so the two halves can
+ * carry `--gx-add` / `--gx-del`. Spelling the signs here would let the row and
+ * the summary drift apart on a glyph that does not line up in a mono face.
+ * @param props - the projection.
+ * @returns the two halves, or nothing when the file has no line counts.
+ */
+function ChurnReading({ churn }: { readonly churn: Churn }): ReactElement {
+  const halves = churnText(churn).split(" ");
+  const added = churn.additions === null ? undefined : halves[0];
+  const removed = churn.deletions === null ? undefined : halves[churn.additions === null ? 0 : 1];
+  return (
+    <>
+      {added === undefined ? null : <span className="gx-add">{added}</span>}
+      {added === undefined || removed === undefined ? null : " "}
+      {removed === undefined ? null : <span className="gx-del">{removed}</span>}
+    </>
   );
 }
 
@@ -343,7 +401,8 @@ interface FileRowProps {
 }
 
 /**
- * One row of the file list.
+ * One row of the file list, in the changes pane's row anatomy: status badge,
+ * two-part path, churn on the right.
  * @param props - the file, its strings, its selection and the handlers.
  * @returns the row.
  */
@@ -357,6 +416,7 @@ function FileRow({ file, strings, selected, onSelect, onKey, onOpenInFiles }: Fi
   const label = file.oldPath === undefined ? undefined : `${file.oldPath} → ${file.path}`;
   return (
     <div
+      className="gx-file gx-compare-file"
       data-testid="file-row"
       data-path={file.path}
       data-status={file.status}
@@ -370,21 +430,20 @@ function FileRow({ file, strings, selected, onSelect, onKey, onOpenInFiles }: Fi
       onClick={() => onSelect(file.path)}
       onKeyDown={event => onKey(event, file.path)}
     >
-      <span data-rm="mark" data-status={file.status} title={statusWord(file.status, strings)}>
+      <span className="gx-badge" data-rm="mark" data-status={file.status} title={statusWord(file.status, strings)}>
         {statusMark(file.status)}
       </span>
-      <span data-rm="path">
-        {parts.dir === "" ? null : <span data-rm="path-dir">{parts.dir}</span>}
-        <span data-rm="path-name" className={deleted ? "rm-struck" : undefined}>
-          {parts.name}
-        </span>
+      <span className="gx-file-name" data-rm="path">
+        {parts.dir === "" ? null : <span className="gx-file-dir">{parts.dir}</span>}
+        <span data-rm="path-name">{parts.name}</span>
       </span>
-      <span data-rm="churn" data-note={churn.note ?? undefined}>
-        {note ?? churnText(churn)}
+      <span className="gx-file-stats" data-rm="churn" data-note={churn.note ?? undefined}>
+        {note ?? <ChurnReading churn={churn} />}
       </span>
       {onOpenInFiles === undefined ? null : (
         <button
           type="button"
+          className="gx-btn gx-compare-open"
           data-rm="open-in-files"
           aria-label={strings.openInFiles}
           title={strings.openInFiles}
@@ -403,7 +462,179 @@ function FileRow({ file, strings, selected, onSelect, onKey, onOpenInFiles }: Fi
 }
 
 /**
- * The right pane: a file's diff, a commit's metadata, or the empty state.
+ * The comparison body's divider, wired to the panel's own width store.
+ *
+ * The panel's handle is module-private to `view.tsx`, and the chunk cannot
+ * import that module without pulling the whole panel into the lazy half. What
+ * the two share is the store and the gesture contract: the same
+ * `git-explorer.leftColumnWidth` entry, the same bounds, and the same
+ * `attachResizeHandle` spec shape, so a width dragged in either mode is the
+ * width the other mode opens with.
+ * @param props - the current width, the store, the copy and the width setter.
+ * @returns the divider element.
+ */
+function CompareResizeHandle(props: {
+  readonly width: number | null;
+  readonly storage: PaneWidthStorage | null;
+  readonly label: string;
+  readonly onWidth: (width: number | null) => void;
+}): ReactElement {
+  const nodeRef = useRef<HTMLDivElement | null>(null);
+  const specRef = useRef(props);
+  specRef.current = props;
+  const restRef = useRef<number | null | undefined>(undefined);
+  const proxyRef = useRef<ResizeHandleSpec | null>(null);
+
+  if (proxyRef.current === null) {
+    const current = () => specRef.current;
+    proxyRef.current = {
+      axis: "x",
+      direction: 1,
+      bounds: (): ResizeBounds => ({ min: LEFT_COLUMN_MIN_WIDTH, max: LEFT_COLUMN_MAX_WIDTH }),
+      measure: (): number => {
+        restRef.current = current().width;
+        const pane = nodeRef.current?.previousElementSibling;
+        const measured = pane instanceof HTMLElement ? pane.getBoundingClientRect().width : 0;
+        return measured === 0 ? (current().width ?? LEFT_COLUMN_MIN_WIDTH) : measured;
+      },
+      value: (): number | null => current().width,
+      preview: value => current().onWidth(value),
+      commit: value => {
+        const spec = current();
+        spec.onWidth(saveLeftColumnWidth(spec.storage, value));
+        restRef.current = undefined;
+      },
+      restore: (rest: number | null) => {
+        current().onWidth(rest);
+        restRef.current = undefined;
+      },
+      onReset: () => {
+        const spec = current();
+        resetLeftColumnWidth(spec.storage);
+        spec.onWidth(null);
+        restRef.current = undefined;
+      },
+      disabled: stackedLayout,
+      label: props.label,
+      valuemin: LEFT_COLUMN_MIN_WIDTH,
+      valuemax: LEFT_COLUMN_MAX_WIDTH,
+    };
+  }
+
+  useEffect(() => {
+    const node = nodeRef.current;
+    const proxy = proxyRef.current;
+    if (node === null || proxy === null) return undefined;
+    return attachResizeHandle(node, proxy);
+  }, []);
+
+  return <div ref={nodeRef} className="gx-pane-handle" title={props.label} tabIndex={0} data-testid="compare-pane-handle" />;
+}
+
+/**
+ * A state block in the panel's shape: a dashed box with one bold line.
+ *
+ * The panel's `StateBlock` is private to `view.tsx`, so the chunk reproduces its
+ * markup and lets the panel's own `.gx-empty` rules style it. The comparison's
+ * variants are the compact ones (a notice under a head, not a whole-pane
+ * answer), which is what the `gx-compare-*` modifiers are for.
+ * @param props - the line, the variant, and the attribute the tests select by.
+ * @returns the block.
+ */
+function StateBlock(props: {
+  readonly title: string;
+  readonly description?: string;
+  readonly attribute?: string;
+  readonly compact?: boolean;
+  readonly action?: { readonly label: string; readonly onAction: () => void };
+}): ReactElement {
+  const attribute = props.attribute === undefined ? {} : { "data-rm": props.attribute };
+  return (
+    <div
+      className={props.compact === true ? "gx-empty gx-compare-notice" : "gx-empty gx-compare-state"}
+      role="note"
+      {...attribute}
+    >
+      <strong>{props.title}</strong>
+      {props.description === undefined ? null : <span>{props.description}</span>}
+      {props.action === undefined ? null : (
+        <button type="button" className="gx-btn" onClick={props.action.onAction}>
+          {props.action.label}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The right pane's head: what the pane is about, and the two ways out.
+ *
+ * A file's head is its path and churn; a commit's is its short hash and subject.
+ * Both carry the status word, because the badge in the list is a letter and the
+ * pane is where a reader looks for the word.
+ * @param props - the phase, the copy and the two jump callbacks.
+ * @returns the head, or null when the pane has nothing to head.
+ */
+function DetailHead({
+  phase,
+  strings,
+  onOpenInFiles,
+  onOpenInGit,
+}: {
+  readonly phase: DetailPhase;
+  readonly strings: CompareViewStrings;
+  readonly onOpenInFiles?: (path: string) => void;
+  readonly onOpenInGit?: (hash: string) => void;
+}): ReactElement | null {
+  if (phase.kind === "file") {
+    const entry = phase.file;
+    const churn = entry === undefined ? undefined : churnOf(entry);
+    const note = churn === undefined ? null : noteText(churn.note, strings);
+    return (
+      <div className="gx-detail-head">
+        <span className="gx-compare-title" data-rm="detail-file-name">
+          {diffTitle(phase.diff)}
+        </span>
+        {entry === undefined ? null : (
+          <span className="gx-compare-status">{statusWord(entry.status, strings)}</span>
+        )}
+        {churn === undefined ? null : (
+          <span className="gx-compare-total" data-rm="detail-churn">
+            {note ?? <ChurnReading churn={churn} />}
+          </span>
+        )}
+        {onOpenInFiles === undefined ? null : (
+          <button
+            type="button"
+            className="gx-btn"
+            data-rm="open-in-files"
+            onClick={() => onOpenInFiles(diffTitle(phase.diff))}
+          >
+            {strings.openInFiles}
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (phase.kind === "commit") {
+    return (
+      <div className="gx-detail-head">
+        <span className="gx-compare-title" data-rm="detail-file-name">
+          {phase.commit.short}
+        </span>
+        {onOpenInGit === undefined ? null : (
+          <button type="button" className="gx-btn" data-rm="open-in-git" onClick={() => onOpenInGit(phase.commit.hash)}>
+            {strings.openInGit}
+          </button>
+        )}
+      </div>
+    );
+  }
+  return null;
+}
+
+/**
+ * The right pane: a file's diff, a commit's metadata, or a state.
  * @param props - the phase, the bound copy and the body ref.
  * @returns the pane.
  */
@@ -424,11 +655,25 @@ function DetailPane({
   readonly onSelectCommitFile: (path: string) => void;
 }): ReactElement {
   return (
-    <div data-rm="detail">
-      <div data-rm="detail-body" ref={bodyRef}>
-        {phase.kind === "none" ? <p data-rm="detail-empty">{strings.detailEmpty}</p> : null}
-        {phase.kind === "loading" ? <p data-rm="detail-loading">{strings.loading}</p> : null}
-        {phase.kind === "error" ? <p data-rm="detail-error">{errorText(phase.code, strings)}</p> : null}
+    <div className="gx-detail gx-compare-detail" data-rm="detail">
+      <DetailHead
+        phase={phase}
+        strings={strings}
+        {...(onOpenInFiles === undefined ? {} : { onOpenInFiles })}
+        {...(onOpenInGit === undefined ? {} : { onOpenInGit })}
+      />
+      <div className="gx-detail-body" data-rm="detail-body" ref={bodyRef}>
+        {phase.kind === "none" ? (
+          <StateBlock title={strings.detailEmpty} attribute="detail-empty" />
+        ) : null}
+        {phase.kind === "loading" ? (
+          <p className="gx-compare-note" data-rm="detail-loading">
+            {strings.loading}
+          </p>
+        ) : null}
+        {phase.kind === "error" ? (
+          <StateBlock title={errorText(phase.code, strings)} attribute="detail-error" compact />
+        ) : null}
         {phase.kind === "commit" ? (
           <CommitDetail
             commit={phase.commit}
@@ -438,25 +683,22 @@ function DetailPane({
             strings={strings}
             onSelectFile={onSelectCommitFile}
             {...(phase.selectedPath === undefined ? {} : { selectedPath: phase.selectedPath })}
-            {...(onOpenInGit === undefined ? {} : { onOpenInGit })}
             {...(onOpenInFiles === undefined ? {} : { onOpenInFiles })}
           />
         ) : null}
-        {phase.kind === "file" ? (
-          <FileDetail diff={phase.diff} strings={strings} onOpenInFiles={onOpenInFiles} />
-        ) : null}
+        {phase.kind === "file" ? <FileDetail diff={phase.diff} strings={strings} /> : null}
       </div>
     </div>
   );
 }
 
 /**
- * One commit's changed files and the diff of the selected one.
+ * One commit's metadata, its changed files and the diff of the selected one.
  *
  * A commit in a range is usually read to see what it did, not only who wrote
- * it, so the metadata is a compact header rather than the whole pane. The file
- * list reuses the same status/churn vocabulary as the range file list; picking
- * a file loads its diff under the list.
+ * it, so the metadata is a compact label/value block rather than the whole
+ * pane. The file list reuses the range list's row anatomy; picking a file loads
+ * its diff under the list.
  *
  * @param props - the commit, its files, the selected diff and the handlers.
  * @returns the detail.
@@ -469,7 +711,6 @@ function CommitDetail({
   diff,
   strings,
   onSelectFile,
-  onOpenInGit,
   onOpenInFiles,
 }: {
   readonly commit: CommitEntry;
@@ -479,47 +720,43 @@ function CommitDetail({
   readonly diff: CommitDiffState;
   readonly strings: CompareViewStrings;
   readonly onSelectFile: (path: string) => void;
-  readonly onOpenInGit?: (hash: string) => void;
   readonly onOpenInFiles?: (path: string) => void;
 }): ReactElement {
   return (
     <div data-testid="commit-detail">
-      {onOpenInGit === undefined ? null : (
-        <div data-rm="commit-detail-actions">
-          <button type="button" data-rm="open-in-git" onClick={() => onOpenInGit(commit.hash)}>
-            {strings.openInGit}
-          </button>
+      <div className="gx-compare-meta-block">
+        <div className="gx-compare-kv">
+          <span className="gx-compare-kv-label">{strings.commitHash}</span>
+          <span className="gx-compare-kv-value" data-rm="commit-detail-value">
+            {commit.hash}
+          </span>
         </div>
-      )}
-      <div data-rm="commit-detail-row">
-        <span data-rm="commit-detail-label">{strings.commitHash}</span>
-        <span data-rm="commit-detail-value">{commit.hash}</span>
-      </div>
-      <div data-rm="commit-detail-row">
-        <span data-rm="commit-detail-label">{strings.commitSubject}</span>
-        <span data-rm="commit-detail-value">{commit.subject}</span>
-      </div>
-      <div data-rm="commit-detail-row">
-        <span data-rm="commit-detail-label">{strings.commitAuthor}</span>
-        <span data-rm="commit-detail-value">{commit.author}</span>
-      </div>
-      <div data-rm="commit-detail-row">
-        <span data-rm="commit-detail-label">{strings.commitDate}</span>
-        <span data-rm="commit-detail-value">{commit.date}</span>
-      </div>
-      {commit.refs === undefined ? null : (
-        <div data-rm="commit-detail-row">
-          <span data-rm="commit-detail-label">{strings.commitRefs}</span>
-          <span data-rm="commit-detail-value">{commit.refs}</span>
+        <div className="gx-compare-kv">
+          <span className="gx-compare-kv-label">{strings.commitSubject}</span>
+          <span className="gx-compare-kv-value">{commit.subject}</span>
         </div>
-      )}
+        <div className="gx-compare-kv">
+          <span className="gx-compare-kv-label">{strings.commitAuthor}</span>
+          <span className="gx-compare-kv-value">{commit.author}</span>
+        </div>
+        <div className="gx-compare-kv">
+          <span className="gx-compare-kv-label">{strings.commitDate}</span>
+          <span className="gx-compare-kv-value">{commit.date}</span>
+        </div>
+        {commit.refs === undefined ? null : (
+          <div className="gx-compare-kv">
+            <span className="gx-compare-kv-label">{strings.commitRefs}</span>
+            <span className="gx-compare-kv-value">{commit.refs}</span>
+          </div>
+        )}
+      </div>
 
       {filesReady ? (
-        <div data-rm="commit-files">
-          <div data-rm="commit-files-head">{fill(strings.commitFiles, { count: String(files.length) })}</div>
+        <div className="gx-compare-files">
+          <div className="gx-compare-files-title">{fill(strings.commitFiles, { count: String(files.length) })}</div>
           {files.length === 0 ? null : (
             <div
-              data-rm="commit-files-list"
+              className="gx-compare-files-list"
               role="listbox"
               aria-label={fill(strings.commitFiles, { count: String(files.length) })}
             >
@@ -532,23 +769,25 @@ function CommitDetail({
                   <button
                     key={file.path}
                     type="button"
+                    className="gx-file gx-compare-file"
                     data-testid="commit-file-row"
                     data-path={file.path}
                     data-status={file.status}
+                    data-deleted={file.status === "deleted" ? "true" : undefined}
                     data-selected={selected ? "true" : "false"}
                     role="option"
                     aria-selected={selected}
                     onClick={() => onSelectFile(file.path)}
                   >
-                    <span data-rm="mark" data-status={file.status} title={statusWord(file.status, strings)}>
+                    <span className="gx-badge" data-rm="mark" data-status={file.status} title={statusWord(file.status, strings)}>
                       {statusMark(file.status)}
                     </span>
-                    <span data-rm="path">
-                      {parts.dir === "" ? null : <span data-rm="path-dir">{parts.dir}</span>}
+                    <span className="gx-file-name" data-rm="path">
+                      {parts.dir === "" ? null : <span className="gx-file-dir">{parts.dir}</span>}
                       <span data-rm="path-name">{parts.name}</span>
                     </span>
-                    <span data-rm="churn" data-note={churn.note ?? undefined}>
-                      {note ?? churnText(churn)}
+                    <span className="gx-file-stats" data-rm="churn" data-note={churn.note ?? undefined}>
+                      {note ?? <ChurnReading churn={churn} />}
                     </span>
                   </button>
                 );
@@ -557,17 +796,25 @@ function CommitDetail({
           )}
         </div>
       ) : (
-        <p data-rm="detail-loading">{strings.loading}</p>
+        <p className="gx-compare-note" data-rm="detail-loading">
+          {strings.loading}
+        </p>
       )}
 
       {diff.kind === "idle" ? null : (
-        <div data-rm="commit-diff">
-          {diff.kind === "loading" ? <p data-rm="detail-loading">{strings.loading}</p> : null}
-          {diff.kind === "root" ? <p data-rm="detail-empty">{strings.commitRoot}</p> : null}
-          {diff.kind === "empty" ? <p data-rm="detail-empty">{strings.commitEmpty}</p> : null}
-          {diff.kind === "error" ? <p data-rm="detail-error">{errorText(diff.code, strings)}</p> : null}
+        <div className="gx-compare-commit-diff">
+          {diff.kind === "loading" ? (
+            <p className="gx-compare-note" data-rm="detail-loading">
+              {strings.loading}
+            </p>
+          ) : null}
+          {diff.kind === "root" ? <StateBlock title={strings.commitRoot} attribute="detail-empty" compact /> : null}
+          {diff.kind === "empty" ? <StateBlock title={strings.commitEmpty} attribute="detail-empty" compact /> : null}
+          {diff.kind === "error" ? (
+            <StateBlock title={errorText(diff.code, strings)} attribute="detail-error" compact />
+          ) : null}
           {diff.kind === "ready" ? (
-            <FileDetail diff={diff.diff} strings={strings} {...(onOpenInFiles === undefined ? {} : { onOpenInFiles })} />
+            <FileDetail diff={diff.diff} strings={strings} />
           ) : null}
         </div>
       )}
@@ -577,55 +824,55 @@ function CommitDetail({
 
 /**
  * One file's diff, in whichever shape the host answered with.
+ *
+ * The head is the detail pane's, so this renders the body only: a binary note,
+ * a truncation note, then the rows.
  * @param props - the diff and the bound copy.
  * @returns the detail.
  */
 function FileDetail({
   diff,
   strings,
-  onOpenInFiles,
 }: {
   readonly diff: CompareFileDiff;
   readonly strings: CompareViewStrings;
-  readonly onOpenInFiles?: (path: string) => void;
 }): ReactElement {
-  const title = diffTitle(diff);
   if (diff.kind === "binary") {
     const size = diff.bytes === null ? strings.detailUnknownSize : formatBytes(diff.bytes);
     return (
-      <div data-rm="detail-file">
-        <div data-rm="detail-file-name">{title}</div>
-        {onOpenInFiles === undefined ? null : (
-          <button type="button" data-rm="open-in-files" onClick={() => onOpenInFiles(title)}>
-            {strings.openInFiles}
-          </button>
-        )}
-        <p data-rm="detail-binary">{fill(strings.detailBinary, { size })}</p>
-      </div>
+      <StateBlock
+        title={fill(strings.detailBinary, { size })}
+        attribute="detail-binary"
+        compact
+      />
     );
   }
   const rows = diffLines(diff);
   return (
     <div data-rm="detail-file">
-      <div data-rm="detail-file-name">{title}</div>
-      {onOpenInFiles === undefined ? null : (
-        <button type="button" data-rm="open-in-files" onClick={() => onOpenInFiles(title)}>
-          {strings.openInFiles}
-        </button>
-      )}
-      {diff.kind === "text" && diff.truncated ? <p data-rm="detail-truncated">{strings.detailTruncated}</p> : null}
-      <div data-rm="diff">
+      {diff.kind === "text" && diff.truncated ? (
+        <StateBlock title={strings.detailTruncated} attribute="detail-truncated" compact />
+      ) : null}
+      <div className="gx-compare-diff" data-rm="diff">
         {rows.map(row =>
           row.kind === "hunk" ? (
-            <div key={`hunk:${row.header}`} data-rm="diff-hunk">
+            <div key={`hunk:${row.header}`} className="gx-compare-hunk" data-rm="diff-hunk">
               {row.header}
             </div>
           ) : (
-            <div key={row.key} data-rm="diff-line" data-kind={row.lineKind}>
-              <span data-rm="diff-old">{row.oldLine ?? ""}</span>
-              <span data-rm="diff-new">{row.newLine ?? ""}</span>
-              <span data-rm="diff-sign">{row.sign}</span>
-              <span data-rm="diff-text">{row.text}</span>
+            <div key={row.key} className="gx-compare-line" data-rm="diff-line" data-kind={row.lineKind}>
+              <span className="gx-compare-old" data-rm="diff-old">
+                {row.oldLine ?? ""}
+              </span>
+              <span className="gx-compare-new" data-rm="diff-new">
+                {row.newLine ?? ""}
+              </span>
+              <span className="gx-compare-sign" data-rm="diff-sign">
+                {row.sign}
+              </span>
+              <span className="gx-compare-text" data-rm="diff-text">
+                {row.text}
+              </span>
             </div>
           ),
         )}
@@ -748,16 +995,26 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
      * @param session - the conversation to read.
      * @param pair - the two refs the comparison is pinned to.
      * @param path - the repository-relative path.
+     * @param file - the row the reader picked, for the pane's head.
      */
     const loadFile = useCallback(
-      (session: string, pair: { readonly base: string; readonly head: string }, path: string): void => {
+      (
+        session: string,
+        pair: { readonly base: string; readonly head: string },
+        path: string,
+        file: CompareChangedFile | undefined,
+      ): void => {
         detailRequest.current += 1;
         const mine = detailRequest.current;
         setDetail({ kind: "loading", path });
         runtime.loadDiff(session, pair.base, pair.head, path).then(
           result => {
             if (detailRequest.current !== mine) return;
-            setDetail(result.ok ? { kind: "file", diff: result.diff } : { kind: "error", code: result.error.code });
+            setDetail(
+              result.ok
+                ? { kind: "file", diff: result.diff, ...(file === undefined ? {} : { file }) }
+                : { kind: "error", code: result.error.code },
+            );
           },
           () => {
             if (detailRequest.current !== mine) return;
@@ -986,6 +1243,10 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
     // repository's choice cannot leak into another's bucket (or into the
     // no-repository one an older host falls back to).
     const workspaceKey = listing?.root ?? "";
+    // The width store is the panel's own, so the two modes share one column
+    // width; the state below is this mount's copy of it.
+    const paneStorage = useMemo(() => collapseStorage(), []);
+    const [leftWidth, setLeftWidth] = useState<number | null>(() => readLeftColumnWidth(paneStorage));
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     // True once this mount applied the stored choice for the workspace on
     // screen, so a later listing (a refresh, a re-read) never re-applies what
@@ -1002,10 +1263,10 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
       // intent: once the key is known, the store learns their state rather
       // than the other way round.
       if (collapseTouched.current) {
-        writeSidebarCollapsed(collapseStorage(), COMPARE_VIEW_ID, workspaceKey, sidebarCollapsed);
+        writeSidebarCollapsed(collapseStorage(), COLLAPSE_VIEW_ID, workspaceKey, sidebarCollapsed);
         return;
       }
-      setSidebarCollapsed(readSidebarCollapsed(collapseStorage(), COMPARE_VIEW_ID, workspaceKey));
+      setSidebarCollapsed(readSidebarCollapsed(collapseStorage(), COLLAPSE_VIEW_ID, workspaceKey));
     }, [listing, workspaceKey, sidebarCollapsed]);
 
     /** Toggle the list pane away or back, remembering the choice per workspace. */
@@ -1013,7 +1274,7 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
       collapseTouched.current = true;
       const next = !sidebarCollapsed;
       // An arrived listing is what makes the write land under the right key.
-      if (listing !== undefined) writeSidebarCollapsed(collapseStorage(), COMPARE_VIEW_ID, workspaceKey, next);
+      if (listing !== undefined) writeSidebarCollapsed(collapseStorage(), COLLAPSE_VIEW_ID, workspaceKey, next);
       setSidebarCollapsed(next);
     }, [listing, sidebarCollapsed, workspaceKey]);
 
@@ -1090,7 +1351,7 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
       memory.selectedFile = key;
       setSelectedFile(key);
       if (sessionId === undefined || sessionId === "" || base === undefined || head === undefined) return;
-      loadFile(sessionId, { base, head }, key);
+      loadFile(sessionId, { base, head }, key, files.find(entry => entry.path === key));
     };
 
     // A returning mount restores the row once the comparison that could contain
@@ -1198,16 +1459,16 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
     };
 
     return (
-      <div data-testid="compare-surface" data-conversation-composer-overlay="">
-        <div data-rm="header">
-          <h2 data-rm="title">{strings.title}</h2>
-          <span data-rm="repo-name">{listing?.repo ?? strings.repoFallback}</span>
-          {base === undefined || head === undefined ? null : (
-            <span data-rm="range">{rangeLabel(base, head)}</span>
-          )}
-          <label data-rm="base-field">
-            <span data-rm="base-label">{strings.baseLabel}</span>
+      <div data-testid="git-compare" data-conversation-composer-overlay="">
+        {/* The range bar is the panel header's second strip: the two pickers,
+            the swap, then the readings the reader came for. */}
+        <div className="gx-compare-bar" data-rm="bar">
+          <label className="gx-compare-field" data-rm="base-field">
+            <span className="gx-compare-label" data-rm="base-label">
+              {strings.baseLabel}
+            </span>
             <select
+              className="gx-compare-select"
               data-rm="base"
               value={base ?? ""}
               onChange={event => pick("base", event.target.value)}
@@ -1220,12 +1481,23 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
               ))}
             </select>
           </label>
-          <button type="button" data-rm="swap" onClick={swap} disabled={base === undefined || head === undefined}>
-            {strings.swap}
+          <button
+            type="button"
+            className="gx-btn gx-compare-swap"
+            data-rm="swap"
+            aria-label={strings.swap}
+            title={strings.swap}
+            onClick={swap}
+            disabled={base === undefined || head === undefined}
+          >
+            ⇄
           </button>
-          <label data-rm="head-field">
-            <span data-rm="head-label">{strings.headLabel}</span>
+          <label className="gx-compare-field" data-rm="head-field">
+            <span className="gx-compare-label" data-rm="head-label">
+              {strings.headLabel}
+            </span>
             <select
+              className="gx-compare-select"
               data-rm="head"
               value={head ?? ""}
               onChange={event => pick("head", event.target.value)}
@@ -1238,124 +1510,173 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
               ))}
             </select>
           </label>
-          <button type="button" data-rm="refresh" onClick={refresh} disabled={base === undefined || head === undefined}>
-            {strings.refresh}
+          <span className="gx-compare-spacer" />
+          {ready === undefined || summary === undefined ? null : (
+            <div className="gx-head-meta gx-compare-reading" data-rm="summary">
+              <span data-rm="ahead">{fill(strings.ahead, { count: String(summary.ahead) })}</span>
+              <span data-rm="behind">{fill(strings.behind, { count: String(summary.behind) })}</span>
+              <span className="gx-compare-dot" aria-hidden="true">
+                ·
+              </span>
+              <span data-rm="files-count">{fill(strings.filesCount, { count: String(summary.files) })}</span>
+              <span data-rm="lines">
+                <span className="gx-add" data-rm="stat-add">
+                  +{summary.additions}
+                </span>{" "}
+                <span className="gx-del" data-rm="stat-del">
+                  −{summary.deletions}
+                </span>
+              </span>
+              {/* A truncated commit list is a footnote on the reading, not a row
+                  of its own: the counts beside it are still the answer. */}
+              {summary.truncatedCommitList ? (
+                <span className="gx-compare-truncated" data-rm="commits-truncated">
+                  {strings.commitsTruncated}
+                </span>
+              ) : null}
+            </div>
+          )}
+          <button
+            type="button"
+            className="gx-btn"
+            data-rm="refresh"
+            aria-label={strings.refresh}
+            title={strings.refresh}
+            onClick={refresh}
+            disabled={base === undefined || head === undefined}
+          >
+            ↻
           </button>
-          <button type="button" data-rm="exit" onClick={onExit}>
+          <button type="button" className="gx-btn" data-rm="exit" onClick={onExit}>
             {exitLabel}
           </button>
         </div>
 
         {phase.kind === "idle" ? (
-          <div data-rm="empty">
-            <p data-rm="empty-title">{strings.empty}</p>
-            <p data-rm="empty-hint">{strings.emptyHint}</p>
+          <StateBlock title={strings.empty} description={strings.emptyHint} attribute="empty" />
+        ) : null}
+
+        {phase.kind === "loading" ? (
+          <div className="gx-skeleton" data-rm="loading">
+            {strings.loading}
           </div>
         ) : null}
 
-        {phase.kind === "loading" ? <p data-rm="loading">{strings.loading}</p> : null}
-
-        {phase.kind === "error" ? <p data-rm="error">{errorText(phase.code, strings)}</p> : null}
+        {phase.kind === "error" ? <StateBlock title={errorText(phase.code, strings)} attribute="error" /> : null}
 
         {ready !== undefined && summary !== undefined ? (
-          <>
-            <div data-rm="summary">
-              <span data-rm="ahead">{fill(strings.ahead, { count: String(summary.ahead) })}</span>
-              <span data-rm="behind">{fill(strings.behind, { count: String(summary.behind) })}</span>
-              <span data-rm="files-count">{fill(strings.filesCount, { count: String(summary.files) })}</span>
-              <span data-rm="lines">
-                <span data-rm="stat-add">+{summary.additions}</span>{" "}
-                <span data-rm="stat-del">−{summary.deletions}</span>
-              </span>
-              {summary.truncatedCommitList ? (
-                <span data-rm="commits-truncated">{strings.commitsTruncated}</span>
-              ) : null}
-            </div>
-
-            {empty ? <p data-rm="no-difference">{strings.noDifference}</p> : null}
-
-            <div
-              data-rm="split"
-              data-open={detail.kind === "none" ? "false" : "true"}
-              data-collapsed={sidebarCollapsed ? "true" : "false"}
-            >
-              {sidebarCollapsed ? (
-                <div data-rm="sidebar-rail" data-testid="compare-sidebar-rail">
-                  <button
-                    type="button"
-                    data-rm="sidebar-toggle"
-                    data-testid="compare-sidebar-expand"
-                    aria-label={expandLabel}
-                    title={expandLabel}
-                    aria-expanded="false"
-                    onClick={toggleSidebar}
-                  >
-                    »
-                  </button>
-                </div>
-              ) : (
-                /* The scroller and the listbox are separate elements: a listbox may
-                    only own options, so the tablist sitting above the rows has to live
-                    outside it or assistive tech drops the tabs. The page-key claim is
-                    "bare": the list cursor moves on the unmodified key only, and every
-                    chord stays with the global layer. */
-                <div data-rm="list" data-page-keys="bare">
-                  <div data-rm="tabs" role="tablist">
-                    <button
-                      type="button"
-                      role="tab"
-                      data-rm="tab-commits"
-                      aria-selected={tab === "commits"}
-                      onClick={() => switchTab("commits")}
+          <div
+            className="gx-compare-body"
+            data-sidebar={sidebarCollapsed ? "collapsed" : "open"}
+            style={leftWidth === null ? undefined : ({ "--gx-left-col": `${leftWidth}px` } as CSSProperties)}
+          >
+            {sidebarCollapsed ? (
+              <div className="gx-sidebar-rail" data-testid="compare-sidebar-rail">
+                <button
+                  type="button"
+                  className="gx-btn"
+                  data-testid="compare-sidebar-expand"
+                  title={expandLabel}
+                  aria-label={expandLabel}
+                  aria-expanded="false"
+                  onClick={toggleSidebar}
+                >
+                  »
+                </button>
+              </div>
+            ) : (
+              <>
+                <section className="gx-pane">
+                  {/* The tabs sit in the pane head, outside the scroller and
+                      outside the listbox: a listbox may only own options, so a
+                      tablist nested in one is dropped by assistive tech. The
+                      collapse affordance parks at the head's right end, one
+                      gesture from the column it acts on. */}
+                  <header className="gx-pane-head">
+                    <div className="gx-compare-tabs" role="tablist">
+                      <button
+                        type="button"
+                        role="tab"
+                        className="gx-compare-tab"
+                        data-rm="tab-commits"
+                        data-testid="compare-tab-commits"
+                        aria-selected={tab === "commits"}
+                        onClick={() => switchTab("commits")}
+                      >
+                        {strings.tabCommits}
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        className="gx-compare-tab"
+                        data-rm="tab-files"
+                        data-testid="compare-tab-files"
+                        aria-selected={tab === "files"}
+                        onClick={() => switchTab("files")}
+                      >
+                        {strings.tabFiles}
+                      </button>
+                    </div>
+                    <span className="gx-spacer" />
+                    <span className="gx-pane-actions">
+                      <button
+                        type="button"
+                        className="gx-btn"
+                        data-testid="compare-sidebar-collapse"
+                        title={collapseLabel}
+                        aria-label={collapseLabel}
+                        aria-expanded="true"
+                        onClick={toggleSidebar}
+                      >
+                        «
+                      </button>
+                    </span>
+                  </header>
+                  {/* The page-key claim is "bare": the row cursor moves on the
+                      unmodified key only, and every chord stays with the
+                      global layer. */}
+                  <div className="gx-scroll" data-rm="list" tabIndex={0} data-page-keys="bare">
+                    <div
+                      className="gx-compare-rows"
+                      data-rm="rows"
+                      role="listbox"
+                      aria-label={tab === "commits" ? strings.tabCommits : strings.tabFiles}
                     >
-                      {strings.tabCommits}
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      data-rm="tab-files"
-                      aria-selected={tab === "files"}
-                      onClick={() => switchTab("files")}
-                    >
-                      {strings.tabFiles}
-                    </button>
-                    <button
-                      type="button"
-                      data-rm="sidebar-toggle"
-                      data-testid="compare-sidebar-collapse"
-                      aria-label={collapseLabel}
-                      title={collapseLabel}
-                      aria-expanded="true"
-                      onClick={toggleSidebar}
-                    >
-                      «
-                    </button>
+                      {tab === "commits"
+                        ? commits.map(commit => (
+                            <CommitRow
+                              key={commit.hash}
+                              commit={commit}
+                              selected={commit.hash === activeCommit}
+                              onSelect={hash => select("commits", hash)}
+                              onKey={onKey}
+                            />
+                          ))
+                        : files.map(file => (
+                            <FileRow
+                              key={file.path}
+                              file={file}
+                              strings={strings}
+                              selected={file.path === activeFile}
+                              onSelect={path => select("files", path)}
+                              onKey={onKey}
+                              {...(onOpenInFiles === undefined ? {} : { onOpenInFiles: openInFiles })}
+                            />
+                          ))}
+                    </div>
                   </div>
-                  <div data-rm="rows" role="listbox" aria-label={tab === "commits" ? strings.tabCommits : strings.tabFiles}>
-                    {tab === "commits"
-                      ? commits.map(commit => (
-                          <CommitRow
-                            key={commit.hash}
-                            commit={commit}
-                            selected={commit.hash === activeCommit}
-                            onSelect={hash => select("commits", hash)}
-                            onKey={onKey}
-                          />
-                        ))
-                      : files.map(file => (
-                          <FileRow
-                            key={file.path}
-                            file={file}
-                            strings={strings}
-                            selected={file.path === activeFile}
-                            onSelect={path => select("files", path)}
-                            onKey={onKey}
-                            {...(onOpenInFiles === undefined ? {} : { onOpenInFiles: openInFiles })}
-                          />
-                        ))}
-                  </div>
-                </div>
-              )}
+                </section>
+                <CompareResizeHandle
+                  width={leftWidth}
+                  storage={paneStorage}
+                  label={strings.resizeHint ?? "Resize the list"}
+                  onWidth={setLeftWidth}
+                />
+              </>
+            )}
+            {empty ? (
+              <StateBlock title={strings.noDifference} attribute="no-difference" />
+            ) : (
               <DetailPane
                 phase={detail}
                 strings={strings}
@@ -1364,8 +1685,8 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
                 {...(onOpenInFiles === undefined ? {} : { onOpenInFiles: openInFiles })}
                 onOpenInGit={openInGit}
               />
-            </div>
-          </>
+            )}
+          </div>
         ) : null}
       </div>
     );
