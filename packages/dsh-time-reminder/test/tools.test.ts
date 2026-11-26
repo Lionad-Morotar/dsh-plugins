@@ -92,11 +92,19 @@ const TWO_REMINDERS: readonly Reminder[] = [
   { id: "call-b", timeMs: 2_500, tip: "drink water", armedAt: 1_700_000_020_000 },
 ];
 
+/** One listener the plugin subscribed, in the order the host received them. */
+interface ListenerRegistration {
+  readonly event: string;
+  readonly listener: unknown;
+  readonly options?: { readonly prepend?: boolean };
+}
+
 /** The host seams `apply` reaches, captured instead of mocked. */
 interface FakeHost {
   readonly ctx: HostContextLike;
   readonly tools: ToolDefinitionLike[];
   readonly labels: string[];
+  readonly listeners: ListenerRegistration[];
   readonly projection: () => ProjectionDefinition | undefined;
 }
 
@@ -104,6 +112,7 @@ interface FakeHost {
 function createFakeHost(state: ReminderState = createReminderState()): FakeHost {
   const tools: ToolDefinitionLike[] = [];
   const labels: string[] = [];
+  const listeners: ListenerRegistration[] = [];
   let definition: ProjectionDefinition | undefined;
   const ctx: HostContextLike = {
     sessionProjections: {
@@ -125,8 +134,12 @@ function createFakeHost(state: ReminderState = createReminderState()): FakeHost 
       labels.push(label);
       run();
     },
+    on(event, listener, options) {
+      listeners.push({ event, listener, options });
+      return () => {};
+    },
   };
-  return { ctx, tools, labels, projection: () => definition };
+  return { ctx, tools, labels, listeners, projection: () => definition };
 }
 
 describe("reminder tools", () => {
@@ -246,6 +259,15 @@ describe("plugin entry", () => {
     expect(host.projection()?.key).toBe("timeReminder");
     expect(host.tools.map((tool) => tool.name)).toEqual([SET_TOOL_NAME, LIST_TOOL_NAME, CANCEL_TOOL_NAME]);
     expect(host.labels).toHaveLength(1);
+  });
+
+  it("subscribes to the pre-step hook, prepended, so a spent budget reaches the request", async () => {
+    const host = createFakeHost();
+    await apply(host.ctx);
+
+    expect(host.listeners).toHaveLength(1);
+    expect(host.listeners[0]?.event).toBe("agent/pre-step");
+    expect(host.listeners[0]?.options?.prepend).toBe(true);
   });
 
   it("wires the tools to the projection handle rather than to a table of its own", async () => {

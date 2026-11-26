@@ -544,7 +544,7 @@ async function apply(ctx, config) {
     () => registerTools(ctx, projection),
     "dsh-time-reminder: reminder tools"
   );
-  ctx.on?.(
+  ctx.on(
     "agent/pre-step",
     (event, next) => injectSpentReminders(event, next, { stateOf: (session) => projection.stateOf(session), retrigger }),
     { prepend: true }

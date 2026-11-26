@@ -105,11 +105,13 @@ export interface HostContextLike {
   /**
    * Pre-step hook registration.
    *
-   * Optional because this package describes its seams structurally and the tools
-   * half stands on its own: a context that does not prepare requests this way
-   * still gets the fold and the tools, and simply has nothing to inject into.
+   * Required rather than probed. The fold and the tools without the hook are a
+   * plugin that arms budgets nobody ever reads back: it would answer "armed"
+   * forever while never reminding anyone, and nothing would report the loss.
+   * Requiring it puts the surface in the same class as the `inject` services, so
+   * a host that lacks it fails `apply` rather than mounting half a plugin.
    */
-  readonly on?: (
+  readonly on: (
     event: "agent/pre-step",
     listener: PreStepListener,
     options?: { readonly prepend?: boolean },
@@ -259,6 +261,11 @@ async function injectSpentReminders(
 
 /**
  * Register the fold, the tools built on it, and the injection hook.
+ *
+ * All three are one feature: the hook is the only reader of the fold, so it is
+ * registered unconditionally instead of probed. A host that offers no
+ * `agent/pre-step` surface is missing a required dependency, and that fails this
+ * call rather than leaving a reminder plugin that never reminds.
  * @param ctx - host context carrying the seams.
  * @param config - optional plugin config.
  */
@@ -273,7 +280,7 @@ export async function apply(ctx: HostContextLike, config?: Config): Promise<void
   // Prepended for the same reason the host's own time context does it: the chain
   // runs `next()` first, so this listener appends its note after every other
   // hook's message and the reader sees the note immediately before the request.
-  ctx.on?.(
+  ctx.on(
     "agent/pre-step",
     (event, next) => injectSpentReminders(event, next, { stateOf: (session) => projection.stateOf(session), retrigger }),
     { prepend: true },
