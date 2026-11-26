@@ -42,6 +42,7 @@ import {
 } from "./model.ts";
 import { PANEL_COPY } from "./panel-tabs.tsx";
 import { consumeViewRequest, createPanelStack } from "./panels.ts";
+import { workingDirectoryPrefix } from "./open-path.ts";
 import { renderMarkdown } from "./markdown.ts";
 import {
   classifyPreviewFailure,
@@ -98,6 +99,84 @@ export interface ClientContextLike extends FilesContextLike, BridgeContextLike {
 
 /** Services this plugin waits for before applying. */
 export const inject = ["slots", "locale", "workbench", "remote"];
+
+/** The snapshot of the client session list the address repair reads. */
+interface SessionsSnapshotLike {
+  readonly byId?: Readonly<
+    Record<
+      string,
+      { readonly cwd?: string; readonly projectionValues?: Readonly<Record<string, unknown>> | undefined }
+    >
+  >;
+  readonly projectionsBySession?: Readonly<
+    Record<
+      string,
+      | {
+          readonly values?: Readonly<Record<string, unknown>> | undefined;
+          /** The cell is only the truth once its load settled. */
+          readonly state?: string;
+        }
+      | undefined
+    >
+  >;
+}
+
+/** The sessions service, as far as one working-directory read touches it. */
+interface SessionsFace {
+  readonly list?: { getSnapshot?(): SessionsSnapshotLike | undefined };
+}
+
+/**
+ * Read a service by name without letting an unmounted one throw.
+ * @param ctx - client context.
+ * @param name - service name.
+ * @returns the service, or undefined when this host has none.
+ */
+function readService(ctx: ClientContextLike, name: string): unknown {
+  try {
+    const reader = ctx as unknown as { get?(service: string): unknown };
+    if (typeof reader.get === "function") return reader.get(name);
+    return (ctx as unknown as Record<string, unknown>)[name];
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Spell one session's working directory from its workspace root.
+ *
+ * The workspace root is the session's `cwd` — what the host's file channel
+ * resolves relative paths against, and what the address grammar calls a
+ * workspace path. The working directory is the projection the chat link path
+ * composes against, so the two only differ on a session that moved into a
+ * worktree. It is read the way the sidebar reads its projections: the shared
+ * cell once its load settled, then the cached per-row block, and a shape that
+ * is absent in both reads as "nothing to strip" rather than throwing — this runs
+ * on the open path, and a half-populated snapshot must not turn one click into
+ * an error surface.
+ * @param ctx - the client context carrying the session list.
+ * @param sessionId - the session whose roots are read.
+ * @returns the prefix, or undefined when the session never left its root.
+ */
+export function createWorktreePrefixResolver(ctx: ClientContextLike) {
+  return (sessionId: string): string | undefined => {
+    const sessions = readService(ctx, "sessions") as SessionsFace | undefined;
+    const list = sessions?.list ?? (readService(ctx, "sessions.list") as SessionsFace["list"]);
+    try {
+      const snapshot = list?.getSnapshot?.();
+      const row = snapshot?.byId?.[sessionId];
+      const shared = snapshot?.projectionsBySession?.[sessionId];
+      const values = shared?.state === "ready" ? shared.values : row?.projectionValues;
+      const value = values?.workingDirectory;
+      return workingDirectoryPrefix(
+        typeof value === "string" ? value : undefined,
+        typeof row?.cwd === "string" ? row.cwd : undefined,
+      );
+    } catch {
+      return undefined;
+    }
+  };
+}
 
 /**
  * The host's active locale id.
@@ -322,6 +401,8 @@ export function apply(ctx: ClientContextLike): () => void {
     // A getter, not a snapshot: the inject path may register the source after
     // this view is built.
     referenceSourceAvailable: () => referenceSource.available,
+    // Read per open, because a session can move into a worktree mid-conversation.
+    worktreePrefix: createWorktreePrefixResolver(ctx),
   });
 
   // The address bridge hangs off the optional right sidebar; it registers

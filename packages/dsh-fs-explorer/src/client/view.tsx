@@ -86,6 +86,7 @@ import {
 import { readSidebarCollapsed, writeSidebarCollapsed } from "dsh-workbench-core/sidebar-collapse.ts";
 import { CloseConfirm, PanelEmpty, PanelTabs } from "./panel-tabs.tsx";
 import { closeBatch, consumeViewRequest, createPanelStackRegistry, panelKeyFor, panelTitle } from "./panels.ts";
+import { openPathCandidates, probeOpenPath } from "./open-path.ts";
 import type { QuoteRequest } from "./quote-surface.ts";
 import { createFsViewMemoryRegistry } from "./view-memory.ts";
 import type { PreviewScrollMemory } from "./preview-scroll.ts";
@@ -258,6 +259,16 @@ export interface ViewWiring {
    * finished wiring the source a moment later.
    */
   readonly referenceSourceAvailable?: () => boolean;
+  /**
+   * The prefix this session's working directory adds to a workspace path.
+   *
+   * A session may move into a worktree, and an open request composed against
+   * that directory arrives here spelled from the workspace root — the prefix
+   * twice. A resolver rather than a value because the move is a runtime event:
+   * a session that created its worktree after this view mounted still needs the
+   * repair.
+   */
+  readonly worktreePrefix?: (sessionId: string) => string | undefined;
 }
 
 /**
@@ -605,6 +616,7 @@ export function createFsExplorerView({
   fileReferences: resolveReferences,
   reference: resolveReference,
   referenceSourceAvailable,
+  worktreePrefix: resolveWorktreePrefix,
 }: ViewWiring) {
   // One registry per registered view: the host mounts and unmounts this
   // component on every view switch, while the factory itself lives on.
@@ -888,6 +900,14 @@ export function createFsExplorerView({
      * selected. So an absolute target asks the workspace channel where it
      * actually sits and accepts the relative answer; outside the workspace the
      * refusal leaves the path as written.
+     *
+     * A relative target in a worktree session gets the same treatment for the
+     * opposite reason: the chat link path composes it against the working
+     * directory and spells the result from the workspace root, so the prefix
+     * arrives twice. The written spelling is asked about first — a link authored
+     * *from* the working directory really does live there — and the root's own
+     * spelling is the fallback that turns that address back into the file the
+     * author linked.
      * @param path - the path the caller asked for.
      * @param line - first line to reveal.
      * @param absolute - whether the caller spelt a filesystem path.
@@ -896,24 +916,45 @@ export function createFsExplorerView({
      */
     const openRequest = useCallback(
       (path: string, line: number, absolute: boolean, revision?: string, lineEnd?: number): void => {
-        if (!absolute || revision !== undefined || sessionId === undefined || resolveWorkspace === undefined) {
+        if (revision !== undefined || sessionId === undefined || resolveWorkspace === undefined) {
           openResolved(path, line, absolute, revision, lineEnd);
           return;
         }
         const face = resolveWorkspace(sessionId);
-        void Promise.resolve(face.info(sessionId, path)).then(
-          outcome => {
-            const relative = outcome.ok ? outcome.info.relativePath : undefined;
-            if (relative === undefined) {
-              openResolved(path, line, absolute, revision, lineEnd);
-              return;
-            }
-            openResolved(relative, line, false, revision, lineEnd);
-          },
-          () => openResolved(path, line, absolute, revision, lineEnd),
+        if (absolute) {
+          void Promise.resolve(face.info(sessionId, path)).then(
+            outcome => {
+              const relative = outcome.ok ? outcome.info.relativePath : undefined;
+              if (relative === undefined) {
+                openResolved(path, line, absolute, revision, lineEnd);
+                return;
+              }
+              openResolved(relative, line, false, revision, lineEnd);
+            },
+            () => openResolved(path, line, absolute, revision, lineEnd),
+          );
+          return;
+        }
+        const candidates = openPathCandidates(path, resolveWorktreePrefix?.(sessionId));
+        if (candidates.length === 1) {
+          openResolved(path, line, false, revision, lineEnd);
+          return;
+        }
+        // A failed probe is not "the file is gone": the next candidate names a
+        // different path, so the walk stops rather than opening a guess.
+        const found = probeOpenPath(candidates, candidate =>
+          Promise.resolve(face.info(sessionId, candidate)).then(outcome => {
+            if (!outcome.ok) throw new Error(outcome.error.code);
+            if (!outcome.info.exists) return undefined;
+            return outcome.info.relativePath ?? candidate;
+          }),
+        );
+        void found.then(
+          resolved => openResolved(resolved ?? path, line, false, revision, lineEnd),
+          () => openResolved(path, line, false, revision, lineEnd),
         );
       },
-      [openResolved, resolveWorkspace, sessionId],
+      [openResolved, resolveWorkspace, resolveWorktreePrefix, sessionId],
     );
 
     /**
