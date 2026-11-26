@@ -16,6 +16,8 @@
  */
 import { describe, expect, it, vi } from "vitest";
 
+import { SERVICE_POLL_MS, SERVICE_WAIT_MS } from "../src/host/service-probe.ts";
+
 import {
   SET_EFFORT_TOOL_NAME,
   createSetEffortTool,
@@ -522,17 +524,34 @@ describe("registerReasoningEffortTool", () => {
     };
   }
 
-  it("registers the tool once when inject hands back both services", async () => {
+  /**
+   * A host ctx whose effects run immediately, as cordis does during setup.
+   *
+   * The services are read through `get` on every call, so a case can put one in
+   * place later and let the poll find it.
+   */
+  function hostCtx(services: Record<string, unknown>): {
+    ctx: { effect: (callback: () => unknown) => unknown; get: (name: string) => unknown };
+    disposers: (() => void)[];
+  } {
+    const disposers: (() => void)[] = [];
+    return {
+      ctx: {
+        effect: (callback: () => unknown) => {
+          const result = callback();
+          if (typeof result === "function") disposers.push(result as () => void);
+          return result;
+        },
+        get: (name: string) => services[name],
+      },
+      disposers,
+    };
+  }
+
+  it("registers the tool once when get answers both services", async () => {
     const { registerReasoningEffortTool } = await import("../src/index.ts");
     const { tools, registered } = stubTools();
-    const llm = ladderLlm();
-    const ctx = {
-      effect: () => undefined,
-      inject: (_deps: readonly string[], callback: (scope: unknown) => void) => {
-        callback({ tools, llm });
-        return () => undefined;
-      },
-    };
+    const { ctx } = hostCtx({ tools, llm: ladderLlm() });
 
     registerReasoningEffortTool(ctx as never);
 
@@ -544,44 +563,61 @@ describe("registerReasoningEffortTool", () => {
     expect(registered[0]?.description).toContain("prompt cache");
   });
 
-  it("stays quiet when the services never arrive", async () => {
-    const { registerReasoningEffortTool } = await import("../src/index.ts");
-    const { registered } = stubTools();
-    const ctx = {
-      effect: () => undefined,
-      inject: () => () => undefined,
-    };
+  it("waits for services that arrive after apply", async () => {
+    vi.useFakeTimers();
+    try {
+      const { registerReasoningEffortTool } = await import("../src/index.ts");
+      const { tools, registered } = stubTools();
+      const services: Record<string, unknown> = {};
+      const { ctx } = hostCtx(services);
 
-    expect(() => registerReasoningEffortTool(ctx as never)).not.toThrow();
-    expect(registered).toHaveLength(0);
+      registerReasoningEffortTool(ctx as never);
+      expect(registered).toHaveLength(0);
+
+      // `llm` lands first: half the pair is still not the tool.
+      services.tools = tools;
+      vi.advanceTimersByTime(SERVICE_POLL_MS * 2);
+      expect(registered).toHaveLength(0);
+
+      services.llm = ladderLlm();
+      vi.advanceTimersByTime(SERVICE_POLL_MS * 2);
+      expect(registered).toHaveLength(1);
+      expect(registered[0]?.name).toBe("set_reasoning_effort");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("registers through get on a host without inject", async () => {
+  it("registers through inject on a host without get", async () => {
     const { registerReasoningEffortTool } = await import("../src/index.ts");
     const { tools, registered } = stubTools();
-    const llm = ladderLlm();
     const ctx = {
-      effect: () => undefined,
-      get: (name: string) => (name === "tools" ? tools : name === "llm" ? llm : undefined),
+      effect: (callback: () => unknown) => callback(),
+      inject: (_deps: readonly string[], callback: (scope: unknown) => void) => {
+        callback({ tools, llm: ladderLlm() });
+        return () => undefined;
+      },
     };
 
     registerReasoningEffortTool(ctx as never);
 
     expect(registered).toHaveLength(1);
-    expect(registered[0]?.name).toBe("set_reasoning_effort");
   });
 
-  it("registers nothing when get is missing one of the two services", async () => {
-    const { registerReasoningEffortTool } = await import("../src/index.ts");
-    const { tools, registered } = stubTools();
-    const ctx = {
-      effect: () => undefined,
+  it("stays quiet when one of the two services never arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      const { registerReasoningEffortTool } = await import("../src/index.ts");
+      const { tools, registered } = stubTools();
       // `tools` is present and `llm` is not: the same registry object is handed
       // back so a registration would land in `registered` and fail the assertion.
-      get: (name: string) => (name === "tools" ? tools : undefined),
-    };
+      const { ctx } = hostCtx({ tools });
 
-    expect(() => registerReasoningEffortTool(ctx as never)).not.toThrow();
-    expect(registered).toHaveLength(0);
+      expect(() => registerReasoningEffortTool(ctx as never)).not.toThrow();
+      vi.advanceTimersByTime(SERVICE_WAIT_MS + SERVICE_POLL_MS);
+      expect(registered).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

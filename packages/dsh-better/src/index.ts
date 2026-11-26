@@ -37,6 +37,7 @@ import {
   type AttachmentHostFace,
 } from "./host/image-path-route.ts";
 import { registerImeRoute } from "./host/ime-route.ts";
+import { SERVICE_POLL_MS, SERVICE_WAIT_MS, whenService } from "./host/service-probe.ts";
 import {
   createInputMethodRound,
   IME_TOGGLE_TIMEOUT_MS,
@@ -69,6 +70,29 @@ interface HostContextLike {
   effect(callback: () => () => void, label?: string): void;
   inject?<T>(dependencies: readonly string[], callback: (scope: T) => void): () => void;
   get?(name: string): unknown;
+  logger?: { warn?(message: unknown): void };
+}
+
+/**
+ * Install one surface, keeping a failure local to that surface.
+ *
+ * `apply` is a single fiber, so an uncaught throw inside it does not degrade one
+ * feature — it marks the whole plugin failed and every other surface goes with it.
+ * The host's own contract makes that reachable: registering a route that already
+ * exists throws on purpose, and a reload can leave the previous generation's route
+ * behind. Losing the compaction count to a duplicate IME route would be an absurd
+ * trade, so each surface reports its own failure and the rest keep working.
+ * @param ctx - host context, for the warning sink.
+ * @param label - which surface failed, in the host's own words.
+ * @param install - the registration to attempt.
+ */
+function installSurface(ctx: HostContextLike, label: string, install: () => void): void {
+  try {
+    install();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    ctx.logger?.warn?.(`dsh-better: ${label} did not install: ${detail}`);
+  }
 }
 
 /** Structural slice of the `tools` registry this half calls. */
@@ -85,71 +109,96 @@ interface EffortScopeLike {
 /**
  * Register this package's projection units.
  *
- * Both units ride the same registry and the same soft probe, and each
- * registration is wrapped in its own `effect` on this plugin's fiber, so
- * unloading the plugin takes both keys back out of every snapshot instead of
- * leaving values no one maintains.
- * @param scope - scope carrying the registry.
+ * Both units ride the same registry, and each registration is wrapped in its own
+ * `effect` on this plugin's fiber, so unloading the plugin takes both keys back
+ * out of every snapshot instead of leaving values no one maintains.
+ *
+ * The registry hands back a callable disposer carrying promise members, which is
+ * exactly what `effect` wants: the unit enters the live drive synchronously and
+ * the same value releases it on teardown.
+ * @param ctx - host context owning the effect lifetime.
+ * @param registry - the projection registry.
  */
-function registerProjection(scope: ProjectionScopeLike): void {
-  scope.effect(
-    () => scope.sessionProjections.register(sessionCompactionProjection),
-    "dsh-better: sessionCompaction projection",
-  );
-  scope.effect(
-    () => scope.sessionProjections.register(sessionSkillUsageProjection),
-    "dsh-better: skillUsage projection",
-  );
+function registerProjection(ctx: HostContextLike, registry: ProjectionRegistryLike): void {
+  installSurface(ctx, "sessionCompaction projection", () => {
+    ctx.effect(
+      () => registry.register(sessionCompactionProjection),
+      "dsh-better: sessionCompaction projection",
+    );
+  });
+  installSurface(ctx, "skillUsage projection", () => {
+    ctx.effect(
+      () => registry.register(sessionSkillUsageProjection),
+      "dsh-better: skillUsage projection",
+    );
+  });
 }
 
 /**
  * Register the model-facing `set_reasoning_effort` tool.
  *
- * Registration is deliberately not wrapped in an `effect`: `tools.register`
- * already rides the fiber of the injected sub-plugin, so unloading the plugin
- * takes the tool back out on its own. The legacy `get` branch has no such fiber,
- * which is the one place a stale registration could outlive an unload — an
- * acceptable cost on a host old enough to predate `ctx.inject`, and much cheaper
- * than leaving the tool unregistered there.
- *
  * A host missing either service is left untouched rather than told about it: a
  * headless composition has no `llm`, and throwing would take the projections and
  * the whole browser half down with a tool that host could never have run.
+ *
+ * The wait is the same bounded `ctx.get` poll the projections and the routes use,
+ * and not a nested `ctx.inject`: a tool that silently never registers is
+ * indistinguishable from a model that never asks for it, which is the worst
+ * failure shape available here.
  * @param ctx - host context.
  */
 export function registerReasoningEffortTool(ctx: HostContextLike): void {
   const mount = (scope: EffortScopeLike): void => {
-    scope.tools.register(createSetEffortTool({ llm: scope.llm }));
+    ctx.effect(
+      () => scope.tools.register(createSetEffortTool({ llm: scope.llm })),
+      "dsh-better: set_reasoning_effort tool",
+    );
   };
 
-  if (typeof ctx.inject === "function") {
-    ctx.inject<EffortScopeLike>(["tools", "llm"], mount);
+  if (typeof ctx.get !== "function") {
+    // Hosts whose cordis predates `ctx.get` still have the nested-fiber form.
+    ctx.inject?.<EffortScopeLike>(["tools", "llm"], mount);
     return;
   }
 
-  const tools = ctx.get?.("tools") as ToolsFaceLike | undefined;
-  const llm = ctx.get?.("llm") as EffortLlmFace | undefined;
-  if (tools === undefined || tools === null || llm === undefined || llm === null) return;
-  mount({ tools, llm });
+  ctx.effect(
+    () =>
+      whenService<EffortScopeLike>(() => {
+        const tools = readService(ctx, "tools") as ToolsFaceLike | undefined;
+        const llm = readService(ctx, "llm") as EffortLlmFace | undefined;
+        if (tools === undefined || tools === null || llm === undefined || llm === null) return undefined;
+        return { tools, llm };
+      }, mount),
+    "dsh-better: tools/llm wait",
+  );
 }
 
 /**
  * Register the projection when the host has the seam.
+ *
+ * The registry is reached through `ctx.get` and a bounded wait rather than a
+ * nested `ctx.inject` fiber. Both spellings are optional access, but only one of
+ * them is the host's documented shape, and the nested fiber can stay pending
+ * without ever running its body — silently, since nothing awaits it. When that
+ * happens the count this package exists to show is simply never folded, and the
+ * persisted projection checkpoint drops its row on the next write, so the
+ * reading disappears for the whole session with no error anywhere.
  * @param ctx - host context.
  */
 export function apply(ctx: HostContextLike): void {
-  if (typeof ctx.inject === "function") {
-    ctx.inject<ProjectionScopeLike>(["sessionProjections"], registerProjection);
+  if (typeof ctx.get === "function") {
+    ctx.effect(
+      () =>
+        whenService<ProjectionRegistryLike>(
+          () => readService(ctx, "sessionProjections") as ProjectionRegistryLike | undefined,
+          registry => registerProjection(ctx, registry),
+        ),
+      "dsh-better: sessionProjections wait",
+    );
   } else {
-    // Hosts whose cordis predates `ctx.inject`: register directly when the service
-    // is already mounted, and give up quietly when it is not.
-    const registry = ctx.get?.("sessionProjections");
-    if (registry !== undefined && registry !== null) {
-      registerProjection({
-        sessionProjections: registry as ProjectionRegistryLike,
-        effect: (callback, label) => ctx.effect(callback, label),
-      });
-    }
+    ctx.inject?.<ProjectionScopeLike>(["sessionProjections"], scope =>
+      registerProjection(ctx, scope.sessionProjections),
+    );
   }
   registerSkillProfile(ctx);
   registerImagePath(ctx);
@@ -218,8 +267,8 @@ function readService(ctx: HostContextLike, name: string): unknown {
  * is the stop condition for a host that never grows one at all (headless): the
  * same numbers `dsh-arch` arrived at for the same seam.
  */
-export const WEB_SERVER_POLL_MS = 250;
-export const WEB_SERVER_WAIT_MS = 15000;
+export const WEB_SERVER_POLL_MS = SERVICE_POLL_MS;
+export const WEB_SERVER_WAIT_MS = SERVICE_WAIT_MS;
 
 /** What a `webServer` read may answer; the poll treats null as absent. */
 export type WebServerProbeRead = WebServerFace | null | undefined;
@@ -227,12 +276,8 @@ export type WebServerProbeRead = WebServerFace | null | undefined;
 /**
  * Call `mount` once `read` answers a web server, waiting a bounded time for it.
  *
- * The first read is synchronous, so a host that already has the service mounts in
- * the same turn with no timer at all. A host that never provides one stops after
- * {@link WEB_SERVER_WAIT_MS} and is left exactly as it was.
- *
- * A throwing read is treated as "not yet": the scope may not be composed, and
- * giving up on the first exception would lose the route for the whole session.
+ * A thin name for {@link whenService}: every seam in this package waits the same
+ * way, and the route probes read better spelled with what they are waiting for.
  * @param read - reads the service from the calling scope.
  * @param mount - installs the route; called at most once.
  * @returns a disposer that stops the wait, safe to call after a successful mount.
@@ -241,33 +286,7 @@ export function whenWebServer(
   read: () => WebServerProbeRead,
   mount: (webServer: WebServerFace) => void,
 ): () => void {
-  const attempt = (): WebServerFace | undefined => {
-    try {
-      const value = read();
-      return value === null ? undefined : value;
-    } catch {
-      return undefined;
-    }
-  };
-
-  const present = attempt();
-  if (present !== undefined) {
-    mount(present);
-    return () => undefined;
-  }
-
-  const startedAt = Date.now();
-  const timer = setInterval(() => {
-    const webServer = attempt();
-    if (webServer === undefined) {
-      if (Date.now() - startedAt >= WEB_SERVER_WAIT_MS) clearInterval(timer);
-      return;
-    }
-    clearInterval(timer);
-    mount(webServer);
-  }, WEB_SERVER_POLL_MS);
-
-  return () => clearInterval(timer);
+  return whenService(read, mount);
 }
 
 /**
@@ -428,17 +447,19 @@ async function readCatalogText(path: string): Promise<string | undefined> {
  */
 function registerSkillProfile(ctx: HostContextLike): void {
   const mount = (webServer: WebServerFace): void => {
-    ctx.effect(
-      () =>
-        registerSkillProfileRoutes(webServer, {
-          loadSkill: (name, cwd) => loadSkillProfile(ctx, name, cwd),
-          readSkillAt: (name, path) => readSkillProfileAt(name, path),
-          resolveCwd: sessionId => resolveSessionCwd(ctx, sessionId),
-          homeDir: () => homedir(),
-          readCatalogText,
-        }),
-      "dsh-better: skill profile route",
-    );
+    installSurface(ctx, "skill profile route", () => {
+      ctx.effect(
+        () =>
+          registerSkillProfileRoutes(webServer, {
+            loadSkill: (name, cwd) => loadSkillProfile(ctx, name, cwd),
+            readSkillAt: (name, path) => readSkillProfileAt(name, path),
+            resolveCwd: sessionId => resolveSessionCwd(ctx, sessionId),
+            homeDir: () => homedir(),
+            readCatalogText,
+          }),
+        "dsh-better: skill profile route",
+      );
+    });
   };
 
   // The poll rides this plugin's fiber, so unloading the plugin stops it even
@@ -461,13 +482,15 @@ function registerSkillProfile(ctx: HostContextLike): void {
  */
 function registerImagePath(ctx: HostContextLike): void {
   const mount = (webServer: WebServerFace): void => {
-    ctx.effect(
-      () =>
-        registerImagePathRoute(webServer, {
-          attachments: () => readService(ctx, "attachments") as AttachmentHostFace | undefined,
-        }),
-      "dsh-better: image path route",
-    );
+    installSurface(ctx, "image path route", () => {
+      ctx.effect(
+        () =>
+          registerImagePathRoute(webServer, {
+            attachments: () => readService(ctx, "attachments") as AttachmentHostFace | undefined,
+          }),
+        "dsh-better: image path route",
+      );
+    });
   };
 
   ctx.effect(
@@ -513,16 +536,19 @@ const imeRunner: ImeRunner = async (command, args) => {
  */
 function registerImeRound(ctx: HostContextLike): void {
   const mount = (webServer: WebServerFace): void => {
-    ctx.effect(() => {
-      const round = createInputMethodRound(imeRunner, process.platform);
-      const disposeRoute = registerImeRoute(webServer, { round });
-      const sweep = setInterval(() => void round.sweep(), 1000);
-      sweep.unref();
-      return () => {
-        clearInterval(sweep);
-        void round.end();
-      };
-    }, "dsh-better: ime round route");
+    installSurface(ctx, "ime round route", () => {
+      ctx.effect(() => {
+        const round = createInputMethodRound(imeRunner, process.platform);
+        const disposeRoute = registerImeRoute(webServer, { round });
+        const sweep = setInterval(() => void round.sweep(), 1000);
+        sweep.unref();
+        return () => {
+          clearInterval(sweep);
+          disposeRoute();
+          void round.end();
+        };
+      }, "dsh-better: ime round route");
+    });
   };
 
   ctx.effect(
