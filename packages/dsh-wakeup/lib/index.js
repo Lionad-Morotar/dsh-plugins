@@ -52,11 +52,14 @@ function resolveRoute(value) {
     return null;
   }
 }
-function buildMessage(text, source, meta) {
+function buildMessage(text, source, meta, marks) {
+  const mark = marks?.[source]?.trim();
   return {
     id: randomUUID(),
     role: "user",
-    content: [{ type: "text", text }],
+    content: [{ type: "text", text: mark ? `${mark}
+
+${text}` : text }],
     source: { kind: "wakeup", channel: source, ...meta ? { meta } : {} }
   };
 }
@@ -120,13 +123,38 @@ async function readSessionHeader(ctx, sessionId, signal) {
 async function readParentSessionId(ctx, sessionId, signal) {
   return (await readSessionHeader(ctx, sessionId, signal)).parentSession;
 }
+function presetSetup(ctx) {
+  const presets = readService(ctx, "agentPresets");
+  const mount = presets?.mount;
+  if (presets === void 0 || typeof mount !== "function") return void 0;
+  return async (agentCtx, agent) => {
+    const recorded = typeof presets.presetForSession === "function" ? presets.presetForSession(agent.session) : null;
+    const fallback = presets.defaultId;
+    const id = recorded ?? fallback;
+    if (typeof id !== "string" || id === "") return;
+    try {
+      await mount(agentCtx, id);
+    } catch (error) {
+      if (id !== fallback && typeof fallback === "string" && fallback !== "") {
+        await mount(agentCtx, fallback);
+        return;
+      }
+      throw error;
+    }
+  };
+}
 async function resumeAgent(ctx, sessionId, signal) {
   const agents = requireService(ctx, "agents");
   if (typeof agents.resume !== "function") {
     throw new Error(`session ${sessionId} is not running and the host cannot resume it`);
   }
+  const setup = presetSetup(ctx);
   try {
-    await agents.resume({ resumeSessionId: sessionId, signal });
+    await agents.resume({
+      resumeSessionId: sessionId,
+      signal,
+      ...setup === void 0 ? {} : { setup }
+    });
   } catch (error) {
     const raced = findLiveAgent(ctx, sessionId);
     if (raced !== null) return raced;
@@ -143,17 +171,18 @@ async function deliver(ctx, request, fallbackSource) {
   const text = String(request.text ?? "").trim();
   if (!text) throw new Error("text is required");
   const source = request.source ?? fallbackSource ?? "external";
+  const marks = request.marks;
   const targetId = request.sessionId ?? resolveRoute(request.routes?.[source]);
   if (targetId === null) {
     const agent = pickRunningAgent(requireService(ctx, "agents"));
     if (agent === null) throw new Error("no running session");
-    agent.steer(buildMessage(text, source, request.meta));
+    agent.steer(buildMessage(text, source, request.meta, marks));
     return { sessionId: agent.id, via: "steer" };
   }
   const signal = AbortSignal.timeout(WAKE_TIMEOUT_MS);
   const live = findLiveAgent(ctx, targetId);
   if (live !== null) {
-    live.steer(buildMessage(text, source, request.meta));
+    live.steer(buildMessage(text, source, request.meta, marks));
     return { sessionId: targetId, via: "steer" };
   }
   const parentId = await readParentSessionId(ctx, targetId, signal);
@@ -183,7 +212,7 @@ async function deliver(ctx, request, fallbackSource) {
     );
   }
   const resumed = await resumeAgent(ctx, targetId, signal);
-  resumed.steer(buildMessage(text, source, request.meta));
+  resumed.steer(buildMessage(text, source, request.meta, marks));
   return { sessionId: targetId, via: "root-resume" };
 }
 async function probeTarget(ctx, source, configured, signal) {
@@ -293,6 +322,7 @@ function apply(ctx, config = {}) {
   const token = typeof config.token === "string" && config.token.length > 0 ? config.token : null;
   const auth = (req) => token === null || req.headers?.authorization === `Bearer ${token}`;
   const routes = config.routes && typeof config.routes === "object" ? config.routes : {};
+  const marks = config.marks && typeof config.marks === "object" ? config.marks : {};
   function sendJson(res, status, body) {
     res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
     res.end(JSON.stringify(body));
@@ -307,9 +337,15 @@ function apply(ctx, config = {}) {
     }
     return Buffer.concat(chunks).toString("utf8");
   }
-  const deliverOnce = (request, source) => deliver(ctx, routes ? { ...request, routes } : request, source);
+  const inject2 = (request) => {
+    const merged = { ...request };
+    if (routes) merged.routes = { ...routes, ...request.routes };
+    if (marks) merged.marks = { ...marks, ...request.marks };
+    return merged;
+  };
+  const deliverOnce = (request, source) => deliver(ctx, inject2(request), source);
   whenWebServer(ctx, (_ready, webServer) => {
-    webServer.register({
+    const unregister = webServer.register({
       kind: "prefix",
       path: ROUTE_PREFIX,
       handler: async (req, res) => {
@@ -344,6 +380,7 @@ function apply(ctx, config = {}) {
         }
       }
     });
+    if (typeof ctx.effect === "function" && typeof unregister === "function") ctx.effect(() => unregister);
     console.info(
       `[dsh-wakeup] listening on ${ROUTE_PREFIX}${token === null ? " (no token)" : " (token required)"}; status ${STATUS_PATH}`
     );

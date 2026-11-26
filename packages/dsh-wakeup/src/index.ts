@@ -26,6 +26,14 @@ export interface Config {
   watchDir?: string
   /** source → sessionId（可用 `@file:<path>` 间接寻址）；缺省投递到最近活跃根会话 */
   routes?: Record<string, string>
+  /**
+   * 需要标注来源的 channel → 标记文案。命中的投递在正文最前面加一行标记。
+   *
+   * 为什么要有：被投递方看到的消息与用户亲手打的字在形态上完全一致，于是「另一个
+   * agent 请求代发」会被读成「用户让我做」。261126 那天 Router 就是用这种方式让编排者
+   * 转发了它自己刚做完的设备改动，全程没人发现那是它说的。标记把这次误读变成不可能。
+   */
+  marks?: Record<string, string>
 }
 
 export interface WakeupRequest {
@@ -35,6 +43,8 @@ export interface WakeupRequest {
   meta?: Record<string, unknown>
   /** source → sessionId，由插件配置注入，调用方可省略 */
   routes?: Record<string, string>
+  /** channel → 来源标记，由插件配置注入，调用方可省略 */
+  marks?: Record<string, string>
 }
 
 /** 一次投递实际走通的路径：直接插话、subagent 冷恢复、或按 id 恢复根会话。 */
@@ -91,10 +101,23 @@ interface AgentLike {
   steer(message: unknown): void
 }
 
+interface AgentPresetServiceLike {
+  /** 当前 profile 的新会话默认预设（settings.selectedDefault ?? patch.default）。 */
+  defaultId?: string
+  /** 会话日志投影里的预设，含 header.agentPreset 与 agent-preset/selected。 */
+  presetForSession?(session: unknown): string | null
+  /** 在未发布 agent 的 setup 作用域里挂载预设组合。 */
+  mount?(agentCtx: unknown, id?: string): Promise<unknown>
+}
+
+interface AgentSetupLike {
+  (agentCtx: unknown, agent: AgentLike): void | Promise<void>
+}
+
 interface AgentsLike {
   list(): AgentLike[]
   get?(id: string): AgentLike | undefined
-  resume?(options: { resumeSessionId: string; signal?: AbortSignal }): Promise<unknown>
+  resume?(options: { resumeSessionId: string; signal?: AbortSignal; setup?: AgentSetupLike }): Promise<unknown>
 }
 
 interface SessionObservation {
@@ -120,7 +143,7 @@ interface SubagentsLike {
 }
 
 interface WebServerLike {
-  register(route: { kind: "prefix"; path: string; handler: (req: any, res: any) => Promise<void> }): unknown
+  register(route: { kind: "prefix"; path: string; handler: (req: any, res: any) => Promise<void> }): () => void
 }
 
 interface ContextLike {
@@ -196,11 +219,17 @@ function resolveRoute(value: unknown): string | null {
   }
 }
 
-function buildMessage(text: string, source: string, meta?: Record<string, unknown>): unknown {
+function buildMessage(
+  text: string,
+  source: string,
+  meta?: Record<string, unknown>,
+  marks?: Record<string, string>,
+): unknown {
+  const mark = marks?.[source]?.trim()
   return {
     id: randomUUID(),
     role: "user",
-    content: [{ type: "text", text }],
+    content: [{ type: "text", text: mark ? `${mark}\n\n${text}` : text }],
     source: { kind: "wakeup", channel: source, ...(meta ? { meta } : {}) },
   }
 }
@@ -287,14 +316,52 @@ async function readParentSessionId(
   return (await readSessionHeader(ctx, sessionId, signal)).parentSession
 }
 
+/**
+ * 冷恢复时重挂 agent preset。
+ *
+ * desktop/web 的顶层工具行被 web patch 禁用（`dsh-web-app/cordis.patch.yml`
+ * 的 `tool-bash` / `tool-fs` / `tool-subagent-control` 等），工具面完全由
+ * agent preset 子树提供。宿主 api-session-controller 的 resume 会在 setup 里
+ * 调 composeAgent；本插件直接调 `agents.resume` 时没有 setup，恢复出来的
+ * agent 就只剩 profile 插件工具（Router 的 `list_agents` / `subagent` 消失即此）。
+ */
+function presetSetup(ctx: ContextLike): AgentSetupLike | undefined {
+  const presets = readService<AgentPresetServiceLike>(ctx, "agentPresets")
+  const mount = presets?.mount
+  if (presets === undefined || typeof mount !== "function") return undefined
+  return async (agentCtx, agent) => {
+    const recorded = typeof presets.presetForSession === "function"
+      ? presets.presetForSession(agent.session)
+      : null
+    const fallback = presets.defaultId
+    const id = recorded ?? fallback
+    if (typeof id !== "string" || id === "") return
+    try {
+      await mount(agentCtx, id)
+    } catch (error) {
+      // 记录过的预设可能已被删除/改名；退回 profile 默认，别让整条唤醒失败。
+      if (id !== fallback && typeof fallback === "string" && fallback !== "") {
+        await mount(agentCtx, fallback)
+        return
+      }
+      throw error
+    }
+  }
+}
+
 /** 按 id 恢复一个会话为活 agent（普通根会话走这条；subagent 会话不该走）。 */
 async function resumeAgent(ctx: ContextLike, sessionId: string, signal: AbortSignal): Promise<AgentLike> {
   const agents = requireService<AgentsLike>(ctx, "agents")
   if (typeof agents.resume !== "function") {
     throw new Error(`session ${sessionId} is not running and the host cannot resume it`)
   }
+  const setup = presetSetup(ctx)
   try {
-    await agents.resume({ resumeSessionId: sessionId, signal })
+    await agents.resume({
+      resumeSessionId: sessionId,
+      signal,
+      ...(setup === undefined ? {} : { setup }),
+    })
   } catch (error) {
     // 并发恢复时另一条路径可能已经发布成功，以注册表为准
     const raced = findLiveAgent(ctx, sessionId)
@@ -324,12 +391,13 @@ export async function deliver(
   const text = String(request.text ?? "").trim()
   if (!text) throw new Error("text is required")
   const source = request.source ?? fallbackSource ?? "external"
+  const marks = request.marks
   const targetId = request.sessionId ?? resolveRoute(request.routes?.[source])
 
   if (targetId === null) {
     const agent = pickRunningAgent(requireService<AgentsLike>(ctx, "agents"))
     if (agent === null) throw new Error("no running session")
-    agent.steer(buildMessage(text, source, request.meta))
+    agent.steer(buildMessage(text, source, request.meta, marks))
     return { sessionId: agent.id, via: "steer" }
   }
 
@@ -338,7 +406,7 @@ export async function deliver(
   // 活着的目标直接插话：idle 的 agent 自带 wakeDriver，不需要额外唤醒
   const live = findLiveAgent(ctx, targetId)
   if (live !== null) {
-    live.steer(buildMessage(text, source, request.meta))
+    live.steer(buildMessage(text, source, request.meta, marks))
     return { sessionId: targetId, via: "steer" }
   }
 
@@ -378,7 +446,7 @@ export async function deliver(
 
   // 没有父会话（普通根会话冷态）：按 id 恢复再插话
   const resumed = await resumeAgent(ctx, targetId, signal)
-  resumed.steer(buildMessage(text, source, request.meta))
+  resumed.steer(buildMessage(text, source, request.meta, marks))
   return { sessionId: targetId, via: "root-resume" }
 }
 
@@ -517,6 +585,7 @@ export function apply(ctx: ContextLike, config: Config = {}): void {
   const token = typeof config.token === "string" && config.token.length > 0 ? config.token : null
   const auth = (req: any) => token === null || req.headers?.authorization === `Bearer ${token}`
   const routes: Record<string, string> = config.routes && typeof config.routes === "object" ? config.routes : {}
+  const marks: Record<string, string> = config.marks && typeof config.marks === "object" ? config.marks : {}
 
   function sendJson(res: any, status: number, body: unknown): void {
     res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" })
@@ -534,12 +603,17 @@ export function apply(ctx: ContextLike, config: Config = {}): void {
     return Buffer.concat(chunks).toString("utf8")
   }
 
-  const deliverOnce = (request: WakeupRequest, source: string) =>
-    deliver(ctx, routes ? { ...request, routes } : request, source)
+  const inject = (request: WakeupRequest): WakeupRequest => {
+    const merged: WakeupRequest = { ...request }
+    if (routes) merged.routes = { ...routes, ...request.routes }
+    if (marks) merged.marks = { ...marks, ...request.marks }
+    return merged
+  }
+  const deliverOnce = (request: WakeupRequest, source: string) => deliver(ctx, inject(request), source)
 
   // ── 接入面 1：HTTP ────────────────────────────────────────────────
   whenWebServer(ctx, (_ready, webServer) => {
-    webServer.register({
+    const unregister = webServer.register({
       kind: "prefix",
       path: ROUTE_PREFIX,
       handler: async (req, res) => {
@@ -575,6 +649,9 @@ export function apply(ctx: ContextLike, config: Config = {}): void {
         }
       },
     })
+    // 路由必须随插件 fiber 一起卸载：宿主热重载同一插件时，旧 handler 留在
+    // webServer 的 prefix 表里会让新实例报 duplicate prefix route。
+    if (typeof ctx.effect === "function" && typeof unregister === "function") ctx.effect(() => unregister)
     console.info(
       `[dsh-wakeup] listening on ${ROUTE_PREFIX}${token === null ? " (no token)" : " (token required)"}` +
         `; status ${STATUS_PATH}`,
