@@ -1,6 +1,6 @@
 # 页面与入口清单
 
-<!-- refreshed: 261113 -->
+<!-- refreshed: 261126 -->
 
 数据来源：本仓没有前端路由体系（web 客户端半边以 ModuleLoader 工厂挂载，不是页面路由），页面族不适用；命令族取自根 `package.json` 的 scripts 与各包各自的 scripts，静态提取。另附两张本仓真正对外的入口表：插件挂载入口（profile 里的 Loader row 由哪个 patch 文件提供、带哪份清单）与客户端半边入口（`src/client/entry.ts` 对应哪个产物、注册在哪个 slot，文件面板的地址桥另列两条登记）。市场分发产物（`market/`）单列一节，它是本仓对外承诺安装形态的那一面。
 
@@ -40,7 +40,7 @@
 
 ## 插件挂载入口
 
-本仓的对外入口不是路由也不是子命令，而是 profile 里的一条 Loader row：`cordis.patch.yml` 以 `insert` 方式注入，`id` 为短名、`name` 为包名。`ascii-rest-scenes` 没有被依赖以外的入口（`exports` 指向源码，被皮肤以 `workspace:*` 消费，没有 Loader row、没有产物）。`dsh-preview-viewers` 同样没有 Loader row：源码包，被 `dsh-preview-more` 与 `dsh-fs-explorer` 以 `workspace:*` 消费，产物落在两个消费者的 `lib/` 里。
+本仓的对外入口不是路由也不是子命令，而是 profile 里的一条 Loader row：`cordis.patch.yml` 以 `insert` 方式注入，`id` 为短名、`name` 为包名。没有 Loader row 的有六个，全是源码包：`ascii-rest-scenes` 只被皮肤以 `workspace:*` 依赖（`exports` 指向源码，没有产物）、`dsh-preview-viewers` 被 `dsh-preview-more` 与 `dsh-fs-explorer` 消费、`dsh-fs-address` 被文件面板与右侧栏预览消费、`dsh-resize` 被六个消费包打包、`dsh-text-highlight` 与 `dsh-text-languages` 被文件面板与评审视图打包；它们的产物一律落在消费包的 `lib/` 里。有 Loader row 的是 30 个包（本仓 29 个，加 submodule `dsh-jump` 自带的一条）。
 
 | 包 | Loader row `id` | `name` | patch 文件 | 附加清单 |
 | -- | ---------------- | ------ | ---------- | -------- |
@@ -66,10 +66,18 @@
 | `dsh-testboard` | `testboard` | `dsh-testboard` | `packages/dsh-testboard/cordis.patch.yml` | 无；宿主半为空壳，功能全在客户端半边，`dsh.client.inject: []`，会话顶栏 `conversation.view` 挂「测试」标签 |
 | `dsh-review-map` | `review-map` | `dsh-review-map` | `packages/dsh-review-map/cordis.patch.yml` | 无；宿主半注册 `/review-map/api` 三条只读路由（`state` 出仓库名、HEAD、范围与变更清单，`diff` 出单文件详情，`index` 出结构索引），`inject = ["subprocess", "sessions", "sessionPersistence"]`，`webServer` 不写进 inject 而是经 `ctx.get` 轮询（250ms、15s 上限），`dsh.client.inject: ["dsh-workbench-core"]`，会话顶栏 `conversation.view` 挂「评审」标签 |
 | `dsh-pr-explorer` | `pr-explorer` | `dsh-pr-explorer` | `packages/dsh-pr-explorer/cordis.patch.yml` | 无；宿主半注册 `/pr-explorer/api` 三条只读路由（`refs` 出分支/远端/tag 清单与默认基线，`compare` 出 pin 住的三点范围加提交列表与变更文件，`diff` 出单文件详情），`inject = ["subprocess", "sessions", "sessionPersistence"]`，`webServer` 经 `ctx.get` 轮询（250ms、15s 上限），`dsh.client.inject: ["dsh-workbench-core"]`，会话顶栏 `conversation.view` 挂「PR」标签 |
+| `dsh-chat-search` | `chat-search` | `dsh-chat-search` | `packages/dsh-chat-search/cordis.patch.yml` | 无；宿主半注册 `/chat-search/api/search` 一条只读路由（全会话正则扫描，双预算与 `stopReason`），软探测 `sessionQuery` 与 `webServer`；客户端半 `dsh.client.inject: []`，面板经快捷键与 `conversation.session.header.utilities` 打开 |
+| `dsh-session-activity` | `session-activity` | `dsh-session-activity` | `packages/dsh-session-activity/cordis.patch.yml` | 无；宿主半只注册 `sessionActivity` projection（按提交事件折叠真实最后活动时刻），客户端半按行 CSS 着色，不注册 slot |
+| `dsh-fs-markdown` | `fs-markdown` | `dsh-fs-markdown` | `packages/dsh-fs-markdown/cordis.patch.yml` | 无；`dsh.client.inject: ["dsh-fs-explorer"]`，客户端半向文件面板的渲染器注册表贡献 `markdown` 与 `text-editor` 两条，因此与 Loader 行顺序无关 |
+| `dsh-repo-tasks` | `repo-tasks` | `dsh-repo-tasks` | `packages/dsh-repo-tasks/cordis.patch.yml` | 无；宿主半托管脚本进程并注册五条 `/repo-tasks/api/{scripts,roster,start,stop,output}`，客户端半占会话顶栏 `conversation.session.header.actions`（order 30） |
+| `dsh-pr-review` | `pr-review` | `dsh-pr-review` | `packages/dsh-pr-review/cordis.patch.yml` | 无；宿主半持代码托管数据层与凭证读取（`/pr-review/api` 前缀），客户端半 `dsh.client.inject: ["dsh-workbench-core"]`，会话顶栏 `conversation.view` 挂「Gitee PR」标签并自带未读角标 |
+| `dsh-archive-landing` | `archive-landing` | `dsh-archive-landing` | `packages/dsh-archive-landing/cordis.patch.yml` | 无；宿主行只为让 bundle 有 Loader 入口，归档后的落点策略全在浏览器半、不持宿主状态 |
+| `dsh-blank-new-chat` | `blank-new-chat` | `dsh-blank-new-chat` | `packages/dsh-blank-new-chat/cordis.patch.yml` | 无；客户端半在 `conversation.hero.frame` 激活合成的视图 target，让空白会话按 active 渲染 |
+| `dsh-wakeup` | `wakeup` | `dsh-wakeup` | `packages/dsh-wakeup/cordis.patch.yml` | 无；仅宿主侧：`POST /wakeup/api` 投递用户消息、`GET /wakeup/api/status` 只读自检，另可配 watch 目录 |
 
 ## 客户端半边入口
 
-多数包有客户端半边，产物一律由 `exports["./client"]` 指向 `lib/client.js`，顶层包进 `window.__ModuleLoader__.load({id, factory})`。注册位置是宿主派生的 slot，不是页面路由。
+多数包有客户端半边（`exports["./client"]` 共 28 个，含 submodule `dsh-jump`），产物一律指向 `lib/client.js`，顶层包进 `window.__ModuleLoader__.load({id, factory})`。注册位置是宿主派生的 slot，不是页面路由。
 
 | 包 | 源码入口 | 产物 | 注册位置 |
 | -- | -------- | ---- | -------- |
@@ -94,13 +102,19 @@
 | `dsh-testboard` | `src/client/entry.ts` | `lib/client.js` + `lib/client.snapshot.js` | `slots.register({ name: "conversation.view", id: "testboard", order: 130 })` 会话标签（架构 120 之后）；`inject = ["slots", "locale"]`；快照在懒 chunk（`lib/client.snapshot.js`）里，首次打开标签经 `require.async` 拉取，启动包不含快照字段；宿主半 `lib/index.js` 为空壳 |
 | `dsh-review-map` | `src/client/entry.ts` | `lib/client.js` + `lib/client.highlight.js` + 14 个 `lib/client.lang-<block>.js` | `slots.register({ name: "conversation.view", id: "review-map", order: 140 })` 会话标签（测试 130 之后）；`inject = ["slots", "locale", "workbench"]`；启动包 48KB（预算 50KB），语言目录与路由在 `client.highlight.js`（25.4KB raw / 7KB gzip）里、语法按块懒加载（块入口来自 `dsh-text-highlight`）；数据走同源相对的 `/review-map/api/{state,diff,index}`；清单是一个 tab 停靠点（roving tabindex），`Enter`/`Space` 开详情、`Esc` 关、上下键移动选中；diff 行内 span 由共享包的行级 tokenizer 产出 |
 | `dsh-pr-explorer` | `src/client/entry.ts` | `lib/client.js` | `slots.register({ name: "conversation.view", id: "pr-explorer", order: 115 })` 会话标签（Git 110 之后、架构 120 之前）；`inject = ["slots", "locale"]`，`workbench` 走可选读；无懒 chunk，启动包 37KB（预算 48KB）；数据走同源相对的 `/pr-explorer/api/{refs,compare,diff}`；清单是一个 tab 停靠点（roving tabindex），上下键与 PageUp/PageDown 移动、Enter 打开；三向联动经 workbench：消费 `compare:<x>:<y>` focus，用 `path:<path>` 跳文件面板、`commit:<hash>` 跳 Git 面板 |
-| `dsh-chat-search` | `chat-search` | `dsh-chat-search` | `packages/dsh-chat-search/cordis.patch.yml` | 无；locale 走 `meta`。宿主半注册 `/chat-search/api/search` 一条只读路由（全会话正则扫描，双预算与 `stopReason`），软探测 `sessionQuery` 与 `webServer`；客户端半快捷键 `chat-search.open`（六 profile 均 `primary+F`）与会话头 `conversation.session.header.utilities` 触发按钮（order 80） |
+| `dsh-chat-search` | `src/client/entry.ts` | `lib/client.js` + `lib/index.js` | 不注册 slot 面板之外的入口：快捷键 `chat-search.open`（六 profile 均 `primary+F`）与会话头 `conversation.session.header.utilities` 触发按钮（order 80）打开面板；正文高亮走 `conversation.chat.flow` 的装饰层而不是插槽行；`inject = ["slots", "locale", "sessions"]`，宿主缺 `/chat-search/api/search` 时不出现 |
+| `dsh-session-activity` | `src/client/entry.ts` | `lib/client.js` | 不注册 slot：读 `sessionActivity` 投影后按会话行/工作区行写逐行 CSS（`data-row-key` 上着色、工作区标题加粗），标题文字不动 |
+| `dsh-fs-markdown` | `src/client/entry.ts` | `lib/client.js` + `lib/client.editor.js` + 四个 `lib/client.editor-langs-<block>.js` | 不注册 slot：向文件面板的渲染器注册表贡献 `markdown`（priority 10，`.md` / `.markdown`）与 `text-editor`（priority 5，其余可写文本），经 `dsh.client.inject: ["dsh-fs-explorer"]` 等面板起来再挂；语法块按批量四个懒 chunk，未就绪渲染只读占位 |
+| `dsh-pr-review` | `src/client/entry.ts` | `lib/client.js` | `slots.register({ name: "conversation.view", id: "pr-review" })` 会话标签（自带未读角标）；`inject = ["slots", "locale", "workbench"]`，数据走同源相对的 `/pr-review/api` |
+| `dsh-repo-tasks` | `src/client/index.ts` | `lib/client.js` | `conversation.session.header.actions` 注册 `id: repo-tasks`、order 30 的顶栏 action（会话顶栏动作表另列）；`inject` 声明 `@deepseek-ai/dsh-client-ui-primitives` 等三个宿主包，数据全走 `/repo-tasks/api/*` |
+| `dsh-blank-new-chat` | `src/client/entry.tsx` | `lib/client.js` | `conversation.hero.frame` 注册一个合成视图 target（`isActive` 恒真、无数据），激活一次后宿主按 active 渲染该会话；不注册设置面与快捷键 |
+| `dsh-archive-landing` | `src/client/entry.ts` | `lib/client.js` + `lib/index.js` | 不注册 slot：订阅归档集变化，取 sidebar 实际绘制的行顺序算出相邻会话，等宿主清空主视图后经 workspace 导航切过去 |
 
 宿主 0.2.2 的共享菜单另有两个 keyed slot：`contextMenu.content` 是菜单的内容槽（`scope: root`，按 target 的 kind 取 key，宿主菜单覆盖层负责渲染），本仓不注册它——工作区菜单走 `ctx.contextMenus.register` 的数据动作；`contextMenu.icon` 是内联的图标槽，动作按 `icon.key` 取，`dsh-workspace-open-local` 注册 `open-local.application`。
 
-### 引用 source（四包，`@` 触发）
+### 引用 source（五包，`@` 触发）
 
-四个包各注册一个 `inputTriggers` source，只做发送时的身份：`candidates()` 恒返回空数组，因此不参与宿主的 `@` 菜单（那个菜单属于宿主的文件引用），也不占菜单行。发送时宿主按 source 名查 `codec.serialize`，查不到就拒绝发送并保留草稿，所以 chip 与 source 必须同包同版本发行。
+表中四个包各注册一个 `inputTriggers` source，只做发送时的身份：`candidates()` 恒返回空数组，因此不参与宿主的 `@` 菜单（那个菜单属于宿主的文件引用），也不占菜单行。发送时宿主按 source 名查 `codec.serialize`，查不到就拒绝发送并保留草稿，所以 chip 与 source 必须同包同版本发行。
 
 | 包 | source `name` | trigger | chip 的 `ref` | 模型文本 | `openReference` 点击 |
 | -- | ------------- | ------- | ------------- | -------- | -------------------- |
@@ -108,6 +122,8 @@
 | `dsh-fs-explorer` | `lionad.fs` | `@` | JSON：`path` / `label` / `kind` | `@<工作区相对路径>`，目录带尾斜杠；刻意复用宿主自己的文件引用语义 | `reveal:<工作区相对路径>`，切到文件视图并把树光标放到该行，目录同时展开且不开面板 |
 | `dsh-arch` | `lionad.arch` | `@` | JSON：`id` / `title` / `kind` / `technology` / `c4File` / `c4Line` / `codeFile` | `[arch element <id>] <title> · <kind> · <technology> · def <c4>:<行号> · code <代码文件>`，段按可用性取舍 | 按精确 label 点击「架构」tab 后按 id 选中元素，不在视口内时平移居中；已在该 tab 时只交付 id |
 | `dsh-jump` | `lionad.jump` | `@` | JSON：`tag` / `id` / `testId` / `classes` / `role` / `ariaLabel` / `text` | `[ui element] <tag> data-testid="…" id="…" role=… aria-label="…" class="…" text="…"` | 不切视图：按描述符在页面里反查 DOM，命中就滚动居中并聚焦 |
+
+第五个是 `dsh-better` 的 `lionad.image`（图片右键「引用路径」）：同样 `candidates()` 恒空、只做发送身份；chip 的 `ref` 记图片身份（绝对路径，附件对象另带摘要），模型文本给路径而不是图片字节；`openReference` 只在目标是带图片后缀的真实文件时打开，附件对象没有可预览后缀时返回 `false`，chip 保持惰性。
 
 四者的 `codec.serialize` 都从 chip 的 JSON `ref` 重建文本，解析失败回退 `[git commit <ref>]` / `@<ref>` / `[arch element <ref>]` / `[ui element <ref>]` 而不抛错：抛出会被宿主当成发送失败并保留草稿，一颗坏 chip 就会让整条草稿发不出去。写入通道四包同形：span 只取槽位 props 的 `captureInsertion()`，chip 走 `conversation.input.for(sessions.scope(id)).insertReference(...)`，失败换新 span 重试一次，再失败降级 `insertText(clipboardText)`。`inputTriggers` / `sessions` / `conversation` 全部软探测，缺任何一个只降级不报错。
 
