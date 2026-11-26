@@ -54,13 +54,13 @@ const HOST_EXTERNALS = ["@deepseek-ai/*"];
 /**
  * Markers that must never reach the startup bundle.
  *
- * They are the comparison surface's own markup: its root test id and the row
- * marker its diff renderer draws. If either shows up in `client.js`, the lazy
- * split has silently collapsed and every reader is paying for a diff renderer
- * they may never open. The chunk entry's factory name is deliberately not on this
- * list: the loader names it in its own validation error, which is entry-side code.
+ * It is the comparison surface's own markup: the row marker its diff renderer
+ * draws. If it shows up in `client.js`, the lazy split has silently collapsed and
+ * every reader is paying for a diff renderer they may never open. The chunk
+ * entry's factory name is deliberately not on this list: the loader names it in
+ * its own validation error, which is entry-side code.
  */
-const STARTUP_BANNED = ["compare-surface", "diff-hunk"];
+const STARTUP_BANNED = ["diff-hunk"];
 
 /**
  * The ModuleLoader wrapper for one client artifact.

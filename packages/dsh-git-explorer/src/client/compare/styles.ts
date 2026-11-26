@@ -219,10 +219,29 @@ const STYLESHEET = `[data-testid="git-compare"] {
 }
 
 /* File rows reuse the changes pane's row wholesale; only the extra action
-   column and the struck-through name are the comparison's own. */
+   column, the path's truncation order and the struck-through name are the
+   comparison's own. */
 [data-testid="git-compare"] .gx-file.gx-compare-file {
   grid-template-columns: calc(var(--gx-fs-code) * 1.4545) minmax(0, 1fr) auto auto;
 }
+/* The list column is far narrower than the changes pane, so the two-part path
+   has to give way from the left: the directory is what gets an ellipsis and the
+   file name never does. Truncating the tail instead would eat the one half that
+   identifies the row. */
+[data-testid="git-compare"] .gx-file-name {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+}
+[data-testid="git-compare"] .gx-file-name .gx-file-dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-right: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-testid="git-compare"] .gx-file-name [data-rm="path-name"] { flex: none; }
 [data-testid="git-compare"] .gx-compare-file[data-selected="true"] {
   background: var(--gx-active);
   box-shadow: inset 2px 0 0 var(--gx-accent);
@@ -389,6 +408,35 @@ const STYLESHEET = `[data-testid="git-compare"] {
   margin: 8px 10px;
   color: var(--gx-caption);
   font-size: calc(var(--gx-fs) * 0.7857);
+}
+
+/* Narrow windows stack the two columns, on the same 720px breakpoint the panel
+   stacks its own two columns at.
+   The block lives here rather than beside the panel's media query because the
+   rules it overrides are these declarations' neighbours: a bare
+   \`.gx-compare-body\` rule in the panel's sheet is outranked by the scoped
+   selector above whatever the source order, so the stacking would silently never
+   apply. The scoped selector below matches that specificity and wins on order,
+   the chunk's sheet being installed last. */
+@media (max-width: 720px) {
+  [data-testid="git-compare"] .gx-compare-body {
+    grid-template-columns: minmax(0, 1fr);
+    /* The list keeps a readable band and scrolls inside it; the reading column
+       takes the rest, which is what a diff needs at this width. */
+    grid-template-rows: minmax(120px, 38%) minmax(0, 1fr);
+  }
+  [data-testid="git-compare"] .gx-compare-body[data-sidebar="collapsed"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  /* A stacked pair has no vertical boundary to drag. */
+  [data-testid="git-compare"] .gx-pane-handle { display: none; }
+  /* The bar keeps one line. The two commit counts go first, because the file
+     count and the line totals are what the bar is read for. */
+  [data-testid="git-compare"] .gx-compare-reading [data-rm="ahead"],
+  [data-testid="git-compare"] .gx-compare-reading [data-rm="behind"],
+  [data-testid="git-compare"] .gx-compare-reading .gx-compare-dot { display: none; }
+  [data-testid="git-compare"] .gx-compare-select { max-width: 9em; }
 }
 
 `;

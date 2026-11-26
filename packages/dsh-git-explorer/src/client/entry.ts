@@ -106,6 +106,9 @@ export function createCompareStrings(t: Translate): CompareViewStrings {
     openInFiles: t("compare.openInFiles"),
     openInGit: t("compare.openInGit"),
     exit: t("compare.exit"),
+    // The comparison's divider is the panel's own width store, so it borrows the
+    // panel's hint rather than growing a second sentence for the same gesture.
+    resizeHint: t("pane.resizeHint"),
     errorNotARepo: t("compare.errorNotARepo"),
     errorInvalidRef: t("compare.errorInvalidRef"),
     errorNoMergeBase: t("compare.errorNoMergeBase"),

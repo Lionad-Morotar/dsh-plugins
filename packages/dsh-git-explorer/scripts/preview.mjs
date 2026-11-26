@@ -808,8 +808,9 @@ body {
   display: flex;
   flex-direction: column;
   gap: 32px;
-  width: 1180px;
-  max-width: calc(100vw - 48px);
+  /* The stage follows the viewport so a 700px window really is narrow: media
+     queries answer to the viewport, not to a container. */
+  width: min(1180px, 100vw - 48px);
   margin: 0 auto;
   padding: 28px 0 44px;
 }
