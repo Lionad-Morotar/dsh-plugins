@@ -1,0 +1,66 @@
+# 文档索引
+
+本目录收过程材料（方案、验证、证据、评审、思考）与少量对外材料。`AGENTS.md` 回答「项目现在是什么」，本文件回答「这些材料各自在讲哪一件事、哪些随仓分发」。
+
+新增入库文档时在本文件登记一行，否则 `verify-docs-index` 会把它算成孤儿；本地材料不必登记。
+
+## 入库文档
+
+跟踪进版本库的 18 篇 Markdown 与它们的附图、测量脚本。按分区排列，组内按日期或字母序。
+
+### 北极星
+
+| 文档 | 主题 |
+| --- | --- |
+| [polaris.md](./polaris.md) | 北极星目标与达标口径：北极星循环照着它分解 epic |
+| [polaris-blueprints/workbench.md](./polaris-blueprints/workbench.md) | Epic 蓝图：工作台三件套（修订 2） |
+| [epic-reports/261029/workbench.md](./epic-reports/261029/workbench.md) | Epic 报告：工作台三件套的收口读数 |
+
+### 雾区判决（spikes）
+
+实现前先把不确定点压成判决，落在这里的是四条结论与它们的判决依据。
+
+| 文档 | 主题 |
+| --- | --- |
+| [spikes/261029/composer-overlay.md](./spikes/261029/composer-overlay.md) | composer overlay 高度（F3） |
+| [spikes/261029/cross-package-require.md](./spikes/261029/cross-package-require.md) | 跨包客户端 require（F1） |
+| [spikes/261029/keymap-delivery.md](./spikes/261029/keymap-delivery.md) | Web 端按键投递（F4） |
+| [spikes/261029/terminal-lifecycle.md](./spikes/261029/terminal-lifecycle.md) | 终端生命周期（F2） |
+
+### 验证与证据
+
+真机验收记录与截图证据：读的是「当时实测到了什么」，不是「设计应该怎样」。
+
+| 文档 | 主题 |
+| --- | --- |
+| [verify/261028/better-effort-trigger.md](./verify/261028/better-effort-trigger.md) | dsh-better：推理等级与触发器入口 |
+| [verify/261028/better-model-search.md](./verify/261028/better-model-search.md) | dsh-better：`/model` 按供应商搜索 |
+| [verify/261028/preview-more-gui.md](./verify/261028/preview-more-gui.md) | dsh-preview-more 真实浏览器验收 |
+| [verify/261029/more-config-host-chain.md](./verify/261029/more-config-host-chain.md) | dsh-more-config：宿主写链路 |
+| [evidence/261031/session-activity/README.md](./evidence/261031/session-activity/README.md) | session-activity 视觉验收证据（含生成脚本与实测样式） |
+| [qa/261111/highlight-catalog-slice2-evidence/README.md](./qa/261111/highlight-catalog-slice2-evidence/README.md) | 高亮扩面二刀：只读面证据 |
+| [qa/261111/highlight-catalog-slice3-evidence/README.md](./qa/261111/highlight-catalog-slice3-evidence/README.md) | 高亮扩面三刀：编辑面证据与两处雾实测 |
+| [qa/261112/mermaid-markdown-preview-evidence/README.md](./qa/261112/mermaid-markdown-preview-evidence/README.md) | Mermaid Markdown 预览证据 |
+
+### 评审与思考
+
+| 文档 | 主题 |
+| --- | --- |
+| [review/261028/preview-more-external.md](./review/261028/preview-more-external.md) | dsh-preview-more 外部审查报告 |
+| [review/261028/preview-more-external-round-2.md](./review/261028/preview-more-external-round-2.md) | dsh-preview-more 第二轮外部审查 |
+| [thoughts/261122/testboard-go-runner.md](./thoughts/261122/testboard-go-runner.md) | dsh-testboard 兼容 Go 项目的可行性思考 |
+
+## 分区约定
+
+按用途分目录，目录名即口径；日期目录用 `YYMMDD`，一个任务一个目录。
+
+| 分区 | 是否随仓分发 | 放什么 |
+| --- | --- | --- |
+| `polaris.md`、`polaris-blueprints/`、`epic-reports/` | 入库 | 北极星目标、epic 蓝图与收口报告 |
+| `spikes/` | 入库 | 实现前的雾区判决：问题、候选、判决与依据 |
+| `verify/`、`evidence/`、`qa/` | 入库 | 真机验收记录、截图与测量脚本 |
+| `review/`、`thoughts/` | 入库 | 外部审查报告、跨轮评审与设计思考 |
+| `plans/`、`tdd/`、`handoff/`、`share/` | 本地 | 施工计划、TDD 过程、会话交接、对外分享材料 |
+| `research/`、`reviews/`、`reports/`、`debug/`、`advice/`、`decisions/`、`dissections/` | 本地 | 外部调研、日常评审、工作报告、调试过程、建议与决策台账、逐文件解剖 |
+
+本地分区合计约 740 个文件，不参与构建与测试，也不登记进索引；它们由仓库或全局 `.gitignore` 覆盖，换机时不随仓走。`qa/` 与 `thoughts/` 里那几篇是规则加上之前先进了库，规则后加不影响已跟踪的文件，保留原样；新增文件按上表口径判断落点。
