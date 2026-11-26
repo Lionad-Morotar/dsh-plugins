@@ -590,6 +590,47 @@ describe("the overall resizer", () => {
     expect(window.localStorage.getItem(OVERALL_KEY)).toBe("280");
   });
 
+  it("pins the area to the dragged height, so the divider follows in both directions", async () => {
+    await openPull(fakeRuntime(GENERAL));
+    await stubOverallLayout();
+    const handle = el("pr-review-overall-resizer");
+    stubCapture(handle);
+
+    // Never dragged: the shipped share is a ceiling, and the band is as tall as
+    // its thread. A pinned size would leave a short thread floating in space.
+    expect(el("general-comments").getAttribute("data-pinned")).toBeNull();
+
+    await pointer(handle, "pointerdown", { y: 300 });
+    await pointer(handle, "pointermove", { y: 380 });
+    // The number the reader dialed is a size, not a ceiling: with a ceiling
+    // alone the divider would not move at all while the thread is shorter than
+    // it, which reads as a stuck handle rather than as "nothing more to show".
+    expect(el("general-comments").getAttribute("data-pinned")).toBe("true");
+    await pointer(handle, "pointerup", { y: 380 });
+    expect(el("general-comments").getAttribute("data-pinned")).toBe("true");
+
+    // Dragging back up keeps the same rule: the divider tracks the pointer.
+    // The band now stands at the height the drag left it at, which is what the
+    // next gesture measures from.
+    stubRect(el("general-comments"), { height: 280 });
+    await pointer(handle, "pointerdown", { y: 380 });
+    await pointer(handle, "pointermove", { y: 320 });
+    expect(el("general-comments").style.getPropertyValue("--rm-overall-h")).toBe("220px");
+    expect(el("general-comments").getAttribute("data-pinned")).toBe("true");
+    await pointer(handle, "pointerup", { y: 320 });
+  });
+
+  it("drops the pin when the height is reset, back to a content-sized band", async () => {
+    window.localStorage.setItem(OVERALL_KEY, "300");
+    await openPull(fakeRuntime(GENERAL));
+    expect(el("general-comments").getAttribute("data-pinned")).toBe("true");
+
+    await doubleClick(el("pr-review-overall-resizer"));
+
+    expect(el("general-comments").getAttribute("data-pinned")).toBeNull();
+    expect(el("general-comments").style.getPropertyValue("--rm-overall-h")).toBe("");
+  });
+
   it("clamps the height to the floor and the pane's ceiling", async () => {
     await openPull(fakeRuntime(GENERAL));
     await stubOverallLayout();

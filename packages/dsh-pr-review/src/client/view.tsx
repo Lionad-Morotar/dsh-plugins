@@ -1234,6 +1234,7 @@ export function createPrReviewView({
                           data-rm="general-comments"
                           data-testid="general-comments"
                           ref={generalRef}
+                          data-pinned={overallHeight === null ? undefined : "true"}
                           style={
                             overallHeight === null
                               ? undefined

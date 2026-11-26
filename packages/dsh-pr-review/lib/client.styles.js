@@ -294,6 +294,14 @@ body.dsh-resize-dragging.dsh-resize-x [data-testid="pr-review"] [data-rm="split-
   border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
 }
 
+/* A dragged height is a size, not a ceiling: the divider has to follow the
+   pointer in both directions, and a max-height alone would only ever move when
+   the thread outgrew it. Empty space under a short thread is the reader's own
+   choice, and the band returns to its content the moment they reset. */
+[data-testid="pr-review"] [data-rm="general-comments"][data-pinned="true"] {
+  height: var(--rm-overall-h);
+}
+
 /* The horizontal divider under the general comments: the same hairline
    grammar as the vertical one, on the other axis. It only renders while the
    area exists, so the fold and the empty pane never carry a dead handle. */
