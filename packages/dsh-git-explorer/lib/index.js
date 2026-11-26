@@ -1682,8 +1682,7 @@ var READ_ONLY_SUBCOMMANDS = /* @__PURE__ */ new Set([
   "log",
   "diff",
   "for-each-ref",
-  "cat-file",
-  "show"
+  "cat-file"
 ]);
 var FORBIDDEN_FLAGS = ["--output", "--ext-diff", "--textconv", "--no-index", "--stdin"];
 function fail2(code, message) {
@@ -1882,7 +1881,7 @@ async function collectCommits(runner, cwd, range, signal) {
   if (!pinned.ok) return pinned;
   const result = await runReadOnly(
     runner,
-    ["log", `${pinned.reading.head.hash}`, `^${pinned.reading.base.hash}`, LOG_FORMAT, DATE_FORMAT, `-n`, String(MAX_COMMITS + 1)],
+    ["log", "--no-show-signature", `${pinned.reading.head.hash}`, `^${pinned.reading.base.hash}`, LOG_FORMAT, DATE_FORMAT, `-n`, String(MAX_COMMITS + 1)],
     { cwd: root, signal }
   );
   if (isRefused(result)) return fail2("bad-request", "a read-only command was refused");
@@ -2449,7 +2448,7 @@ async function collectQuery(options, request = {}, signal) {
   }
   const limit = clampInt(request.limit, options.defaultLimit, 1, MAX_LIMIT);
   const skip = clampInt(request.skip, 0, 0, MAX_SKIP);
-  const argv = ["log", "--topo-order", "--parents", LOG_FORMAT2, `--max-count=${limit + 1}`];
+  const argv = ["log", "--no-show-signature", "--topo-order", "--parents", LOG_FORMAT2, `--max-count=${limit + 1}`];
   if (skip > 0) argv.push(`--skip=${skip}`);
   const search = cleanFilter(request.search);
   if (search !== void 0) argv.push("-F", `--grep=${search}`);
@@ -2734,7 +2733,7 @@ async function collectSnapshot(options, request = {}, signal) {
     options.runner.run(["remote", "-v"], { cwd: root, signal })
   ];
   const historyCommands = unborn ? null : [
-    options.runner.run(["log", "--all", "--topo-order", "--parents", LOG_FORMAT3, `--max-count=${maxCommits}`], {
+    options.runner.run(["log", "--no-show-signature", "--all", "--topo-order", "--parents", LOG_FORMAT3, `--max-count=${maxCommits}`], {
       cwd: root,
       signal
     }),

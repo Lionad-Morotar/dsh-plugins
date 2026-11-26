@@ -45,7 +45,6 @@ const READ_ONLY_SUBCOMMANDS: ReadonlySet<string> = new Set([
   "diff",
   "for-each-ref",
   "cat-file",
-  "show",
 ]);
 
 /** Flags that turn a read into a write, or make git run a program. */

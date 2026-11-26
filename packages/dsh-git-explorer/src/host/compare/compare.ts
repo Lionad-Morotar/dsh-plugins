@@ -107,7 +107,7 @@ export async function collectCommits(
   // distinguishable without a second call.
   const result = await runReadOnly(
     runner,
-    ["log", `${pinned.reading.head.hash}`, `^${pinned.reading.base.hash}`, LOG_FORMAT, DATE_FORMAT, `-n`, String(MAX_COMMITS + 1)],
+    ["log", "--no-show-signature", `${pinned.reading.head.hash}`, `^${pinned.reading.base.hash}`, LOG_FORMAT, DATE_FORMAT, `-n`, String(MAX_COMMITS + 1)],
     { cwd: root, signal },
   );
   if (isRefused(result)) return fail("bad-request", "a read-only command was refused");

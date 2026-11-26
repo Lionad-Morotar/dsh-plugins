@@ -45,6 +45,7 @@ import {
   type ReactElement,
 } from "react";
 
+import { pageRowCount } from "../cursor.ts";
 import { ensureStyles } from "./styles.ts";
 import type { CompareRuntime } from "./runtime.ts";
 import type { CompareTab, CompareViewMemory } from "./view-memory.ts";
@@ -915,6 +916,7 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
     // effect: two effects would let the first load run against the old pair.
     const lastSession = useRef<string | undefined>(sessionId);
     const detailBody = useRef<HTMLDivElement | null>(null);
+    const listScroller = useRef<HTMLDivElement | null>(null);
     // A remembered pair is tried first, and an invalid ref falls back to the
     // repository's default pair exactly once; a reader's own pick then owns the
     // pair again.
@@ -1325,6 +1327,8 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
 
     const refresh = (): void => {
       if (sessionId === undefined || sessionId === "" || base === undefined || head === undefined) return;
+      detailRequest.current += 1;
+      setDetail({ kind: "none" });
       setReloadToken(token => token + 1);
     };
 
@@ -1351,7 +1355,13 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
       memory.selectedFile = key;
       setSelectedFile(key);
       if (sessionId === undefined || sessionId === "" || base === undefined || head === undefined) return;
-      loadFile(sessionId, { base, head }, key, files.find(entry => entry.path === key));
+      // The list was read against a pinned pair, so the detail must be too. The
+      // remembered names may have moved since (a commit, a fetch, a rebase), and
+      // a diff read against a re-resolved range would describe a different
+      // comparison than the row the reader just clicked.
+      const pinned =
+        ready === undefined ? { base, head } : { base: ready.reading.base.hash, head: ready.reading.head.hash };
+      loadFile(sessionId, pinned, key, files.find(entry => entry.path === key));
     };
 
     // A returning mount restores the row once the comparison that could contain
@@ -1381,6 +1391,22 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
      * Move the selection by one row or by a page.
      * @param delta - how many rows to move.
      */
+    /**
+     * How far one page key moves the row cursor.
+     *
+     * The two panes move by half a screen, and a page key that meant a fixed
+     * number of rows here would drift from that as soon as the reader changed
+     * the font axis. Measured off the scroller and one mounted row, with the
+     * panel's own row count as the fallback while nothing is mounted yet.
+     * @returns the row count for one page stroke.
+     */
+    const pageStep = (): number => {
+      const viewport = listScroller.current?.clientHeight ?? 0;
+      const mounted = listScroller.current?.querySelector<HTMLElement>(".gx-compare-rows > *");
+      const rowHeight = mounted?.getBoundingClientRect().height ?? 0;
+      return viewport > 0 && rowHeight > 0 ? pageRowCount(viewport, rowHeight) : 10;
+    };
+
     const move = (delta: number): void => {
       if (rows.length === 0) return;
       const current =
@@ -1426,12 +1452,12 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
       const chorded = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
       if (event.key === "PageDown" && !chorded) {
         event.preventDefault();
-        move(10);
+        move(pageStep());
         return;
       }
       if (event.key === "PageUp" && !chorded) {
         event.preventDefault();
-        move(-10);
+        move(-pageStep());
       }
     };
 
@@ -1453,6 +1479,7 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
 
     const switchTab = (next: Tab): void => {
       if (next === tab) return;
+      detailRequest.current += 1;
       memory.tab = next;
       setTab(next);
       setDetail({ kind: "none" });
@@ -1635,7 +1662,7 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
                   {/* The page-key claim is "bare": the row cursor moves on the
                       unmodified key only, and every chord stays with the
                       global layer. */}
-                  <div className="gx-scroll" data-rm="list" tabIndex={0} data-page-keys="bare">
+                  <div className="gx-scroll" data-rm="list" tabIndex={0} data-page-keys="bare" ref={listScroller}>
                     <div
                       className="gx-compare-rows"
                       data-rm="rows"

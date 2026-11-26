@@ -12,7 +12,7 @@
 **次要：**
 - CSS——`packages/dsh-client-ui-skin-ascii-rest/src/client/styles.ts`（内联字符串）与 `vendor/lil-gui.css`（以 text loader 打进 gui 分块）；文件面板、评审、测试看板等包的样式同样以内联字符串随客户端分包走
 - JSON——`skin.json`（皮肤管理器清单）、14 个包的 `locale/{zh,en}.json`（实测 28 个文件，市场条目那几份只含 `meta.title` 与 `meta.description`）、`packages/dsh-slash-commands/dsh-plugin.json`（TUI 准入清单，manifestVersion `0.15`）
-- YAML——29 份 `packages/*/cordis.patch.yml`（每条一个 `insert` Loader row，实测 29 条；row 的 `name` 是包名，`id` 是短形，多数为去掉 `dsh-` 前缀的包名，例外是 `ui-skin-ascii-rest`（皮肤）与 `core`（工作台核心））与 `market/awesome/*.yml`（社区目录条目，单引号标量、`description` 分 `en`/`zh` 两行）
+- YAML——30 份 `packages/*/cordis.patch.yml`（每条一个 `insert` Loader row，实测 31 条；row 的 `name` 是包名，`id` 是短形，多数为去掉 `dsh-` 前缀的包名，例外是 `ui-skin-ascii-rest`（皮肤）与 `core`（工作台核心））与 `market/awesome/*.yml`（社区目录条目，单引号标量、`description` 分 `en`/`zh` 两行）
 
 ## 运行时
 

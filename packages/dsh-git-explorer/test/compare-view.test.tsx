@@ -489,7 +489,9 @@ describe("the comparison surface", () => {
 
     await click(fileRows()[0] ?? null);
 
-    expect(diffCalls).toEqual([{ sessionId: "session-1", base: "main", head: "feature", path: "a.ts" }]);
+    // The list is read against a pinned pair, so the detail is too: a ref that
+    // moved after the list landed must not change what the clicked row means.
+    expect(diffCalls).toEqual([{ sessionId: "session-1", base: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", head: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", path: "a.ts" }]);
     const lines = [...(part("detail")?.querySelectorAll<HTMLElement>('[data-rm="diff-line"]') ?? [])];
     expect(lines.map(line => line.getAttribute("data-kind"))).toEqual(["context", "del", "add"]);
     expect(lines.map(line => line.querySelector('[data-rm="diff-old"]')?.textContent)).toEqual(["1", "2", ""]);
@@ -1027,5 +1029,38 @@ describe("the comparison surface", () => {
 
     expect(chord.defaultPrevented).toBe(false);
     expect(selected()).toBe(before);
+  });
+
+  it("moves the row cursor a page on the bare key and clamps at the end", async () => {
+    const { runtime } = fakeRuntime({
+      compare: () => ({
+        ok: true,
+        compare: snapshot({
+          commits: {
+            commits: [
+              commit({ hash: "a".repeat(40), subject: "one" }),
+              commit({ hash: "b".repeat(40), subject: "two" }),
+              commit({ hash: "c".repeat(40), subject: "three" }),
+            ],
+            truncated: false,
+          },
+        }),
+      }),
+    });
+    await mount(runtime);
+    const rows = [...host.querySelectorAll<HTMLElement>('[data-testid="commit-row"]')];
+    const selected = (): string | null =>
+      rows.find(row => row.getAttribute("aria-selected") === "true")?.getAttribute("data-hash") ?? null;
+
+    // jsdom lays nothing out, so the page height falls back to the panel's row
+    // count. What this guards is that a bare page key moves the cursor at all
+    // and stops at the end, rather than leaving the list or overshooting.
+    const page = new KeyboardEvent("keydown", { key: "PageDown", bubbles: true, cancelable: true });
+    await act(async () => {
+      rows[0]?.dispatchEvent(page);
+    });
+
+    expect(page.defaultPrevented).toBe(true);
+    expect(selected()).toBe("c".repeat(40));
   });
 });

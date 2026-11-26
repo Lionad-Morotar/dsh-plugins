@@ -18,7 +18,7 @@ model {
   }
 
   system dshPlugins "DSH 插件集" {
-    description "Lionad 的 DeepSeek Harness 插件 monorepo：37 个包目录共用 Loader row 发行模型——30 个发行包（含 submodule 形态的 dsh-jump）、六个只在构建期被消费的内部源码包、一个未填充的 submodule 占位"
+    description "Lionad 的 DeepSeek Harness 插件 monorepo：38 个包目录共用 Loader row 发行模型——30 个发行包（含 submodule 形态的 dsh-jump）、六个只在构建期被消费的内部源码包、一个未填充的 submodule 占位"
 
     container skin "@lionad/dsh-client-ui-skin-ascii-rest" {
       description "DSH 客户端 UI 皮肤：把 ascii.rest 场景渲染为工作区背景，随亮暗主题换配色"
@@ -880,7 +880,7 @@ deployment {
     technology "DSH profile 依赖 + cordis.patch.yml Loader row 同形注入，单实例；仓内 29 条 row 加 submodule 形态的 dsh-jump 共 30 条，逐包清单见 .planning/codebase/PAGES.md"
     host machine "用户机器" {
       runtime dshRuntime "desktop profile：DSH 宿主进程" {
-        technology "Electron 壳加宿主进程，装全部 web 平台包：工作台四包、七个会话视图与非视图增强（皮肤、键盘修正、jump、slash 命令都在内）；slash 命令与多数增强同时提供 host 与 client 半边"
+        technology "Electron 壳加宿主进程，装全部 web 平台包：工作台四包、六个会话视图与非视图增强（皮肤、键盘修正、jump、slash 命令都在内）；slash 命令与多数增强同时提供 host 与 client 半边"
         instanceOf dshPlugins.skin
         instanceOf dshPlugins.keybindings
         instanceOf dshPlugins.slashCommands
@@ -910,7 +910,7 @@ deployment {
 views {
   view index {
     title "系统全景：DSH 插件集"
-    description "37 个包目录、30 条 Loader row：皮肤两包分层，工作台四包由 core 提供服务与切换 seam，七个会话视图各自带一条宿主只读路由，纯 client 的 jump 与键盘修正，宿主侧的 merge-steer、仓库任务与唤醒通道，六个不发行的内部源码包在构建期被打进消费包；外部边界是 DSH 宿主、上游 ascii.rest、本机工具链与两处剪贴板"
+    description "38 个包目录、31 条 Loader row：皮肤两包分层，工作台四包由 core 提供服务与切换 seam，七个会话视图各自带一条宿主只读路由，纯 client 的 jump 与键盘修正，宿主侧的 merge-steer、仓库任务与唤醒通道，六个不发行的内部源码包在构建期被打进消费包；外部边界是 DSH 宿主、上游 ascii.rest、本机工具链与两处剪贴板"
     include *
     include dshHost, pluginMarket, awesomeCatalog
     autoLayout LeftRight
@@ -1053,7 +1053,7 @@ views {
   }
 
   view sessionViews {
-    title "工作台与七个会话视图"
+    title "工作台与六个会话视图"
     description "每个标签都是 conversation.view 里的一条注册，数据只走同源相对路由；跨视图跳转一律经 workbench 服务，不跨包 import"
     include dshPlugins.workbenchCore, dshPlugins.fsExplorer, dshPlugins.gitExplorer, dshPlugins.arch, dshPlugins.testboard, dshPlugins.reviewMap, dshPlugins.prReview, dshPlugins.termDock
     include dshHost, dshPlugins.fsMarkdown

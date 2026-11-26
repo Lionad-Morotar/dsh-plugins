@@ -242,7 +242,8 @@ describe("comparison surface session memory", () => {
     expect(host.querySelector('[data-rm="tab-files"]')?.getAttribute("aria-selected")).toBe("true");
     expect(row('[data-testid="file-row"][data-path="b.ts"]').getAttribute("aria-selected")).toBe("true");
     expect(detailPath()).toBe("b.ts");
-    expect(calls.diffs.at(-1)).toEqual({ base: "release", head: "feature", path: "b.ts" });
+    // Restored under the pinned pair, not the remembered spellings.
+    expect(calls.diffs.at(-1)).toEqual({ base: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", head: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", path: "b.ts" });
   });
 
   it("keeps each session's review apart", async () => {

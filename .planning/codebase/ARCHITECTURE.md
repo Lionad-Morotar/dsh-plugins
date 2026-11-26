@@ -138,7 +138,7 @@ DSH 宿主（Cordis 上下文 + 模块加载器 + webServer / sessionProjections
 **关键特征：**
 - 纯/DOM 边界硬隔离：`ascii-rest-scenes` 零 DOM，`dsh-jump` 的 `keys.ts`/`hints.ts` 与 `dsh-slash-commands` 的 `arguments.ts`/`history.ts`/`resume.ts` 同样纯函数，`clipboard-shim.ts` 也不触全局 DOM（`document` 与 scheduler 都从参数进来）。`/resume` 的切换语义整段都能脱离浏览器断言，DOM 与副作用只在最外层适配器
 - 「提交构建产物」的发行模型：29 个 Loader 包的 `lib/` 全部入库（HEAD 实测 158 个文件），安装态零构建；6 个内部源码包直发源码（`exports` 指向 `src/`），由消费包在构建期打进各自 chunk
-- 视图即插件：会话顶栏的每个标签都是一个包（文件 100 / Git 110 / PR 对比 115 / PR 评审 116 / 架构 120 / 测试 130 / 评审 140），注册与切换归 workbench，功能包只声明 `conversation.view` 与 `VIEW_*` 常量
+- 视图即插件：会话顶栏的每个标签都是一个包（文件 100 / Git 110 / PR 评审 116 / 架构 120 / 测试 130 / 评审 140），注册与切换归 workbench，功能包只声明 `conversation.view` 与 `VIEW_*` 常量
 - 宿主数据面按需选型：要 HTTP 语义（外部唤醒、子进程状态、轮询快照）走 `webServer.register`；要按会话解析工作区并返回结构化快照走 Typert 远程服务；要跨轮累计的读数走 `sessionProjections`
 - 只读是代码性质而非纪律：Git 取数一律 argv-only 白名单、`--no-ext-diff --no-textconv`、`GIT_EXTERNAL_DIFF` 置空；评审与 PR 路由不做写操作
 - 内部源码包即构建期库：`dsh-resize` / `dsh-preview-viewers` / `dsh-fs-address` / `dsh-text-highlight` / `dsh-text-languages` 没有运行期身份，改它们要重建所有消费包的 `lib/`
@@ -231,7 +231,7 @@ DSH 宿主（Cordis 上下文 + 模块加载器 + webServer / sessionProjections
 
 ### 视图流（`conversation.view` → workbench）
 
-1. 注册：视图包在 `src/shared.ts` 声明 `VIEW_SLOT` / `VIEW_ID` / `VIEW_ORDER`（文件 100、Git 110、PR 对比 115、PR 评审 116、架构 120、测试 130、评审 140），`entry.ts` 的模块级 `inject` 声明 `slots` / `locale`（工作台消费方再加 `workbench`），再由 slots 挂进会话顶栏
+1. 注册：视图包在 `src/shared.ts` 声明 `VIEW_SLOT` / `VIEW_ID` / `VIEW_ORDER`（文件 100、Git 110、PR 评审 116、架构 120、测试 130、评审 140），`entry.ts` 的模块级 `inject` 声明 `slots` / `locale`（工作台消费方再加 `workbench`），再由 slots 挂进会话顶栏
 2. 打开：`workbench.openView(id, focus)` 先试视图 seam，再回退宿主标签，最后回退「更多会话视图」溢出项（按下触发器后在微任务里点那一条）；`viewFocus` 队列承接尚未挂载的视图，交付顺序是 request → switch → take-if-delivered
 3. 焦点：`path:` / `commit:<hash>` / `compare:<base>:<head>` / `git:<hash>:<line>:<path>` / `reveal:` / `enter:` 这些拼写由目标视图自己解析，调用方只传字符串
 4. 记忆：视图把选中项与滚动位置留在 per-session 闭包或宿主存储；切 tab 只卸载重挂，插件本身只注册一次

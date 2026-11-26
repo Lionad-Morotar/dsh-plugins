@@ -378,7 +378,6 @@ describe("the read-only whitelist", () => {
       ["diff", "--numstat", "-z", "main", "HEAD"],
       ["for-each-ref", "refs/heads"],
       ["cat-file", "-p", "HEAD:a.txt"],
-      ["show", "-s", "HEAD"],
     ]) {
       expect(readOnlyViolation(args)).toBeNull();
     }
