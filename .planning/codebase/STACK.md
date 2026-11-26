@@ -1,63 +1,70 @@
 # 技术栈（Technology Stack）
 
-更新: 2026-11-06
+更新: 2026-11-26
 
 ## 语言
 
 **主要：**
-- TypeScript ^5.9.0（根 `package.json` devDependencies）——全部 `src/`、`test/` 源码；ESM（`"type": "module"`），`verbatimModuleSyntax` + 显式 `.ts` 扩展名导入
-- JavaScript（ESM）——构建与生成脚本分布在包内 `scripts/`，根 `scripts/` 另有三个市场脚本 `check-market-manifest.mjs`（653 行）、`build-market-index.mjs`（124 行）、`build-awesome-entry.mjs`（96 行）；包内脚本按包各自产出 `lib/`、`src/catalog.generated.ts` 或只做校验
+- TypeScript ^5.9.0（根 `package.json` devDependencies）——全部 `src/`、`test/` 源码；ESM（`"type": "module"`），`verbatimModuleSyntax` + `allowImportingTsExtensions`，导入写显式 `.ts` 扩展名。35 份包清单里只有 `dsh-archive-landing`、`dsh-repo-tasks`（各 ^5.9.0）与 `dsh-review-map`（^5.9.3）再声明一份，其余包靠根依赖解析
+- 源码规模（口径：`git archive HEAD packages/<p>/src | tar -xO | wc -l`，含 `src/` 内 colocated 测试；35 包合计 728 个 `.ts`/`.tsx` 文件、183847 行）：`dsh-fs-explorer` 74 文件 28254 行、`dsh-testboard` 47 文件 23911 行、`dsh-better` 78 文件 20017 行、`dsh-git-explorer` 55 文件 18366 行、`dsh-command-panel` 35 文件 9496 行、`dsh-pr-review` 28 文件 9170 行、`dsh-repo-tasks` 34 文件 7644 行、`dsh-review-map` 19 文件 7074 行，其余 27 包在 167 行（`dsh-blank-new-chat`）到 6528 行（`dsh-arch`）之间
+- JavaScript（ESM）——构建与生成脚本：根 `scripts/` 三个市场脚本 `check-market-manifest.mjs`（655 行）、`build-market-index.mjs`（225 行）、`build-awesome-entry.mjs`（115 行）；29 个发行包各一份 `scripts/build.mjs`（14–712 行，最长的是 `packages/dsh-fs-explorer/scripts/build.mjs`）；源码包另有生成器 `packages/ascii-rest-scenes/scripts/generate-catalog.mjs` 与 `packages/dsh-text-languages/build/lang-chunks.mjs`、`packages/dsh-preview-viewers/build/{draco-plugin,pdf-worker-plugin}.mjs`
 
 **次要：**
-- CSS——`packages/dsh-client-ui-skin-ascii-rest/src/client/styles.ts`（内联字符串）与 `vendor/lil-gui.css`（以 text loader 打进 gui 分块）
-- JSON——`skin.json`（皮肤清单）、皮肤包的 `locale/zh.json`、`locale/en.json`（实测各 39 个键）、`packages/dsh-slash-commands/dsh-plugin.json`（TUI 准入清单，manifestVersion `0.15`）；带 `locale/` 的包各有一对 `locale/{zh,en}.json`，市场条目那几份只含 `meta.title` 与 `meta.description` 两个键（宿主据此显示包名，不用于面板文案）
-- YAML——`packages/*/cordis.patch.yml`（Loader row）与 `market/awesome/*.yml`（社区目录条目，单引号标量、`description` 分 `en`/`zh` 两行）；`market/index.json` 是 format 1 市场索引（实测 3 个 plugin 条目、8681 B，icon 以 data URI 内联）
-
-五包 TypeScript 源码规模（实测 `find packages/*/src -name '*.ts'` 计数与 `cat | wc -l`）：`packages/ascii-rest-scenes` 8 文件 2489 行、`packages/dsh-client-ui-skin-ascii-rest` 17 文件 3224 行、`packages/dsh-jump` 15 文件 1833 行（宿主侧 1 个 + `src/client/` 14 个）、`packages/dsh-better-keybindings` 6 文件 728 行、`packages/dsh-slash-commands` 11 文件 1573 行（宿主侧 7 个 + `src/client/` 4 个）。
+- CSS——`packages/dsh-client-ui-skin-ascii-rest/src/client/styles.ts`（内联字符串）与 `vendor/lil-gui.css`（以 text loader 打进 gui 分块）；文件面板、评审、测试看板等包的样式同样以内联字符串随客户端分包走
+- JSON——`skin.json`（皮肤管理器清单）、14 个包的 `locale/{zh,en}.json`（实测 28 个文件，市场条目那几份只含 `meta.title` 与 `meta.description`）、`packages/dsh-slash-commands/dsh-plugin.json`（TUI 准入清单，manifestVersion `0.15`）
+- YAML——29 份 `packages/*/cordis.patch.yml`（每条一个 `insert` Loader row，实测 29 条；row 的 `name` 是包名，`id` 是短形，多数为去掉 `dsh-` 前缀的包名，例外是 `ui-skin-ascii-rest`（皮肤）与 `core`（工作台核心））与 `market/awesome/*.yml`（社区目录条目，单引号标量、`description` 分 `en`/`zh` 两行）
 
 ## 运行时
 
 **环境：**
-- Node.js 22.22.1（本机 shell，开发/构建）；DSH 0.2.2 起宿主最低 Node 24.9（桌面 app 自带 24.21，桌面端无感）。四个插件的宿主半 `lib/index.js` 由 Node 以 ESM 导入（`packages/ascii-rest-scenes` 例外：`exports` 直指 `src/index.ts`，只被皮肤包按源码引用）。客户端半边跑在 DSH Web 客户端浏览器环境，构建目标 ES2022（`packages/dsh-client-ui-skin-ascii-rest`、`packages/dsh-jump`、`packages/dsh-better-keybindings`、`packages/dsh-slash-commands`）
-- `packages/dsh-slash-commands` 两个半边并存。宿主半边跑在 DSH 进程内（Node），三端共用：`/rename` 只碰命令注册表与 `sessionTitle`；`/copy` 在终端组合里才注册，运行期用 `node:child_process` 的 `spawn` 拉起本地剪贴板工具，并用 `process.stdout.write` 发 OSC 52 转义。客户端半边跑在 DSH Web 客户端浏览器环境（构建目标 ES2022，esbuild 打成 browser bundle，套 ModuleLoader 工厂）：`/resume` 走 `ctx.uiWorkspace.openSession` 做会话切换，另给页面全局的 `navigator.clipboard.writeText` 套上有界写入
-- `packages/dsh-jump` 的客户端半边拆成 15 个模块（`settings-page.ts` 284 行、`bindings.ts` 281 行、`app.ts` 279 行、`runtime.ts` 156 行、`store.ts` 132 行、`settings-controller.ts` 129 行、`hints.ts` 123 行、`keys.ts` 111 行、`config.ts` 104 行、`target.ts` 96 行、`copy.ts` 86 行、`entry.ts` 78 行、`overlay.ts` 74 行、`recorder.ts` 61 行、`react.ts` 50 行）。全部零三方依赖：DOM 事件、`localStorage` 与 `navigator.platform` 是唯一的外部面，React 不 import 而由 loader 的 `require` 在 boot 时取宿主副本
-- `packages/dsh-slash-commands` 的客户端半边同样零三方依赖，浏览器面只有两个全局：`navigator.clipboard.writeText`（被包装对象）与 `document`（`execCommand("copy")` 兜底需要）；timer 由 `globalThis.setTimeout` 提供，其余协作方全部经 `inject` 从 Cordis 取
+- Node.js v24.15.0（本机 shell 实测）跑开发、构建与测试；DSH 桌面运行时实测 0.2.2-rc.5（`node scripts/check-market-manifest.mjs` 的输出 `runtime: desktop runtime 0.2.2-rc.5 (asar)`），全局 CLI `dsh --version` 仍是 0.2.1-rc.5。29 个发行包的宿主半 `lib/index.js` 由 Node 以 ESM 直接导入；6 个内部源码包（`ascii-rest-scenes`、`dsh-fs-address`、`dsh-preview-viewers`、`dsh-resize`、`dsh-text-highlight`、`dsh-text-languages`）`exports` 直指 `src/`，只在构建期被消费包打进各自的 chunk
+- 客户端半边跑在 DSH Web/desktop 的浏览器环境，构建目标 ES2022：27 个包在 `package.json` 里声明 `dsh.client.platform: "web"`，产物是 esbuild 打的 browser bundle 再套 `__ModuleLoader__` 工厂。宿主-only 的两个包不声明该字段：`dsh-repo-harness`（reflog 监视与 steer）与 `dsh-wakeup`（HTTP 唤醒路由）
+- `packages/dsh-slash-commands` 仍是双半边包：宿主半跑在 DSH 进程内（Node），三端共用 `/rename`；`/copy` 只在终端组合里注册，运行期用 `node:child_process` 拉起本地剪贴板工具并用 `process.stdout.write` 发 OSC 52；客户端半边跑浏览器（`/resume`、顿号折叠、有界剪贴板包装）
+- 长活进程与子进程面按包分散：`dsh-repo-tasks` 以 detached 子进程托管 package.json 脚本，`dsh-testboard` 用 subprocess 跑 vitest，`dsh-term-dock` 持有 PTY shell，七个包以 argv 数组调 `git`（`dsh-fs-explorer`、`dsh-git-explorer`、`dsh-pr-explorer`、`dsh-pr-review`、`dsh-repo-harness`、`dsh-review-map`、`dsh-term-dock`），不拼 shell
 - 构建期另需 Node 读取 `ascii.rest` 的 git 依赖（见「平台要求」）
 
 **包管理器：**
 - pnpm 10.15.0（`packageManager` 字段钉死；`pnpm-workspace.yaml`：`packages: ["packages/*"]`，`onlyBuiltDependencies: [esbuild]`）
-- Lockfile：`pnpm-lock.yaml` 存在，已含 `@deepseek-ai/dsh-plugin-market-index@0.2.1-rc.4`（其传递依赖 `@deepseek-ai/dsh-package-manifest@0.2.1-rc.4` 与 `semver ^7.8.5`，peer 为 `@deepseek-ai/cordis ~4.0.5`）
+- Lockfile：`pnpm-lock.yaml` 存在，`lockfileVersion: '9.0'`，实测 36 个 importer（根 + 35 个包），根 devDependency 钉 `@deepseek-ai/dsh-plugin-market-index@0.2.1-rc.4`（其传递依赖含 `@deepseek-ai/dsh-package-manifest@0.2.1-rc.4` 与 `semver ^7.8.5`，peer 为 `@deepseek-ai/cordis ~4.0.5`）
 
 ## 框架
 
 **核心：**
-- 无自研 UI 框架依赖。React ^19（根 devDependencies）仅作为 DSH 宿主平台种子：皮肤代码不打包 React，运行时经模块加载器 `require("react")` 取宿主副本（`packages/dsh-client-ui-skin-ascii-rest/scripts/build.mjs` 的 `external: ["react", "react/jsx-runtime", "react-dom", "react-dom/client"]`）
-- lil-gui ^0.21.0——调参面板，独立分块 `lib/client.gui.js`
-- ascii.rest（`github:bas3line/ascii#c556be4284a97599f78197c09ba744ad11c0145e`，git 依赖钉 commit）——场景图形上游，`packages/ascii-rest-scenes` 与 `packages/dsh-client-ui-skin-ascii-rest` 直接依赖
-- `packages/dsh-jump`、`packages/dsh-better-keybindings` 与 `packages/dsh-slash-commands` 无任何 `dependencies`：前两者是零三方依赖的 DOM 侧插件（esbuild 把源码打成一个 client 包），后者宿主半边只用 Node 内置模块（`node:child_process`、`process.stdout`），客户端半边由 esbuild 打成 browser bundle（`platform: "browser"`、CJS、压缩），同样零三方依赖
-- dsh-jump 的 React 来源：构建把 `react` 与 `react/jsx-runtime` 列为 external，运行期由 loader 工厂的 `require("react")` 提供，`entry.ts` 的 `boot(require)` 把它存进模块级变量，`resolveReact()` 再逐个校验 `createElement` / `useEffect` / `useRef` / `useSyncExternalStore` 四个函数存在与否——缺一个就返回 null，设置行不注册但导航照常工作
+- 无自研 UI 框架依赖。React ^19（根 devDependencies，`react-dom` 钉 19.3.1）只作 DSH 宿主平台种子：客户端包不打包 React，运行时经模块加载器 `require("react")` 取宿主副本（构建脚本统一把 `react` 与 `react/jsx-runtime` 列为 external）
+- 宿主 SDK：`@deepseek-ai/cordis` ^4.0.1（21 个包声明 peer 或直接依赖）、`@deepseek-ai/dsh`（11 个包声明 peer，区间随包而异）、`@deepseek-ai/dsh-typert-protocol` 0.2.1-rc.3（5 个包按精确版本依赖）、`@deepseek-ai/schemastery` ^3.18.5（7 个包做插件行配置 schema）、`@deepseek-ai/dsh-client-ui-primitives` / `-ui-slots` 0.2.1-rc.5（`dsh-repo-tasks` 的 devDependency，仅取类型）
+- 编辑器与语法：CodeMirror 6 家族（`@codemirror/{commands,language,legacy-modes,state,view}` + 16 个 `lang-*` 与 `@lezer/highlight`）装在 `dsh-fs-markdown` 与 `dsh-text-highlight` 两包，`dsh-testboard` 只要四个 `@codemirror/*` 与 `@lezer/highlight` 做只读高亮
+- 预览引擎：`dsh-preview-viewers` 一个包收 `three` ^0.186.1、`dxf-viewer` ^1.0.50、`pdfjs-dist` 5.7.284、`utif` ^3.1.0 四个引擎，只在构建期被消费包打包：`dsh-preview-more` 与 `dsh-fs-explorer` 各打一份完整家族分块（`chunks/*.tsx`），`dsh-command-panel` 只取 `address.ts` 的地址解析、不带引擎
+- 文档渲染：`dsh-fs-explorer` 自带 `mermaid` ^12.3.0（独立懒 chunk）、`react-markdown` ^10.1.0 与 `remark-gfm` ^4.0.1
+- 架构图：`dsh-arch` 用 `@likec4/language-services` ^1.60.0 在宿主进程内布局、`bundle-require` ^5.0.0 加载 `.c4`、`zod` ^4.4.3 校验
+- 终端：`@xterm/xterm` ^6.0.0 与 `@xterm/addon-fit` ^0.11.0（`dsh-term-dock` 的 devDependency，运行时在懒 chunk 里）
+- ascii.rest（`github:bas3line/ascii#c556be4284a97599f78197c09ba744ad11c0145e`，git 依赖钉 commit，包版本 0.4.0，34 个场景）——场景图形上游，`packages/ascii-rest-scenes` 与 `packages/dsh-client-ui-skin-ascii-rest` 直接依赖；`lil-gui` ^0.21.0 是皮肤包的调参面板，独立分块 `lib/client.gui.js`
+- 其余第三方依赖面收得很窄：`dsh-testboard` 只要 `yaml` 2.9.1，`dsh-wakeup`、`dsh-repo-tasks`、`dsh-pr-explorer`、`dsh-review-map`、`dsh-workspace-open-local` 零三方运行时依赖
 
 **测试：**
-- vitest ^3.2.0（实测运行版本 v3.2.7）——五包各自 `vitest run`，根 `pnpm test` 即 `pnpm -r test`。实测 40 个测试文件 / 529 用例：`packages/ascii-rest-scenes` 4 文件 66 用例（catalog 8 + cover 22 + options 21 + palette 15）、`packages/dsh-client-ui-skin-ascii-rest` 6 文件 39 用例（bundle 8 + gui 3 + regions 8 + scenes 7 + surface 3 + tokens 10）、`packages/dsh-jump` 12 文件 167 用例（app 24 + bindings 23 + keys 22 + target 22 + settings-controller 14 + hints 12 + settings-page 11 + runtime 10 + store 10 + recorder 8 + entry 6 + bundle 5）、`packages/dsh-better-keybindings` 5 文件 96 用例（app 32 + reveal 24 + keys 24 + caret 12 + bundle 4）、`packages/dsh-slash-commands` 13 文件 161 用例（resume 27 + clipboard-browser 25 + clipboard 17 + resume-command 17 + rename-command 16 + command 13 + history 12 + arguments 7 + rename 7 + surface 6 + client-entry 5 + manifest 5 + helper 4）
-- jsdom ^30.1.3（+`@types/jsdom`）——只装在 `packages/dsh-client-ui-skin-ascii-rest`、`packages/dsh-jump` 与 `packages/dsh-better-keybindings`：三包的测试手工 `new JSDOM()` 造 window 并桩 `getBoundingClientRect`，不启用 vitest 的 jsdom 环境（`environment: "node"`）；`packages/dsh-slash-commands` 连 jsdom 都不装，`document` 与 scheduler 都从参数注入
-- `packages/dsh-slash-commands` 不用 jsdom；剪贴板 effects（`exec` / `write`）全注入，客户端半边的测试同样只注入假对象（假 `commandUi` / `sessions` / `workspaces` / `uiWorkspace`、假 scheduler 与假 document），不建 DOM，161 个用例在纯 node 环境跑
-- `vitest.config.ts` 存在于皮肤、jump、better-keybindings、slash-commands 四包；`packages/ascii-rest-scenes` 无配置文件，走 vitest 默认 include
+- vitest ^3.2.0（根 devDependencies 一份，另 32 个包各自声明）——每包 `vitest run`，根 `pnpm test` 即 `pnpm -r test`。实测 583 个 `*.test.ts(x)` 文件（`git ls-tree -r HEAD packages/ | grep -E '\.test\.(ts|tsx)$'` 计数）：`dsh-fs-explorer` 95、`dsh-better` 62、`dsh-git-explorer` 60、`dsh-review-map` 27、`dsh-testboard` 26、`dsh-command-panel` 25、`dsh-arch` 25、`dsh-pr-review` 22、`dsh-fs-markdown` 22、`dsh-term-dock` 21、`dsh-slash-commands` 21、`dsh-preview-viewers` 20，其余包 2–18 个
+- `test/` 目录实测 601 个文件，比 `.test.ts(x)` 多出的 18 个是 fixture 与 helper（JSON 响应样本、TIFF 解码样本、`setup.ts` / `setup-dom.ts` / `fixtures.ts`）
+- 33 个包有 `vitest.config.ts`；没有的两包是 `ascii-rest-scenes`（走 vitest 默认 include）与 `dsh-wakeup`（同样靠默认 include）
+- jsdom ^30.1.3（+`@types/jsdom`）装在 10 个包（`dsh-better-keybindings`、`dsh-client-ui-skin-ascii-rest`、`dsh-command-panel`、`dsh-slash-commands`、`dsh-fs-markdown`、`dsh-turn-clock`、`dsh-blank-new-chat`、`dsh-archive-landing`、`dsh-preview-viewers`、`dsh-fav-explorer`）：测试手工 `new JSDOM()` 造 window 并桩 `getBoundingClientRect`，不启用 vitest 的 jsdom 环境（`environment: "node"`）；其余包连 jsdom 都不装，DOM 依赖全从参数注入
+- 5 个包的 `test` 脚本先跑产物门再跑用例：`node scripts/build.mjs --check && vitest run`（`dsh-archive-landing`、`dsh-fs-explorer`、`dsh-fs-markdown`、`dsh-preview-more`、`dsh-review-map`）；其余 30 包就是裸 `vitest run`
 
 **构建/开发：**
-- esbuild ^0.28.2——唯一打包器，四个 `scripts/build.mjs` 直调 `build()` API、无配置文件。根 devDependencies 声明一份，皮肤 / jump / better-keybindings / slash-commands 四包各自再声明（`packages/ascii-rest-scenes` 不打包，不声明）
-- tsc——仅类型检查（`tsconfig.base.json` 设 `noEmit: true`）
+- esbuild ^0.28.2——唯一打包器，29 个 `scripts/build.mjs` 直调 `build()` API、无配置文件。根 devDependencies 声明一份，28 个包各自再声明（例外：`dsh-workspace-open-local` 的构建脚本 `import { build } from "esbuild"` 却不声明，靠根依赖解析；6 个源码包不打包所以不声明）
+- tsc——仅类型检查（`tsconfig.base.json` 设 `noEmit: true`），每包一份 `tsconfig.json` 继承根配置
 - `@deepseek-ai/dsh-plugin-market-index` 0.2.1-rc.4——根 devDependency，只在 `scripts/build-market-index.mjs` 里动态 import：用它的 `parseMarketIndex` 把刚生成的索引按宿主的 format-1 规则重解析一遍，再用 `marketInstallTarget` 打印每个条目解析出的安装 spec。未安装时脚本只 warn 不失败，因此这是「能写出来」与「宿主认不认」之间的唯一自动门
+- `pnpm check:lib`（根 `package.json`）只做一件事：转调 `pnpm --filter dsh-preview-more run check:lib`，即 `node scripts/build.mjs --check`
+- `pnpm release` 转调 submodule 的发布流程：`pnpm --filter dsh-jump run release`
 
 ## 关键依赖
 
 **关键：**
 - `ascii.rest@github:bas3line/ascii#c556be4`——场景代码与 meta 的唯一来源；升级流程见根 `README.md`（换 sha → `pnpm --filter ascii-rest-scenes run build:catalog` → `pnpm build && pnpm test`）
 - `ascii-rest-scenes`（`workspace:*`）——皮肤包纯逻辑层，皮肤包 tsconfig `paths` 直指其源码
-- `@deepseek-ai/cordis`（^4.0.1）与 `@deepseek-ai/dsh`——部分包把它们写成 optional peerDependencies；当前 18 个包声明 `engines.dsh`，地板分三档：5 个 `>=0.2.0-rc.2`、12 个 `>=0.2.1-rc.3`、`dsh-workspace-open-local` 在 0.2.2 迁移后为 `>=0.2.2-rc.1`，上限统一 `<0.3.0-0`。这些包都刻意不 import 宿主类型，契约手写在 `src/client/dsh.ts`（slots/theme/locale）与 `src/client/app.ts` 的 `JumpWindow`、`KeysWindow` 等结构类型里
+- 内部 `workspace:*` 依赖实测 28 条边，构成六条共享源码包 + 一个服务包的分发网：`dsh-workbench-core` 7 个消费方（`dsh-arch`、`dsh-fs-explorer`、`dsh-git-explorer`、`dsh-pr-explorer`、`dsh-pr-review`、`dsh-review-map`、`dsh-term-dock`）、`dsh-resize` 6 个（`dsh-fs-explorer`、`dsh-fs-markdown`、`dsh-git-explorer`、`dsh-pr-review`、`dsh-term-dock`、`dsh-testboard`）、`dsh-text-languages` 5 个、`dsh-preview-viewers` 3 个、`dsh-text-highlight` 3 个、`dsh-fs-address` 2 个、`dsh-fs-explorer` 1 个（`dsh-command-panel`）、`ascii-rest-scenes` 1 个（皮肤包）
+- `@deepseek-ai/cordis`（^4.0.1）与 `@deepseek-ai/dsh`——部分包把它们写成 optional peerDependencies；当前 28 个包声明 `engines.dsh`（另有 7 个不声明），地板分五档：18 个 `>=0.2.1-rc.3`、4 个 `>=0.2.0-rc.2`、3 个 `>=0.2.2-rc.1`、2 个 `>=0.2.2-rc.2`、1 个 `>=0.2.2-rc.3`（`dsh-chat-search`），上限统一 `<0.3.0-0`。这些包都刻意不 import 宿主类型，契约手写在 `src/shared.ts` 与各 `src/host/*.ts` 的结构类型里
 - `packages/dsh-slash-commands` 不声明任何 peerDependency：宿主面（`commands`、`sessionTitle`、`tuiPluginHost`、`tuiToast`、`logger`）全部以 `src/command.ts` / `src/rename-command.ts` 内的 `HostContextLike`、`RenameContextLike` 等结构类型描述；客户端半边的宿主面（`commandUi`、`sessions`、`workspaces`、`uiWorkspace`）同样手写成 `src/client/resume-command.ts` 的 `ResumeWiringContext` 等结构类型
 
 **基础设施：**
-- `@types/node` ^24、`@types/react` ^19——类型支持
+- `@types/node` ^24、`@types/react` ^19（+`@types/react-dom` ^19.3）、`@types/three` ^0.186——类型支持
 - 市场投稿链路的两个校验器：`@deepseek-ai/dsh-plugin-market-index`（索引格式与安装 spec，随根 devDependencies 安装）与 awesome 目录自带的 `scripts/lib/entries.mjs`（条目形状，靠外部 checkout 提供，默认路径 `/tmp/awesome-check`，可用 `AWESOME_DSH_PLUGIN_ROOT` 改指）。后者不是本仓依赖，缺失时只跳过校验
 - `xmllint`——`scripts/check-market-manifest.mjs` 用它验 SVG 图标的 XML 合法性；缺失（ENOENT）时跳过这条检查，其他失败才算不通过
 - `npm`——同一个脚本用 `npm pack --dry-run --json --ignore-scripts` 取打包产物清单，断言 `lib/`、`cordis.patch.yml`、`locale/`、图标真的入包且不含 `src/`、`test/`
@@ -65,55 +72,59 @@
 ## 配置
 
 **环境变量：**
-- 插件自身不要求任何变量。两处浏览器持久化：皮肤设置键 `dsh-skin:ascii-rest:settings`（`packages/dsh-client-ui-skin-ascii-rest/src/client/store.ts`），jump 键位键 `dsh-jump:bindings:v1`（`packages/dsh-jump/src/client/store.ts`）
-- 构建期可选变量只有一个：`AWESOME_DSH_PLUGIN_ROOT`（`scripts/build-awesome-entry.mjs` 用来找 awesome 目录 checkout，默认 `/tmp/awesome-check`）
-- `packages/dsh-slash-commands/src/index.ts` 在激活时快照 `process.env` 并交给 `src/clipboard.ts` 判路：读 `TMUX`（是否走 tmux buffer）、`SSH_CONNECTION`（是否禁用 native 路径）、`LC_TERMINAL`（iTerm2 下去掉 `-w`）；只读不写，缺失即走默认分支
+- 插件自身不要求任何变量。浏览器持久化落在各包的 `localStorage` 键上，实测 14 个具名键（逐个 `git grep` 核对过），按域分组：皮肤 `dsh-skin:ascii-rest:settings`、jump 的键位 `dsh-jump:bindings:v1`、`dsh-better` 系列（`dsh-better.layout-widths` / `dsh-better.tabs` / `dsh-better.skill-aliases` / `dsh-better.sidebar-float` / `dsh-better.panel-grow`）、共享文档 `dsh.float-dismiss`（`dsh-better` 写、`dsh-term-dock` 读）、`dsh-term-dock.height`、`dsh-fs-explorer:annotate:v1`、`dsh-fs-markdown:table-col-widths:v1`、`dsh-pr-review.read-state` / `.split-width` / `.overall-height`；另有按包/工作区维度命名的文档（`dsh-repo-tasks` 的折叠态与置顶表，`dsh-fs-explorer` / `dsh-command-panel` / `dsh-fav-explorer` / `dsh-chat-search` / `dsh-git-explorer` 各自的工作区记忆），键名取自包内常量
+- 构建期可选变量：`AWESOME_DSH_PLUGIN_ROOT`（`scripts/build-awesome-entry.mjs` 用来找 awesome 目录 checkout，默认 `/tmp/awesome-check`）、`DSH_RUNTIME_VERSION` 与 `DSH_DESKTOP_APP`（`scripts/check-market-manifest.mjs` 覆盖运行时版本与桌面 app 路径）
+- 运行期只读消费：`packages/dsh-slash-commands/src/index.ts` 在激活时快照 `process.env` 并交给 `src/clipboard.ts` 判路，读 `TMUX`（是否走 tmux buffer）、`SSH_CONNECTION`（是否禁用 native 路径）、`LC_TERMINAL`（iTerm2 下去掉 `-w`）；`packages/dsh-repo-tasks` 的宿主半读 `DSH_HOME`（缺省 `~/.dsh`）定位任务状态目录。只读不写，缺失即走默认分支
 
 **构建：**
-- `tsconfig.base.json`：strict 全开、`noUncheckedIndexedAccess`、`noImplicitOverride`、`verbatimModuleSyntax`、`allowImportingTsExtensions`
-- 五包 `tsconfig.json` 均继承根配置；打包行为全内嵌在各包 `scripts/build.mjs`。差异只在 `types`：皮肤、jump、better-keybindings、`ascii-rest-scenes` 设 `types: []`（无 Node 全局），slash-commands 设 `types: ["node"]`（宿主半边与测试都用 `process` / `Buffer` / `node:child_process`，客户端半边运行在浏览器但类型检查走同一份配置）
-- 四个构建脚本的产物形状：
+- `tsconfig.base.json`：strict 全开、`noUncheckedIndexedAccess`、`noImplicitOverride`、`noFallthroughCasesInSwitch`、`verbatimModuleSyntax`、`isolatedModules`、`allowImportingTsExtensions`，`target`/`lib` 为 ES2022，`types: ["node"]` 写在基座里
+- 35 包 `tsconfig.json` 均继承根配置；打包行为全内嵌在各包 `scripts/build.mjs`。差异在 `types` 覆盖与 `paths`（皮肤包指向 `ascii-rest-scenes` 源码）
+- 29 个构建脚本的产物形状（`git ls-tree -rl HEAD packages/ | grep lib/` 实测 158 个入库文件、37743626 B ≈ 36.0 MiB）：
 
 | 包 | 构建命令 | 产物 | 格式 |
 | --- | --- | --- | --- |
-| `packages/dsh-client-ui-skin-ascii-rest` | `node scripts/build.mjs` | `lib/index.js` + `lib/client.js` + `lib/client.gui.js` + 34 个 `lib/client.<scene>.js` | host ESM / client CJS 套 `__ModuleLoader__.load` 工厂；React 走 external |
-| `packages/dsh-jump` | `node scripts/build.mjs` | `lib/index.js`（78 B）+ `lib/client.js`（16469 B） | host ESM / client CJS 由 97 行脚本套上 `{id, factory}` 包装，id 取 `package.json.name`；client 的 external 为 `react` 与 `react/jsx-runtime`，包装里多一行 `module.exports.boot(require)` 把 loader 的 require 交给插件 |
-| `packages/dsh-better-keybindings` | `node scripts/build.mjs` | `lib/index.js`（92 B）+ `lib/client.js`（6664 B） | host ESM / client CJS 套 `__ModuleLoader__.load` 工厂，与 jump 同一份脚本形状（90 行，无 boot 交接、无 external） |
-| `packages/dsh-slash-commands` | `node scripts/build.mjs` | `lib/index.js`（13223 B）+ `lib/client.js`（4843 B） | host ESM、`platform: node`、不压缩（便于读提交产物核对 src/lib 一致）；client 由 CJS 压缩后套 `__ModuleLoader__.load` 工厂 |
-| `packages/ascii-rest-scenes` | `node scripts/generate-catalog.mjs` | `src/catalog.generated.ts`（34 个场景） | 源码生成，无 lib |
+| `packages/dsh-fs-explorer` | `node scripts/build.mjs` | 24 个文件（16.2 MB）：`index.js` + `client.js` + `client.preview.js` + `client.annotate.js` + 14 个语言块（10 单语言 + 4 批量，与 `dsh-text-languages` 的块表同源）+ cad / image / mermaid / pdf / raster / scene3d 六个二进制家族分块 | host ESM / client CJS 套 `__ModuleLoader__` 工厂 |
+| `packages/dsh-pr-review` | `node scripts/build.mjs` | 19 个文件（5.7 MB）：`index.js` + `client.js` + `client.detail.js` / `client.highlight.js` / `client.styles.js` + 14 个语言块 | 同上 |
+| `packages/dsh-review-map` | `node scripts/build.mjs` | 17 个文件（5.7 MB）：`index.js` + `client.js` + `client.highlight.js`（首个 diff 的入口）+ 14 个语言块 | 同上 |
+| `packages/dsh-preview-more` | `node scripts/build.mjs` | 7 个文件（4.4 MB）：`index.js` + `client.js` + cad / image / pdf / raster / scene3d 五个家族分块 | 同上 |
+| `packages/dsh-fs-markdown` | `node scripts/build.mjs` | 7 个文件（2.7 MB）：`index.js` + `client.editor.js` + 4 个 `client.editor-langs-*.js` | 同上 |
+| `packages/dsh-client-ui-skin-ascii-rest` | `node scripts/build.mjs` | 37 个文件（501 KB）：`index.js` + `client.js` + `client.gui.js` + 34 个 `client.<scene>.js` | 同上，React 走 external |
+| `packages/dsh-testboard` | `node scripts/build.mjs` | 3 个文件（821 KB）：`index.js` + `client.js` + `client.editor.js`（测试源码的 CodeMirror 高亮） | 同上 |
+| `packages/dsh-term-dock` / `packages/dsh-arch` | `node scripts/build.mjs` | 各 3 个文件（409 KB / 72 KB）：`index.js` + `client.js` + `client.terminal.js` / `client.diagram.js` | 同上 |
+| 其余 20 个发行包 | `node scripts/build.mjs` | 各 1–2 个文件：`index.js`（宿主半）+ `client.js`（客户端半，宿主-only 的两包没有） | 同上 |
+| 6 个源码包 | 无 `scripts/build.mjs`（`ascii-rest-scenes` 的 `build` 是 `node scripts/generate-catalog.mjs`） | 无 `lib/`，`exports` 直指 `src/` | 源码，由消费包打包 |
 
-- `lib/` 实测（`git ls-files 'packages/*/lib/*'` 共 43 个入库文件、合计 531754 B ≈ 519 KB）：皮肤 37 个 490385 B（34 个场景分块 + `client.gui.js` 47063 B + `client.js` 67784 B + `index.js` 34 B）；jump 2 个 16547 B（`client.js` 16469 + `index.js` 78）；better-keybindings 2 个 6756 B（6664 + 92）；slash-commands 2 个 18066 B（13223 + 4843）
-- 构建脚本先 `rm -rf lib` 再写：`lib/` 是纯产物目录，手工改动会被下次 build 抹掉
+- `lib/` 是纯产物目录：构建脚本先 `rm -rf lib` 再写，手工改动会被下次 build 抹掉；`.gitignore` 反排除 `!packages/*/lib/` 让 29 包的产物入库
 
 ## 市场投稿工具链
 
-三个根脚本 + 一个 devDependency 组成投稿面，全部从包自身元数据派生，产物入库（`market/` 不在 `.gitignore` 里，`.gitignore` 只排除 `node_modules/`、`.pnpm-store/`、`coverage/`、`temp/`、`zRefs/`、`.planning/c4/dist/`，并反排除 `!packages/*/lib/`）。
+三个根脚本 + 一个 devDependency 组成投稿面，全部从包自身元数据派生，产物入库（`market/` 不在 `.gitignore` 里，`.gitignore` 只排除 `node_modules/`、`.pnpm-store/`、`*.log`、`coverage/`、`temp/`、`zRefs/`、`.planning/c4/dist/`、`.nsl/`、`/client.js`、`/logs/`、`.dsh/repo-tasks/` 与若干 `docs/` 分区，并反排除 `!packages/*/lib/`）。
 
 | 命令（根 `package.json` scripts） | 脚本 | 输出 | 校验方式 |
 | --- | --- | --- | --- |
-| `pnpm check:market` | `scripts/check-market-manifest.mjs`（653 行） | 无，只报错 | 逐条断言宿主真正读取的字段；另跑 `npm pack --dry-run` 看真实产物面 |
-| `pnpm build:market` | `scripts/build-market-index.mjs`（124 行） | `market/index.json` | 写完前先用 `@deepseek-ai/dsh-plugin-market-index` 的 `parseMarketIndex` 重解析 |
+| `pnpm check:market` | 先 `check-market-manifest.mjs --selftest` 再 `check-market-manifest.mjs`（655 行） | 无，只报错 | 逐条断言宿主真正读取的字段；另跑 `npm pack --dry-run` 看真实产物面 |
+| `pnpm build:market` | `scripts/build-market-index.mjs`（225 行） | `market/index.json` | 写完前先用 `@deepseek-ai/dsh-plugin-market-index` 的 `parseMarketIndex` 重解析 |
 | `pnpm check:market-index` | 同上 + `--check` | 无，只校验不写 | 同上 |
-| `pnpm build:awesome` | `scripts/build-awesome-entry.mjs`（96 行） | `market/awesome/<owner>__<repo>--packages-<name>.yml` | 有 awesome 目录 checkout 时调它的 `validateEntries` |
+| `pnpm build:awesome` | `scripts/build-awesome-entry.mjs`（115 行） | `market/awesome/<owner>__<repo>--packages-<name>.yml` | 有 awesome 目录 checkout 时调它的 `validateEntries` |
 
-- `check:market` 的断言清单（失败即不可投稿，不是「不够整洁」）：`private` 必须缺席；`version` 为精确 SemVer；`license` 为 MIT；`repository.url` 能归一成 `github.com/owner/repo` 且 `repository.directory` 等于 `packages/<name>`；`homepage` 是 https；`keywords` 非空且含 `dsh-plugin`；`engines.dsh` 是不含 `workspace:` 的显式 `>=floor <ceiling` 区间且覆盖当前桌面运行时（版本优先从 app.asar 的 `dsh/package.json` 读，Info.plist 次之，`dsh --version` 兜底；所有声明了 `engines.dsh` 的包都验这一条，不只可投稿包）；`dsh.bundle.patch` 是 `./` 相对路径、文件存在且在 `files` 里；`dsh.client.platform` 若声明必须是 `web`；`exports` 含 `.`、`./client`、`./package.json`，有 `locale/` 就必须导出 `./locale/*.json`，图标经 `exports["./icon"]` 或顶层 `icon` 声明；`files` 含 `lib`、`README.md`、`LICENSE` 且不含 `src*`、`test*`；`scripts` 里不得出现 `preinstall`/`install`/`postinstall`/`prepublish`/`prepare`；图标 ≤ 256 KiB、扩展名在 SVG/PNG/JPEG/WebP 内、PNG 校验签名、SVG 过 `xmllint`；`locale/en.json` 必须存在且每个语言文件的 `meta.title` 与 `meta.description` 都非空
-- `build:market` 的事实来源：每个条目的 `title`/`description` 取 `locale/en.json` 与 `locale/zh.json` 的 `meta`，`icon` 读包内 `icon`（或 `exports["./icon"]`）并把字节内联成 data URI（上限 32 KiB，超出即抛），`author`/`homepage`/`version`/`engines.dsh` 直接抄 `package.json`；`versions[0].source` 默认是 `{type: "npm"}`（安装 spec 取 registry 上的精确版本），`--source git` 时才换成 `repoUrl + HEAD commit + path: packages/<name>`；`publishTimestamp` 在 npm 模式下取 registry，git 模式取 `git log -1 --format=%ct HEAD`。分类与标签是脚本里写死的两张表（`ui`/`tools`、`keyboard`/`official`），不来自包
-- 索引已与 HEAD 解耦：`market/index.json` 只有一个 `dsh-jump` 条目、source 是 npm 精确版本，不再钉 commit。发版或改包元数据后仍必须重跑 `pnpm build:market`，否则索引继续指向旧版本；`--source git` 只用于发布前预览尚未上 registry 的版本
-- `build:awesome` 只接受光栅图标：条目 `icon` 固定指向 `assets/icon-180.png`（GitHub raw 直链），没有该文件直接退出——这是三个包都补 `icon-180.png` 的原因，`icon.svg` 不能替代
-- 产物现状：`market/index.json` 8681 B、format 1、3 个 plugin 条目；`market/awesome/` 三条 `.yml`（dsh-jump 与 dsh-better-keybindings 归 `ui`，dsh-slash-commands 归 `tools`）
-- 打包产物面（实测 `npm pack --dry-run`）：`dsh-jump` 11 文件 29.1 kB、`dsh-better-keybindings` 10 文件 19.9 kB、`dsh-slash-commands` 11 文件 27.9 kB。共同内容是 `package.json`、`cordis.patch.yml`、`README.md`、`LICENSE`、`lib/index.js`、`lib/client.js`、`assets/icon.svg`、`assets/icon-180.png`、`locale/{en,zh}.json`；差异只有 `dsh-jump` 多一个 `assets/icon.png`（48×48 的旧尺寸），`dsh-slash-commands` 多一个 `dsh-plugin.json`
-- 图标与 locale 的资产面：市场条目 `dsh-jump` 有 `assets/icon.svg`（694–985 B）与 `assets/icon-180.png`（11137–12761 B，目录条目用）；`locale/{zh,en}.json` 各两个键（`meta.title` 约 150–205 B/文件）。皮肤包的 `locale` 是另一种形态（39 个键的面板文案），不参与市场脚本
+- 投稿名单写死在 `scripts/check-market-manifest.mjs`：`PUBLISHABLE = ["dsh-jump"]`，另有 `UNPUBLISHED` 11 项（`dsh-arch`、`dsh-better-keybindings`、`dsh-slash-commands`、`dsh-session-timing`、`dsh-session-interruption`、`dsh-workspace-open-local`、`dsh-better`、`dsh-more-config`、`dsh-repo-harness`、`dsh-text-languages`、`dsh-text-highlight`）被断言必须 `private: true`。名单外的私有包不受这条断言约束，但仍要过 `engines.dsh` 区间检查
+- `check:market` 的断言清单（失败即不可投稿，不是「不够整洁」）：`private` 必须缺席；`version` 为精确 SemVer；`license` 为 MIT；`repository.url` 能归一成 `github.com/owner/repo` 且 `repository.directory` 等于包实际所在目录（自己成仓的包不写 directory）；`homepage` 是 https；`keywords` 非空且含 `dsh-plugin`；`engines.dsh` 是不含 `workspace:` 的显式 `>=floor <ceiling` 区间且覆盖当前桌面运行时（版本优先从 app.asar 的 `dsh/package.json` 读，Info.plist 次之，`dsh --version` 兜底；所有声明了 `engines.dsh` 的包都验这一条，不只可投稿包）；`dsh.bundle.patch` 是 `./` 相对路径、文件存在且在 `files` 里；`dsh.client.platform` 若声明必须是 `web`；`exports` 含 `.`、`./client`、`./package.json`，有 `locale/` 就必须导出 `./locale/*.json`，图标经 `exports["./icon"]` 或顶层 `icon` 声明；`files` 含 `lib`、`README.md`、`LICENSE` 且不含 `src*`、`test*`；`scripts` 里不得出现 `preinstall`/`install`/`postinstall`/`prepublish`/`prepare`；图标 ≤ 256 KiB、扩展名在 SVG/PNG/JPEG/WebP 内、PNG 校验签名、SVG 过 `xmllint`；`locale/en.json` 必须存在且每个语言文件的 `meta.title` 与 `meta.description` 都非空
+- `build:market` 的事实来源：每个条目的 `title`/`description` 取 `locale/en.json` 与 `locale/zh.json` 的 `meta`，`icon` 读包内 `icon`（或 `exports["./icon"]`）并把字节内联成 data URI（上限 32 KiB，超出即抛），`author`/`homepage`/`version`/`engines.dsh` 直接抄 `package.json`；`versions[0].source` 默认是 `{type: "npm"}`（安装 spec 取 registry 上的精确版本），`--source git` 时才换成 `repoUrl + HEAD commit + path: <repository.directory>`。`publishTimestamp` 在 npm 模式下取 registry，git 模式取 `git log -1 --format=%ct HEAD`。分类与标签是脚本里写死的两张表（`ui`/`tools`、`keyboard`/`official`），不来自包
+- 库址与目录一律取自包的 `repository` 字段，不再假设包住在本仓 `packages/` 下：`dsh-jump` 已独立成仓，索引条目的 source 是 npm 精确版本，awesome 条目的 `url` 指向 `github.com/Lionad-Morotar/dsh-jump`
+- 产物现状：`market/index.json` 是 format 1、只有 1 个 plugin 条目（`dsh-jump` 0.3.0，source `{type:"npm"}`，`engines.dsh: ">=0.2.0-rc.2 <0.3.0-0"`）；`market/awesome/` 只有 1 条 `Lionad-Morotar__dsh-jump.yml`（归 `ui`）
+- 发版或改包元数据后必须重跑 `pnpm build:market`，否则索引继续指向旧版本；`--source git` 只用于发布前预览尚未上 registry 的版本
 
 ## 平台要求
 
 **开发：**
-- Node（本机实测 v22.22.1）+ pnpm 10.15.0；`pnpm install` 需能拉取 github 依赖 `bas3line/ascii`（仅前两个包需要）
-- 根 scripts 分两类：`build` / `test` / `typecheck` 是递归（`pnpm -r <script>`），单包用 `pnpm --filter <name> <script>`；`check:market` / `build:market` / `check:market-index` / `build:awesome` 是单条 `node scripts/*.mjs`，作用域是整个仓的一条投稿条目，没有对应的递归形态
-- 市场校验要两样仓外东西：`npm`（`check-market-manifest.mjs` 的打包面检查）与可选的 awesome 目录 checkout（`AWESOME_DSH_PLUGIN_ROOT`，默认 `/tmp/awesome-check`；本机实测该目录里只有 `entries.mjs` 与 `check-submission.mjs`，缺 `scripts/lib/entries.mjs`，所以条目形状校验实际被跳过）。桌面运行时、Info.plist 与 `dsh` 命令都取不到版本时只跳过运行时区间断言（输出会标明版本来源；`DSH_RUNTIME_VERSION` / `DSH_DESKTOP_APP` 可覆盖）
+- Node（本机实测 v24.15.0）+ pnpm 10.15.0；`pnpm install` 需能拉取 github 依赖 `bas3line/ascii`（只有 `ascii-rest-scenes` 与皮肤包需要）
+- 根 scripts 分三类：`build` / `test` / `typecheck` 是递归（`pnpm -r <script>`）；`check:lib` / `release` 是 `pnpm --filter <name>` 单包转调；`check:market` / `build:market` / `check:market-index` / `build:awesome` 是单条 `node scripts/*.mjs`，作用域是整个仓的一条投稿条目，没有对应的递归形态
+- 市场校验要两样仓外东西：`npm`（`check-market-manifest.mjs` 的打包面检查）与可选的 awesome 目录 checkout（`AWESOME_DSH_PLUGIN_ROOT`，默认 `/tmp/awesome-check`）。桌面运行时、Info.plist 与 `dsh` 命令都取不到版本时只跳过运行时区间断言（输出会标明版本来源；`DSH_RUNTIME_VERSION` / `DSH_DESKTOP_APP` 可覆盖）
+- 只读参考仓库以 submodule 挂在 `refs/` 下（`deepseek-harness-for-vs-code`、`vscode-wakatime`、`deepseek-harness`、`dsh-workspace-tints`），`.gitmodules` 全设 `ignore = all`，日常不参与构建与测试
 
 **生产（安装态）：**
-- DSH profile 直接读已安装包内 `lib/`，不执行 build——四个插件包（皮肤、`dsh-jump`、`dsh-better-keybindings`、`dsh-slash-commands`）一致：`lib/` 刻意提交入库（`.gitignore` 反排除 `!packages/*/lib/`）。改 `src/` 后必须 `pnpm build` 再提交；`packages/ascii-rest-scenes` 不产出 `lib/`，`exports` 直指 `src/index.ts`，由皮肤包的 tsconfig `paths` 与 `workspace:*` 依赖消费
-- 可投稿与私有的分界：现在只有 `packages/dsh-jump` 去掉 `private` 并投市场；其余包（含曾短暂具备可投稿面的 `dsh-better-keybindings` 与 `dsh-slash-commands`）都以 `private: true` 自用，不参与索引。皮肤走皮肤管理器分发，`ascii-rest-scenes` 与 `dsh-preview-viewers` 是纯源码包，只被同仓消费
-- 安装形态分两类：web 面插件（皮肤、`dsh-jump` 与 `dsh-better-keybindings`，包内 `dsh.client.platform: "web"`）装进 web 类 profile，tui profile 装 `dsh-slash-commands` 的宿主半边。`dsh-slash-commands` 现在是双半边包：`dsh.bundle.patch` 三端都要，`dsh.client.platform: "web"` 只有在 web 类 profile 才被装（`/resume` 与有界剪贴板只在这些端生效）。本机实测（`~/.dsh/profiles/*/package.json`）：`desktop` 与 `web` 装皮肤、`dsh-jump`、`dsh-better-keybindings`、`dsh-slash-commands` 以及工作台四包与多数自用插件；`dsh-tui` 只装 `dsh-slash-commands` 与 `dsh-repo-harness`；`headless` 不装本仓任何包
-- 第三种形态（市场分发）：`market/index.json` 当前只有 `dsh-jump` 一个条目，source 是 `{type: "npm"}`，安装 spec 钉 registry 上的精确版本；条目里的 `engines.dsh`（`>=0.2.0-rc.2 <0.3.0-0`）是宿主在安装前读的兼容门。桌面运行时是 0.2.2-rc.1，落在区间内；全局 CLI 仍为 0.2.1-rc.5，`check:market` 不再拿它当预言机
-- 只读参考仓库：`refs/deepseek-harness-for-vs-code` 以 git submodule 挂在仓内（`.gitmodules` 设 `ignore = all`，指针 `9d1c7f38`，实测 checkout 约 788 KB）。它不参与构建、测试与市场脚本，只用于查宿主实现细节；`git submodule status` 是唯一需要碰它的命令
+- DSH profile 直接读已安装包内 `lib/`，不执行 build——29 个发行包一致：`lib/` 刻意提交入库（158 个文件、36.0 MiB）。改 `src/` 后必须 `pnpm build` 再提交；6 个源码包不产出 `lib/`，`exports` 直指 `src/`，由消费包的构建期打包带走
+- 可投稿与私有的分界：只有 `packages/dsh-jump`（submodule，独立仓）去掉 `private` 并投市场；其余 34 包都以 `private: true` 自用，不参与索引
+- `packages/dsh-jump` 与 `packages/dsh-notify-me` 在本仓是 gitlink（`160000`），内容归各自仓库，指针分别是 `acef658` 与 `2830a7a`；`packages/` 下另有 35 份真实包清单
+- 安装形态分两类：web 面插件（27 个声明 `dsh.client.platform: "web"` 的包）装进 web / desktop 类 profile，宿主-only 的两包（`dsh-repo-harness`、`dsh-wakeup`）只装宿主半，`dsh-slash-commands` 三个 profile 都装（TUI 拿 `/copy` 与自带 `/rename`，web 与 desktop 另拿 `/resume` 与有界剪贴板）。本机实测（`~/.dsh/profiles/*/package.json`）：`desktop` 与 `web` 装本仓绝大多数 web 面插件，`dsh-tui` 只装 `dsh-slash-commands` 与 `dsh-repo-harness`（另有仓外插件），`headless` 不装本仓任何包
+- 第三种形态（市场分发）：`market/index.json` 当前只有 `dsh-jump` 一个条目，source 是 `{type: "npm"}`，安装 spec 钉 registry 上的精确版本；条目里的 `engines.dsh`（`>=0.2.0-rc.2 <0.3.0-0`）是宿主在安装前读的兼容门。桌面运行时实测 0.2.2-rc.5，落在区间内

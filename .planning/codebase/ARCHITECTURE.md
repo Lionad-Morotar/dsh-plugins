@@ -1,61 +1,51 @@
 # 架构（Architecture）
 
-更新: 2026-10-27
+更新: 2026-11-26
 
 ## 系统总览
 
 ```text
-DSH 宿主（Cordis 上下文 + 模块加载器）
-├─ web 面：slots / theme / locale 服务、React 平台种子、window.__ModuleLoader__
-│   └─ Loader row 按包名挂载，client 工厂返回插件对象
-│       ├─ @lionad/dsh-client-ui-skin-ascii-rest（宿主 + 客户端双半边）
-│       │   ├─ 宿主半边 lib/index.js（apply 为空，main 必须可解析）
-│       │   └─ 客户端半边 lib/client.js + 34 个场景分块
-│       │       ├─ app.ts 行为汇点 │ page.ts 设置页 │ tokens.ts 主题
-│       │       ├─ surface.ts 画布 │ scenes.ts 按需取块 │ store.ts 设置
-│       │       └─ gui.ts → lib/client.gui.js（lil-gui）
-│       │           └─ 纯函数调用 → ascii-rest-scenes（catalog / cover / palette / options）
-│       │               └─ 构建期消费 → 上游 ascii.rest（git 依赖 c556be4）
-│       └─ dsh-jump（宿主空壳 + 客户端半边，激活键可配）
-│           ├─ 宿主半边 lib/index.js（apply 为空，仅保证可解析）
-│           └─ 客户端半边 lib/client.js（ModuleLoader 工厂，external React）
-│               ├─ entry.ts 只做交接：boot 拿 loader 的 require、检测平台、解析 React
-│               ├─ runtime.ts 唯一组装点：一个 store 同时喂导航监听与设置页（order 25）
-│               ├─ bindings.ts 激活键的唯一模型（Chord、默认值、校验、匹配、打印）
-│               │   ├─ store.ts localStorage 文档：「dsh-jump:bindings:v1」+ 订阅
-│               │   ├─ recorder.ts 一次真实 keydown → 候选 chord
-│               │   └─ settings-controller.ts 录制状态机（无渲染）
-│               ├─ settings-page.ts React 设置页（useSyncExternalStore 投影状态）
-│               ├─ app.ts 捕获阶段 keydown 与全部 DOM 副作用 │ keys.ts 三态状态机
-│               ├─ hints.ts 视口快照与 label 分派 │ overlay.ts 浮层 │ config.ts 候选面
-│               └─ target.ts 按目标决定 click 还是 focus │ 命中 → 鼠标序列 / focus
-└─ tui 面：commands 服务、tuiPluginHost、tuiToast
-    └─ Loader row 按包名挂载
-        └─ dsh-slash-commands（host 半边 + web/desktop client 半边；宿主注册的命令一条可服务三端）
-            ├─ src/index.ts 的 apply：inject = ["commands", "sessionTitle"]，注册延后一宏任务，按终端能力分派
-            ├─ command.ts 组装与注册（宿主中介优先，未准入回落 commands.register）
-            ├─ arguments.ts 文法 │ history.ts 轮次选取与渲染 │ clipboard.ts 三路触发
-            ├─ rename.ts 文法 │ rename-command.ts 交给 sessionTitle 归一化
-            ├─ src/client/entry.ts 的 apply：inject = ["commandUi", "sessions", "workspaces", "uiWorkspace"]
-            │   ├─ resume.ts 行集与范围（DOM-free） │ resume-command.ts 接线与弹层重开
-            │   └─ clipboard-shim.ts 有界写页面的 navigator.clipboard.writeText（120 ms + execCommand 兜底）
-            └─ 副作用 → 子进程 helper / 终端 OSC 52 / tmux buffer → 系统剪贴板；客户端半边 → 会话切换 / 页面剪贴板包装
+DSH 宿主（Cordis 上下文 + 模块加载器 + webServer / sessionProjections / web 面服务）
+├─ 宿主进程内的插件半边（29 条 Loader row）
+│   ├─ HTTP 数据面（webServer.register：10 个包、32 个端点路径；多数只读，写入口只有 testboard run、repo-tasks start/stop、arch state 与 wakeup）
+│   │   ├─ /arch/api · /testboard/api · /review-map/api · /pr-explorer/api
+│   │   ├─ /pr-review/api · /repo-tasks/api · /chat-search/api · /better/api
+│   │   ├─ /term-dock/api · /wakeup/api
+│   │   └─ 下游：git 子进程 / vitest / Gitee / LikeC4 模型 / PTY 台账 / 文件系统
+│   ├─ Typert 远程服务（TypertRemoteService + @Remote，5 个包，不占 HTTP 前缀）
+│   │   └─ fsExplorer（整篇文档与外部路径）/ gitExplorer / workspaceFiles 桥 / 收藏配置 / 预览定位
+│   └─ 会话投影（sessionProjections.register，5 个包）
+│       └─ sessionTiming / sessionActivity / sessionInterruption / turnClock / sessionCompaction / skillUsage
+├─ web 面（window.__ModuleLoader__ 工厂，React 由宿主种子提供单副本）
+│   ├─ 工作台核心 dsh-workbench-core：workbench 服务、视图 seam、面板台账、dock 注册、键位矩阵
+│   │   ├─ 文件视图 fs-explorer（渲染器注册表）→ fs-markdown / preview-more / text-highlight / text-languages / fs-address
+│   │   ├─ Git 视图 git-explorer │ 终端 dock term-dock
+│   │   ├─ 评审 review-map │ PR 对比 pr-explorer │ PR 评审 pr-review
+│   │   └─ 架构 arch │ 测试看板 testboard
+│   ├─ 会话与侧栏增强：better / better-keybindings / chat-search / command-panel / fav-explorer / repo-tasks
+│   │   ├─ 投影读数（客户端半边）：session-timing / session-activity / session-interruption / turn-clock
+│   │   └─ 导航与外观：archive-landing / blank-new-chat / workspace-open-local / more-config
+│   ├─ 皮肤 client-ui-skin-ascii-rest → ascii-rest-scenes（DOM-free）；slash 命令双半边
+│   └─ 构建期展开：6 个内部源码包按消费包各自打进 chunk，运行期零跨包 import
+└─ tui 面：commands 服务（dsh-slash-commands 宿主半边）
 ```
 
 运行态之外还有两条不参与挂载的支路，它们读源码/元数据而不被宿主读取：
 
 ```text
 构建期工具链（产物提交入库，安装态零构建）
-├─ packages/*/scripts/build.mjs → 各包 lib/
+├─ packages/*/scripts/build.mjs（30 个包有 build 脚本：29 个产 lib/，加皮肤场景目录的 generate-catalog.mjs）
 │   └─ packages/ascii-rest-scenes/scripts/generate-catalog.mjs → src/catalog.generated.ts
-├─ 根 scripts/ 三件（市场投稿，读三个可投稿包的 package.json / assets/ / locale/）
+├─ 根 scripts/ 三件（市场投稿，当前只服务 dsh-jump 一个可投稿包）
 │   ├─ check-market-manifest.mjs  逐条断言宿主真正读取的字段
 │   ├─ build-market-index.mjs   → market/index.json（format 1，icon 内联 base64）
 │   └─ build-awesome-entry.mjs  → market/awesome/*.yml（社区目录条目）
-└─ refs/：只读 submodule（ignore = all），只供查阅上游实现细节，不参与构建与测试
+└─ refs/：4 个只读 submodule（ignore = all）；packages/dsh-jump 与 dsh-notify-me 也是 submodule 挂载点
 ```
 
-五个包、四种形态，共用同一发行模型：四个可挂载的包（皮肤、`dsh-jump`、`dsh-better-keybindings`、`dsh-slash-commands`）各自在包根 `cordis.patch.yml` 插一条 Loader row（`id` 为短名、`name` 为包名），四者的 `lib/` 构建产物提交入库，profile 安装态直接读包内 `lib/`、不跑构建。`dsh-slash-commands` 两侧共用同一个包名、同一条 Loader row、同一份 `package.json`：宿主半边管命令注册，客户端半边管 `/resume` 与页面剪贴板包装，各自的入口分别是 `src/index.ts` 与 `src/client/entry.ts`。`ascii-rest-scenes` 没有 Loader row、没有产物，它是直发源码（`exports` 指向 `src/index.ts`）的纯逻辑库，被皮肤以 `workspace:*` 依赖。宿主按包名挂载两侧，因此纯 client 的 `dsh-jump` 与 `dsh-better-keybindings` 也必须留一个可解析的宿主入口。第三条工具链与运行态无关：根 `scripts/` 的三个脚本只读包元数据，产出 `market/` 下可托管的索引与社区目录条目，宿主与 profile 从不读它——它服务的是「别人怎么装到这些包」。
+`packages/` 在 HEAD 上是 37 个条目：35 棵带 `package.json` 的包树，加 `dsh-jump` 与 `dsh-notify-me` 两个 submodule 挂载点。35 棵树按发行形态分三类：27 个带客户端半边的 Loader 包、2 个纯宿主包（`dsh-repo-harness`、`dsh-wakeup`）、6 个内部源码包（`ascii-rest-scenes`、`dsh-preview-viewers`、`dsh-fs-address`、`dsh-resize`、`dsh-text-highlight`、`dsh-text-languages`）。29 条 Loader row 每条在包根 `cordis.patch.yml` 插一行（`id` 短名、`name` 包名），29 个包的 `lib/` 构建产物提交入库，共 158 个文件；6 个内部源码包的 `exports` 直指 `src/`，没有 `lib/`、没有 Loader row、不进市场索引，只在构建期被消费包打进各自的 chunk。
+
+发行纪律是「安装态零构建」：profile 直接读包内 `lib/`，所以改源码必须重建并把产物一起提交。客户端半边的注册有两条依赖声明：`package.json` 的 `dsh.client.inject` 写包名，决定 Loader row 的激活顺序（工作台消费方都写 `dsh-workbench-core`）；模块级 `export const inject` 写 Cordis 服务名（`slots`、`locale`、`workbench`、`remote`、`commandPanel`、`fsExplorer`、`sessions`），决定服务就绪后才 apply。跨包协作只走三条通道——workbench 服务、Typert 远程服务、会话投影——功能包不 import 另一个包的客户端模块。`dsh-jump` 已独立成仓，本仓以 submodule 挂在 `packages/dsh-jump`（`ignore = all`），改它要进 submodule 提交再更新指针；35 棵包树都是 `private: true`，`market/` 因此只收录独立仓的 `dsh-jump` 一条，`scripts/` 仍从包元数据派生索引与社区条目，宿主与 profile 从不读它。
 
 ## 组件职责
 
@@ -100,7 +90,7 @@ DSH 宿主（Cordis 上下文 + 模块加载器）
 | 命令文法（copy） | `/copy [n] [--all]` 解析，非法输入直接拒绝而非猜范围 | `packages/dsh-slash-commands/src/arguments.ts` |
 | 命令文法（rename） | `/rename <title>` 解析：只去首尾空白，空标题按用法错误拒绝 | `packages/dsh-slash-commands/src/rename.ts` |
 | 改名命令组装 | 标题交给 `sessionTitle` 归一化，失败按输入非法/会话不在活动态/服务停用分三类 | `packages/dsh-slash-commands/src/rename-command.ts` |
-| 端别分派 | 按终端能力决定 `/copy` 是否注册；`/rename` 无条件注册 | `packages/dsh-slash-commands/src/index.ts` |
+| 端别分派 | 按终端能力决定 `/copy` 是否注册；`/rename`、`/archive`、`/placeholder` 无条件注册 | `packages/dsh-slash-commands/src/index.ts` |
 | 客户端装配 | `inject = ["commandUi", "sessions", "workspaces", "uiWorkspace"]`，用 `ctx.effect` 注册有界剪贴板与 `/resume` 两件事，两者都随卸载回收 | `packages/dsh-slash-commands/src/client/entry.ts` |
 | `/resume` 行集与范围 | 从会话目录投影出弹层行集：丢空白、丢弃归档、丢子代理、按 cwd 限项目档；范围行是 tab，纯数据无 DOM | `packages/dsh-slash-commands/src/client/resume.ts` |
 | `/resume` 接线 | 打开时读 `sessions.list` 与 `workspaces.list` 快照；范围行经 `commandUi.popupFor(actx).open()` 重开弹层，会话行调 `uiWorkspace.openSession` | `packages/dsh-slash-commands/src/client/resume-command.ts` |
@@ -109,17 +99,49 @@ DSH 宿主（Cordis 上下文 + 模块加载器）
 | 轮次选取 | 从会话日志选最后 n 轮「最后一条非空正文」，渲染为剪贴板文本 | `packages/dsh-slash-commands/src/history.ts` |
 | 剪贴板三路 | native / tmux-buffer / OSC 52 并发触发、attempted/landed/degraded 判定 | `packages/dsh-slash-commands/src/clipboard.ts` |
 | 命令组装与注册 | 宿主中介路径优先、未准入回落 `commands.register`、toast 播报 | `packages/dsh-slash-commands/src/command.ts` |
-| 宿主激活 | `inject = ["commands", "sessionTitle"]`、延后一宏任务注册 /copy、helper 2 秒上限 | `packages/dsh-slash-commands/src/index.ts` |
+| 宿主激活 | `inject = ["commands", "sessionTitle"]`、延后一宏任务注册各命令、helper 2 秒上限 | `packages/dsh-slash-commands/src/index.ts` |
 | 构建（jump） | ESM 宿主 + CJS client 包进 ModuleLoader factory | `packages/dsh-jump/scripts/build.mjs` |
 | 构建（copy） | host ESM 产物不压缩 + client CJS 压缩后套 ModuleLoader 工厂 | `packages/dsh-slash-commands/scripts/build.mjs` |
+| 开屏与分区 | 冷启动全屏开屏 + 默认关闭的「新对话开屏」、时长滑杆；`skin.json` 分区透出与摆放 | `packages/dsh-client-ui-skin-ascii-rest/src/client/splash.ts`、`new-chat-splash.ts`、`regions.ts` |
+| 半屏翻页巡航 | 200ms ease-in-out 半屏翻页、按住巡航、指针优先路由、`data-page-keys` 声明放行、`Command+]` 开关变更请求面板 | `packages/dsh-better-keybindings/src/client/navigation-runtime.ts`、`navigation.ts`、`shortcuts.ts` |
+| 归档命令 | `/archive` 与 `/unarchive`：宿主半读归档集并写入，客户端半提供恢复贡献 | `packages/dsh-slash-commands/src/archive.ts`、`archive-command.ts`、`src/client/unarchive-contribution.ts` |
+| 占位命令与顿号折叠 | `/placeholder` 只追加可回放用户消息、不触发模型；客户端半把行首顿号折叠成斜杠 | `packages/dsh-slash-commands/src/placeholder.ts`、`placeholder-command.ts`、`src/client/comma-fold.ts` |
+| 工作台服务 | `workbench` 客户端服务的三个 seam：面板台账、视图切换、宿主适配器；dock 与面板种类注册 | `packages/dsh-workbench-core/src/client/service.ts`、`panels.ts`、`adapters.ts` |
+| 视图 seam | `openView` / `openViewOrSwitch` 三级回退（seam → 宿主标签 → 溢出项），focus 走 request → switch → take-if-delivered | `packages/dsh-workbench-core/src/client/views.ts`、`view-focus.ts`、`view-switcher.ts` |
+| 工作台键位 | 三组默认键位与 `⌘1…⌘9`/`⌘0` 视图数字键（按内联 `style.order` 的视觉位次寻址） | `packages/dsh-workbench-core/src/client/keymap.ts`、`view-digits.ts`、`shortcut-router.ts` |
+| 关闭页回退认领 | 包装 `shortcuts.closeWindow`，desktop 的 ⌘W 在文件视图里关活动面板而不是关应用 | `packages/dsh-workbench-core/src/client/page-close.ts` |
+| 文件视图 | 懒加载树、面板栈、渲染器注册表、书签栏、两套右键菜单、焦点协议五种拼写 | `packages/dsh-fs-explorer/src/client/entry.ts`、`renderer-registry.ts`、`panels.ts` |
+| 文件宿主半边 | 整篇文档 `open` / `save`（版本守卫）与 `capabilities` / `info` / `reveal`，走 Typert 远程服务 | `packages/dsh-fs-explorer/src/index.ts`、`src/host/documents.ts`、`external.ts` |
+| Markdown 渲染贡献 | `markdown`（priority 10）与 `text-editor`（priority 5）共用草稿与版本守卫；表格块列宽走共享 resize 手势 | `packages/dsh-fs-markdown/src/client/entry.ts`、`body.tsx`、`claims.ts` |
+| Git 视图 | 变更 / 历史两栏、泳道图、ref 范围预览、十项提交动作；宿主半是 `gitExplorer` 远程服务 | `packages/dsh-git-explorer/src/client/entry.ts`、`src/host/actions/` |
+| 终端 dock | 按工作区-分支共享的 PTY dock，宿主半只解析 scope，xterm 在懒 chunk | `packages/dsh-term-dock/src/client/dock-controller.ts`、`src/host/scope.ts` |
+| 架构视图 | LikeC4 模型在宿主进程内布局经 `/arch/api` 下发，客户端自建 SVG 渲染器（懒 chunk） | `packages/dsh-arch/src/client/view.tsx`、`src/host/render.ts`、`routes.ts` |
+| 测试看板 | subprocess 跑 vitest、逐用例增量事件、面积图与矩阵、源码面板；`/testboard/api` 五条路由 | `packages/dsh-testboard/src/client/view.tsx`、`src/host/run-engine.ts`、`routes.ts` |
+| 评审视图 | 未提交 / 分支 / 提交三个范围、整文件 diff、导入读数；`/review-map/api` 三条只读路由 | `packages/dsh-review-map/src/client/view.tsx`、`src/host/diff.ts`、`imports.ts` |
+| PR 对比 | `x...y` 三点范围、refs / compare / diff 三条只读路由 | `packages/dsh-pr-explorer/src/client/view.tsx`、`src/host/compare.ts` |
+| PR 评审 | 外部平台（Gitee）评审队列与文件 diff，七条只读路由，token 不外传 | `packages/dsh-pr-review/src/client/view.tsx`、`src/host/gitee.ts`、`routes.ts` |
+| 仓库任务 | 宿主托管脚本进程与跨重启 re-adopt，五条 `/repo-tasks/api/*` 路由 | `packages/dsh-repo-tasks/src/host/spawn.ts`、`registry.ts`、`src/client/RepoTasksAction.tsx` |
+| 合并提醒 | 监视活跃仓库 reflog，分支被合并时给同仓库 running 会话发 steer | `packages/dsh-repo-harness/src/merge-steer/core.ts` |
+| 外部唤醒 | `POST /wakeup/api` 与 watch 目录把消息以用户身份 steer 进会话 | `packages/dsh-wakeup/src/index.ts` |
+| 对话内搜索 | 宿主半正则检索路由 + 客户端两层高亮、按行锚点落地 | `packages/dsh-chat-search/src/host/search.ts`、`src/client/panel.ts` |
+| 原生能力增强 | `/model` 供应商搜索、附件剪贴板往返、压缩读数、Tab 管理、技能别名与增强、右侧栏浮窗 | `packages/dsh-better/src/client/entry.ts`、`src/index.ts` |
+| 命令面板 | `⌘P` / `⌘⇧P` / `⌘O` / `⌘⇧O` 四模式与路径、提交匹配 | `packages/dsh-command-panel/src/client/runtime.ts`、`catalog.ts` |
+| 收藏导航 | VSCode Fav 平铺检索、`/` 分组添加、Remote 与 raw RPC 双通道 | `packages/dsh-fav-explorer/src/client/entry.ts`、`src/host/store.ts` |
+| 会话投影族 | 五个宿主投影（计时 / 活跃度 / 中断 / Turn 净时长 / 压缩）加技能用量投影与客户端读数 | `packages/dsh-session-timing/src/projection.ts`、`dsh-session-activity/src/projection.ts`、`dsh-session-interruption/src/projection.ts`、`dsh-turn-clock/src/projection.ts` |
+| 导航与外观小件 | 归档落点、空白新会话、工作区菜单「在本地打开」、MCP 超时 shadow | `packages/dsh-archive-landing/src/client/landing.ts`、`dsh-blank-new-chat/src/client/entry.tsx`、`dsh-workspace-open-local/src/client/menu.ts`、`dsh-more-config/src/shadow.ts` |
+| 共享源码包 | resize 手势（六个消费包）、预览格式目录与四引擎、文件地址策略、只读高亮与语言目录 | `packages/dsh-resize/`、`dsh-preview-viewers/src/formats.ts`、`dsh-fs-address/`、`dsh-text-highlight/`、`dsh-text-languages/` |
 
 ## 模式总览
 
-**总体：** 多形态插件集合（皮肤与 slash 命令双半边 / web 单 client 半边（jump 与 better-keybindings）/ 纯逻辑内核）+ 构建期代码生成 + 按需分块加载 + Loader row 挂载发行；发行之外再挂一条从包元数据派生市场产物的投稿工具链
+**总体：** 多形态插件集合（27 个 web 客户端半边 / 29 个宿主半边 / 6 个构建期源码包）+ 三套宿主数据面（HTTP 路由、Typert 远程服务、会话投影）+ 工作台视图体系（`conversation.view` + workbench seam）+ 构建期代码生成 + 按需分块加载 + Loader row 挂载发行；发行之外再挂一条从包元数据派生市场产物的投稿工具链
 
 **关键特征：**
 - 纯/DOM 边界硬隔离：`ascii-rest-scenes` 零 DOM，`dsh-jump` 的 `keys.ts`/`hints.ts` 与 `dsh-slash-commands` 的 `arguments.ts`/`history.ts`/`resume.ts` 同样纯函数，`clipboard-shim.ts` 也不触全局 DOM（`document` 与 scheduler 都从参数进来）。`/resume` 的切换语义整段都能脱离浏览器断言，DOM 与副作用只在最外层适配器
-- 「提交构建产物」的发行模型：四个有产物的包（皮肤 / jump / better-keybindings / copy）`lib/` 全部入库，安装态零构建；`ascii-rest-scenes` 直发源码（`exports` 指向 `src/index.ts`）
+- 「提交构建产物」的发行模型：29 个 Loader 包的 `lib/` 全部入库（HEAD 实测 158 个文件），安装态零构建；6 个内部源码包直发源码（`exports` 指向 `src/`），由消费包在构建期打进各自 chunk
+- 视图即插件：会话顶栏的每个标签都是一个包（文件 100 / Git 110 / PR 对比 115 / PR 评审 116 / 架构 120 / 测试 130 / 评审 140），注册与切换归 workbench，功能包只声明 `conversation.view` 与 `VIEW_*` 常量
+- 宿主数据面按需选型：要 HTTP 语义（外部唤醒、子进程状态、轮询快照）走 `webServer.register`；要按会话解析工作区并返回结构化快照走 Typert 远程服务；要跨轮累计的读数走 `sessionProjections`
+- 只读是代码性质而非纪律：Git 取数一律 argv-only 白名单、`--no-ext-diff --no-textconv`、`GIT_EXTERNAL_DIFF` 置空；评审与 PR 路由不做写操作
+- 内部源码包即构建期库：`dsh-resize` / `dsh-preview-viewers` / `dsh-fs-address` / `dsh-text-highlight` / `dsh-text-languages` 没有运行期身份，改它们要重建所有消费包的 `lib/`
 - 手写结构化契约替代 SDK 类型依赖（`src/client/dsh.ts`、`dsh-slash-commands/src/command.ts` 的 `HostContextLike`）
 - 校验前移：不受信数据（生成目录、localStorage、上游 meta、`/copy` 参数）在入口清洗为 null/默认值/错误结果，不抛异常
 - 半边形态由平台决定：web 面必须给工厂返回值，tui 面只有一个宿主 apply；两侧可以并存于一个包（`dsh-slash-commands`），此时它们是同一条 Loader row 下的两个入口，不是两套身份
@@ -128,9 +150,10 @@ DSH 宿主（Cordis 上下文 + 模块加载器）
 
 ## 分层
 
-**纯逻辑层：** `packages/ascii-rest-scenes/src/`；仅内部互引 + 构建期消费上游；被皮肤、其测试、生成脚本共用（jump 与 copy 不依赖它）
-**客户端行为层：** 皮肤包、`dsh-jump`、`dsh-better-keybindings` 与 `dsh-slash-commands` 的 `src/client/`；依赖 DOM 与（皮肤侧的）loader；模块作用域禁止调 `getLoader()`（bundle 顶层先于 boot 运行）。`dsh-jump` 只经 `boot(require)` 拿 React（平台种子，不是依赖），`entry.ts` 只做交接（require、平台、React 三样）、`runtime.ts` 才是组装点并负责等 slots 就绪；`dsh-slash-commands` 的客户端半边读四个宿主服务（命令 UI、会话目录、归档集、会话导航），把它们当注入的协作者而非全局
-**宿主半边：** 皮肤包、`dsh-jump` 与 `dsh-better-keybindings` 的 `src/index.ts` 刻意为空，但 Loader 双侧挂载要求 main 可解析；`dsh-slash-commands` 的 `src/index.ts` 反过来是宿主行为所在（apply 本体、端别分派、进程副作用）
+**构建期源码层：** `packages/dsh-resize/`、`dsh-preview-viewers/`、`dsh-fs-address/`、`dsh-text-highlight/`、`dsh-text-languages/` 与 `ascii-rest-scenes/`；`exports` 直指 `src/`，无 `lib`、无 Loader row，只在构建期被消费包各自打包。核心文件刻意 DOM-free（`resize/elastic.ts`、`fs-address/kind.ts`、`text-highlight/lines.ts`），数值与判据可脱离浏览器断言；`ascii-rest-scenes` 仅内部互引 + 构建期消费上游，被皮肤、其测试与生成脚本共用（jump 与 copy 不依赖它）
+**客户端行为层：** 27 个包的 `src/client/`；依赖 DOM 与宿主 slots 服务。视图包以 `src/shared.ts` 的 `VIEW_SLOT` / `VIEW_ID` / `VIEW_ORDER` 为契约、`entry.ts` 里声明 `inject` 并以 `{name, inject, apply}` 工厂挂载；纯逻辑（model / rules / keys / focus 队列）单独成文件以便 node 直测。模块作用域禁止调 `getLoader()`（bundle 顶层先于 boot 运行），`dsh-jump` 只经 `boot(require)` 拿 React（平台种子，不是依赖）、`entry.ts` 只做交接、`runtime.ts` 才是组装点；`dsh-slash-commands` 的客户端半边读四个宿主服务（命令 UI、会话目录、归档集、会话导航），把它们当注入的协作者而非全局
+**宿主半边：** 29 个包的 `src/index.ts`。三类职责：HTTP 路由（`src/host/routes.ts`）、Typert 远程服务（`src/index.ts` 里的 `@Remote` 方法）、会话投影（`src/projection.ts`）；纯客户端包的宿主入口是空 apply（皮肤、`dsh-jump`、`dsh-better-keybindings`、`dsh-blank-new-chat` 等），但 Loader 双侧挂载要求 main 可解析
+**进程副作用层：** 宿主半边内的 git / vitest / PTY / 文件系统 / Gitee 调用集中在 `src/host/`，参数与结果结构化后可脱离宿主测试
 
 ## 共享交互内核
 
@@ -138,20 +161,21 @@ DSH 宿主（Cordis 上下文 + 模块加载器）
 
 ## 两种半边形态
 
-| 维度 | web 半边（皮肤、`dsh-jump`、`dsh-better-keybindings`、`dsh-slash-commands/src/client`） | host 半边（`dsh-slash-commands/src`） |
+| 维度 | web 半边（27 个包的 `src/client/`） | host 半边（29 个包的 `src/index.ts`） |
 |------|------|------|
-| 宿主入口 | `src/index.ts`；皮肤、jump、better-keybindings 是空 apply（仅保证 main 可解析），`dsh-slash-commands` 的宿主半边另有实际行为 | `src/index.ts` 即 apply 本体 |
-| 客户端入口 | `exports["./client"]` 指向 `lib/client.js`，构建期包进 `window.__ModuleLoader__.load({id, factory})` | 无 |
+| 宿主入口 | `src/index.ts`；纯客户端包的宿主入口是空 apply（皮肤、`dsh-jump`、`dsh-better-keybindings`、`dsh-blank-new-chat` 等），带数据面的包承载路由、远程服务或投影 | `src/index.ts` 即 apply 本体 |
+| 客户端入口 | `exports["./client"]` 指向 `lib/client.js`，构建期包进 `window.__ModuleLoader__.load({id, factory})`；分块按需 `require.async` | 无 |
 | id 契约 | `id` 必须等于包名（分块为 `<package>/<file>`），加载器以它作模块表键 | 不适用 |
 | 工厂返回值 | `{name, inject, apply}`；esbuild 的单 default 导出需 `module.exports.default ?? module.exports` 解包 | 不适用 |
-| apply 签名 | cordis 统一按 `apply(ctx, config)` 调用：皮肤、better-keybindings 与 `dsh-slash-commands` 的客户端半边只读 ctx，`dsh-jump` 从第二参读插件配置 | `apply(ctx)` |
-| 依赖声明 | `package.json` 的 `dsh.client.inject`（前三包均为空）；`dsh-slash-commands` 在 `src/client/entry.ts` 模块级导出 `inject = ["commandUi", "sessions", "workspaces", "uiWorkspace"]` | `inject = ["commands", "sessionTitle"]`，模块级导出 |
-| 注册时机 | Cordis 按 inject 依赖顺序激活；`dsh-jump` 的设置行再等 `ctx.inject(["slots"], …)`，因为 slots 可能后挂 | 声明 inject 之外再延后一个宏任务，等 `tuiPluginHost` 由别的 row 挂载 |
-| 宿主插槽 | 皮肤与 `dsh-jump` 各占一个 `settings.section`（id 分别为皮肤自己的与 `jump`，order 116 与 25）；`dsh-slash-commands` 不用插槽，两条贡献都走 `commandUi` | 不适用 |
+| apply 签名 | cordis 统一按 `apply(ctx, config)` 调用：配置只从第二参读 | `apply(ctx)` |
+| 依赖声明 | 两层：`package.json` 的 `dsh.client.inject` 写包名（如 `["dsh-workbench-core"]`，决定 Loader row 顺序），模块级 `export const inject` 写服务名（`slots` / `locale` / `workbench` / `remote` / `commandPanel` / `fsExplorer` / `sessions`） | `inject` 写服务名，模块级导出（如 `["commands", "sessionTitle"]`、`["sessionProjections"]`） |
+| 注册时机 | Cordis 按 inject 依赖顺序激活；设置行与需要 slots 的分区再等 `ctx.inject(["slots"], …)` | 声明 inject 之外再延后一个宏任务，等别的 row 挂载的服务就绪 |
+| 宿主插槽 | 会话顶栏 `conversation.view`（7 个视图）、设置页 `settings.section`、编辑器 `conversation.*` seat 等 | 不适用 |
+| 宿主数据面 | 无（客户端只经路由 / 远程服务 / 投影读宿主） | 四类接入点：`webServer.register`、`TypertRemoteService`、`sessionProjections.register`、`contextMenus.register` |
 | 准入回落 | 无 | `tuiPluginHost.registerCommand` 未准入时回落 `commands.register`，命令可用但不带归属 |
-| 产物 | `lib/index.js`（ESM）+`lib/client.js`（+ 皮肤的分块） | `lib/index.js`（单文件 ESM，不压缩） |
+| 产物 | `lib/index.js`（ESM）+ `lib/client.js`（+ 视图包的懒分块） | `lib/index.js`（单文件 ESM，不压缩） |
 
-两个半边可以同住一个包：`dsh-slash-commands` 的 `package.json` 同时有 `main` 与 `dsh.client.platform: "web"`，于是三端装它的宿主半边、web 与 desktop 另装客户端半边，两侧共用包名与 Loader row，`dsh-plugin.json` 里的 `facets.host.entry` 只指宿主入口。纯 client 的包（`dsh-jump`、`dsh-better-keybindings`）则必须保留一个可解析的空宿主入口，因为 Loader 按包名双侧挂载。
+两个半边可以同住一个包：`dsh-slash-commands` 的 `package.json` 同时有 `main` 与 `dsh.client.platform: "web"`，于是三端装它的宿主半边、web 与 desktop 另装客户端半边，两侧共用包名与 Loader row，`dsh-plugin.json` 里的 `facets.host.entry` 只指宿主入口。纯 client 的包必须保留一个可解析的空宿主入口，因为 Loader 按包名双侧挂载。
 
 ## 数据流
 
@@ -205,7 +229,21 @@ DSH 宿主（Cordis 上下文 + 模块加载器）
 3. 结算：两条路都失败时包装版 `writeText` reject，让调用方走它自己的失败分支；关键是它必然结算，调用方的「复制中」标志因此总能释放。`activeElement` 是 body 或 null 时不还原焦点，免得给页面一个它本没有的焦点目标
 4. 卸载：`effect` 的 disposer 还原原方法（原本挂在原型上时删掉自己装的影子属性，原本是自有属性时原样写回），profile 重载不会叠第二道上限
 
-**状态管理：** 无框架状态，三个闭包 + Set 监听器：皮肤一个 `SettingsStore`，跳跃一个 `KeyState`（一轮内的模式与前缀）加一个 `BindingsStore`（跨轮、跨刷新，落在 localStorage），`/resume` 无状态。跳跃侧的三层分工是刻意的——`bindings.ts` 纯数据判据、`store.ts` 持文档与通知、`settings-controller.ts` 持录制状态机，视图只投影。`/resume` 没有状态：范围是「这一次打开」的入参，每次打开都从 `DEFAULT_SCOPE`（project）起，不跨次记忆——命令回答的是「我现在去哪」，起手就答当前项目，不需要读。
+### 视图流（`conversation.view` → workbench）
+
+1. 注册：视图包在 `src/shared.ts` 声明 `VIEW_SLOT` / `VIEW_ID` / `VIEW_ORDER`（文件 100、Git 110、PR 对比 115、PR 评审 116、架构 120、测试 130、评审 140），`entry.ts` 的模块级 `inject` 声明 `slots` / `locale`（工作台消费方再加 `workbench`），再由 slots 挂进会话顶栏
+2. 打开：`workbench.openView(id, focus)` 先试视图 seam，再回退宿主标签，最后回退「更多会话视图」溢出项（按下触发器后在微任务里点那一条）；`viewFocus` 队列承接尚未挂载的视图，交付顺序是 request → switch → take-if-delivered
+3. 焦点：`path:` / `commit:<hash>` / `compare:<base>:<head>` / `git:<hash>:<line>:<path>` / `reveal:` / `enter:` 这些拼写由目标视图自己解析，调用方只传字符串
+4. 记忆：视图把选中项与滚动位置留在 per-session 闭包或宿主存储；切 tab 只卸载重挂，插件本身只注册一次
+
+### 只读评审流（`review-map` / `pr-explorer`）
+
+1. 请求：客户端带 `sessionId` 与范围（`worktree` / `branch` / `commit:<hash>`，或 `base` / `head`）打 `/review-map/api` 或 `/pr-explorer/api`
+2. 宿主：先把 `sessionId` 解析成工作区，再校验路径不越界（`safeRelativePath`），最后只跑白名单 git 子命令（`--no-ext-diff --no-textconv`，`GIT_EXTERNAL_DIFF` 置空）
+3. 响应：域失败（`no-base`、`no-session`、二进制、超限）作为 200 的 body 码返回，由客户端渲染；只有协议错误才是 4xx/5xx
+4. 呈现：整文件 diff 先铺新侧全文再按 hunk 拼删除行；超出读取预算或 hunk 被截断时退回只画 hunk
+
+**状态管理：** 无全局状态框架：每个插件把状态收在自己的闭包与 Set 监听器里——皮肤一个 `SettingsStore`，跳跃一个 `KeyState`（一轮内的模式与前缀）加一个 `BindingsStore`（跨轮、跨刷新，落在 localStorage），workbench 一个 `WorkbenchService` 加 per-session 的视图闭包，`/resume` 无状态。跨插件共享只走宿主服务（`workbench`、`sessionProjections`、`remote`）与按会话的宿主存储。跳跃侧的三层分工是刻意的——`bindings.ts` 纯数据判据、`store.ts` 持文档与通知、`settings-controller.ts` 持录制状态机，视图只投影。`/resume` 没有状态：范围是「这一次打开」的入参，每次打开都从 `DEFAULT_SCOPE`（project）起，不跨次记忆——命令回答的是「我现在去哪」，起手就答当前项目，不需要读。
 
 ## 关键抽象
 
@@ -222,30 +260,41 @@ DSH 宿主（Cordis 上下文 + 模块加载器）
 **ResumeRow / ResumeScope：** 弹层行与它所属的范围（`src/client/resume.ts`）——行集由 `SessionListLike` 加一份归档集投影得出，范围是行集上的一层过滤，两者都可无浏览器断言
 **平台剪贴板缝：** `PlatformClipboard`（只有 `writeText`）与 `ClipboardFallback`（文本 → 是否落地）（`src/client/clipboard-shim.ts`）——包装的对象与兜底的动作都是参数，预算用的 scheduler 也是，所以「永不结算」可以靠一个永不 resolve 的 promise 精确复现
 
+**WorkbenchService / PanelStore：** `workbench` 客户端服务的形状（`dsh-workbench-core/src/client/service.ts`）——面板台账、视图切换、宿主适配器三块；`version` 先读再信可选成员，功能包只 `inject: ["workbench"]` 而不 import 本模块
+**ViewSwitchSeam / ViewFocusQueue：** `openView` / `openViewOrSwitch` 的三级回退与 focus 队列（`views.ts`、`view-focus.ts`）——seam 未绑定、标签被折叠、目标未挂载三种情况各有兜底
+**ViewDescriptor：** `VIEW_SLOT` / `VIEW_ID` / `VIEW_ORDER` 三个常量加各视图包的 `shared.ts`——视图的身份与位次是包级事实，不在运行时协商
+**HostRouteDeps：** 每条 `/…/api` 路由接的依赖对象（`src/host/routes.ts`）——`resolveWorkspaceRoot`、`readState`、`loadDiff` 都是注入的函数，路由层因此可脱离 HTTP 测
+**SessionProjectionDefinition：** `{ key, schema, init, fold }` 一类的投影单元（`dsh-session-timing/src/projection.ts` 等）——注册进 `sessionProjections`，卸载随 fiber 回收
+**RemoteService：** `TypertRemoteService` 子类加 `@Remote` 方法（`dsh-git-explorer/src/index.ts`、`dsh-fs-explorer/src/index.ts`）——按会话解析工作区、返回结构化快照的宿主面，不占 HTTP 前缀
+**InternalPackageExports：** 内部源码包的 `exports` 表（`dsh-fs-address/package.json`、`dsh-resize/package.json`）——逐文件导出，消费方只取需要的模块，构建期打进自己 chunk
+
 ## 入口点
 
-**构建：** `generate-catalog.mjs`（`build`/`build:catalog`，支持 `--check`）；四个包的 `scripts/build.mjs`（皮肤 / jump / better-keybindings / copy），根 `build` 走 `pnpm -r build`
-**运行：** `lib/index.js`（宿主 apply）、`lib/client.js`（`__ModuleLoader__.load` 工厂）、`lib/client.gui.js` 与 34 个 `lib/client.<scene>.js`（分块 id 必须形如 `<package>/<file>`，否则加载器拒收）。四个有产物的包共 43 个文件：皮肤 37、`dsh-jump` 2（`index.js` 78 B + `client.js` 16469 B）、`dsh-better-keybindings` 2（92 B + 6664 B）、`dsh-slash-commands` 2（`index.js` 13223 B 宿主 ESM 不压缩 + `client.js` 4843 B 的 ModuleLoader 工厂）
+**构建：** `generate-catalog.mjs`（`build`/`build:catalog`，支持 `--check`）；30 个包有 `build` 脚本（29 个产 `lib/`，另一个是场景目录生成），根 `build` 走 `pnpm -r build`；`check:lib`（`build.mjs --check`）比对落盘产物与全新构建
+**运行：** 29 个 `lib/index.js`（宿主 apply）与 27 个 `lib/client.js`（`__ModuleLoader__.load` 工厂）。多分块家族：皮肤 37 个文件（`client.js` + `client.gui.js` + 34 个 `client.<scene>.js`）、`dsh-fs-explorer` 24（预览五家族、注释器、mermaid、十个语言块）、`dsh-pr-review` 19、`dsh-review-map` 17、`dsh-fs-markdown` 7（`client.editor.js` + 四个 `client.editor-langs-*.js`）、`dsh-preview-more` 7、`dsh-arch` / `dsh-term-dock` / `dsh-testboard` 各 3。29 个包合计 158 个产物文件；分块 id 必须形如 `<package>/<file>`，否则加载器拒收
 **构建期（不进产物）：** 根 `scripts/` 三个脚本与 `market/` 产物是第三类入口——`pnpm check:market` / `build:market` / `check:market-index` / `build:awesome`，只在本机或 CI 跑，宿主与 profile 从不读
 
 ## 架构约束
 
 - **加载器时序：** 模块作用域不得触 loader；boot 与 apply 分离使 bundle 可无 loader 测试
-- **包装器不可重排：** `build.mjs` 的 `wrap` 禁止缩进 bundle 文本——压缩代码含多行模板字面量，历史上缩进曾把空格写进每行画面（git 97406ea）。`dsh-jump/scripts/build.mjs` 的 `wrap` 沿用同一条纪律
-- **React 单副本：** client bundle 必须 external React 系，双副本即启动失败。两份 `build.mjs` 的 `external` 表不同但同一立场：皮肤带 `react`/`react/jsx-runtime`/`react-dom`/`react-dom/client`（它渲染设置页与调参面板），`dsh-jump` 只带 `react`/`react/jsx-runtime`（只渲染一行设置）。运行期都靠 loader 种子：`dsh-jump` 经 `entry.ts` 的 `boot(require)` → `resolveReact()` 解析，缺四个方法之一就整行不注册，导航照常可用
+- **包装器不可重排：** 各包 `scripts/build.mjs` 的 `wrap` 禁止缩进 bundle 文本——压缩代码含多行模板字面量，历史上缩进曾把空格写进每行画面（git 97406ea）；`dsh-jump` 独立仓的 `build.mjs` 沿用同一条纪律
+- **React 单副本：** 所有 client bundle 必须 external React 系，双副本即启动失败。各 `build.mjs` 的 `external` 表按包不同但立场一致（渲染设置页的包要带 `react-dom`/`react-dom/client`，只渲染一行的只带 `react`/`react/jsx-runtime`）；运行期靠 loader 种子，宿主没种 React 时插件降级为不注册设置行而不是崩
 - **设置行要等服务就绪，且 order 不能撞：** `dsh-jump` 的设置行必须走 `ctx.inject(["slots"], …)`（`ctx.get` 采样一次会在 slots 后挂时静默跳过，插件看着装上了却没处配置）；`order` 取 18 而不是 17——17 已被 ui-chat 的 link-opening 占用，撞号后渲染顺序由注册时序决定（git 3cda464 的运维事实）
 - **录制器与匹配器同一判据：** 录制侧和运行侧都调 `bindingIssue` / `normalizeBinding`，两边判据分叉就会存下一条运行时不认的 chord——设置页看起来保存成功，按键却毫无反应
 - **分块命名契约：** 场景 id 须匹配 `/^[a-z0-9][a-z0-9-]*$/`（`build.mjs` 的 `chunkFile`、`catalog.ts` 的 `SCENE_ID`）；分块 id 必须形如 `<package>/<file>`
 - **ModuleLoader 工厂不可改形：** `window.__ModuleLoader__.load` 只收 `{id, factory}`，`id` 必须等于包名（加载器按它建模块表，注册名不符即整包加载失败），factory 必须返回插件对象 `{name, inject, apply}` 而非 IIFE 结果；esbuild 的单 default 导出要 `module.exports.default ?? module.exports` 解包
 - **apply 签名：** web 侧 `apply(ctx, config)` 的第二参才是插件配置；从第一参读配置会抛错并带崩整个 web boot（git a5414cc 修的就是这条）
-- **client 半边零重依赖：** `dsh-jump` 运行期无三方依赖，client bundle 只有自家模块；新增 UI 依赖应先问是否值得让每个 web profile 都背上
+- **客户端重依赖必须落在懒分块：** 入口 `client.js` 只放首帧需要的东西，CodeMirror / xterm / three / mermaid / LikeC4 渲染器各自在 `client.<x>.js` 或按语言块拆开（`dsh-fs-explorer` 24 个分块、`dsh-pr-review` 19、`dsh-review-map` 17）；新增依赖先问是否值得让每个 web profile 都背上，入口包有构建期断言（如 `dsh-fs-explorer` 的 `check:lib`）
 - **剪贴板 helper 必须有时限：** 所有 spawn 统一 2 秒上限（`HELPER_TIMEOUT_MS`），超时按失败处理并 kill 子进程；无上限的 helper 会让 `/copy` 永远没有反馈
 - **apply 早于服务挂载：** 依赖的服务必须进 `inject`（`dsh-slash-commands` 宿主半边的 `["commands", "sessionTitle"]`、客户端半边的 `["commandUi", "sessions", "workspaces", "uiWorkspace"]`），而 `tuiPluginHost` 这类由别的 row 后挂的服务只能软探测（`ctx.get(name, false)`）并延后一宏任务注册
 - **客户端注册必须经 effect：** `/resume` 与剪贴板包装都包在 `ctx.effect` 里，卸载时各自回收；直接注册的重复命令会让第二次激活抛错，重复包装会叠两道上限。同理 `dsh-jump` 的设置行交给 `slots.inject` 自己管生命周期——再包一层 `ctx.effect` 会注册两次
 - **弹层重开要用宿主给的替换路径：** 范围切换只能走 `ctx.commandUi.popupFor(actx).open(...)`，不能自己造弹层；`popupFor` 在 Session generation 已释放时抛错，调用点必须 catch 后降级（放弃这次切档），不能把异常抛给命令通道
 - **注册上下文不可伪造：** 宿主中介路径校验 Cordis 激活标记，必须原样传 `apply` 收到的 `ctx`；effects 另开参数，不与身份上下文混用
-- **循环依赖：** 未发现；依赖单向（client → scenes 包 → 上游 meta）；`dsh-jump`、`dsh-better-keybindings`、`dsh-slash-commands` 互不依赖，也不依赖另外两个包
-- **市场产物只能派生，不能手改：** `market/index.json` 与 `market/awesome/*.yml` 由 `scripts/` 从包元数据生成；手写会在版本号一动的瞬间过期。索引现为 npm source 并钉精确版本，`publishTimestamp` 取自 registry 的真实发布时刻，因此不再有「索引落后 HEAD 一位」的自指问题。发版后仍须重跑 `build:market` / `build:awesome`；`check:market-index` 会读落盘文件并与全新构建逐字节比对，忘记重跑即红灯
+- **跨包依赖只走声明：** 未发现循环依赖。运行期依赖单向：功能包 → 宿主服务（`workbench` / `remote` / `sessionProjections`）/ `slots`；包与包之间不 import 对方模块（`dsh-fs-markdown` 经 `fsExplorer` 服务接文件面板，`dsh-preview-more` 经 `workspaceFiles` 接宿主，视图之间经 workbench focus 字符串跳转）。内部源码包只在构建期被消费包展开，不进运行期依赖图
+- **宿主数据面只经四类接入点：** HTTP 走 `webServer.register`（路由表与依赖对象在 `src/host/routes.ts`），结构化快照走 `TypertRemoteService`，跨轮读数走 `sessionProjections.register`，菜单行走 `contextMenus.register`；绕过它们直接读宿主内部形状的做法（例如自己扫描文件系统冒充 git 结果）不在本仓
+- **视图位次是常量：** `VIEW_ORDER` 100 / 110 / 115 / 116 / 120 / 130 / 140 已分配，新视图必须取空位并写进 `shared.ts`；位次重复会让顶栏顺序由注册时序决定
+- **只读路由的边界在参数校验：** 每个 `/…/api` 先校验 `sessionId`，再解析工作区，路径在解析工作区之前就用 `safeRelativePath` 拒绝越界；域失败作为 200 的错误码返回，不抛给 HTTP 层
+- **市场产物只能派生，不能手改：** `market/index.json` 与 `market/awesome/*.yml` 由 `scripts/` 从包元数据生成；手写会在版本号一动的瞬间过期。当前 `market/` 只收录独立仓的 `dsh-jump`（1 条 plugin、1 条社区条目），本仓 35 个包全部 `private: true`，清单检查器会断言它们保持 private。索引为 npm source 并钉精确版本，`publishTimestamp` 取自 registry 的真实发布时刻。发版后仍须重跑 `build:market` / `build:awesome`；`check:market-index` 会读落盘文件并与全新构建逐字节比对，忘记重跑即红灯
 - **`refs/` 只读：** submodule 设 `ignore = all`，不参与构建与测试、不进任何依赖图；只用于查阅上游实现细节，改动一律不进本仓
 
 ## 反模式（本仓库明令规避的）
@@ -290,12 +339,22 @@ DSH 宿主（Cordis 上下文 + 模块加载器）
 **问题：** 浏览器侧的 `navigator.clipboard.writeText` 在文档失焦、没有活用户激活时可能既不 resolve 也不 reject。harness 渲染的复制按钮 `await` 它时置了一个「复制中」标志，于是标志永不释放，第一次点击永不结束，之后每次点击都被当重复操作丢掉——按钮从此死掉，而它看起来只是「点了没反应」。
 **本仓库做法：** 客户端半边包装页面全局的 `writeText`：120 ms 预算 + 同步的 `execCommand('copy')` 兜底，必然结算。代价是这层包装是全局副作用，且平台调用真的悬住时真实写入与兜底写入各发生一次（同一段文本，用户分辨不出）。
 
+### 让功能包 import 工作台的客户端模块
+
+**问题：** 功能包与工作台在同一个 `__ModuleLoader__` 里，直接 import 也能跑；代价是每个功能包都把工作台的模块图复制一份，或者让工作台变成所有包的公共祖先，任一侧改形状都要重发所有包。
+**本仓库做法：** 功能包把 `workbench` 声明进 `inject` 并从自己的 ctx 取服务（`dsh-workbench-core/src/client/service.ts` 头注释写明「Feature packages never import this module at runtime」）；包间跳转只传 focus 字符串（`path:` / `commit:` / `compare:`）。
+
+### 把域失败翻译成 HTTP 错误
+
+**问题：** 不存在的会话、没有 merge-base 的提交、二进制文件与超大文件都是产品状态，客户端本来就画得出来；把它们变成 4xx/5xx 会让面板只剩一句网络错误。
+**本仓库做法：** 路由把域结果原样放进 body（`no-session`、`no-base`、`binary`、`too-large`），只有方法、参数缺失与路径越界这类协议错误才用 4xx/5xx（`dsh-review-map/src/host/routes.ts`、`dsh-pr-explorer/src/host/routes.ts`）。
+
 ## 错误处理
 
-**策略：** 校验返回 null/默认值/错误结果而非抛出，调用方负责告警。可选 service（locale、tuiToast）用 `ctx.get` 容缺；必需 service（slots/theme/commands、客户端侧的 commandUi/sessions/workspaces/uiWorkspace）声明进 `inject`。`/resume` 的范围重开把 `popupFor` 的抛错就地 catch 后降级为「这次不切档」——切档失败不值得弹错误条，用户重开一次即可；剪贴板包装在两条路都失败时 reject，让调用方走自己的失败分支而不是永远挂着。唯一刻意的抛出：命令两条注册路都不存在时（`dsh-slash-commands/src/command.ts`）——静默失效比激活报错更难诊断。
+**策略：** 校验返回 null/默认值/错误结果而非抛出，调用方负责告警。可选 service（locale、tuiToast、`webServer`、`sessionProjections`）用 `ctx.get` 容缺；必需 service（slots/theme/commands、客户端侧的 commandUi/sessions/workspaces/uiWorkspace、工作台消费方的 workbench/remote）声明进 `inject`。宿主路由把参数错误与域失败分开：`sessionId` 缺失、路径越界、方法不对回 4xx，工作区里没有这个东西作为 200 的 body 码返回（`no-session`、`no-base`、`unreadable`）。`/resume` 的范围重开把 `popupFor` 的抛错就地 catch 后降级为「这次不切档」——切档失败不值得弹错误条，用户重开一次即可；剪贴板包装在两条路都失败时 reject，让调用方走自己的失败分支而不是永远挂着。唯一刻意的抛出：命令两条注册路都不存在时（`dsh-slash-commands/src/command.ts`）——静默失效比激活报错更难诊断。
 
 ## 横切关注
 
-**日志：** 无框架。皮肤对不可恢复契约违背抛带 `ascii-rest:` 前缀的 Error；`dsh-slash-commands` 用宿主 `ctx.logger` 的 `info`/`warn`（常规回落记 info，真失败记 warn）；`dsh-jump` 只对标签空间耗尽抛 `dsh-jump: label space exhausted`，其余静默降级（无 storage、无 slots、无 React 都只让对应能力缺席）。
-**校验：** 集中在 `ascii-rest-scenes` 的 `catalog.ts`/`options.ts`、`dsh-slash-commands/src/arguments.ts`（输入文法）、`dsh-jump/src/client/hints.ts`（候选裁剪）、`dsh-jump/src/client/bindings.ts`（chord 归一与三类拒绝理由，读写两侧共用）、`dsh-slash-commands/src/client/resume.ts`（行集过滤：空白/归档/子代理/cwd 四类排除）。
-**认证：** 不适用（无账号、无网络请求）。`dsh-slash-commands` 的 `commands.invoke` 权限声明在 `dsh-plugin.json`，由宿主在命令通道侧执行，插件自身不做鉴权。
+**日志：** 无框架。皮肤对不可恢复契约违背抛带 `ascii-rest:` 前缀的 Error；`dsh-slash-commands` 用宿主 `ctx.logger` 的 `info`/`warn`（常规回落记 info，真失败记 warn）；`dsh-jump` 只对标签空间耗尽抛 `dsh-jump: label space exhausted`；视图与宿主半边的降级多数静默（无 storage、无 slots、无 React、无 `webServer` 都只让对应能力缺席，不阻断其余部分）。
+**校验：** 集中在 `ascii-rest-scenes` 的 `catalog.ts`/`options.ts`、`dsh-slash-commands/src/arguments.ts`（输入文法）、`dsh-jump/src/client/hints.ts`（候选裁剪）、`dsh-jump/src/client/bindings.ts`（chord 归一与三类拒绝理由，读写两侧共用）、`dsh-slash-commands/src/client/resume.ts`（行集过滤：空白/归档/子代理/cwd 四类排除）；宿主侧统一在每个 `src/host/routes.ts` 里校验 `sessionId`、范围与 `safeRelativePath`（越界路径在解析工作区之前就被拒绝），git 子命令走 argv 白名单。
+**认证：** 插件自身不做账号体系，只有两处凭据面：`dsh-pr-review` 从配置取 Gitee token 并逐请求带上，返回体只给凭据可用性与评审数据，上游错误信息被丢弃以免带出 URL 里的 token（`src/host/gitee.ts`）；`dsh-wakeup` 的 `POST /wakeup/api` 可选 Bearer token（`config.token`，缺省放行并在日志里标明）。`dsh-slash-commands` 的 `commands.invoke` 权限声明在 `dsh-plugin.json`，由宿主在命令通道侧执行，插件自身不做鉴权。
