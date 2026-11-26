@@ -265,13 +265,20 @@ body.dsh-resize-dragging.dsh-resize-x [data-testid="pr-review"] [data-rm="split-
 
 /* The detail pane: meta header on top, the file list and the diff below.
    It is a size container so the inner split can stack when the pane is too
-   narrow for two columns — the host's panel width is not ours to assume. */
+   narrow for two columns — the host's panel width is not ours to assume.
+
+   The vertical bar is the pane's guarantee against a dead end: everything in
+   here is sized to fit, but a window too short for the header plus the review
+   floor cannot fit both, and without this the excess was simply clipped — no
+   scrollbar, no way to reach the rest. It only appears when the layout really
+   does not fit. */
 [data-testid="pr-review"] [data-rm="detail-pane"] {
   container-type: inline-size;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
   border-radius: 6px;
   padding: 14px 16px;
@@ -349,12 +356,22 @@ body.dsh-resize-dragging.dsh-resize-y [data-testid="pr-review"] [data-rm="overal
   color: var(--rm-warn);
 }
 
-/* The inner split: the file list beside the diff, each scrolling alone. */
+/* The inner split: the file list beside the diff, each scrolling alone. It
+   keeps a floor so a short window cannot shrink the review surface to nothing
+   while the header above it still has text: the header scrolls instead, and
+   the reader always has a pane to read a review in.
+
+   The oversized shrink factor is the priority the pane needs and flex has no
+   keyword for: the review surface gives way first (the panes inside it scroll,
+   so a shorter split loses nothing), and the header above only starts to give
+   way once this one is at its floor. Equal factors would squeeze both, which
+   is how a clamped description ended up scrolling inside a header that had no
+   reason to shrink. */
 [data-testid="pr-review"] [data-rm="review-split"] {
-  flex: 1 1 auto;
+  flex: 1 1000 auto;
+  min-height: 200px;
   display: flex;
   gap: 16px;
-  min-height: 0;
   padding-top: 10px;
 }
 

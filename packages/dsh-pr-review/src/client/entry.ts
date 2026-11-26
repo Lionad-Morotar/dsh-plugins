@@ -238,6 +238,8 @@ export function apply(ctx: PrReviewClientContext): () => void {
       detailUnavailable: t("pr-review.detailUnavailable"),
       detailRetry: t("pr-review.detailRetry"),
       quotePull: t("pr-review.quotePull"),
+      metaExpand: t("pr-review.metaExpand"),
+      metaCollapse: t("pr-review.metaCollapse"),
       quoteFile: t("pr-review.quoteFile"),
       quoteLines: t("pr-review.quoteLines"),
       referenceFailed: t("pr-review.referenceFailed"),

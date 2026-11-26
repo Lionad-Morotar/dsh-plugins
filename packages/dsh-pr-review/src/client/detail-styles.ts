@@ -188,11 +188,25 @@ const STYLESHEET = `${syntaxStyles('[data-testid="pr-review"]', "prr")}
 
 /* Meta header: the pull's identity, read before any of its files. It rides
    here because the header is the chunk's; the draft badge style stays in the
-   startup sheet, where the pull rows also spend it. */
+   startup sheet, where the pull rows also spend it.
+
+   The column exists for the description: the identity rows keep their size and
+   the band below them is the only child that may give way. The header itself
+   never shrinks and never scrolls — a scroll container here would wear a
+   phantom scrollbar from sub-pixel rounding every time, and a header squeezed
+   by a short window reads as a clipped document. A window too short for the
+   whole header scrolls the pane instead, which is one scrollbar for everything
+   and a bar the reader can see. */
 [data-testid="pr-review"] [data-rm="pull-meta"] {
   flex: none;
+  display: flex;
+  flex-direction: column;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.05));
+}
+
+[data-testid="pr-review"] [data-rm="pull-meta"] > :not([data-rm="meta-body"]) {
+  flex: none;
 }
 
 [data-testid="pr-review"] [data-rm="meta-title"] {
@@ -321,13 +335,61 @@ const STYLESHEET = `${syntaxStyles('[data-testid="pr-review"]', "prr")}
 }
 
 /* The description, rendered as markdown in this chunk. It reads as prose, not
-   as a code block: comfortable line height, headings a step above the body. */
+   as a code block: comfortable line height, headings a step above the body.
+
+   It is clamped here, and the clamp is the whole fix for a body longer than
+   the pane: without it the header grows past the pane's height, the review
+   split underneath is squeezed to nothing and the pane's own overflow clip
+   leaves the reader no scrollbar to find the rest with. Fifteen em is roughly
+   nine lines of prose — enough to read what the pull is about, never enough to
+   cost the review surface. */
 [data-testid="pr-review"] [data-rm="meta-body"] {
+  flex: none;
+  max-height: 15em;
+  overflow: hidden;
   margin-top: 10px;
   font-size: var(--dsh-content-font-size, 14px);
   line-height: 1.6;
   color: var(--dsw-alias-label-primary, #2b2723);
   overflow-wrap: anywhere;
+}
+
+/* Clipped text says so: the last line fades into the band's edge instead of
+   stopping at it, and the entry below it is named for what it does. */
+[data-testid="pr-review"] [data-rm="meta-body"][data-clipped="true"] {
+  -webkit-mask-image: linear-gradient(to bottom, #000000 calc(100% - 2em), transparent);
+  mask-image: linear-gradient(to bottom, #000000 calc(100% - 2em), transparent);
+}
+
+/* The way out of the clamp, under the band it belongs to. In the expanded
+   state it is the only thing pinned to the bottom of the pane, so the reader
+   can always put the review surface back. */
+[data-testid="pr-review"] [data-rm="meta-more"] {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 8px;
+  padding: 1px 8px;
+  font-size: var(--rm-code);
+  color: var(--dsw-alias-label-secondary, #6b655c);
+}
+
+/* Expanded: the description is what the reader is doing, so the review surface
+   and the conversation under it yield the pane. The header takes the scroll
+   and the identity rows stay put above it. */
+[data-testid="pr-review"] [data-rm="detail-pane"]:has([data-rm="pull-meta"][data-expanded="true"]) > :not([data-rm="pull-meta"]) {
+  display: none;
+}
+
+[data-testid="pr-review"] [data-rm="pull-meta"][data-expanded="true"] {
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+[data-testid="pr-review"] [data-rm="pull-meta"][data-expanded="true"] [data-rm="meta-body"] {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
 }
 
 [data-testid="pr-review"] [data-rm="meta-body"] [data-rm="md-heading"] {

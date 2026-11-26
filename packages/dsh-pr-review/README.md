@@ -13,7 +13,8 @@
 - 头部：标题、凭据徽章（已配置 / 未配置）、仓库输入框（`owner/repo`）、加载与重新读取。挂载时按会话记忆优先，否则取会话工作区的 Gitee 远端（`repo-default`）预填输入框并自动加载列表；无远端保留手动输入，idle 提示中性不报错。输入框随时可覆盖手动加载，在途的默认答案让位于手动加载与 focus 到达。
 - 读数：开放 PR 数量；满页时提示列表已截断（Gitee 不下发总数，满页是唯一诚实的截断信号）。
 - 左栏评审队列：按最近更新倒序（同刻按编号大的在前），每行显示编号、标题、作者、源 → 目标分支、状态与草稿标记。列表是一个 tab 停靠点，上下键移动、PageUp/PageDown 移十行、Home/End 到两端。
-- 右栏元信息头：编号、标题、状态、作者、源 → 目标分支、评审人及其接受态（已接受 / 待评审）。
+- 右栏元信息头：编号、标题、状态、作者、源 → 目标分支、评审人及其接受态（已接受 / 待评审），下面是 PR 描述（markdown 渲染）。
+- 描述是一条有界带：正文超过约九行（`max-height: 15em`）就裁切，末行渐隐、带下多一颗「展开描述」，点开则描述独占 pane 自己滚动（文件清单与 diff 让位，按钮变「收起描述」钉在底部）再点回来。裁切是纯 CSS 的，所以再长的描述也挤不掉评审面；展开态是 pane 的状态（`data-expanded` 落在 `pull-meta` 上，靠 `:has()` 收起兄弟件）。
 - 文件清单：三点比较（merge-base）的改动文件，按增删之和降序、同量按路径升序；每行状态标记（A/M/D/R）、目录弱化的路径与增删读数。清单与队列共用同一套键盘语法。对比被截断时明示仅显示部分文件。
 - 整文件 diff：新侧全文铺开，删除行插回它在旧侧的位置，双列新旧行号加符号列，增删底色，hunk 头只在补丁视图出现。打开文件即落在第一处改动上方三行上下文。新增文件按纯文件画：单列行号、无符号列、无底色；删除文件读旧侧全文；二进制只报大小。
 - 补丁或全文超预算（1MB / 5000 行）、hunk 被截断、或全文盖不住 hunk 时退回只画变更块，并明示补丁已截断。
@@ -101,7 +102,7 @@ node scripts/preview.mjs                  # 产出 ../../temp/pr-review-preview�
 node scripts/serve-preview.mjs            # 构建并起 http://127.0.0.1:5853/
 ```
 
-`?state=` 直达各态：`list`（默认，自动选中首行；阅读状态全已读，标签条 replica 无徽标）、`default`（fixture 模拟 repo-default 命中 `acme/widget`，无脚本点击，输入框自动预填并加载列表）、`unread`（#37 已读、#51 与 #42 未读，标签条 replica 右上角徽标读 2，不自动选中）、`diff`（选中 fixture PR，自动打开最大改动并落在第一处变化）、`comments`（同 diff，另渲染 fixture 评论：行 4 双线程含孤儿根、行 8 单线程、总评区一问一答）、`comments-long`（总评重复成八条长讨论，默认限高裁切、拖拽展开后完整可见，resizer 验收态）、`focus`（经队列交付 `pr:gitee:acme/widget:51:src/dashboard/StatCard.ts#L4-L8`，无脚本点击，自动加载并标记行区间）、`select`（focus 之上再模拟拖选 L2-L5，展示选中标记与启用的引用行按钮）、`empty`、`no-credential`、`error`、`loading`、`idle`（无远端的手动态，中性提示）；`?theme=dark` 切暗色。`unread` 与 `list` 两态渲染宿主标签条的同构 replica（`data-conversation-tabs` + `role="tab"` + 语义 `tabLabel` span，几何照宿主 `.tab` 规则），跑的是出厂同一份徽标注入代码；阅读状态用内存存储双替身保证静态态跨刷新确定。页面也可从 `file://` 打开。端口 5853 是本 worktree 的唯一端口（`npx -y @lionad/port-key gitee-pr-review`）。
+`?state=` 直达各态：`list`（默认，自动选中首行；阅读状态全已读，标签条 replica 无徽标）、`default`（fixture 模拟 repo-default 命中 `acme/widget`，无脚本点击，输入框自动预填并加载列表）、`unread`（#37 已读、#51 与 #42 未读，标签条 replica 右上角徽标读 2，不自动选中）、`diff`（选中 fixture PR，自动打开最大改动并落在第一处变化）、`comments`（同 diff，另渲染 fixture 评论：行 4 双线程含孤儿根、行 8 单线程、总评区一问一答）、`comments-long`（总评重复成八条长讨论，默认限高裁切、拖拽展开后完整可见，resizer 验收态）、`body-long`（描述换成整页长文——变更树、验证清单、说明，验收描述的裁切、渐隐、展开与收起；修复前这一态会把文件清单与 diff 挤出 pane 且无处可滚）、`focus`（经队列交付 `pr:gitee:acme/widget:51:src/dashboard/StatCard.ts#L4-L8`，无脚本点击，自动加载并标记行区间）、`select`（focus 之上再模拟拖选 L2-L5，展示选中标记与启用的引用行按钮）、`empty`、`no-credential`、`error`、`loading`、`idle`（无远端的手动态，中性提示）；`?theme=dark` 切暗色。`unread` 与 `list` 两态渲染宿主标签条的同构 replica（`data-conversation-tabs` + `role="tab"` + 语义 `tabLabel` span，几何照宿主 `.tab` 规则），跑的是出厂同一份徽标注入代码；阅读状态用内存存储双替身保证静态态跨刷新确定。页面也可从 `file://` 打开。端口 5853 是本 worktree 的唯一端口（`npx -y @lionad/port-key gitee-pr-review`）。
 
 ## 当前范围
 

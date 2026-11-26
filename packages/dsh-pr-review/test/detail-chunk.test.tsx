@@ -11,10 +11,10 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { DiffBody, ThreadList, renderer } from "../src/client/detail-chunk.tsx";
+import { DiffBody, MetaHeader, ThreadList, renderer, type MetaHeaderPull } from "../src/client/detail-chunk.tsx";
 import { Markdown } from "../src/client/markdown.tsx";
 import { buildCommentThreads } from "../src/client/model.ts";
-import type { FileDiff, PrComment } from "../src/shared.ts";
+import type { FileDiff, PrComment, PullSummary } from "../src/shared.ts";
 
 /** The strings the diff body reads; the view's full table satisfies this. */
 const STRINGS = {
@@ -22,6 +22,23 @@ const STRINGS = {
   diffUnknownSize: "未知大小",
   diffNoChange: "该文件没有可显示的差异",
   diffTruncated: "补丁已截断，仅显示变更块",
+};
+
+/** The meta header's strings; the view's full table satisfies this too. */
+const META_STRINGS = {
+  draft: "草稿",
+  quotePull: "引用",
+  assigneesLabel: "评审人",
+  testersLabel: "测试人",
+  mergeableConflict: "存在冲突",
+  accepted: "已接受",
+  pendingReview: "待评审",
+  stateOpen: "开放",
+  stateClosed: "已关闭",
+  stateMerged: "已合并",
+  stateUnknown: "未知",
+  metaExpand: "展开描述",
+  metaCollapse: "收起描述",
 };
 
 /** A whole-file diff with one added line on new side 2. */
@@ -110,6 +127,122 @@ describe("the description markdown", () => {
     expect(container.querySelector('[data-rm="md-heading"]')?.textContent).toBe("Why");
     expect(container.querySelectorAll('[data-rm="md-list"] li')).toHaveLength(2);
     expect(container.querySelector('[data-rm="md-code"]')?.textContent).toContain("code line");
+  });
+});
+
+/**
+ * Give the description band a box, since jsdom lays nothing out.
+ *
+ * The clamp is a `max-height` with `overflow: hidden`, so the only question the
+ * header can ask is whether the content is taller than the box it was given.
+ * jsdom answers 0 to both, which reads as "it fits" and would make every case
+ * look like the short one.
+ * @param content - the band's scrollHeight.
+ * @param box - the band's clientHeight.
+ */
+function stubBandBox(content: number, box: number): void {
+  const stub = (name: "scrollHeight" | "clientHeight", value: number): void => {
+    Object.defineProperty(Element.prototype, name, {
+      configurable: true,
+      get(this: Element) {
+        return this.getAttribute("data-testid") === "pr-body" ? value : 0;
+      },
+    });
+  };
+  stub("scrollHeight", content);
+  stub("clientHeight", box);
+}
+
+/** Restore the layout properties jsdom owns, so other suites see real zeros. */
+function restoreBandBox(): void {
+  for (const name of ["scrollHeight", "clientHeight"] as const) {
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, name);
+    if (descriptor !== undefined) Object.defineProperty(Element.prototype, name, descriptor);
+  }
+}
+
+/** A pull summary with the fields a header case does not set defaulted. */
+function makePull(overrides: Partial<MetaHeaderPull> = {}): MetaHeaderPull {
+  return {
+    number: 51,
+    title: "feat(apps): unify dashboard layout and tab styles",
+    authorLogin: "teammate-a",
+    authorName: "Teammate A",
+    state: "open",
+    draft: false,
+    mergeable: true,
+    head: { ref: "feature/dashboard-style", sha: "aaa", label: "teammate-a:feature/dashboard-style" },
+    base: { ref: "develop", sha: "bbb", label: "acme:develop" },
+    createdAt: "2026-11-14T09:00:00+08:00",
+    updatedAt: "2026-11-16T10:00:00+08:00",
+    assignees: [],
+    ...overrides,
+  };
+}
+
+/**
+ * The description band, and the way out of it.
+ *
+ * A pull's body is the author's own document: it can be a whole page with a
+ * tree and a checklist. The band it lands in is bounded so the file list and
+ * the diff beside it survive, and the reader who wants the whole text gets it
+ * in the pane's own scroll rather than in a clipped window.
+ */
+describe("the pull description", () => {
+  /** Render the header for one body. */
+  async function renderMeta(body: string) {
+    await act(async () => {
+      root.render(createElement(MetaHeader, { pull: makePull({ body }), strings: META_STRINGS, onQuote: () => {} }));
+    });
+  }
+
+  afterEach(() => {
+    restoreBandBox();
+  });
+
+  it("offers the whole description when the body is taller than its band", async () => {
+    stubBandBox(1200, 210);
+
+    await renderMeta("## What\n\nlong\n\n## Why\n\nlonger");
+
+    const band = container.querySelector('[data-testid="pr-body"]');
+    // The clamp is the CSS contract; the attribute is what the fade reads.
+    expect(band?.getAttribute("data-clipped")).toBe("true");
+    const more = container.querySelector<HTMLButtonElement>('[data-testid="pr-meta-more"]');
+    expect(more).not.toBeNull();
+    expect(more?.textContent).toBe("展开描述");
+    expect(container.querySelector('[data-rm="pull-meta"]')?.getAttribute("data-expanded")).toBeNull();
+
+    await act(async () => more?.click());
+
+    // Expanded is the pane's state, not the band's: the review surface yields
+    // its room and the header takes the scroll.
+    expect(container.querySelector('[data-rm="pull-meta"]')?.getAttribute("data-expanded")).toBe("true");
+    expect(container.querySelector('[data-testid="pr-meta-more"]')?.textContent).toBe("收起描述");
+    // The clip mark goes with the clamp: an expanded band is not clipped.
+    expect(container.querySelector('[data-testid="pr-body"]')?.getAttribute("data-clipped")).toBeNull();
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="pr-meta-more"]')?.click());
+
+    expect(container.querySelector('[data-rm="pull-meta"]')?.getAttribute("data-expanded")).toBeNull();
+    expect(container.querySelector('[data-testid="pr-body"]')?.getAttribute("data-clipped")).toBe("true");
+  });
+
+  it("shows no expander for a description that fits its band", async () => {
+    stubBandBox(120, 210);
+
+    await renderMeta("## What\n\none short line");
+
+    expect(container.querySelector('[data-testid="pr-body"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="pr-body"]')?.getAttribute("data-clipped")).toBeNull();
+    expect(container.querySelector('[data-testid="pr-meta-more"]')).toBeNull();
+  });
+
+  it("renders no body band and no expander for a pull without a description", async () => {
+    await renderMeta("");
+
+    expect(container.querySelector('[data-testid="pr-body"]')).toBeNull();
+    expect(container.querySelector('[data-testid="pr-meta-more"]')).toBeNull();
   });
 });
 

@@ -424,6 +424,8 @@ export interface MetaHeaderStrings {
   readonly stateClosed: string;
   readonly stateMerged: string;
   readonly stateUnknown: string;
+  readonly metaExpand: string;
+  readonly metaCollapse: string;
 }
 
 /**
@@ -444,6 +446,14 @@ export type MetaHeaderPull = PullSummary & {
  * It rides in the chunk because it is only read inside a selected pull; the
  * startup view keeps the file list, which must render even when this chunk
  * fails to load.
+ *
+ * The description is the one part of this header that has no ceiling of its
+ * own: an author can write a document, and an unbounded band would push the
+ * file list and the diff out of the pane, which is a dead end rather than a
+ * long header. So the band is clamped by the stylesheet and this component
+ * only answers two questions: is the text clipped at that clamp, and has the
+ * reader asked for the whole of it. Expanded is the pane's state, not the
+ * band's — the review surface yields its room and the header takes the scroll.
  */
 export function MetaHeader({
   pull,
@@ -457,8 +467,36 @@ export function MetaHeader({
   const labels = pull.labels ?? [];
   const testers = pull.testers ?? [];
   const body = pull.body ?? "";
+  const bandRef = useRef<HTMLDivElement | null>(null);
+  const [clipped, setClipped] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+
+  // Whether the clamp is hiding text. Only the browser can answer it, and only
+  // while the clamp is on: an expanded band is laid out at its full height, so
+  // measuring it there would read "it fits" and take the collapse entry away.
+  useLayoutEffect(() => {
+    if (expanded) return undefined;
+    const band = bandRef.current;
+    if (band === null) {
+      setClipped(false);
+      return undefined;
+    }
+    const measure = (): void => {
+      setClipped(band.scrollHeight > band.clientHeight + 1);
+    };
+    measure();
+    // A narrower pane re-wraps the prose, which changes the answer without the
+    // body changing. jsdom has no observer and needs none: it lays nothing out.
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(band);
+    return () => {
+      observer.disconnect();
+    };
+  }, [body, expanded]);
+
   return (
-    <div data-rm="pull-meta" data-testid="pr-meta">
+    <div data-rm="pull-meta" data-testid="pr-meta" data-expanded={expanded ? "true" : undefined}>
       <div data-rm="meta-title">
         <span data-rm="meta-number">#{pull.number}</span>
         <h3 data-rm="meta-name" title={pull.title}>
@@ -507,9 +545,29 @@ export function MetaHeader({
         </div>
       ) : null}
       {body !== "" ? (
-        <div data-rm="meta-body" data-testid="pr-body">
-          <Markdown text={body} />
-        </div>
+        <>
+          <div
+            data-rm="meta-body"
+            data-testid="pr-body"
+            data-clipped={clipped && !expanded ? "true" : undefined}
+            ref={bandRef}
+          >
+            <Markdown text={body} />
+          </div>
+          {clipped || expanded ? (
+            <button
+              type="button"
+              data-rm="meta-more"
+              data-testid="pr-meta-more"
+              aria-expanded={expanded}
+              onClick={() => {
+                setExpanded(current => !current);
+              }}
+            >
+              {expanded ? strings.metaCollapse : strings.metaExpand}
+            </button>
+          ) : null}
+        </>
       ) : null}
     </div>
   );

@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
-"use strict";var i=Object.defineProperty;var s=Object.getOwnPropertyDescriptor;var n=Object.getOwnPropertyNames;var l=Object.prototype.hasOwnProperty;var p=(e,a)=>{for(var r in a)i(e,r,{get:a[r],enumerable:!0})},m=(e,a,r,o)=>{if(a&&typeof a=="object"||typeof a=="function")for(let t of n(a))!l.call(e,t)&&t!==r&&i(e,t,{get:()=>a[t],enumerable:!(o=s(a,t))||o.enumerable});return e};var c=e=>m(i({},"__esModule",{value:!0}),e);var f={};p(f,{VIEW_STYLE_ATTRIBUTE:()=>d,ensureViewStyles:()=>w,renderer:()=>v});module.exports=c(f);var v="view-styles",d="data-dsh-pr-review-view",h=`/* Header: identity, the credential badge, the repository input, the actions. */
+"use strict";var i=Object.defineProperty;var s=Object.getOwnPropertyDescriptor;var n=Object.getOwnPropertyNames;var l=Object.prototype.hasOwnProperty;var p=(e,a)=>{for(var r in a)i(e,r,{get:a[r],enumerable:!0})},c=(e,a,r,o)=>{if(a&&typeof a=="object"||typeof a=="function")for(let t of n(a))!l.call(e,t)&&t!==r&&i(e,t,{get:()=>a[t],enumerable:!(o=s(a,t))||o.enumerable});return e};var m=e=>c(i({},"__esModule",{value:!0}),e);var f={};p(f,{VIEW_STYLE_ATTRIBUTE:()=>d,ensureViewStyles:()=>w,renderer:()=>h});module.exports=m(f);var h="view-styles",d="data-dsh-pr-review-view",v=`/* Header: identity, the credential badge, the repository input, the actions. */
 [data-testid="pr-review"] [data-rm="header"] {
   flex: none;
   display: flex;
@@ -251,13 +251,20 @@ body.dsh-resize-dragging.dsh-resize-x [data-testid="pr-review"] [data-rm="split-
 
 /* The detail pane: meta header on top, the file list and the diff below.
    It is a size container so the inner split can stack when the pane is too
-   narrow for two columns \u2014 the host's panel width is not ours to assume. */
+   narrow for two columns \u2014 the host's panel width is not ours to assume.
+
+   The vertical bar is the pane's guarantee against a dead end: everything in
+   here is sized to fit, but a window too short for the header plus the review
+   floor cannot fit both, and without this the excess was simply clipped \u2014 no
+   scrollbar, no way to reach the rest. It only appears when the layout really
+   does not fit. */
 [data-testid="pr-review"] [data-rm="detail-pane"] {
   container-type: inline-size;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
   border-radius: 6px;
   padding: 14px 16px;
@@ -335,12 +342,22 @@ body.dsh-resize-dragging.dsh-resize-y [data-testid="pr-review"] [data-rm="overal
   color: var(--rm-warn);
 }
 
-/* The inner split: the file list beside the diff, each scrolling alone. */
+/* The inner split: the file list beside the diff, each scrolling alone. It
+   keeps a floor so a short window cannot shrink the review surface to nothing
+   while the header above it still has text: the header scrolls instead, and
+   the reader always has a pane to read a review in.
+
+   The oversized shrink factor is the priority the pane needs and flex has no
+   keyword for: the review surface gives way first (the panes inside it scroll,
+   so a shorter split loses nothing), and the header above only starts to give
+   way once this one is at its floor. Equal factors would squeeze both, which
+   is how a clamped description ended up scrolling inside a header that had no
+   reason to shrink. */
 [data-testid="pr-review"] [data-rm="review-split"] {
-  flex: 1 1 auto;
+  flex: 1 1000 auto;
+  min-height: 200px;
   display: flex;
   gap: 16px;
-  min-height: 0;
   padding-top: 10px;
 }
 
@@ -543,7 +560,7 @@ body.dsh-resize-dragging.dsh-resize-y [data-testid="pr-review"] [data-rm="overal
   margin: 0;
   padding: 20px 14px;
   text-align: center;
-}`;function w(e=typeof document>"u"?void 0:document){if(e===void 0)return;let a=e.querySelector(`style[${d}]`);if(a!==null)return a;let r=e.createElement("style");return r.setAttribute(d,""),r.textContent=h,e.head.append(r),r}
+}`;function w(e=typeof document>"u"?void 0:document){if(e===void 0)return;let a=e.querySelector(`style[${d}]`);if(a!==null)return a;let r=e.createElement("style");return r.setAttribute(d,""),r.textContent=v,e.head.append(r),r}
 
     return module.exports.default ?? module.exports;
   }

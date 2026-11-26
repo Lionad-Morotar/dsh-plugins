@@ -163,6 +163,8 @@ export interface PrReviewViewStrings {
   readonly detailUnavailable: string;
   readonly detailRetry: string;
   readonly quotePull: string;
+  readonly metaExpand: string;
+  readonly metaCollapse: string;
   readonly quoteFile: string;
   readonly quoteLines: string;
   readonly referenceFailed: string;
@@ -1212,6 +1214,10 @@ export function createPrReviewView({
                       </div>
                     ) : MetaHeaderComponent !== undefined ? (
                       <MetaHeaderComponent
+                        // One header per pull: the description's clamp state is
+                        // the reader's reading of *this* body, and a reused
+                        // instance would carry an expanded band to the next pull.
+                        key={selectedPull.number}
                         pull={pullDetail !== undefined && pullDetail.number === selectedPull.number ? pullDetail : selectedPull}
                         strings={strings}
                         onQuote={() => quote("pull")}

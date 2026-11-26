@@ -98,6 +98,8 @@ const STRINGS: PrReviewViewStrings = {
   detailUnavailable: "详情组件加载失败",
   detailRetry: "重试",
   quotePull: "引用",
+  metaExpand: "展开描述",
+  metaCollapse: "收起描述",
   quoteFile: "引用文件",
   quoteLines: "引用行",
   referenceFailed: "引用写入失败",

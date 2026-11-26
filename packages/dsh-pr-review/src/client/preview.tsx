@@ -126,6 +126,8 @@ const STRINGS: PrReviewViewStrings = {
   detailUnavailable: t("detailUnavailable"),
   detailRetry: t("detailRetry"),
   quotePull: t("quotePull"),
+  metaExpand: t("metaExpand"),
+  metaCollapse: t("metaCollapse"),
   quoteFile: t("quoteFile"),
   quoteLines: t("quoteLines"),
   referenceFailed: t("referenceFailed"),
@@ -138,7 +140,59 @@ const STRINGS: PrReviewViewStrings = {
 /** Which static state the page should show. */
 type PreviewState =
   | "list" | "default" | "diff" | "comments" | "comments-long" | "focus" | "select" | "empty" | "no-credential" | "error" | "loading" | "idle"
-  | "detail" | "conflict" | "detail-failed" | "unread";
+  | "detail" | "conflict" | "detail-failed" | "unread" | "body-long";
+
+/**
+ * The long description the `body-long` state renders.
+ *
+ * A real pull request can carry a whole document: the fixture's three lines
+ * never exercised what the meta header does when the description is taller
+ * than the review pane, so this state is that input on demand. It is the
+ * shape that used to push the file list and the diff out of the pane.
+ */
+const LONG_BODY = [
+  "## What",
+  "",
+  "把整个迁移批次一次性推进：前端与后端同批落地，服务端从 Nitro 换成 Go，十一个迁移切片与八片后端接线都交付了，本地登录链路已跑通。",
+  "",
+  "## 变更树",
+  "",
+  "```",
+  "ai-2027 (386 提交, 9553 文件)",
+  "├─ 前端 frontend/ai.example.com (5198 文件)",
+  "│  ├─ 应用面 app/: 118 个页面、组件、composables 与服务层",
+  "│  ├─ 域包 packages/: agent 内核、agent-sdk、agents 工作、ardef、aui、design-tokens 等 16 个",
+  "│  ├─ 测试 tests/: 705 文件 6975 单测 + 10 条冒烟用例 + 6 条 live 清单守卫",
+  "│  └─ 部署面 Dockerfile 薄壳、compose.ai.yml、nginx 模板、生成物入库校验",
+  "├─ 后端 backend/agent (4302 文件, 385 路由)",
+  "│  ├─ 内核 internal/agent: 会话、工具、模型、工作流、子代理",
+  "│  ├─ 服务 internal/service: 按源 server/utils 镜像组织",
+  "│  ├─ 三库迁移 migrations/: app、observation、evaluation",
+  "│  └─ 入口 cmd/: agent-api、agent-runtime、agent-migrate、equivalence",
+  "└─ 工程接入",
+  "   ├─ 十个检查单元的登记与工作区收权",
+  "   └─ 双侧等价性守卫: 48 张输入表、1302 用例",
+  "```",
+  "",
+  "## 验证",
+  "",
+  "- `CHECK_SLOTS=1 task check`：十个单元 PASS，exit 0",
+  "- `GOWORK=off go build ./...`：exit 0",
+  "- `golangci-lint run ./...`：0 issues",
+  "- `pnpm --filter apps.ai.example.com run typecheck`：exit 0",
+  "- NOT_RUN：六条 live 链路、浏览器层 e2e、docker buildx 双架构镜像",
+  "",
+  "## 说明",
+  "",
+  "- 本分支从 `5f0e4dde` 切出，只携带已提交的迁移历史。",
+  "- 原工作树里另有并行会话的产物，未并入本分支。",
+  "- 部署面 backend 仍指 park-platform，agent 未切流。",
+  "",
+  "## 待确认",
+  "",
+  "1. 七条源路由末迁，前端已无调用方，是否直接删。",
+  "2. WebSocket 与 /sdk 产物根仍缺接线，本批不做。",
+].join("\n");
 
 /** The focus the focus state arrives with: the fixture pull's StatCard, lines 4-8. */
 const FOCUS_PREVIEW = "pr:gitee:acme/widget:51:src/dashboard/StatCard.ts#L4-L8";
@@ -164,7 +218,8 @@ function requestedState(search: string): PreviewState {
     value === "detail" ||
     value === "conflict" ||
     value === "detail-failed" ||
-    value === "unread"
+    value === "unread" ||
+    value === "body-long"
     ? value
     : "list";
 }
@@ -205,6 +260,7 @@ function runtimeFor(state: PreviewState): PrReviewRuntime {
   }
   if (state === "error") return createFixtureRuntime({ listError: "rate-limited" });
   if (state === "conflict") return createFixtureRuntime({ detailPatch: { mergeable: false } });
+  if (state === "body-long") return createFixtureRuntime({ detailPatch: { body: LONG_BODY } });
   if (state === "loading") return createFixtureRuntime({ latencyMs: 600_000 });
   if (state === "empty") {
     return { ...createFixtureRuntime(), loadPulls: async () => ({ ok: true, pulls: [], truncated: false }) };
@@ -469,7 +525,8 @@ function mount(host: HTMLElement, state: PreviewState): void {
     // conversation under the meta header.
     if (
       state === "diff" || state === "comments" || state === "comments-long" ||
-      state === "detail" || state === "conflict" || state === "detail-failed"
+      state === "detail" || state === "conflict" || state === "detail-failed" ||
+      state === "body-long"
     ) {
       selectFixturePull();
     }
