@@ -18,7 +18,7 @@ model {
   }
 
   system dshPlugins "DSH 插件集" {
-    description "Lionad 的 DeepSeek Harness 插件 monorepo：五包四形态，共用 Loader row 发行模型"
+    description "Lionad 的 DeepSeek Harness 插件 monorepo：37 个包目录共用 Loader row 发行模型——30 个发行包（含 submodule 形态的 dsh-jump）、六个只在构建期被消费的内部源码包、一个未填充的 submodule 占位"
 
     container skin "@lionad/dsh-client-ui-skin-ascii-rest" {
       description "DSH 客户端 UI 皮肤：把 ascii.rest 场景渲染为工作区背景，随亮暗主题换配色"
@@ -78,8 +78,8 @@ model {
     }
 
     container jump "dsh-jump" {
-      description "web profile 的键盘跳跃导航：组合键激活后视口内候选分派单键或两键 label；激活键可在设置页就地重录并存进 localStorage"
-      technology "TypeScript + esbuild，纯 client 半边，运行期零三方依赖（React 由 loader 的平台模块供给）"
+      description "web 端键盘跳跃导航（已独立成仓，以 submodule 挂在本仓 packages/dsh-jump）：激活后视口内候选分派单键或两键 label，三种模式——点击、只聚焦、以及不点不聚焦而是把元素的可定位描述以 chip 插进会话输入框；激活键可在设置页就地重录并存进 localStorage"
+      technology "TypeScript + esbuild，纯 client 半边，运行期零三方依赖（React 由 loader 的平台模块供给）；v0.3.0 起徽标改 canvas 绘制"
 
       component hostStub "src/index" {
         description "宿主半边空 apply：Loader 双侧按包名挂载，main 必须可解析"
@@ -88,7 +88,7 @@ model {
         description "客户端工厂：boot(require) 留下 loader 的 require 以便取 React 与判平台，apply 只从第二参读配置"
       }
       component jumpRuntime "client/runtime" {
-        description "组装点：一份 BindingsStore 同时交给导航监听器与设置行——各建一份也能各写各读，但改键后监听器会继续用旧键直到刷新；settings.general.item 上注册 id=jump、order=18 的行，slot 服务未就绪时经 ctx.inject 延后而非单次采样"
+        description "组装点：一份 BindingsStore 同时交给导航监听器与设置行——各建一份也能各写各读，但改键后监听器会继续用旧键直到刷新；在 settings.section 注册 id=jump、order=25 的设置页，另挂 conversation.input.overlay 里 id=jump.session-bridge 的无渲染桥供引用模式写入；slot 服务未就绪时经 ctx.inject 延后而非单次采样"
       }
       component jumpApp "client/app" {
         description "接线与全部 DOM 副作用：捕获阶段 keydown、命中按目标派发 click 序列或 focus 并折叠光标、对称 teardown；激活键每次匹配时从 store 现取，不在挂载时固定"
@@ -100,10 +100,10 @@ model {
         description "视口快照：可见性裁剪、祖先去重、整轮等长 label 分派，纯函数"
       }
       component keys "client/keys" {
-        description "三态状态机：idle/click/focus，前缀累积与死路清空；激活键经同一绑定模型判定，无 DOM"
+        description "四态状态机：idle/click/focus/reference，前缀累积与死路清空；激活键经同一绑定模型判定，无 DOM"
       }
-      component overlay "client/overlay" {
-        description "label 浮层：单容器 fixed 全屏、pointer-events:none、按前缀亮暗"
+      component overlay "client/overlay + overlay-canvas" {
+        description "label 浮层：单容器 fixed 全屏、pointer-events:none；徽标几何、前缀分段与绘制是 (hints, prefix, viewport) 的纯函数，浮层只决定何时重画"
       }
       component bindings "client/bindings + client/recorder" {
         description "和弦（Chord）模型与录制折算：按平台给默认值（macOS 用 ⌘、其余 Ctrl）、归一化、保留键/缺修饰键/重复占用三类校验、匹配与键帽形态；运行期匹配器与设置录制必须走同一处校验，否则能存下一个永远匹配不到的和弦"
@@ -117,17 +117,29 @@ model {
       component target "client/target" {
         description "目标激活语义：文本输入面（contenteditable、带光标的 input、role=textbox）只能 focus，其余控件靠真实鼠标序列；按钮语义优先于 ARIA 文本角色"
       }
+      component identity "client/identity" {
+        description "元素身份与 label 记忆：键由页面自己发布的证据（行键、composer 标记、slot 边界加无障碍名）拼成，slot 外不推断；同一页内保留最近 64 条，跨轮不让 label 乱跑"
+      }
+      component reach "client/reach" {
+        description "用户可达性判定：aria-hidden 与 inert 沿祖先链阻塞、pointer-events 只读目标自身计算值；判定不缓存，宿主收起又展开的通知卡下一轮照常进候选"
+      }
+      component reference "client/reference" {
+        description "引用模式：把元素折成自描述载荷，经 captureInsertion + insertReference 写进会话输入框（写入失败换新 span 重试一次、再失败降级纯文本），并用 lionad.jump source 的 codec 与点击反查把 chip 还原成元素"
+      }
+      component notice "client/notice" {
+        description "失败说明页脚药丸：引用 chip 找不到元素时给一句原因，避免 silent false 被读成插件坏了；新的一条顶掉旧的"
+      }
     }
 
     container slashCommands "dsh-slash-commands" {
-      description "三端 slash 命令：tui 的 /copy 把最近 n 轮回复并发写进三条剪贴板路径；web 与 desktop 的 /rename 改会话标题、/resume 切到另一条会话，另给页面的剪贴板写入加上限"
+      description "三端 slash 命令：tui 的 /copy 把最近 n 轮回复并发写进三条剪贴板路径；/rename 改会话标题、/resume 切到另一条会话、/archive 与 /unarchive 归档与恢复当前会话、/placeholder 只追加可回放的用户消息；客户端半另给页面的剪贴板写入加上限，并把行首顿号折叠成斜杠"
       technology "TypeScript + esbuild，host 半边 lib/index.js（ESM）+ client 半边 lib/client.js（ModuleLoader 工厂）"
 
       component tuiEntry "src/index" {
-        description "宿主 apply 本体：inject commands 与 sessionTitle、按终端能力分派哪条命令注册、/copy 注册延后一宏任务、helper 统一 2 秒上限"
+        description "宿主 apply 本体：inject commands 与 sessionTitle、按终端能力分派哪条命令注册（/copy 注册延后一宏任务，/archive 与 /placeholder 无条件）、helper 统一 2 秒上限"
       }
       component clientEntry "client/entry" {
-        description "客户端 apply 本体：inject commandUi/sessions/workspaces/uiWorkspace，用 effect 注册有界剪贴板与 /resume 两件事"
+        description "客户端 apply 本体：inject commandUi/sessions/workspaces/uiWorkspace，用 effect 注册有界剪贴板、/resume、/unarchive 与顿号折叠四件事，全部随卸载回收"
       }
       component resume "client/resume" {
         description "/resume 的全部纯判定：会话行集投影、范围档（project/all）、切换派发，DOM-free"
@@ -157,17 +169,26 @@ model {
         description "剪贴板三路并发：native / tmux-buffer / OSC 52，如实报 attempted/landed/degraded"
       }
       component manifest "dsh-plugin.json" {
-        description "准入清单（Community Draft 0.15）：只声明宿主侧的 /copy 与 /rename 及各自的 commands.invoke 权限；/resume 是纯客户端贡献，不在此清单"
+        description "准入清单（Community Draft 0.15）：声明宿主侧的 /copy、/rename、/archive 与 /placeholder 及各自的 commands.invoke 权限；/resume 与 /unarchive 是纯客户端贡献，不在此清单"
+      }
+      component archive "archive + archive-command" {
+        description "/archive 把当前会话写进宿主归档集合、--stop 时附带请求停止运行；/unarchive 由客户端半的贡献把当前会话恢复回来（只在会话说得清自己在归档集里时可点）"
+      }
+      component placeholder "placeholder + placeholder-command" {
+        description "/placeholder 只追加一条可回放的用户消息，不触发模型：占位内容进会话记录与回放，不产生一次请求"
+      }
+      component commaFold "client/comma-fold + comma-listener" {
+        description "行首顿号折叠：中文标点态下把开头的「、」写成「/」以唤出命令面板；监听在 capture 阶段，写回走 execCommand 以免破坏输入法组字"
       }
     }
 
     component marketToolchain "scripts/ 市场投稿三件套" {
-      description "从三个 web 包的 package.json 与 locale 派生市场索引与社区目录条目：先断言安装承诺（engines、bundle patch、icon、locale、禁安装脚本、pack 产物），再生成 market/index.json（format 1）与 market/awesome/*.yml"
+      description "从可投稿包的 package.json 与 locale 派生市场索引与社区目录条目：先断言安装承诺（engines、bundle patch、icon、locale、禁安装脚本、pack 产物），再生成 market/index.json（format 1）与 market/awesome/*.yml；索引现只收录已发布的 dsh-jump，其余 self-use 包由清单检查器断言保持 private"
       technology "Node ESM 脚本（pnpm check:market / build:market / build:awesome）"
     }
 
     container keybindings "dsh-better-keybindings" {
-      description "web 与 desktop 共用的键盘修正：Home/End 移动光标而非滚动聊天区，PageUp/PageDown 改为半屏翻页"
+      description "web 与 desktop 共用的键盘修正与会话导航：Home/End 移动光标而非滚动聊天区，PageUp/PageDown 改为半屏翻页（指针停在哪个滚动区就翻哪个），另把上一/下一会话、进出子代理与开关变更请求面板注册成可改键的宿主命令"
       technology "TypeScript + esbuild，纯 client 半边，运行期零三方依赖"
 
       component kbEntry "client/entry" {
@@ -185,17 +206,484 @@ model {
       component kbReveal "client/reveal" {
         description "两套滚动算术：光标补齐（最小增量，聊天滚动容器显式排除）与翻页落点（半屏、两端钳制、无位移不写）"
       }
+      component kbNavigation "client/navigation + navigation-runtime" {
+        description "会话与子代理导航：纯判定（相邻会话、子代理进出、归档与空会话排除）与宿主服务桥两段，服务后挂时经 ctx.inject 补齐而不是采样一次"
+      }
+      component kbShortcuts "client/shortcuts" {
+        description "八个用户可见命令与出厂键位：逐条 best-effort 注册，一个 profile 不支持某条不拖垮整张键位表；变更请求面板走宿主标题栏按钮的同一开关"
+      }
+    }
+
+    container workbenchCore "dsh-workbench-core" {
+      description "工作台 seam：客户端 provide(workbench) 服务、视图切换三级递降、设置页三组键位矩阵与会话视图数字键开关；dock 可见性闸门与宿主 page.close 的回退认领。服务由另一个客户端插件提供，三件套与 PR 两包都以 inject 等它就绪"
+      technology "TypeScript + esbuild，host 半边空 apply（只为让 Loader row 合法），client 半边 lib/client.js"
+
+      component wbService "client/service + views + panels" {
+        description "服务本体：视图登记表与 dock 面板种类注册、openViewOrSwitch、viewFocus 队列；跨包联动一律经它而不跨包 import"
+      }
+      component wbSwitcher "client/view-switcher + view-actions" {
+        description "视图切换三级：workbench seam → 宿主标签 → 「更多会话视图」溢出项；标签被宽度预算折叠时要按触发器再点那一行（按键序列，裸 click 无效）"
+      }
+      component wbKeymap "client/keymap + view-digits + shortcut-router" {
+        description "键位矩阵与会话视图数字键：⌘1…⌘9 与 ⌘0 按标签条视觉位次寻址（按内联 style.order 稳定排序），web 端另有 ⌥ 数字的捕获阶段本地路由"
+      }
+      component wbSeams "client/dock-visibility + page-close" {
+        description "宿主接缝：dock 可见性开关（终端按需挂载的闸门）与 page.close 认领——desktop 的 ⌘W 在文件视图里关面板而不是关应用"
+      }
+    }
+
+    container fsExplorer "dsh-fs-explorer" {
+      description "工作台文件面板：会话顶栏 conversation.view 标签（order 100），懒加载文件树与 Git 状态着色、多面板分页预览、按家族懒加载的二进制预览、正文可编辑、右栏地址桥、书签与图片批注"
+      technology "TypeScript + esbuild；宿主半 lib/index.js（Typert 远端服务），客户端半 lib/client.js 加预览主块、五个家族 chunk 与语言块"
+
+      component fseHost "src/host" {
+        description "宿主半：工作区列举与字节读取、外部目录的授权记录（grantExternal/listExternal/revokeExternal）、文档通道、书签存储；缺端点时客户端退回改造前行为"
+      }
+      component fseTree "client/tree + ignored + panels + panel-tabs" {
+        description "文件树与页签：懒加载、忽略项灰显与头部开关、面板栈、两套右键菜单、半屏步长的行光标（data-page-keys=bare）"
+      }
+      component fsePreview "client/preview + renderer-registry + preview-pane" {
+        description "预览：分页读取与回退整读、正文查找、渲染器注册表（后缀/家族/无后缀名，pageOnly 限定只读面）、五个二进制家族与 mermaid 懒 chunk"
+      }
+      component fseBridge "client/open-resource + reference + workspace-face" {
+        description "地址桥与引用：sidebarRight.openResource 上先一步认领、焦点协议五种拼写、lionad.fs 引用 chip 与 reveal 回跳"
+      }
+      component fseAnnotate "client/annotate-model + chunks/annotate" {
+        description "图片批注：五工具与不可变 op 模型、撤销重做、合成 PNG 落本机数据目录并写剪贴板插成 @ 引用"
+      }
+    }
+
+    container fsMarkdown "dsh-fs-markdown" {
+      description "文件面板的两条渲染器贡献：markdown 编辑器带光标块装饰层与阅读态表格块，text-editor 管其余可写文本；表格列宽复用共享 resize 手势，语言块按批量拆成四个可编辑 chunk"
+      technology "TypeScript + esbuild，纯 client 半边；CodeMirror 6 与其语言包都在懒 chunk"
+
+      component fmdEditor "client/body + decorations + tables" {
+        description "markdown 贡献（priority 10）：草稿与版本守卫保存、页键改光标半屏、阅读态表格块可点回源码"
+      }
+      component fmdTextEditor "client/claims + lines" {
+        description "text-editor 贡献（priority 5）：其余可写文本只做可编辑与语法高亮，不跑装饰层；两条贡献共用同一套草稿"
+      }
+      component fmdChunks "client/chunk + chunk-loader" {
+        description "语言块：在役语法静态留在启动包，其余按 BLOCK_ASSIGNMENT 分四块懒加载，未就绪渲染只读占位、失败回落单色"
+      }
+      component fmdFaces "client/find + quote" {
+        description "两条反向通道：find 发布整份文档搜索源（失焦定位不夺焦），quote 上报行锚引用并回答 copy/selectAll/insert/revealLines"
+      }
+    }
+
+    container gitExplorer "dsh-git-explorer" {
+      description "Git 面板：会话顶栏标签（order 110），工作区变更、泳道提交图与提交详情；十项提交动作经宿主封闭端点逐项重验，历史可按单条 ref 只读预览"
+      technology "TypeScript + esbuild；宿主半导出 gitExplorer Typert 命名空间（argv-only git 取数），客户端半 lib/client.js"
+
+      component gxHost "src/host" {
+        description "宿主半：快照/查询/提交详情与十项写动作（新建标签与分支、检出、拣选、回退、合入、变基、重置、复制），脏工作区按动作分流，冲突与空改动分别成态"
+      }
+      component gxHistory "client/history-pane + graph + history-columns" {
+        description "历史栏：泳道图按同一行高缩放、refs chips 并入描述列、三列可拖宽且列宽全局记忆、范围触发器把列表收窄到一条 ref"
+      }
+      component gxChanges "client/changes-pane + working-tree-pane + scope-picker" {
+        description "变更栏与顶栏触发器：工作区脏读数、upstream 分叉读数、半屏步长的行光标；范围随会话记忆，预览非当前分支时未提交行让位"
+      }
+      component gxReference "client/reference + copy" {
+        description "引用与跨面板跳转：lionad.git 引用 chip 带完整 hash 与 refs；详情头部的「与 HEAD 对比」「评审」把 focus 交给 PR 与评审视图"
+      }
+    }
+
+    container termDock "dsh-term-dock" {
+      description "按工作区-分支共享的终端 dock：默认收起、首次 ⌘⇧M 才挂载并起 shell；整块经宿主种下的 createPortal 浮在对话之上，高度与 Esc 收起都自己结算"
+      technology "TypeScript + esbuild；宿主半 lib/index.js 注册 /term-dock/api/scope，客户端半 lib/client.js 加 xterm 懒 chunk"
+
+      component tdHost "src/host" {
+        description "宿主半：/term-dock/api/scope 一条只读路由，把会话解析成规范化 cwd 与 git 分支（detached 记 detached@sha、非仓库记无分支），anchor 台账只在宿主内存里"
+      }
+      component tdDock "client/dock-controller + frame + dock-height" {
+        description "卡片与状态机：固定定位与锚点标记、顶边 8px 拖拽带改高度（下限 160px、上限由 frame 高度给出）、进出场与 Esc/外部点击同一个收起实现"
+      }
+      component tdTerminal "client/terminal-panel + chunk/terminal + recovery" {
+        description "终端：xterm 在懒 chunk、按作用域分面板、分割与新建都把焦点放进终端；宿主重启后 missingTerminal 自动重建，每面板两次预算"
+      }
+    }
+
+    container arch "dsh-arch" {
+      description "架构图 tab：会话顶栏标签（order 120），模型在宿主进程内布局经 /arch/api 下发，自建 SVG 渲染器在懒 chunk；视口与拖拽偏移按工作区写回，节点可把元素引用进会话"
+      technology "TypeScript + esbuild；宿主半 lib/index.js（/arch/api 三条路由），客户端半 lib/client.js 加 diagram chunk；宿主内布局背着 LikeC4 依赖的体积代价"
+
+      component archHost "src/host" {
+        description "宿主半：发现工作区里的 .c4 与配置、进程内布局、/arch/api 的 views / model / state 三条路由（state 另收 POST 写回视口），模型变更靠 watch baseline 窗口"
+      }
+      component archDiagram "client/chunk/diagram + edge-geometry" {
+        description "SVG 渲染器：按 head/tail 画官方几何的箭头、按 line 分流线型、dir=back 对调两端；边动效默认 paused，可见线之下叠 12px 透明命中带"
+      }
+      component archRelations "client/relations + relations-data" {
+        description "关系浮层：按 DIRECT / RESOLVED FROM NESTED 两组列出聚合关系，实色面板；选中节点的动作条给出「定位」「浏览关系」「引用」"
+      }
+      component archReference "client/reference + focus-store" {
+        description "引用：lionad.arch source 把元素连 .c4 定义行号与代码位置写成 chip；点击按精确 label 切回本 tab 并选中元素，已在时只交付 id"
+      }
+    }
+
+    container testboard "dsh-testboard" {
+      description "测试看板 tab：会话顶栏标签（order 130），跟随会话工作区的 /testboard/api 五条路由，subprocess 逐包跑 vitest 并逐用例增量回传；构建期快照只是预览页的 fixture 与测试语料，标签页不走它"
+      technology "TypeScript + esbuild；宿主半 lib/index.js，客户端半 lib/client.js 加快照与编辑器 chunk"
+
+      component tbHost "src/host" {
+        description "宿主半：state / run / cancel / history / source 五条路由，run 引擎起 vitest 子进程、报告导入拼回工作区相对路径、结果按 logs/testboard 缓存"
+      }
+      component tbView "client/view + components" {
+        description "看板：面积图与竖条矩阵随用例出现、阶段叙事、运行中按本轮事件整块重建；全键盘导航（PageUp/PageDown 只认裸键）"
+      }
+      component tbDetail "client/code-view + components/detail-pane" {
+        description "分栏详情：测试源码高亮与用例详情、分隔条复用共享 resize 手势；package 内目录树分组与折叠态选中迁移"
+      }
+    }
+
+    container reviewMap "dsh-review-map" {
+      description "评审视图 tab：会话顶栏标签（order 140），三个比较范围（未提交 / 分支对比 / 提交）走 /review-map/api 三条只读路由；diff 文字与文件面板共用一套高亮"
+      technology "TypeScript + esbuild；宿主半 lib/index.js，客户端半 lib/client.js 加高亮主块与 14 个语言块"
+
+      component rmHost "src/host" {
+        description "宿主半：state / diff / index 三条只读路由，范围按 merge-base 或第一父计算、根提交相对空树；只读是代码性质而非纪律——子命令走白名单，diff 固定禁外部 diff 与 textconv"
+      }
+      component rmView "client/view + model" {
+        description "两栏界面：清单按增删之和降序、详情按整文件铺开；四项读数里的两项来自结构索引，索引未就绪不渲染"
+      }
+      component rmHighlight "client/highlight + highlight-chunk" {
+        description "diff 着色：首个 diff 取高亮主块再取该语言那一个语法块，无块或失败静默保持单色；行内 span 由共享 tokenizer 产出"
+      }
+    }
+
+    container prExplorer "dsh-pr-explorer" {
+      description "PR 对比视图 tab：会话顶栏标签（order 115），x...y 三点语义（提交集是 y 独有、文件集按 merge-base..y）经 /pr-explorer/api 三条只读路由；与工作台三向联动经 workbench 服务"
+      technology "TypeScript + esbuild；宿主半 lib/index.js，客户端半 lib/client.js（无懒 chunk）"
+
+      component prxHost "src/host" {
+        description "宿主半：refs / compare / diff 三条只读路由，基线按 origin/HEAD、本地 main、master 依次回退；子命令走白名单（config 故意不在内）"
+      }
+      component prxView "client/view + model" {
+        description "双选择器加交换与重读、ahead/behind 与文件读数、左栏提交/文件两页签、右栏 diff；清单是 tab 停靠点"
+      }
+      component prxInterop "client/interop + runtime" {
+        description "三向联动：外部用 compare:<base>:<head> focus 打开本视图，本视图用 path:<path> 跳文件面板、commit:<hash> 跳 Git 面板；交付顺序 request → switch → take-if-delivered"
+      }
+    }
+
+    container prReview "dsh-pr-review" {
+      description "PR 评审视图 tab：清单与未读徽标、详情懒 chunk 与 diff 高亮；宿主半是 Gitee 数据层，/pr-review/api 出默认仓库、拉取请求、文件、diff 与评论"
+      technology "TypeScript + esbuild；宿主半 lib/index.js（Gitee 只读客户端 + 令牌按请求解析），客户端半 lib/client.js 加详情与高亮 chunk"
+
+      component prrHost "src/host" {
+        description "宿主半：Gitee 请求一律 GET、一个 origin、每请求换一次令牌（轮换的存储键下一次读就生效，值只留在宿主内存）；工作区与默认仓库读数同一套 subprocess 约定"
+      }
+      component prrView "client/view + unread-badge" {
+        description "清单与未读读数：标签页只投影 id 与 label，未读徽标按读状态另画；与工作台联动同样经 workbench 服务"
+      }
+      component prrDetail "client/detail-chunk + highlight-chunk" {
+        description "详情：懒 chunk 装配 diff、Markdown 与样式，行级高亮来自共享 text-highlight；分隔条复用共享 resize 手势"
+      }
+    }
+
+    container previewMore "dsh-preview-more" {
+      description "右侧栏预览补全：按格式目录的认领面只认领 3D 模型、CAD 图纸与高位深图片，图片与 PDF 刻意让回宿主内置预览；宿主半只补一件浏览器拿不到的事实——符号链接的真实指向"
+      technology "TypeScript + esbuild；宿主半 lib/index.js（Typert 远端服务 locate），客户端半 lib/client.js 加五个家族 chunk"
+
+      component pmClaims "client/entry + runtime" {
+        description "认领与注册：按格式目录的 claims 决定哪个家族进 sidebar.right.tab.document，只注册认领面为 sidebar 的三个"
+      }
+      component pmChunks "client/chunks" {
+        description "五个家族面：3D / raster / CAD / image / pdf 各自懒加载，渲染器来自共享预览源码包"
+      }
+      component pmLocate "src/host/locate + client/locate" {
+        description "地址定位：符号链接先解析真实目标再交读取，否则工作区字节读取会拒绝每一个最终链接"
+      }
+    }
+
+    container chatSearch "dsh-chat-search" {
+      description "对话内搜索：宿主半一条只读正则检索路由（双预算与 stopReason），客户端半面板、两层高亮与按行锚点落地；快捷键 chat-search.open 与会话头触发按钮"
+      technology "TypeScript + esbuild；宿主半 lib/index.js（/chat-search/api/search），客户端半 lib/client.js"
+
+      component csHost "src/host" {
+        description "宿主半：全会话正则扫描，带双预算与 stopReason 如实截断；sessionQuery 与 webServer 都软探测，缺任一个只是没有检索面"
+      }
+      component csPanel "client/panel + trigger" {
+        description "面板与接线：命中列表、历史、快捷键与会话头按钮；面板输入框声明 data-page-keys=bare，和弦仍归全局层"
+      }
+      component csHighlight "client/highlight + jump" {
+        description "两层高亮与跨节点命中、按行锚点滚动落地与有界重试；命中落在折叠内容上时先展开再定位"
+      }
+    }
+
+    container commandPanel "dsh-command-panel" {
+      description "命令面板：⌘P 搜文件、⌘⇧P 搜并执行斜杠命令、⌘O 先选工作区再选会话、⌘⇧O 近期对话平铺列表；另识别正文里的路径并给出可点的下划线"
+      technology "TypeScript + esbuild；宿主半 lib/index.js（路径探查、原生打开、关停桥），客户端半 lib/client.js"
+
+      component cpModes "client/sources + actions + claims" {
+        description "模式与来源：内建 navigate / command / switch 与外源注册共用一套检索排序；公开 registerMode 与 registerCommand 给别的插件贡献"
+      }
+      component cpPanel "client/panel + rows + ranking" {
+        description "面板与键盘语义：三模式共用检索排序、PageUp/PageDown 每次 8 行、卡片把 layer-2 的 alpha 固定成 1 画实色"
+      }
+      component cpLinks "client/reference-link + link-marks" {
+        description "正文路径识别：a / 行内代码 / 整段路径 / 宿主本地链接按钮四类在 document 捕获阶段认定，~ 前缀按宿主展开算绝对地址，确认存在才加下划线"
+      }
+      component cpHost "src/host" {
+        description "宿主半：workspaceFiles 两套网关信封的路径探查、经宿主打开应用、以及关停桥"
+      }
+    }
+
+    container favExplorer "dsh-fav-explorer" {
+      description "收藏导航：命令面板 fav 模式按文档顺序平铺 VSCode Fav 嵌套收藏，不新增会话 tab；宿主半导出 favStorage（list / add / resolve），默认配置在本机数据目录"
+      technology "TypeScript + esbuild；宿主半 lib/index.js，客户端半 lib/client.js"
+
+      component feHost "src/host" {
+        description "收藏存储：默认配置文件、VSCode Insiders 的一次非覆盖导入（首次 list/add 与导入共用串行队列，不与 VSCode 同步）"
+      }
+      component fePanel "client/load + wire" {
+        description "面板贡献：fav 模式与 fav.edit / fav.add 命令；地址只做字面归一化不 stat，三种拼写（绝对 / ~ / 相对会话 cwd）"
+      }
+      component feForm "client/add-form" {
+        description "添加表单：关掉命令面板后用二次模态填写分组、名称与地址，/ 表达分组嵌套，写入成功即刷新可检索"
+      }
+    }
+
+    container moreConfig "dsh-more-config" {
+      description "MCP 配置：设置页 MCP 栏与 /mcp-timeout 命令共用一个 volatile shadow 命名空间，由宿主半单向同步到 mcp-client 行的超时覆盖"
+      technology "TypeScript + esbuild；宿主半 lib/index.js（inject commands/settings/configEditor），客户端半 lib/client.js"
+
+      component mcShadow "src/shadow + reconciler" {
+        description "shadow 写漏斗与对账：设置文档变更事件触发 reconcile，方向固定为「本包 → mcp-client 行」，不反向读回"
+      }
+      component mcSection "client/section + row" {
+        description "设置页 MCP 栏：id=mcp、order=10；自动生成的插件页表单对这个命名空间被抑制，本节是唯一界面"
+      }
+      component mcCommand "src/command" {
+        description "/mcp-timeout：写 shadow 命名空间后由 reconciler 落 mcp 行；default 是唯一显式移除（同一次动作里去掉行覆盖与 shadow 键），目标按活的 inventory 解析，报错时列出真正存在的行"
+      }
+    }
+
+    container better "dsh-better" {
+      description "原生能力增强：/model 选择器按供应商搜索、附件全选与剪贴板往返、压缩次数读数、面板宽度记忆、Tab 管理与技能别名/技能增强、继续按钮、右栏浮窗与链接悬浮卡、会话标题仓库前缀、图片右键引用"
+      technology "TypeScript + esbuild；宿主半 lib/index.js（projections 与 /better/api 三条只读路由），客户端半 lib/client.js；inject 只声明 slots，其余服务软探测"
+
+      component btHost "src/host + index" {
+        description "宿主半：sessionCompaction 与 skillUsage 两个 projection、/better/api 的 image-path、ime 与 skill-profile 三条路由（webServer 经 ctx.get 有界轮询，不写进 inject）"
+      }
+      component btModel "client/popup + seat + caption" {
+        description "/model 选择器：list slot 遮蔽接管弹窗，provider 名与推理等级同处选择；输入框的模型触发器接到同一个选择器"
+      }
+      component btComposer "client/composer-* + compaction-stat + continue-*" {
+        description "输入区：附件全选与自定义剪贴板载荷、压缩次数读数（位置靠 CSS order 与 slot 顺序配对）、turnTail 上的「继续」按钮"
+      }
+      component btSkills "client/skill-* + alias-* + catalog-panel" {
+        description "技能面：别名短词映射、argument-hint 提示与悬浮详情、-- 参数候选面板与 assist 目录面板；参数与元数据经宿主半路由重读 SKILL.md 顶层 frontmatter"
+      }
+      component btLayout "client/sidebar-float* + layout-* + tabs + session-repo*" {
+        description "布局与标签：右栏浮窗与桌面外扩、左右栏宽度记忆、Tab 管理页（顺序落 v2 文档并以 style.order 盖到条按钮）、会话标题的仓库前缀"
+      }
+      component btTools "src/host/reasoning-effort" {
+        description "set_reasoning_effort 工具：无参读档位与可用等级、给 id 才切；只改本会话下一次 model step，等值请求是 no-op 不落事件"
+      }
+    }
+
+    container sessionActivity "dsh-session-activity" {
+      description "侧栏活跃度蓝色强度阶梯：sessionActivity 投影按提交事件折叠真实最后活动时刻，工作区按成员聚合、会话各按自己的时刻着色；加粗只给工作区标题"
+      technology "TypeScript + esbuild；宿主半 lib/index.js 注册投影，客户端半逐行 CSS 着色而非插槽"
+
+      component saProjection "src/projection + event" {
+        description "投影：只折叠真实最后活动时刻，归档会话仍计入工作区因子但自身不着色"
+      }
+      component saLadder "client/rules + writer + styles" {
+        description "四档阶梯与逐行写入：走 CSS 而非行插槽，因为插槽在归档行与有实时状态的行上都不挂载；标题文字一个字不改"
+      }
+    }
+
+    container sessionInterruption "dsh-session-interruption" {
+      description "侧栏会话行的红色中断标记：sessionInterruption 投影判「最新一轮未收口」，宿主重启后仍能辨认哪些会话被强制中断；忽略项走共享菜单内容区"
+      technology "TypeScript + esbuild；宿主半 lib/index.js 注册投影，客户端半 lib/client.js"
+
+      component siProjection "src/projection + event" {
+        description "投影：按最新一轮是否收口判中断，进行中的会话按 running 排除"
+      }
+      component siRow "client/row-badge + hover-section + dismiss-item" {
+        description "行内三处读数共用一份快照：行首红点、悬停说明与菜单忽略项；忽略行排在 footer 的 Archive 之前"
+      }
+    }
+
+    container sessionTiming "dsh-session-timing" {
+      description "会话统计的计时口径修正：模型用时只计最后成功的那次尝试，重试用时单独成行；以 id=activity、priority=-1 接管输入区的统计 pill"
+      technology "TypeScript + esbuild；宿主半 lib/index.js 注册 sessionTiming 投影，客户端半 lib/client.js"
+
+      component stProjection "src/projection + first-token" {
+        description "投影：按尝试重锚最后成功用时，重试与失败尝试单独记账，不接管宿主的 sessionStats"
+      }
+      component stPill "client/stats-pill + rows + mode" {
+        description "统计 pill 接管：模式偏好镜像宿主的 performanceUsage，只换计时口径与分行"
+      }
+    }
+
+    container turnClock "dsh-turn-clock" {
+      description "对话计时修正：把 ask_user_question 从 tool/call 到关闭它的 tool/result 的前台等待单独累计，并给每个已结束 Turn 记净时长"
+      technology "TypeScript + esbuild；宿主半注册 turnClock 投影（wire.summary: false，只走打开会话的控制流），客户端半一个不可见 seat 加补丁器"
+
+      component tcProjection "src/projection + event" {
+        description "投影：等待期间读数冻结、回答后从冻结处继续；fork 跳过继承事件，净时长表保留最近 256 个 Turn"
+      }
+      component tcPatch "client/watch + face" {
+        description "补丁器：每秒 tick 加 MutationObserver，只替换两处语句里的数字与单位词，句子沿用宿主自己渲染的那份；认不出的句子不动"
+      }
+    }
+
+    container repoHarness "dsh-repo-harness" {
+      description "仓库自动化与治理 harness（纯宿主侧，无客户端入口）：第一个特性 merge-steer 监视活跃仓库的 reflog，在分支被合并时向同仓库 running 会话发一条 steer 提醒"
+      technology "TypeScript + esbuild，host 半边 lib/index.js"
+
+      component rhWatch "src/merge-steer/core + git" {
+        description "reflog 检测：15 秒轮询加 fs.watch 加速，按仓库与分支判「刚被合并」"
+      }
+      component rhMessage "src/merge-steer/classify + message" {
+        description "受众与文案：只发给同仓库的 running 会话，消息按固定预算 clamp，配置走 schemastery schema"
+      }
+    }
+
+    container repoTasks "dsh-repo-tasks" {
+      description "会话顶栏「仓库任务」action（order 30，排在宿主后台任务 20 之后）：package.json scripts 浏览、一键启停跨重启持久化的工作区级任务面板；数据面是五条 /repo-tasks/api 路由"
+      technology "TypeScript + esbuild；宿主半 lib/index.js（脚本枚举、spawn、reaper、日志读取），客户端半 lib/client.js"
+
+      component rtHost "src/host" {
+        description "宿主半：scripts / roster / start / stop / output 五条路由，脚本白名单不拼 shell，进程 detached 托管，日志与状态落本机数据目录并在重启后 re-adopt"
+      }
+      component rtAction "client/RepoTasksAction + tree + search + pinned" {
+        description "顶栏控件：脚本总数加运行中后缀、roster 挂载即轮询；按 pkgPath 祖先成 repo/submodule/subpackage 树，搜索强制展开、置顶与折叠态按工作区记忆"
+      }
+    }
+
+    container wakeup "dsh-wakeup" {
+      description "外部事件唤醒正在运行的会话：HTTP 路由与 watch 目录两个接入面最终都走同一条投递，把消息以用户消息身份 steer 进当前 agent 而不是另起无状态进程"
+      technology "TypeScript + esbuild，纯宿主半；注入用 agent.steer，目标不在注册表时改走 subagent 的冷恢复"
+
+      component wkRoutes "src/index（/wakeup/api）" {
+        description "两个接入面：POST /wakeup/api（Bearer token 可选、source 查路由表）与 watch 目录（写 *.json、消费后移入 processed/），另有只读 /wakeup/api/status 给常驻巡检"
+      }
+      component wkDeliver "src/index（投递）" {
+        description "投递与降级：注册表里有就 steer；空闲结算释放的 continuable subagent 走宿主冷恢复（按协议版本选符号或公开 sendMessage），只在普通根会话上退回 agents.resume"
+      }
+    }
+
+    container archiveLanding "dsh-archive-landing" {
+      description "归档当前会话后给主视图选一个落点：先下一个、再上一个相邻会话，一个都没有就在原工作区新建；只处理「被归档的是当前主视图会话」，归档别的会话不动主视图"
+      technology "TypeScript + esbuild，纯 client 半边；落点以 sidebar 实际 DOM 行序为基准，等宿主 clearMain() 落地后再导航"
+
+      component alLanding "client/landing + entry" {
+        description "落点计算：把各工作区被 watermark 折叠的成员插回该组在 DOM 里的位置，导航走宿主的 openSession / startSession"
+      }
+    }
+
+    container blankNewChat "dsh-blank-new-chat" {
+      description "新会话不再停在英雄页：注册一个不带数据、isActive 恒真的会话视图 target，只在 conversation.hero.frame 激活一次，把宿主 conversationPhase 推成 active"
+      technology "TypeScript + esbuild，纯 client 半边；一次激活对当前会话永久生效"
+
+      component bncTarget "client/entry" {
+        description "会话视图 target 与激活：会话头保留、输入框落到底部、中间留空；发首条消息或切标签都不再需要插件介入"
+      }
+    }
+
+    container workspaceOpenLocal "dsh-workspace-open-local" {
+      description "左侧栏工作区行菜单的「在本地打开」：声明式贡献 contextMenus（target workspace、order 250），同一份贡献覆盖「…」按钮、右键与 Shift+F10 三个入口"
+      technology "TypeScript + esbuild，纯 client 半边；宿主半为空壳，老宿主没有 contextMenus 服务时依赖不满足、插件静默不挂载"
+
+      component wolMenu "client/entry" {
+        description "菜单行与应用子菜单：父行只展开子菜单、一个已注册应用一行，动作复用宿主 /open-in-app/* 路由，记忆的应用排第一行并成为父行图标"
+      }
+    }
+
+    container resize "dsh-resize" {
+      description "共享 resize 源码包：越界阻尼、会话结算、键盘动作与 DOM 接入器；六个消费包的可拖拽分隔条在构建期各自打包，手势语义统一（拖回起点还原、Esc 与系统取消不写存储）"
+      technology "TypeScript，exports 直指 src/，无 lib、无 Loader row、不发行"
+
+      component rzCore "elastic + session + keys" {
+        description "DOM-free 核心：越界阻尼与数值映射、会话结局（提交 / 还原 / 取消）与键盘动作，可脱离浏览器断言"
+      }
+      component rzAttach "attach + style" {
+        description "接入器与样式：消费方在手柄元素上显式 attachResizeHandle 并自己实现 preview / commit / restore / onReset，样式随首帧手柄进启动包"
+      }
+    }
+
+    container textHighlight "dsh-text-highlight" {
+      description "共享只读高亮源码包：只读编辑器挂载、十个语法角色与 --<prefix>-syn-* 调色板、行级 tokenizer 与 14 个语言块入口；块文件按消费包各打一份，因为宿主要求块属于调用方自己的包"
+      technology "TypeScript，exports 直指 src/，无 lib、无 Loader row、不发行"
+
+      component thPalette "palette + style" {
+        description "十个语法角色与调色板生成：前缀隔离两个面板（文件面板与评审 diff），同一份 class-based HighlightStyle"
+      }
+      component thRouter "router + mount" {
+        description "语言 id → 块文件 → 懒加载：按产物缓存、marker 校验；只读编辑器带语法与单色两种，可选 quote 通道上报选区行事实"
+      }
+      component thChunks "chunks/*" {
+        description "14 个语言块入口，每个导出 renderer / mount / tokenize；消费包按块归属各自打包，未命中名表保持单色"
+      }
+    }
+
+    container textLanguages "dsh-text-languages" {
+      description "语言目录包：语言 id、文件名 / glob / 后缀 / 首行四档判定的目录与块归属；文件面板、Markdown 编辑器与评审视图共用这一份事实源"
+      technology "TypeScript，exports 直指 src/，无 lib、无 Loader row、不发行"
+
+      component tlCatalog "catalog + glob + snapshot" {
+        description "目录与匹配：语言 descriptor 与所属块，四个可编辑块与只读块的归属都从这里读；新语言只改这里"
+      }
+    }
+
+    container previewViewers "dsh-preview-viewers" {
+      description "共享预览渲染器源码包：格式目录（家族、后缀、chunk 名与认领面）是唯一事实源，地址解析、四个引擎与五个同时导出 Body / Viewer 的 React 面"
+      technology "TypeScript + esbuild 插件（Draco 与 pdf.js worker 内联），exports 直指 src/，无 lib、无 Loader row、不发行"
+
+      component pvFormats "formats + address + contracts" {
+        description "格式目录与契约：家族后缀、chunk 名、每个家族由哪个消费面认领；图片家族无引擎，浏览器自解码"
+      }
+      component pvEngines "scene3d + cad + raster + pdf + image" {
+        description "四个引擎：three / dxf-viewer / utif / pdf.js；Draco 解码器与 pdf.js worker 在构建期内联"
+      }
+      component pvFaces "chunks/*" {
+        description "五个 React 预览面：每个同时导出 Body 与 Viewer，消费包在构建期按认领面各打一份"
+      }
+    }
+
+    container fsAddress "dsh-fs-address" {
+      description "文件地址策略的唯一事实源：把 lstat 与跟随 stat 折成目标种类（断链归 missing）、判该不该跨链接、按种类给出恢复动作，另做不含 node:path 的父目录换算"
+      technology "TypeScript，exports 直指 src/，无 lib、无 Loader row、不发行"
+
+      component faPolicy "kind + follow + actions" {
+        description "种类 / 跟随 / 恢复动作三段纯函数；消费方 dsh-fs-explorer 与 dsh-preview-more 在构建期各自打包，接入契约写在包的 CONTRACT.md"
+      }
     }
   }
 
   system dshHost "DSH 宿主" {
-    description "外部宿主：Cordis 上下文 + 模块加载器；web 面 slots/theme/locale 与 commandUi/sessions/workspaces/uiWorkspace，tui 面 commands/tuiPluginHost/tuiToast"
-    technology "Cordis 4 + DSH 0.2 rc"
+    description "外部宿主：Cordis 上下文 + 模块加载器 + 同端口 web server。web 面给 slots/theme/locale/commandUi/sessions/workspaces/uiWorkspace 之外还供 contextMenus、shortcuts、webServer、subprocess、sessionPersistence 与 projections；typert/remote 供宿主半的远端方法；tui 面 commands/tuiPluginHost/tuiToast"
+    technology "Cordis 4 + DSH 0.2 rc；客户端插件由宿主按包名双侧挂载，同一插件在 desktop 会被 apply 两次（同步一次、挂载一次）"
   }
 
   system localStorage "浏览器 localStorage" {
-    description "浏览器侧设置持久化：皮肤写 dsh-skin:ascii-rest:settings，跳跃导航写 dsh-jump:bindings:v1；两者互不读取，受限 iframe 里读取 storage 本身可能抛"
+    description "浏览器侧设置持久化，各包按域各写各的：皮肤 dsh-skin:ascii-rest:settings、跳跃导航 dsh-jump:bindings:v1、dsh-better 的 layout-widths / tabs / skill-aliases / sidebar-float / panel-grow、终端 dock 的高度、文件面板的批注记忆与 Markdown 表格列宽、仓库任务的折叠与置顶；互不读取，受限 iframe 里读取 storage 本身可能抛"
     style { shape storage }
+  }
+
+  system localTooling "本机工具链" {
+    description "各宿主半 spawn 的外部命令：git（argv-only、子命令白名单、diff 固定禁外部 diff 与 textconv）、node 与 vitest（测试看板逐包跑）、pnpm 与 package scripts（仓库任务，宿主 detached 托管）、pbcopy 之外的终端与剪贴板工具另有专条"
+    technology "node:child_process，argv 数组不拼 shell，统一超时与 kill 语义"
+  }
+
+  system gitee "Gitee" {
+    description "PR 评审视图的数据源：一个 origin、GET only、每个请求换一次已存令牌；上游消息可能引用请求 URL，错误文本一律脱敏"
+    technology "HTTPS JSON，令牌只在宿主内存里"
+  }
+
+  system localDataDir "本机数据目录" {
+    description "跨重启的本地状态：仓库任务的日志与进程状态、文件面板合成后的批注图片、收藏配置文件；刻意不用系统临时目录，也不自动清理"
+    technology "~/.dsh 与 ~/.data 下的普通文件"
+    style { shape storage }
+  }
+
+  system automation "外部事件源与巡检" {
+    description "往 dsh-wakeup 投递消息的一方：脚本、定时巡检与其他 agent；两个入口是 POST /wakeup/api 与向 watch 目录写 *.json"
   }
 
   dataSource asciiRest "ascii.rest 上游" {
@@ -293,32 +781,137 @@ model {
   keybindings.kbApp -> keybindings.kbReveal "取消默认动作后自己把光标滚回可视区"
   keybindings.kbApp -> dshHost "捕获阶段拦下 Home/End：默认动作本会滚动 data-conversation-scroll"
 
-  dshPlugins.marketToolchain -> dshPlugins.jump "读 package.json 与 locale，派生条目的 install spec 与双语文案"
-  dshPlugins.marketToolchain -> dshPlugins.keybindings "同上"
-  dshPlugins.marketToolchain -> dshPlugins.slashCommands "同上；客户端半边靠 dsh.client 字段被市场发现"
-  dshPlugins.marketToolchain -> pluginMarket "产出 market/index.json（format 1，git source 钉当前 HEAD，icon 内联为 data URI）"
+  dshPlugins.marketToolchain -> dshPlugins.jump "读包自身元数据与 locale，派生条目的 install spec 与双语文案（库址与目录取自 repository 字段，不再假设包住在本仓 packages/）"
+  dshPlugins.marketToolchain -> pluginMarket "产出 market/index.json（format 1，npm source 钉精确版本，icon 内联为 data URI），写前用宿主自己的校验器再解析一遍"
   dshPlugins.marketToolchain -> awesomeCatalog "产出 market/awesome/<owner>__<repo>--<包名>.yml，图标取 GitHub raw 上的 180px 光栅图"
   pluginMarket -> dshHost "插件管理器按索引安装；装完仍是同一套 Loader row 挂载，索引不改变运行时形态"
+
+  jump.jumpApp -> jump.identity "每轮快照给候选配一个身份键，跨轮把 label 留在同一个元素上"
+  jump.jumpApp -> jump.reach "可达性判定先剪掉 aria-hidden 与 inert 子树，用户根本点不到的候选不占 label"
+  jump.keys -> jump.reference "reference 模式命中后把元素交给引用写入，而不是派发点击或聚焦"
+  jump.jumpRuntime -> jump.reference "在 conversation.input.overlay 的会话桥里取 captureInsertion 与 insertReference"
+  jump.reference -> dshHost "写 chip 走两段宿主接口；lionad.jump source 的 codec 与 openReference 由宿主按 source 名回调"
+  jump.reference -> jump.notice "反查不到元素或 ref 坏掉时先给一句原因，再把 false 交还编辑器默认手势"
+
+  keybindings.kbEntry -> keybindings.kbNavigation "建导航运行时，再把它同时交给 app 与快捷键注册"
+  keybindings.kbNavigation -> dshHost "ctx.inject([sessions, workspaces, uiWorkspace, shortcuts]) 后读快照并切会话"
+  keybindings.kbShortcuts -> dshHost "把八个命令逐条注册进宿主快捷键服务，键位因此在设置页可改"
+
+  slashCommands.tuiEntry -> slashCommands.archive "注册 /archive（--stop 附带请求停止运行）；归档写入走软探针读宿主归档集"
+  slashCommands.tuiEntry -> slashCommands.placeholder "注册 /placeholder：只追加可回放的用户消息，不产生一次模型请求"
+  slashCommands.clientEntry -> slashCommands.archive "注册 /unarchive 贡献，只在当前会话确实在归档集里时可点"
+  slashCommands.clientEntry -> slashCommands.commaFold "apply 期内装行首顿号折叠，随 effect 卸载；重复激活不会叠第二个监听"
+
+  dshHost -> workbenchCore "Loader row 注入（id: core），客户端半 provide(workbench)"
+  dshHost -> fsExplorer "Loader row 注入（id: fs-explorer），dsh.client.inject 声明 dsh-workbench-core"
+  dshHost -> fsMarkdown "Loader row 注入，两条渲染器贡献进文件面板的客户端注册表"
+  dshHost -> gitExplorer "Loader row 注入（id: git-explorer），宿主半导出 gitExplorer 远端命名空间"
+  dshHost -> termDock "Loader row 注入（id: term-dock），客户端半只在 dockVisible 为真时注册"
+  dshHost -> arch "Loader row 注入（id: arch）"
+  dshHost -> testboard "Loader row 注入（id: testboard）"
+  dshHost -> reviewMap "Loader row 注入（id: review-map）"
+  dshHost -> prExplorer "Loader row 注入（id: pr-explorer）"
+  dshHost -> prReview "Loader row 注入，客户端半是 Gitee PR 评审会话标签"
+  dshHost -> previewMore "Loader row 注入（id: preview-more），只注册认领面为 sidebar 的家族"
+  dshHost -> chatSearch "Loader row 注入（id: chat-search）"
+  dshHost -> commandPanel "Loader row 注入（id: command-panel）"
+  dshHost -> favExplorer "Loader row 注入（id: fav-explorer），dsh.client.inject 声明 command-panel 与 workbench-core"
+  dshHost -> moreConfig "Loader row 注入（id: more-config），id 同时是设置的命名空间"
+  dshHost -> better "Loader row 注入（id: better）"
+  dshHost -> sessionActivity "Loader row 注入（id: session-activity）"
+  dshHost -> sessionInterruption "Loader row 注入（id: session-interruption）"
+  dshHost -> sessionTiming "Loader row 注入（id: session-timing）"
+  dshHost -> turnClock "Loader row 注入（id: turn-clock）"
+  dshHost -> repoHarness "Loader row 注入（id: repo-harness），只有宿主半边"
+  dshHost -> repoTasks "Loader row 注入，顶栏 action 与会话头视图都是宿主 slot"
+  dshHost -> wakeup "Loader row 注入（id: wakeup），只有宿主半边"
+  dshHost -> archiveLanding "Loader row 注入（id: archive-landing），客户端半 immediately 挂载"
+  dshHost -> blankNewChat "Loader row 注入（id: blank-new-chat），客户端半 immediately 挂载"
+  dshHost -> workspaceOpenLocal "Loader row 注入（id: workspace-open-local）"
+
+  fsExplorer -> workbenchCore "inject dsh-workbench-core：注册视图、消费 focus 协议，切换走 openViewOrSwitch"
+  gitExplorer -> workbenchCore "同上；提交详情的跨视图跳转经工作台服务而不跨包 import"
+  termDock -> workbenchCore "dock 可见性由 core 的开关决定，收起回对话视图也走同一条路由"
+  arch -> workbenchCore "注册可选 dock 面板种类；tab 切换自己按 DOM 标签做（这个视图拿不到切换 seam）"
+  reviewMap -> workbenchCore "focus commit:<hash> 到达后切范围并选中该文件"
+  prExplorer -> workbenchCore "path: 与 commit: 两种 focus 跳文件与 Git 面板，compare: 由别的视图打进来"
+  prReview -> workbenchCore "评审跳转随 diff 切片接入，inject 先声明让外壳等它就绪"
+  favExplorer -> workbenchCore "编辑收藏经 workbench 打开配置文件视图，折叠进「更多会话视图」时照常可达"
+
+  arch.archHost -> dshHost "向 webServer 注册 /arch/api 的 views / model / state 三条路由（同源相对，GUI 端口每次启动都变）"
+  testboard.tbHost -> dshHost "向 webServer 注册 /testboard/api 的 state / run / cancel / history / source 五条路由"
+  reviewMap.rmHost -> dshHost "向 webServer 注册 /review-map/api 的 state / diff / index 三条只读路由"
+  prExplorer.prxHost -> dshHost "向 webServer 注册 /pr-explorer/api 的 refs / compare / diff 三条只读路由"
+  prReview.prrHost -> dshHost "向 webServer 注册 /pr-review/api 的路由组；webServer 经 ctx.get 有界轮询而不是写进 inject"
+  termDock.tdHost -> dshHost "向 webServer 注册 /term-dock/api/scope 一条只读路由"
+  repoTasks.rtHost -> dshHost "向 webServer 注册 /repo-tasks/api 的 scripts / roster / start / stop / output 五条路由"
+  better.btHost -> dshHost "向 webServer 注册 /better/api 的 image-path / ime / skill-profile 路由，另注册 sessionCompaction 与 skillUsage 两个 projection"
+  chatSearch.csHost -> dshHost "向 webServer 注册 /chat-search/api/search，sessionQuery 与 webServer 都软探测"
+  wakeup.wkRoutes -> dshHost "两个接入面挂在宿主 web server 上，与 Web GUI 同端口"
+  wakeup.wkDeliver -> dshHost "agent.steer 投递；冷态子会话走宿主 subagents 的冷恢复（按协议版本选符号或 sendMessage）"
+
+  sessionActivity.saProjection -> dshHost "注册 sessionActivity projection，读提交事件"
+  sessionInterruption.siProjection -> dshHost "注册 sessionInterruption projection，判最新一轮是否收口"
+  sessionTiming.stProjection -> dshHost "注册 sessionTiming projection，重试重锚计时"
+  turnClock.tcProjection -> dshHost "注册 turnClock projection（wire.summary: false，只走打开会话的控制流）"
+  better.btTools -> dshHost "经 tools 与 llm 软探针注册模型可调用的 set_reasoning_effort"
+  workspaceOpenLocal.wolMenu -> dshHost "contextMenus.register({id: open-local.workspace, target: workspace, order: 250})，三个入口共用一份贡献"
+
+  fsExplorer -> previewViewers "构建期把五个家族面打进自己的 chunk"
+  fsExplorer -> fsAddress "构建期打包地址策略：目标种类、跟随与恢复动作同源"
+  fsExplorer -> resize "构建期打包树栏与页签的分隔条手势"
+  fsExplorer -> textHighlight "构建期打包只读高亮与语言块（块文件属于消费包自己）"
+  fsExplorer -> textLanguages "文本高亮与编辑面都从同一份语言目录判定"
+  fsMarkdown -> resize "表格列宽复用同一套手势，取消恢复拖前值不写存储"
+  fsMarkdown -> textLanguages "按 descriptor id 选方言，.js 收敛为纯 javascript"
+  gitExplorer -> resize "构建期打包左栏宽、详情高与历史三列宽的手势"
+  termDock -> resize "高度拖拽带复用同一套手势，自绘弹性位移"
+  testboard -> resize "构建期打包分栏手势，拖拽与键盘同构"
+  prReview -> resize "构建期打包栏宽与总评高的手势"
+  prReview -> textHighlight "diff 行级高亮来自共享 tokenizer"
+  prReview -> textLanguages "语言判定读同一份目录"
+  reviewMap -> textHighlight "diff 着色与语言块来自共享包"
+  previewMore -> previewViewers "构建期打包认领面为 sidebar 的三个家族"
+  previewMore -> fsAddress "符号链接的目标种类与恢复动作"
+  textHighlight -> textLanguages "块归属与语言判定来自目录包"
+
+  fsExplorer.fseHost -> localDataDir "批注合成后的图片落本机数据目录，不自动清理"
+  favExplorer.feHost -> localDataDir "默认收藏配置写本机数据目录，首次 list/add 前做一次非覆盖导入"
+  repoTasks.rtHost -> localDataDir "日志与进程状态落本机数据目录，宿主重启后 re-adopt"
+  gitExplorer.gxHost -> localTooling "argv-only git：快照、历史、diff 与十项写动作"
+  reviewMap.rmHost -> localTooling "git 子命令白名单，diff 固定禁外部 diff 与 textconv"
+  prExplorer.prxHost -> localTooling "git 子命令白名单，config 故意不在内"
+  prReview.prrHost -> localTooling "工作区与默认仓库读数走同一套 subprocess 约定"
+  testboard.tbHost -> localTooling "起 vitest 子进程逐包跑，报告导入拼回工作区相对路径"
+  repoTasks.rtHost -> localTooling "启动 package scripts：幂等 409、two-press 确认、SIGTERM→5s→SIGKILL"
+  prReview.prrHost -> gitee "GET only、一个 origin、每请求换一次已存令牌"
+  automation -> wakeup.wkRoutes "POST /wakeup/api，或向 watch 目录写 *.json 由宿主消费"
+
+  termDock.tdDock -> localStorage "高度记在 dsh-term-dock.height：读时不夹，用时才夹"
+  fsMarkdown.fmdEditor -> localStorage "表格列宽按文件稀疏缓存进 dsh-fs-markdown:table-col-widths:v1"
+  fsExplorer.fseAnnotate -> localStorage "批注的工具与样式记忆存 dsh-fs-explorer:annotate:v1"
+  better.btLayout -> localStorage "左栏与右栏宽度、Tab 顺序、浮窗与外扩偏好"
+  better.btComposer -> dshHost "继续按钮经 sessions.binding 发一条 queued 用户消息，与用户敲回车同一入口"
 }
 
 deployment {
   environment install "安装态（profile）" {
-    technology "DSH profile 依赖 + cordis.patch.yml Loader row，单实例"
+    technology "DSH profile 依赖 + cordis.patch.yml Loader row 同形注入，单实例；仓内 29 条 row 加 submodule 形态的 dsh-jump 共 30 条，逐包清单见 .planning/codebase/PAGES.md"
     host machine "用户机器" {
       runtime dshRuntime "desktop profile：DSH 宿主进程" {
-        technology "slash 命令同时提供 host 与 client 半边，桌面壳加载同一套 web client bundle"
+        technology "Electron 壳加宿主进程，装全部 web 平台包：工作台四包、七个会话视图与非视图增强（皮肤、键盘修正、jump、slash 命令都在内）；slash 命令与多数增强同时提供 host 与 client 半边"
         instanceOf dshPlugins.skin
         instanceOf dshPlugins.keybindings
         instanceOf dshPlugins.slashCommands
       }
       runtime webRuntime "web profile：DSH 宿主进程" {
-        technology "slash 命令同时提供 host 与 client 半边"
+        technology "与 desktop 装同一批 web 平台包，差别只在没有 Electron 壳；纯 client 的 jump 只在这里出现"
         instanceOf dshPlugins.jump
         instanceOf dshPlugins.keybindings
         instanceOf dshPlugins.slashCommands
       }
       runtime tuiRuntime "tui profile：DSH 宿主进程" {
-        technology "只有 host 半边：拿到 /copy 与 TUI 自带的 /rename，没有 /resume 与剪贴板包装"
+        technology "只装宿主半边：拿到 /copy、/archive 与 /placeholder，没有 /resume、/unarchive 与剪贴板包装"
         instanceOf dshPlugins.slashCommands
       }
       runtime clipboardHost "本机剪贴板工具与终端" {
@@ -336,7 +929,7 @@ deployment {
 views {
   view index {
     title "系统全景：DSH 插件集"
-    description "五包四形态：皮肤两包分层、jump 与 keybindings 纯 client、slash 命令 host 与 client 双半边；DSH 宿主 + 上游 ascii.rest + 两处剪贴板边界，另有从包元数据派生市场索引的分发通道"
+    description "37 个包目录、30 条 Loader row：皮肤两包分层，工作台四包由 core 提供服务与切换 seam，七个会话视图各自带一条宿主只读路由，纯 client 的 jump 与键盘修正，宿主侧的 merge-steer、仓库任务与唤醒通道，六个不发行的内部源码包在构建期被打进消费包；外部边界是 DSH 宿主、上游 ascii.rest、本机工具链与两处剪贴板"
     include *
     include dshHost, pluginMarket, awesomeCatalog
     autoLayout LeftRight
@@ -468,6 +1061,44 @@ views {
     browserClipboard -> dshPlugins.slashCommands.clipboardShim "先给平台调用 120 ms 预算"
     dshPlugins.slashCommands.clipboardShim -> browserClipboard "超时或失败则 execCommand('copy') 兜底，退出时还原 activeElement 的焦点"
     dshPlugins.slashCommands.clipboardShim -> dshPlugins.slashCommands.clientEntry "两路都失败才 reject，调用方的复制中标志总能释放"
+  }
+
+  view workbenchSeam of dshPlugins.workbenchCore {
+    title "工作台核心内部"
+    description "一个客户端服务提供两件事：视图登记与切换（seam → 宿主标签 → 溢出项三级），以及宿主接缝（dock 可见性、page.close 认领）；数字键按标签条视觉位次寻址"
+    include *
+    include dshHost
+    autoLayout LeftRight
+  }
+
+  view sessionViews {
+    title "工作台与七个会话视图"
+    description "每个标签都是 conversation.view 里的一条注册，数据只走同源相对路由；跨视图跳转一律经 workbench 服务，不跨包 import"
+    include dshPlugins.workbenchCore, dshPlugins.fsExplorer, dshPlugins.gitExplorer, dshPlugins.arch, dshPlugins.testboard, dshPlugins.reviewMap, dshPlugins.prExplorer, dshPlugins.prReview, dshPlugins.termDock
+    include dshHost, dshPlugins.fsMarkdown
+    autoLayout LeftRight
+  }
+
+  view sourcePackages {
+    title "内部源码包与它们的构建期消费方"
+    description "六个源码包没有 lib、没有 Loader row、不进索引：exports 直指 src/，在消费包构建时各自打一份，因此运行期不存在跨包共享副本"
+    include dshPlugins.resize, dshPlugins.textHighlight, dshPlugins.textLanguages, dshPlugins.previewViewers, dshPlugins.fsAddress, dshPlugins.scenesLib
+    include dshPlugins.fsExplorer, dshPlugins.fsMarkdown, dshPlugins.gitExplorer, dshPlugins.termDock, dshPlugins.testboard, dshPlugins.prReview, dshPlugins.reviewMap, dshPlugins.previewMore, dshPlugins.skin
+    autoLayout LeftRight
+  }
+
+  dynamic view tabFlow {
+    title "会话视图取数：以「架构」标签为例"
+    description "标签只声明在 conversation.view；取数一律走同源相对路由，宿主端口每次启动都变"
+    user -> dshPlugins.workbenchCore "按会话视图数字键，或直接点标签条上的「架构」"
+    dshPlugins.workbenchCore -> dshPlugins.arch "openViewOrSwitch：目标视图还没挂载就先排进 viewFocus 再切"
+    dshPlugins.arch.archDiagram -> dshPlugins.arch.archHost "首次绘制要视图与元素目录"
+    dshPlugins.arch.archHost -> dshHost "GET /arch/api/views 与 /arch/api/model（同源相对）"
+    dshPlugins.arch.archHost -> dshPlugins.arch.archDiagram "在宿主进程内布局后回几何与目录，渲染器在懒 chunk 里画"
+    user -> dshPlugins.arch.archRelations "点边或点「浏览关系」，浮层按 DIRECT 与嵌套解析两组列关系"
+    user -> dshPlugins.arch.archReference "点节点动作条第三个按钮「引用」"
+    dshPlugins.arch.archReference -> dshHost "把元素与 .c4 定义行号写成 chip 插进会话输入框"
+    dshPlugins.arch.archDiagram -> dshPlugins.arch.archHost "拖拽平移缩放后 POST /arch/api/state 按工作区写回视口"
   }
 
   deployment view deployment {
