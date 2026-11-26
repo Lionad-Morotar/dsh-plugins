@@ -25,6 +25,14 @@ import type {
   GitSwitchRequest,
   GitSwitchResult,
 } from "../host/types.ts";
+import type {
+  GitCompareDiffRequest,
+  GitCompareDiffResult,
+  GitCompareRequest,
+  GitCompareResult,
+  GitRefsRequest,
+  GitRefsResult,
+} from "../host/compare/types.ts";
 
 /** The transport result the generated Remote method resolves to. */
 export type RemoteResult<T> =
@@ -50,6 +58,16 @@ export interface GitRemoteFace {
    * write rows that cannot work.
    */
   run?(request: GitRunRequest, signal?: AbortSignal): Promise<RemoteResult<GitRunResult>>;
+  /**
+   * The x...y comparison reads.
+   *
+   * Optional for the same reason `run` is: a host older than the comparison
+   * slice answers none of the three, and a view that reads this absence can
+   * hide the tab instead of drawing a picker that never fills.
+   */
+  refs?(request: GitRefsRequest, signal?: AbortSignal): Promise<RemoteResult<GitRefsResult>>;
+  compare?(request: GitCompareRequest, signal?: AbortSignal): Promise<RemoteResult<GitCompareResult>>;
+  compareDiff?(request: GitCompareDiffRequest, signal?: AbortSignal): Promise<RemoteResult<GitCompareDiffResult>>;
 }
 
 /** Read the optional service on each call so a late mount starts working. */
@@ -69,7 +87,18 @@ export interface RpcCall {
 }
 
 /** Methods this panel calls, in the order the RPC face exposes them. */
-const RPC_METHODS = ["snapshot", "query", "commit", "show", "run", "branches", "switchBranch"] as const;
+const RPC_METHODS = [
+  "snapshot",
+  "query",
+  "commit",
+  "show",
+  "run",
+  "branches",
+  "switchBranch",
+  "refs",
+  "compare",
+  "compareDiff",
+] as const;
 
 /**
  * Build the Git face over the raw gateway channel.
@@ -90,6 +119,9 @@ export function createRpcRemoteFace(call: RpcCall): GitRemoteFace {
     switchBranch: invoke("switchBranch") as GitRemoteFace["switchBranch"],
     show: invoke("show") as GitRemoteFace["show"],
     run: invoke("run") as NonNullable<GitRemoteFace["run"]>,
+    refs: invoke("refs") as NonNullable<GitRemoteFace["refs"]>,
+    compare: invoke("compare") as NonNullable<GitRemoteFace["compare"]>,
+    compareDiff: invoke("compareDiff") as NonNullable<GitRemoteFace["compareDiff"]>,
   };
 }
 

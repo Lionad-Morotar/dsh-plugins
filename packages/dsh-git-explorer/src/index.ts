@@ -1,10 +1,13 @@
 /**
  * Host half: the Git data service behind the workbench panel.
  *
- * `GitExplorerService` owns seven Remote endpoints. `snapshot`, `query`,
+ * `GitExplorerService` owns ten Remote endpoints. `snapshot`, `query`,
  * `commit`, `show` and `branches` are real reads; `switchBranch` checks out a
  * branch that already exists; `run` is the closed action endpoint, which in
  * this slice creates tags and branches and refuses everything else by name.
+ * `refs`, `compare` and `compareDiff` are the x...y comparison reads, which
+ * share the read-only whitelist in `host/compare/contract.ts` instead of
+ * building commands per endpoint.
  * The heavy lifting lives in `host/`: parsers, the lane layout, the branch
  * inventory, the switch and the action modules are pure, and the runner is the
  * only place that touches the host subprocess service.
@@ -17,6 +20,9 @@ import Schema from "@deepseek-ai/schemastery";
 
 import { runGitAction } from "./host/actions/run.ts";
 import { collectBranches, parseBranchRefs, parseWorktreeList } from "./host/branches.ts";
+import { collectCompare } from "./host/compare/compare.ts";
+import { fail as compareFail, readRefs, safeRelativePath } from "./host/compare/contract.ts";
+import { collectFileDiff } from "./host/compare/diff.ts";
 import { collectCommit } from "./host/detail.ts";
 import { fail } from "./host/failure.ts";
 import { createGitRunner, type GitRunner, type SubprocessLike } from "./host/git.ts";
@@ -42,6 +48,14 @@ import type {
   GitSwitchRequest,
   GitSwitchResult,
 } from "./host/types.ts";
+import type {
+  GitCompareDiffRequest,
+  GitCompareDiffResult,
+  GitCompareRequest,
+  GitCompareResult,
+  GitRefsRequest,
+  GitRefsResult,
+} from "./host/compare/types.ts";
 import { GIT_SERVICE, PACKAGE_NAME } from "./shared.ts";
 
 export { PACKAGE_NAME, GIT_SERVICE };
@@ -79,6 +93,35 @@ export type {
   GitWorktreeDirty,
 } from "./host/types.ts";
 export type { LaneEdge, LaneRow } from "./host/lanes.ts";
+export type {
+  CommitEntry,
+  CommitList,
+  CompareChangedFile,
+  CompareDiffHunk,
+  CompareDiffLine,
+  CompareError,
+  CompareErrorCode,
+  CompareFileDiff,
+  CompareFileDiffResult,
+  CompareFileStatus,
+  CompareFiles,
+  CompareHead,
+  CompareReading,
+  CompareSnapshot,
+  CompareSnapshotResult,
+  CompareSummary,
+  GitCompareDiffRequest,
+  GitCompareDiffResult,
+  GitCompareRequest,
+  GitCompareResult,
+  GitRefsRequest,
+  GitRefsResult,
+  RefEntry,
+  RefKind,
+  RefListing,
+  RefListingResult,
+  RefReading,
+} from "./host/compare/types.ts";
 
 /** Loader row name; matches `package.json#name` and the patch row id. */
 export const name = PACKAGE_NAME;
@@ -303,6 +346,48 @@ export class GitExplorerService extends TypertRemoteService {
       return await switchBranchAction({ runner: this.runnerFor(cwd), cwd }, request, signal);
     } catch (error) {
       return fail("internal", messageOf(error));
+    }
+  }
+
+  @Remote("refs")
+  async refs(request: GitRefsRequest, signal?: AbortSignal): Promise<GitRefsResult> {
+    const cwd = await this.baseDirectory(request.sessionId, request.cwd);
+    try {
+      return await readRefs(this.runnerFor(cwd), cwd, signal);
+    } catch (error) {
+      return compareFail("internal", messageOf(error));
+    }
+  }
+
+  /**
+   * The pinned range with both lists read against it.
+   *
+   * `collectCompare` pins once and hands the same two object ids to the commit
+   * reader and the file reader; resolving the range per reader is what makes a
+   * commit list describe a different range from the file list beside it.
+   */
+  @Remote("compare")
+  async compare(request: GitCompareRequest, signal?: AbortSignal): Promise<GitCompareResult> {
+    const cwd = await this.baseDirectory(request.sessionId, request.cwd);
+    try {
+      return await collectCompare(this.runnerFor(cwd), cwd, { base: request.base, head: request.head }, signal);
+    } catch (error) {
+      return compareFail("internal", messageOf(error));
+    }
+  }
+
+  @Remote("compareDiff")
+  async compareDiff(request: GitCompareDiffRequest, signal?: AbortSignal): Promise<GitCompareDiffResult> {
+    const cwd = await this.baseDirectory(request.sessionId, request.cwd);
+    // The path is normalized before any git command sees it: this endpoint is
+    // the one place a caller can name a file, so it is the one place a `../`
+    // would turn a diff read into a worktree read.
+    const path = safeRelativePath(request.path);
+    if (path === undefined) return compareFail("bad-request", `${request.path} is not a repository-relative path`);
+    try {
+      return await collectFileDiff(this.runnerFor(cwd), cwd, { base: request.base, head: request.head, path }, signal);
+    } catch (error) {
+      return compareFail("internal", messageOf(error));
     }
   }
 }
