@@ -1,0 +1,5 @@
+# Mount dsh-time-reminder: this package owns the advisory time budgets the model
+# commits to for itself, and the pre-step note it reads back once one is spent.
+- insert:
+    - id: time-reminder
+      name: 'dsh-time-reminder'
