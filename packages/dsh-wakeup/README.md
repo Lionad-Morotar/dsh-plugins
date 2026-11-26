@@ -86,7 +86,11 @@ subagent 运行时会释放它的 agent，会话照旧落在持久化里。这�
      `ctx.subagents.sendMessage(parent, childId, [{type:'text', text}], {signal})`，
      子会话在 subagent 树根下冷恢复。
    两条路径都让子会话仍归 subagent 运行时所有，之后照常结算释放。
-3. 目标不在注册表且没有父会话（普通根会话）：`ctx.agents.resume({ resumeSessionId })`
+### 来源标记（261127）
+
+`marks` 是 channel 到标记文案的映射，命中的投递会在正文最前面加一行。用它是为了让「另一个 agent 请求代发」和「用户亲手打的字」在收件方眼里不再同形：那天一个后台会话改完设备设置后，借 `source=email` 以「外发·请原样转发」的形态让编排者转发了自己的改动，而编排者在上下文里完全看不出那句话不是用户说的。给这类 channel 单独配一条路由加一行标记，误读就变成不可能。
+
+3. 目标不在注册表且没有父会话（普通根会话）：`ctx.agents.resume({ resumeSessionId, setup })`。`setup` 里按会话日志记录的 `agentPreset`（没有记录时用 profile 默认）挂载预设组合；不挂 preset，恢复出来的 agent 只剩 profile 插件工具，`list_agents` / `subagent` 这类预设内工具会消失。
    恢复该会话后再 steer。
 
 第 2 档不能用 `agents.resume` 代替：那会抢走该会话的写入权，subagent 运行时后续冷恢复会失败。

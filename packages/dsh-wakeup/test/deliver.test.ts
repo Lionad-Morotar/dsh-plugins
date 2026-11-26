@@ -33,6 +33,7 @@ function harness(options: {
   parents?: Record<string, string | undefined>
   protocol?: SubagentProtocol
   resumable?: string[]
+  presets?: { defaultId: string; recorded: string | null; mounts: string[]; available?: string[] }
 } = {}) {
   const live = [...(options.live ?? [])]
   const delivered: unknown[][] = []
@@ -65,12 +66,17 @@ function harness(options: {
         return {
           list: () => live,
           get: (id: string) => live.find((candidate) => candidate.id === id),
-          resume: async ({ resumeSessionId }: { resumeSessionId: string }) => {
+          resume: async ({ resumeSessionId, setup }: {
+            resumeSessionId: string
+            setup?: (agentCtx: unknown, target: FakeAgent) => void | Promise<void>
+          }) => {
             resumed.push(resumeSessionId)
             if (options.resumable !== undefined && !options.resumable.includes(resumeSessionId)) {
               throw new Error("not found")
             }
-            live.push(agent(resumeSessionId))
+            const target = agent(resumeSessionId)
+            live.push(target)
+            await setup?.({}, target)
           },
         }
       }
@@ -83,11 +89,47 @@ function harness(options: {
         }
       }
       if (name === "subagents") return subagents
+      if (name === "agentPresets" && options.presets !== undefined) {
+        return {
+          defaultId: options.presets.defaultId,
+          presetForSession: () => options.presets?.recorded ?? null,
+          mount: async (_agentCtx: unknown, id?: string) => {
+            if (id === undefined) return
+            if (options.presets?.available !== undefined && !options.presets.available.includes(id)) {
+              throw new Error(`Unknown agent preset: ${id}`)
+            }
+            options.presets?.mounts.push(id)
+          },
+        }
+      }
       return undefined
     },
   }
   return { ctx, live, delivered, sent, resumed }
 }
+
+
+describe("来源标记", () => {
+  it("marks 命中时在正文最前面加一行标记", async () => {
+    const root = agent("root-1", { status: "running" })
+    const h = harness({ live: [root] })
+    await deliver(h.ctx, {
+      text: "亮屏时间改好了",
+      source: "router",
+      marks: { router: "[via router · 这不是用户说的]" },
+    })
+    const steered = root.steered[0] as { content: Array<{ type: string; text: string }> }
+    expect(steered.content[0].text).toBe("[via router · 这不是用户说的]\n\n亮屏时间改好了")
+  })
+
+  it("没有配置标记的 channel 保持正文原样", async () => {
+    const root = agent("root-1", { status: "running" })
+    const h = harness({ live: [root] })
+    await deliver(h.ctx, { text: "原样", source: "email", marks: { router: "[via router]" } })
+    const steered = root.steered[0] as { content: Array<{ type: string; text: string }> }
+    expect(steered.content[0].text).toBe("原样")
+  })
+})
 
 describe("deliver", () => {
   it("steers a live target without touching resume", async () => {
@@ -186,6 +228,23 @@ describe("deliver", () => {
     const result = await deliver(h.ctx, { text: "hi", routes: {} })
     expect(result).toEqual({ sessionId: "root-1", via: "steer" })
     expect(root.steered).toHaveLength(1)
+  })
+
+  it("mounts the recorded agent preset when root-resuming a cold session", async () => {
+    const mounts: string[] = []
+    const h = harness({ presets: { defaultId: "standard", recorded: "standard", mounts } })
+    const result = await deliver(h.ctx, { text: "hi", sessionId: "root-9" })
+    expect(result).toEqual({ sessionId: "root-9", via: "root-resume" })
+    expect(mounts).toEqual(["standard"])
+    expect(h.live[0]?.steered).toHaveLength(1)
+  })
+
+  it("falls back to the profile default when the recorded preset is gone", async () => {
+    const mounts: string[] = []
+    const h = harness({ presets: { defaultId: "cordis", recorded: "retired-preset", mounts, available: ["cordis"] } })
+    const result = await deliver(h.ctx, { text: "hi", sessionId: "root-10" })
+    expect(result).toEqual({ sessionId: "root-10", via: "root-resume" })
+    expect(mounts).toEqual(["cordis"])
   })
 
   it("reports a resume failure instead of a bare not-running message", async () => {
