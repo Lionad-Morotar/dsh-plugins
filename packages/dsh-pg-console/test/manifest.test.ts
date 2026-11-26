@@ -1,0 +1,122 @@
+/**
+ * The package as the Loader receives it.
+ *
+ * Every field asserted here is one the host reads at mount time, and every one
+ * of them fails silently when wrong: a `main` that disagrees with `exports["."]`
+ * loads a different file than the one that ships, a patch path that does not
+ * resolve leaves the row out of the tree, and a client bundle that is bare CJS
+ * is rejected by the loader before `apply` ever runs.
+ *
+ * The build product is committed, so these are also the only guards against a
+ * stale `lib/`. The suite runs after `build --check` in the package's `test`
+ * script; running it alone against a missing `lib/` fails loudly on purpose.
+ */
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { describe, expect, it } from "vitest";
+
+const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+const manifest = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as Record<string, never> & {
+  name: string;
+  main: string;
+  license: string;
+  exports: Record<string, string>;
+  files: string[];
+  engines: { dsh: string };
+  dsh: { client: { platform: string; inject: string[] }; bundle: { patch: string } };
+};
+
+/** Read a build product as text; a missing file is a failure, not an empty string. */
+function product(relative: string): string {
+  const file = join(packageRoot, relative);
+  if (!existsSync(file)) throw new Error(`${relative} is missing; run \`node scripts/build.mjs\``);
+  return readFileSync(file, "utf8");
+}
+
+describe("the package manifest", () => {
+  it("points main and exports at the same host entry", () => {
+    expect(manifest.main).toBe("./lib/index.js");
+    expect(manifest.exports["."]).toBe("./lib/index.js");
+  });
+
+  it("exports the client half the loader fetches by subpath", () => {
+    expect(manifest.exports["./client"]).toBe("./lib/client.js");
+    expect(manifest.exports["./client"]).not.toBe(manifest.exports["."]);
+  });
+
+  it("declares the patch the bundle applies", () => {
+    expect(manifest.dsh.bundle.patch).toBe("./cordis.patch.yml");
+    expect(statSync(join(packageRoot, manifest.dsh.bundle.patch)).isFile()).toBe(true);
+  });
+
+  it("declares a web client half that waits for the workbench slot provider", () => {
+    expect(manifest.dsh.client.platform).toBe("web");
+    expect(manifest.dsh.client.inject).toEqual(["dsh-workbench-core"]);
+  });
+
+  it("pins the host range this row was built against", () => {
+    expect(manifest.engines.dsh).toBe(">=0.2.1-rc.5 <0.3.0-0");
+  });
+
+  it("ships the build products, the patch and the vendored licence", () => {
+    expect(manifest.files).toEqual(["lib", "cordis.patch.yml", "README.md", "VENDOR.md", "LICENSE"]);
+    expect(manifest.license).toBe("Apache-2.0");
+  });
+
+  it("keeps the Loader row keyed by the package name", () => {
+    const patch = readFileSync(join(packageRoot, "cordis.patch.yml"), "utf8");
+    expect(patch).toContain("id: pg-console");
+    expect(patch).toContain(`name: '${manifest.name}'`);
+  });
+});
+
+describe("the committed build products", () => {
+  it("emits both halves non-empty", () => {
+    expect(product("lib/index.js").trim().length).toBeGreaterThan(0);
+    expect(product("lib/client.js").trim().length).toBeGreaterThan(0);
+  });
+
+  it("wraps the client half in a ModuleLoader factory", () => {
+    const bundle = product("lib/client.js");
+    expect(bundle).toContain("__ModuleLoader__");
+    expect(bundle).toContain(JSON.stringify(manifest.name));
+  });
+
+  it("carries the registration and the compiled stylesheet", () => {
+    // The slot literal and the view id are the two halves of the registration;
+    // the theme attribute and the token prefix prove the SCSS was compiled and
+    // inlined rather than dropped somewhere between src/ and lib/.
+    const bundle = product("lib/client.js");
+    expect(bundle).toContain("conversation.view");
+    expect(bundle).toContain('"pg-console"');
+    expect(bundle).toContain("data-ds-dark-theme");
+    expect(bundle).toContain("--pgc-bg");
+  });
+
+  it("exports a host half the Loader can mount", async () => {
+    const module = (await import(pathToFileURL(join(packageRoot, "lib/index.js")).href)) as {
+      name?: unknown;
+      inject?: unknown;
+      apply?: unknown;
+    };
+    expect(module.name).toBe(manifest.name);
+    expect(Array.isArray(module.inject)).toBe(true);
+    expect(typeof module.apply).toBe("function");
+  });
+});
+
+describe("the vendored licence", () => {
+  it("pins the source revision the row primitives came from", () => {
+    const vendor = readFileSync(join(packageRoot, "VENDOR.md"), "utf8");
+    expect(vendor).toContain("f5160a97e26adea5bd718c8f554c0975a1312bb7");
+    expect(vendor).toContain("Apache-2.0");
+  });
+
+  it("ships the Apache-2.0 text", () => {
+    const licence = readFileSync(join(packageRoot, "LICENSE"), "utf8");
+    expect(licence).toContain("Apache License");
+    expect(licence).toContain("Version 2.0");
+  });
+});

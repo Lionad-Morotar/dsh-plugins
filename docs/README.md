@@ -6,7 +6,7 @@
 
 ## 入库文档
 
-跟踪进版本库的 18 篇 Markdown 与它们的附图、测量脚本。按分区排列，组内按日期或字母序。
+跟踪进版本库的 19 篇 Markdown 与它们的附图、测量脚本。按分区排列，组内按日期或字母序。
 
 ### 北极星
 
@@ -41,6 +41,7 @@
 | [qa/261111/highlight-catalog-slice2-evidence/README.md](./qa/261111/highlight-catalog-slice2-evidence/README.md) | 高亮扩面二刀：只读面证据 |
 | [qa/261111/highlight-catalog-slice3-evidence/README.md](./qa/261111/highlight-catalog-slice3-evidence/README.md) | 高亮扩面三刀：编辑面证据与两处雾实测 |
 | [qa/261112/mermaid-markdown-preview-evidence/README.md](./qa/261112/mermaid-markdown-preview-evidence/README.md) | Mermaid Markdown 预览证据 |
+| [evidence/261127/pg-console-s1-evidence/README.md](./evidence/261127/pg-console-s1-evidence/README.md) | PG 控制台首帧：tab 注册、网关降级态、行渲染器与亮暗 token 桥 |
 
 ### 评审与思考
 
