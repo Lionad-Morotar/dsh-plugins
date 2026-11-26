@@ -147,7 +147,7 @@ function mountStrip(): void {
   const strip = document.createElement("div");
   strip.setAttribute("role", "tablist");
   strip.setAttribute("data-conversation-tabs", "");
-  for (const label of ["对话", "文件", "Git", "分支对比", "Gitee PR", "架构"]) {
+  for (const label of ["对话", "文件", "Git", "Gitee PR", "架构"]) {
     const button = document.createElement("button");
     button.type = "button";
     button.setAttribute("role", "tab");

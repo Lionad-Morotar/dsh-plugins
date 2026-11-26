@@ -272,8 +272,8 @@ model {
     }
 
     container gitExplorer "dsh-git-explorer" {
-      description "Git 面板：会话顶栏标签（order 110），工作区变更、泳道提交图与提交详情；十项提交动作经宿主封闭端点逐项重验，历史可按单条 ref 只读预览"
-      technology "TypeScript + esbuild；宿主半导出 gitExplorer Typert 命名空间（argv-only git 取数），客户端半 lib/client.js"
+      description "Git 面板：会话顶栏标签（order 110），工作区变更、泳道提交图与提交详情；十项提交动作经宿主封闭端点逐项重验，历史可按单条 ref 只读预览；同一标签内的第二种读法是 x...y 对比模式，由面板头「历史 / 对比」切换、外部以 compare:<base>:<head> focus 到达"
+      technology "TypeScript + esbuild；宿主半导出 gitExplorer Typert 命名空间（argv-only git 取数），客户端半 lib/client.js 加对比面懒 chunk lib/client.compare.js"
 
       component gxHost "src/host" {
         description "宿主半：快照/查询/提交详情与十项写动作（新建标签与分支、检出、拣选、回退、合入、变基、重置、复制），脏工作区按动作分流，冲突与空改动分别成态"
@@ -349,21 +349,6 @@ model {
       }
       component rmHighlight "client/highlight + highlight-chunk" {
         description "diff 着色：首个 diff 取高亮主块再取该语言那一个语法块，无块或失败静默保持单色；行内 span 由共享 tokenizer 产出"
-      }
-    }
-
-    container prExplorer "dsh-pr-explorer" {
-      description "PR 对比视图 tab：会话顶栏标签（order 115），x...y 三点语义（提交集是 y 独有、文件集按 merge-base..y）经 /pr-explorer/api 三条只读路由；与工作台三向联动经 workbench 服务"
-      technology "TypeScript + esbuild；宿主半 lib/index.js，客户端半 lib/client.js（无懒 chunk）"
-
-      component prxHost "src/host" {
-        description "宿主半：refs / compare / diff 三条只读路由，基线按 origin/HEAD、本地 main、master 依次回退；子命令走白名单（config 故意不在内）"
-      }
-      component prxView "client/view + model" {
-        description "双选择器加交换与重读、ahead/behind 与文件读数、左栏提交/文件两页签、右栏 diff；清单是 tab 停靠点"
-      }
-      component prxInterop "client/interop + runtime" {
-        description "三向联动：外部用 compare:<base>:<head> focus 打开本视图，本视图用 path:<path> 跳文件面板、commit:<hash> 跳 Git 面板；交付顺序 request → switch → take-if-delivered"
       }
     }
 
@@ -810,7 +795,6 @@ model {
   dshHost -> arch "Loader row 注入（id: arch）"
   dshHost -> testboard "Loader row 注入（id: testboard）"
   dshHost -> reviewMap "Loader row 注入（id: review-map）"
-  dshHost -> prExplorer "Loader row 注入（id: pr-explorer）"
   dshHost -> prReview "Loader row 注入，客户端半是 Gitee PR 评审会话标签"
   dshHost -> previewMore "Loader row 注入（id: preview-more），只注册认领面为 sidebar 的家族"
   dshHost -> chatSearch "Loader row 注入（id: chat-search）"
@@ -834,14 +818,12 @@ model {
   termDock -> workbenchCore "dock 可见性由 core 的开关决定，收起回对话视图也走同一条路由"
   arch -> workbenchCore "注册可选 dock 面板种类；tab 切换自己按 DOM 标签做（这个视图拿不到切换 seam）"
   reviewMap -> workbenchCore "focus commit:<hash> 到达后切范围并选中该文件"
-  prExplorer -> workbenchCore "path: 与 commit: 两种 focus 跳文件与 Git 面板，compare: 由别的视图打进来"
   prReview -> workbenchCore "评审跳转随 diff 切片接入，inject 先声明让外壳等它就绪"
   favExplorer -> workbenchCore "编辑收藏经 workbench 打开配置文件视图，折叠进「更多会话视图」时照常可达"
 
   arch.archHost -> dshHost "向 webServer 注册 /arch/api 的 views / model / state 三条路由（同源相对，GUI 端口每次启动都变）"
   testboard.tbHost -> dshHost "向 webServer 注册 /testboard/api 的 state / run / cancel / history / source 五条路由"
   reviewMap.rmHost -> dshHost "向 webServer 注册 /review-map/api 的 state / diff / index 三条只读路由"
-  prExplorer.prxHost -> dshHost "向 webServer 注册 /pr-explorer/api 的 refs / compare / diff 三条只读路由"
   prReview.prrHost -> dshHost "向 webServer 注册 /pr-review/api 的路由组；webServer 经 ctx.get 有界轮询而不是写进 inject"
   termDock.tdHost -> dshHost "向 webServer 注册 /term-dock/api/scope 一条只读路由"
   repoTasks.rtHost -> dshHost "向 webServer 注册 /repo-tasks/api 的 scripts / roster / start / stop / output 五条路由"
@@ -878,9 +860,8 @@ model {
   fsExplorer.fseHost -> localDataDir "批注合成后的图片落本机数据目录，不自动清理"
   favExplorer.feHost -> localDataDir "默认收藏配置写本机数据目录，首次 list/add 前做一次非覆盖导入"
   repoTasks.rtHost -> localDataDir "日志与进程状态落本机数据目录，宿主重启后 re-adopt"
-  gitExplorer.gxHost -> localTooling "argv-only git：快照、历史、diff 与十项写动作"
+  gitExplorer.gxHost -> localTooling "argv-only git：快照、历史、diff、十项写动作，以及对比模式的九条只读子命令白名单（diff 固定禁外部 diff 与 textconv）"
   reviewMap.rmHost -> localTooling "git 子命令白名单，diff 固定禁外部 diff 与 textconv"
-  prExplorer.prxHost -> localTooling "git 子命令白名单，config 故意不在内"
   prReview.prrHost -> localTooling "工作区与默认仓库读数走同一套 subprocess 约定"
   testboard.tbHost -> localTooling "起 vitest 子进程逐包跑，报告导入拼回工作区相对路径"
   repoTasks.rtHost -> localTooling "启动 package scripts：幂等 409、two-press 确认、SIGTERM→5s→SIGKILL"
@@ -1074,7 +1055,7 @@ views {
   view sessionViews {
     title "工作台与七个会话视图"
     description "每个标签都是 conversation.view 里的一条注册，数据只走同源相对路由；跨视图跳转一律经 workbench 服务，不跨包 import"
-    include dshPlugins.workbenchCore, dshPlugins.fsExplorer, dshPlugins.gitExplorer, dshPlugins.arch, dshPlugins.testboard, dshPlugins.reviewMap, dshPlugins.prExplorer, dshPlugins.prReview, dshPlugins.termDock
+    include dshPlugins.workbenchCore, dshPlugins.fsExplorer, dshPlugins.gitExplorer, dshPlugins.arch, dshPlugins.testboard, dshPlugins.reviewMap, dshPlugins.prReview, dshPlugins.termDock
     include dshHost, dshPlugins.fsMarkdown
     autoLayout LeftRight
   }

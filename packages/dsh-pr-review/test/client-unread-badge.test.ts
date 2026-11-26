@@ -79,7 +79,7 @@ afterEach(() => {
 
 describe("the unread badge", () => {
   it("shows the unread count in the top-right corner of the review tab only", () => {
-    mountStrip(["对话", "文件", "Git", "分支对比", "Gitee PR", "架构"]);
+    mountStrip(["对话", "文件", "Git", "Gitee PR", "架构"]);
     const control = createUnreadBadge({ labels: LABELS, count: () => 2 });
 
     const node = badge();

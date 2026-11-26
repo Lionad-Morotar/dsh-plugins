@@ -6,9 +6,9 @@
 
 ```text
 DSH 宿主（Cordis 上下文 + 模块加载器 + webServer / sessionProjections / web 面服务）
-├─ 宿主进程内的插件半边（29 条 Loader row）
-│   ├─ HTTP 数据面（webServer.register：10 个包、32 个端点路径；多数只读，写入口只有 testboard run、repo-tasks start/stop、arch state 与 wakeup）
-│   │   ├─ /arch/api · /testboard/api · /review-map/api · /pr-explorer/api
+├─ 宿主进程内的插件半边（31 条 Loader row）
+│   ├─ HTTP 数据面（webServer.register：9 个包、31 个端点路径；多数只读，写入口只有 testboard run、repo-tasks start/stop、arch state 与 wakeup）
+│   │   ├─ /arch/api · /testboard/api · /review-map/api
 │   │   ├─ /pr-review/api · /repo-tasks/api · /chat-search/api · /better/api
 │   │   ├─ /term-dock/api · /wakeup/api
 │   │   └─ 下游：git 子进程 / vitest / Gitee / LikeC4 模型 / PTY 台账 / 文件系统
@@ -20,7 +20,7 @@ DSH 宿主（Cordis 上下文 + 模块加载器 + webServer / sessionProjections
 │   ├─ 工作台核心 dsh-workbench-core：workbench 服务、视图 seam、面板台账、dock 注册、键位矩阵
 │   │   ├─ 文件视图 fs-explorer（渲染器注册表）→ fs-markdown / preview-more / text-highlight / text-languages / fs-address
 │   │   ├─ Git 视图 git-explorer │ 终端 dock term-dock
-│   │   ├─ 评审 review-map │ PR 对比 pr-explorer │ PR 评审 pr-review
+│   │   ├─ 评审 review-map │ PR 评审 pr-review
 │   │   └─ 架构 arch │ 测试看板 testboard
 │   ├─ 会话与侧栏增强：better / better-keybindings / chat-search / command-panel / fav-explorer / repo-tasks
 │   │   ├─ 投影读数（客户端半边）：session-timing / session-activity / session-interruption / turn-clock
@@ -113,12 +113,12 @@ DSH 宿主（Cordis 上下文 + 模块加载器 + webServer / sessionProjections
 | 文件视图 | 懒加载树、面板栈、渲染器注册表、书签栏、两套右键菜单、焦点协议五种拼写 | `packages/dsh-fs-explorer/src/client/entry.ts`、`renderer-registry.ts`、`panels.ts` |
 | 文件宿主半边 | 整篇文档 `open` / `save`（版本守卫）与 `capabilities` / `info` / `reveal`，走 Typert 远程服务 | `packages/dsh-fs-explorer/src/index.ts`、`src/host/documents.ts`、`external.ts` |
 | Markdown 渲染贡献 | `markdown`（priority 10）与 `text-editor`（priority 5）共用草稿与版本守卫；表格块列宽走共享 resize 手势 | `packages/dsh-fs-markdown/src/client/entry.ts`、`body.tsx`、`claims.ts` |
-| Git 视图 | 变更 / 历史两栏、泳道图、ref 范围预览、十项提交动作；宿主半是 `gitExplorer` 远程服务 | `packages/dsh-git-explorer/src/client/entry.ts`、`src/host/actions/` |
+| Git 视图 | 变更 / 历史两栏、泳道图、ref 范围预览、十项提交动作，以及同一标签内的对比模式（x...y 三点范围与单文件 diff，整块是懒 chunk）；宿主半是 `gitExplorer` 远程服务，对比读走它的 `refs` / `compare` / `compareDiff` | `packages/dsh-git-explorer/src/client/entry.ts`、`src/host/actions/`、`src/client/compare/view.tsx` |
 | 终端 dock | 按工作区-分支共享的 PTY dock，宿主半只解析 scope，xterm 在懒 chunk | `packages/dsh-term-dock/src/client/dock-controller.ts`、`src/host/scope.ts` |
 | 架构视图 | LikeC4 模型在宿主进程内布局经 `/arch/api` 下发，客户端自建 SVG 渲染器（懒 chunk） | `packages/dsh-arch/src/client/view.tsx`、`src/host/render.ts`、`routes.ts` |
 | 测试看板 | subprocess 跑 vitest、逐用例增量事件、面积图与矩阵、源码面板；`/testboard/api` 五条路由 | `packages/dsh-testboard/src/client/view.tsx`、`src/host/run-engine.ts`、`routes.ts` |
 | 评审视图 | 未提交 / 分支 / 提交三个范围、整文件 diff、导入读数；`/review-map/api` 三条只读路由 | `packages/dsh-review-map/src/client/view.tsx`、`src/host/diff.ts`、`imports.ts` |
-| PR 对比 | `x...y` 三点范围、refs / compare / diff 三条只读路由 | `packages/dsh-pr-explorer/src/client/view.tsx`、`src/host/compare.ts` |
+| 对比模式（Git 面板内） | `x...y` 三点范围，refs / compare / compareDiff 三个只读 Remote 方法（无独立 HTTP 路由） | `packages/dsh-git-explorer/src/client/compare/view.tsx`、`src/host/compare/compare.ts`、`contract.ts` |
 | PR 评审 | 外部平台（Gitee）评审队列与文件 diff，七条只读路由，token 不外传 | `packages/dsh-pr-review/src/client/view.tsx`、`src/host/gitee.ts`、`routes.ts` |
 | 仓库任务 | 宿主托管脚本进程与跨重启 re-adopt，五条 `/repo-tasks/api/*` 路由 | `packages/dsh-repo-tasks/src/host/spawn.ts`、`registry.ts`、`src/client/RepoTasksAction.tsx` |
 | 合并提醒 | 监视活跃仓库 reflog，分支被合并时给同仓库 running 会话发 steer | `packages/dsh-repo-harness/src/merge-steer/core.ts` |
@@ -236,9 +236,9 @@ DSH 宿主（Cordis 上下文 + 模块加载器 + webServer / sessionProjections
 3. 焦点：`path:` / `commit:<hash>` / `compare:<base>:<head>` / `git:<hash>:<line>:<path>` / `reveal:` / `enter:` 这些拼写由目标视图自己解析，调用方只传字符串
 4. 记忆：视图把选中项与滚动位置留在 per-session 闭包或宿主存储；切 tab 只卸载重挂，插件本身只注册一次
 
-### 只读评审流（`review-map` / `pr-explorer`）
+### 只读评审流（`review-map` / `git-explorer` 的对比端点）
 
-1. 请求：客户端带 `sessionId` 与范围（`worktree` / `branch` / `commit:<hash>`，或 `base` / `head`）打 `/review-map/api` 或 `/pr-explorer/api`
+1. 请求：客户端带 `sessionId` 与范围（`worktree` / `branch` / `commit:<hash>`，或 `base` / `head`）打 `/review-map/api`，或经 Typert Remote 调 `gitExplorer` 的 `compare` / `compareDiff`
 2. 宿主：先把 `sessionId` 解析成工作区，再校验路径不越界（`safeRelativePath`），最后只跑白名单 git 子命令（`--no-ext-diff --no-textconv`，`GIT_EXTERNAL_DIFF` 置空）
 3. 响应：域失败（`no-base`、`no-session`、二进制、超限）作为 200 的 body 码返回，由客户端渲染；只有协议错误才是 4xx/5xx
 4. 呈现：整文件 diff 先铺新侧全文再按 hunk 拼删除行；超出读取预算或 hunk 被截断时退回只画 hunk
@@ -347,7 +347,7 @@ DSH 宿主（Cordis 上下文 + 模块加载器 + webServer / sessionProjections
 ### 把域失败翻译成 HTTP 错误
 
 **问题：** 不存在的会话、没有 merge-base 的提交、二进制文件与超大文件都是产品状态，客户端本来就画得出来；把它们变成 4xx/5xx 会让面板只剩一句网络错误。
-**本仓库做法：** 路由把域结果原样放进 body（`no-session`、`no-base`、`binary`、`too-large`），只有方法、参数缺失与路径越界这类协议错误才用 4xx/5xx（`dsh-review-map/src/host/routes.ts`、`dsh-pr-explorer/src/host/routes.ts`）。
+**本仓库做法：** 路由把域结果原样放进 body（`no-session`、`no-base`、`binary`、`too-large`），只有方法、参数缺失与路径越界这类协议错误才用 4xx/5xx（`dsh-review-map/src/host/routes.ts`、`dsh-git-explorer/src/host/compare/contract.ts`）。
 
 ## 错误处理
 

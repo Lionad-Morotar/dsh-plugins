@@ -267,8 +267,8 @@ describe("splitting a path for display", () => {
   });
 
   it("keeps the whole directory for a deep path", () => {
-    expect(splitPath("packages/dsh-pr-explorer/src/view.tsx")).toEqual({
-      dir: "packages/dsh-pr-explorer/src/",
+    expect(splitPath("packages/dsh-review-map/src/view.tsx")).toEqual({
+      dir: "packages/dsh-review-map/src/",
       name: "view.tsx",
     });
   });

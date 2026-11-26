@@ -31,7 +31,6 @@ describe("the comparison surface's dictionary", () => {
     // The shell binds one dictionary per plugin. A second namespace would need a
     // second registration and a second `t`, and the entry has neither.
     expect(LOCALE_NAMESPACE).toBe("git-explorer");
-    expect(Object.keys(ZH).every(key => !key.startsWith("pr-explorer."))).toBe(true);
   });
 
   it("carries the same keys in both languages", () => {
