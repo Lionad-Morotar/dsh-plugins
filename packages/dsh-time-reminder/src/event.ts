@@ -10,6 +10,10 @@
  * `tool/call.arguments` stays `unknown` on purpose. The durable log carries it
  * as a JSON string, while a replayed or synthesized event may already hold the
  * parsed object; deciding whether it is usable belongs to the fold, not here.
+ *
+ * `user/message` is folded for the ledger rather than for conversation content:
+ * the note this package injects is itself a committed message, so recording that
+ * a reminder fired has to happen in the same fold as the reminder it fired.
  */
 
 /** Any committed event: the only four fields every durable record carries. */
@@ -38,6 +42,13 @@ export interface EventDataByType {
       readonly isError?: boolean;
     };
   };
+  readonly "user/message": {
+    readonly source: {
+      readonly kind: string;
+      /** Reminder ids the note covered; present only on this package's own notes. */
+      readonly reminderIds?: readonly string[];
+    };
+  };
 }
 
 /** One committed event of a type this fold folds. */
@@ -62,7 +73,7 @@ export const LIST_TOOL_NAME = "list_time_reminders";
 /** The question tool whose foreground wait the Turn clock subtracts. */
 export const ASK_TOOL_NAME = "ask_user_question";
 
-const REMINDER_EVENT_TYPES: ReadonlySet<string> = new Set<keyof EventDataByType>(["turn/start", "turn/end", "tool/call", "tool/result"]);
+const REMINDER_EVENT_TYPES: ReadonlySet<string> = new Set<keyof EventDataByType>(["turn/start", "turn/end", "tool/call", "tool/result", "user/message"]);
 
 /**
  * Whether one committed event is a type this fold folds.

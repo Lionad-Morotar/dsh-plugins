@@ -11,9 +11,15 @@
  * `waitMs`, `openAsk`) does not. That split is what lets the injection step ask
  * "has this reminder already fired in this Turn" without touching the budgets.
  *
+ * The ledger is folded from the injected note itself rather than from the
+ * injection step's in-memory bookkeeping. A note is a committed message, so a
+ * resumed or forked session rebuilds the same ledger from the log, and the step
+ * that appends a note cannot disagree with the step that reads it.
+ *
  * @module dsh-time-reminder/projection
  */
 import { ASK_TOOL_NAME, CANCEL_TOOL_NAME, SET_TOOL_NAME, isReminderEvent, type ReminderEvent, type UnknownEvent } from "./event.ts";
+import { SOURCE_KIND } from "./render.ts";
 import { createReminderState, reminderStateSchema } from "./schema.ts";
 import type { OpenAsk, PendingCancel, PendingSet, Reminder, ReminderProjectionConfig, ReminderState } from "./types.ts";
 
@@ -101,6 +107,24 @@ function appendReminder(reminders: readonly Reminder[], reminder: Reminder, maxR
   return next.slice(next.length - maxReminders);
 }
 
+/**
+ * Record the reminders one injected note covered.
+ * @param state - the fold state carrying the per-Turn ledger.
+ * @param ids - the ids the note claims, as committed.
+ * @returns the settled state, or the same reference when the note adds no id.
+ */
+function recordFired(state: ReminderState, ids: unknown): ReminderState {
+  if (!Array.isArray(ids) || ids.length === 0) return state;
+  const fresh: string[] = [];
+  for (const id of ids as readonly unknown[]) {
+    if (typeof id !== "string" || id === "") continue;
+    if (state.fired.includes(id) || fresh.includes(id)) continue;
+    fresh.push(id);
+  }
+  if (fresh.length === 0) return state;
+  return { ...state, fired: [...state.fired, ...fresh] };
+}
+
 /** Fold one committed event; return the same reference when nothing changed. */
 function fold(state: ReminderState, event: ReminderEvent, maxReminders: number): ReminderState {
   switch (event.type) {
@@ -154,6 +178,9 @@ function fold(state: ReminderState, event: ReminderEvent, maxReminders: number):
       const reminder: Reminder = { id: entry.callId, timeMs: entry.timeMs, tip: entry.tip, armedAt: event.time };
       return { ...settled, pending, reminders: appendReminder(settled.reminders, reminder, maxReminders) };
     }
+    case "user/message":
+      if (event.data.source.kind !== SOURCE_KIND) return state;
+      return recordFired(state, event.data.source.reminderIds);
     default:
       return state;
   }

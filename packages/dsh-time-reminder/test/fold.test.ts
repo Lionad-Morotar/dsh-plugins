@@ -13,6 +13,7 @@
 import { describe, expect, it } from "vitest";
 import { ASK_TOOL_NAME, CANCEL_TOOL_NAME, LIST_TOOL_NAME, SET_TOOL_NAME, isReminderEvent, type UnknownEvent } from "../src/event.ts";
 import { createReminderProjectionDefinition } from "../src/projection.ts";
+import { SOURCE_KIND } from "../src/render.ts";
 import { createReminderState, reminderStateSchema } from "../src/schema.ts";
 import type { ReminderState } from "../src/types.ts";
 
@@ -57,6 +58,11 @@ function cancelCall(seq: number, time: number, callId: string, targetId: string)
 function toolResult(seq: number, time: number, callId: string, isError = false): UnknownEvent {
   const message = isError ? { source: { callId }, isError: true } : { source: { callId } };
   return { seq, time, type: "tool/result", data: { message } };
+}
+
+/** One injected user message: the only trace a notice leaves in the log. */
+function injectedMessage(seq: number, time: number, reminderIds: readonly string[], kind = SOURCE_KIND): UnknownEvent {
+  return { seq, time, type: "user/message", data: { source: { kind, reminderIds } } };
 }
 
 describe("timeReminder fold", () => {
@@ -248,9 +254,43 @@ describe("timeReminder fold", () => {
     for (const event of untouched) expect(apply(state, event)).toBe(state);
   });
 
-  it("identifies only the four folded event types", () => {
+  it("identifies only the event types it folds", () => {
     expect(isReminderEvent(turnStart(1, 1_000))).toBe(true);
+    expect(isReminderEvent(injectedMessage(1, 1_000, ["call-a"]))).toBe(true);
     expect(isReminderEvent({ seq: 1, time: 1_000, type: "assistant/message", data: {} })).toBe(false);
+  });
+});
+
+describe("timeReminder injection ledger", () => {
+  it("records every reminder an injected notice covered", () => {
+    const state = fold([turnStart(1, 1_000), injectedMessage(2, 2_000, ["call-a", "call-b"])]);
+    expect(state.fired).toEqual(["call-a", "call-b"]);
+  });
+
+  it("appends new ids after the recorded ones and drops duplicates", () => {
+    const state = fold([
+      turnStart(1, 1_000),
+      injectedMessage(2, 2_000, ["call-a"]),
+      injectedMessage(3, 3_000, ["call-b", "call-a", "call-b"]),
+    ]);
+    expect(state.fired).toEqual(["call-a", "call-b"]);
+  });
+
+  it("returns the same reference when an injection adds no id", () => {
+    const state = fold([turnStart(1, 1_000), injectedMessage(2, 2_000, ["call-a"])]);
+    expect(apply(state, injectedMessage(3, 3_000, []))).toBe(state);
+    expect(apply(state, injectedMessage(3, 3_000, ["call-a"]))).toBe(state);
+  });
+
+  it("ignores messages this plugin did not inject", () => {
+    const state = fold([turnStart(1, 1_000)]);
+    expect(apply(state, injectedMessage(2, 2_000, ["call-a"], "user"))).toBe(state);
+    expect(apply(state, { seq: 2, time: 2_000, type: "user/message", data: { source: { kind: SOURCE_KIND } } })).toBe(state);
+  });
+
+  it("clears the ledger when the next turn starts", () => {
+    const state = fold([turnStart(1, 1_000), injectedMessage(2, 2_000, ["call-a"]), turnStart(3, 3_000, 2)]);
+    expect(state.fired).toEqual([]);
   });
 });
 

@@ -43,10 +43,12 @@
     }
   },
   "scripts": {
+    "build": "node scripts/build.mjs",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "vitest": "^3.2.0"
   }
 }
