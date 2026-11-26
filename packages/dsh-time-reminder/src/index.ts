@@ -207,7 +207,9 @@ function dueReminders(state: ReminderState, retrigger: RetriggerPolicy, elapsed:
  * Runs after `next()` so the note lands after every other message the chain
  * proposed, which is where a last-minute nudge reads best. A rejected or aborted
  * step is returned by reference: rebuilding an unchanged decision would rewrite
- * host bookkeeping this package does not own.
+ * host bookkeeping this package does not own. A decision that carries no message
+ * is also returned by reference, because the host reads it as a Turn that closes
+ * without a model call and a note there would buy a request that asks nothing.
  * @param event - the step being prepared.
  * @param next - the rest of the listener chain.
  * @param deps - the fold reader and the retrigger policy.
@@ -220,6 +222,12 @@ async function injectSpentReminders(
 ): Promise<PreStepDecisionLike> {
   const decision = await next();
   if (decision.kind === "reject" || event.signal?.aborted === true) return decision;
+  // No message means the host is already closing this Turn without a request: a
+  // no-step turn, or a resume whose waking messages were cleared. Appending the
+  // note would spend a model call to deliver a reminder about work not being done,
+  // so the budget stays armed for the next Turn that actually works.
+  const messages = decision.messages ?? [];
+  if (messages.length === 0) return decision;
   const state = deps.stateOf(event.agent.session);
   if (state.turnStart === null) return decision;
   const now = Date.now();
@@ -256,7 +264,7 @@ async function injectSpentReminders(
       reminderIds: due.map((reminder) => reminder.id),
     },
   };
-  return { ...decision, messages: [...(decision.messages ?? []), message] };
+  return { ...decision, messages: [...messages, message] };
 }
 
 /**

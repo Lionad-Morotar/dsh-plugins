@@ -326,7 +326,7 @@ var LIST_OUTPUT = {
           id: { type: "string", description: "The id cancel_time_reminder takes." },
           time: { type: "number", description: "The budget, in seconds." },
           tip: { type: "string", description: "The text injected once the budget is spent." },
-          armedAt: { type: "number", description: "When the budget started, as a millisecond epoch timestamp." }
+          armedAt: { type: "number", description: "When the budget was armed, as a millisecond epoch timestamp. The budget is counted from each Turn's start, not from this instant." }
         },
         required: ["id", "time", "tip", "armedAt"],
         additionalProperties: false
@@ -457,7 +457,12 @@ function createReminderTools(deps) {
       execute: async (args, exec) => {
         const id = readReminderId(argumentRecord2(args));
         const state = deps.stateOf(readSession(exec));
-        return { cancelled: state.reminders.some((reminder) => reminder.id === id), id };
+        if (!state.reminders.some((reminder) => reminder.id === id)) {
+          throw new Error(
+            `cancel_time_reminder found no armed reminder with id ${JSON.stringify(id)}; call ${LIST_TOOL_NAME} to see the ids currently armed, then cancel one of those.`
+          );
+        }
+        return { cancelled: true, id };
       }
     }
   ];
@@ -503,6 +508,8 @@ function dueReminders(state, retrigger, elapsed) {
 async function injectSpentReminders(event, next, deps) {
   const decision = await next();
   if (decision.kind === "reject" || event.signal?.aborted === true) return decision;
+  const messages = decision.messages ?? [];
+  if (messages.length === 0) return decision;
   const state = deps.stateOf(event.agent.session);
   if (state.turnStart === null) return decision;
   const now = Date.now();
@@ -534,7 +541,7 @@ async function injectSpentReminders(event, next, deps) {
       reminderIds: due.map((reminder) => reminder.id)
     }
   };
-  return { ...decision, messages: [...decision.messages ?? [], message] };
+  return { ...decision, messages: [...messages, message] };
 }
 async function apply(ctx, config) {
   const maxReminders = normalizeMaxReminders(config?.maxReminders);

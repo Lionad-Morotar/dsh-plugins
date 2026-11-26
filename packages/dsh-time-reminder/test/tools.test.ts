@@ -215,10 +215,15 @@ describe("reminder tools", () => {
     expect(value).toEqual({ cancelled: true, id: "call-a" });
   });
 
-  it("reports a miss rather than failing when no reminder has the id", async () => {
+  it("refuses a cancel that names no armed reminder, and points at the list", async () => {
     const tools = createReminderTools({ stateOf: () => armed(TWO_REMINDERS) });
-    const value = await call<CancelValue>(toolNamed(tools, CANCEL_TOOL_NAME), { id: "call-gone" }, exec("call-cancel"));
-    expect(value).toEqual({ cancelled: false, id: "call-gone" });
+    const cancel = toolNamed(tools, CANCEL_TOOL_NAME);
+
+    // A silent `cancelled: false` reads as success to the model, which then
+    // believes the budget is gone while it still fires. The rejection names the
+    // id it could not find and the tool that shows the armed set.
+    await expect(call(cancel, { id: "call-gone" }, exec("call-cancel"))).rejects.toThrow(/call-gone/u);
+    await expect(call(cancel, { id: "call-gone" }, exec("call-cancel"))).rejects.toThrow(/list_time_reminders/u);
   });
 
   it("rejects a cancel call that names no id", async () => {

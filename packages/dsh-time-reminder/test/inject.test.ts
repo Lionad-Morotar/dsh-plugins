@@ -152,6 +152,18 @@ describe("pre-step injection", () => {
     expect(await drive(host, decision)).toBe(decision);
   });
 
+  it("leaves a zero-message decision alone, even once the budget is spent", async () => {
+    const host = createFakeHost(
+      stateWith({ turnStart: NOW - 305_000, reminders: [reminder("call-a", 300, "wrap up")] }),
+    );
+    await apply(host.ctx);
+    // The host closes a Turn without a model call when the proposed step holds no
+    // message. Appending a note here would turn that free close into a request
+    // that carries nothing but the reminder.
+    const decision: PreStepDecisionLike = { kind: "enter", messages: [] };
+    expect(await drive(host, decision)).toBe(decision);
+  });
+
   it("appends one notice once the worked clock passes the budget", async () => {
     const host = createFakeHost(
       stateWith({ turnStart: NOW - 305_000, reminders: [reminder("call-a", 300, "stop polishing the CSS")] }),
@@ -183,6 +195,20 @@ describe("pre-step injection", () => {
     });
     const text = (injected["content"] as readonly { text: string }[])[0]?.text ?? "";
     expect(text).toContain("has run 5m 5s against the 5m 0s you committed to");
+  });
+
+  it("measures against the open turn's start, not the arming instant", async () => {
+    const host = createFakeHost(
+      stateWith({
+        turnStart: NOW - 305_000,
+        // Armed a second ago inside the very Turn that already overran: a reader
+        // that anchored the budget on the arming instant would stay silent here.
+        reminders: [{ ...reminder("call-a", 300, "wrap up"), armedAt: NOW - 1_000 }],
+      }),
+    );
+    await apply(host.ctx);
+
+    expect((await drive(host, acceptDecision())).messages).toHaveLength(2);
   });
 
   it("reports the tightest budget and every due tip, in arming order", async () => {

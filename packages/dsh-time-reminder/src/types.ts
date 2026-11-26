@@ -16,11 +16,23 @@
 export interface Reminder {
   /** The identity of the `set_time_reminder` call that armed it. */
   readonly id: string;
-  /** Threshold in milliseconds, measured from `armedAt`. */
+  /**
+   * Threshold in milliseconds, counted inside each Turn from that Turn's
+   * `turn/start`.
+   *
+   * Not from `armedAt`: a budget armed mid-Turn is already spending against the
+   * Turn that armed it, and anchoring on the arming instant would restart the
+   * clock on that Turn and postpone the note on every Turn after it.
+   */
   readonly timeMs: number;
   /** The text injected once the threshold is crossed. */
   readonly tip: string;
-  /** Instant the arming result was committed, which is when the budget starts. */
+  /**
+   * Instant the arming result was committed.
+   *
+   * A record of when the budget was set, never the start of the clock it is
+   * measured against, so nothing may anchor the budget on it.
+   */
   readonly armedAt: number;
 }
 

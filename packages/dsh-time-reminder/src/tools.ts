@@ -119,7 +119,7 @@ const LIST_OUTPUT: Record<string, unknown> = {
           id: { type: "string", description: "The id cancel_time_reminder takes." },
           time: { type: "number", description: "The budget, in seconds." },
           tip: { type: "string", description: "The text injected once the budget is spent." },
-          armedAt: { type: "number", description: "When the budget started, as a millisecond epoch timestamp." },
+          armedAt: { type: "number", description: "When the budget was armed, as a millisecond epoch timestamp. The budget is counted from each Turn's start, not from this instant." },
         },
         required: ["id", "time", "tip", "armedAt"],
         additionalProperties: false,
@@ -299,7 +299,15 @@ export function createReminderTools(deps: ToolsDeps): readonly ToolDefinitionLik
       execute: async (args, exec) => {
         const id = readReminderId(argumentRecord(args));
         const state = deps.stateOf(readSession(exec));
-        return { cancelled: state.reminders.some((reminder) => reminder.id === id), id };
+        // A silent `cancelled: false` reads as a disarm that happened, and the
+        // model walks away from a budget that still fires. The id it could not
+        // find is spelled out along with the tool that shows what is armed.
+        if (!state.reminders.some((reminder) => reminder.id === id)) {
+          throw new Error(
+            `cancel_time_reminder found no armed reminder with id ${JSON.stringify(id)}; call ${LIST_TOOL_NAME} to see the ids currently armed, then cancel one of those.`,
+          );
+        }
+        return { cancelled: true, id };
       },
     },
   ];
