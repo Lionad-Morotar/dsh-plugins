@@ -1,3 +1,5 @@
+import { COMPARE_EN, COMPARE_ZH } from "./compare/copy.ts";
+
 /** A translate seat over this package's dictionary. */
 export type Translate = (key: string) => string;
 
@@ -5,6 +7,10 @@ export type Translate = (key: string) => string;
 export const ZH: Record<string, string> = {
   "tab.label": "Git",
   "view.title": "Git",
+  "mode.label": "面板模式",
+  "mode.history": "历史",
+  "mode.compare": "对比",
+  "mode.loadFailed": "对比面加载失败",
   "head.refresh": "刷新",
   "head.changes": "变更",
   "head.commits": "提交",
@@ -248,11 +254,16 @@ export const ZH: Record<string, string> = {
   "preview.deleted": "该提交删除了此文件，显示第一父版本",
   "preview.truncated": "已截断，仅显示前 40 行",
   "preview.empty": "（空文件）",
+  ...COMPARE_ZH,
 };
 
 export const EN: Record<string, string> = {
   "tab.label": "Git",
   "view.title": "Git",
+  "mode.label": "Panel mode",
+  "mode.history": "History",
+  "mode.compare": "Compare",
+  "mode.loadFailed": "The comparison surface failed to load",
   "head.refresh": "Refresh",
   "head.changes": "Changes",
   "head.commits": "Commits",
@@ -496,4 +507,5 @@ export const EN: Record<string, string> = {
   "preview.deleted": "This commit deleted the file; showing the first parent",
   "preview.truncated": "Truncated to the first 40 lines",
   "preview.empty": "(empty file)",
+  ...COMPARE_EN,
 };
