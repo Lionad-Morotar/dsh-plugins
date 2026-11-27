@@ -10,7 +10,7 @@
  *   function of the tree and a set of expanded ids. Expanding cannot corrupt the
  *   tree, collapsing cannot lose rows, and the whole thing is testable without a
  *   React root or a store.
- * - **No codec layer.** The source walked Gel's codec tree to learn a value's
+ * - **No codec layer.** The upstream source walked its own codec tree to learn a value's
  *   shape and type name. PostgreSQL hands the client column descriptors and
  *   values, so shape comes from the value itself and colour comes from the
  *   column's type name (`classifyScalar`).
