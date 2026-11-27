@@ -13,6 +13,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentType,
   type CSSProperties,
 } from "react";
 
@@ -53,12 +54,15 @@ import {
 import { pageQuery, queryKey } from "./history-query.ts";
 import { completesScopeToken, takeScopeToken } from "./ref-scope.ts";
 import type { Translate } from "./copy.ts";
-import { createViewMemoryRegistry } from "./view-memory.ts";
+import { createViewMemoryRegistry, type CompareViewMemory, type ViewMode } from "./view-memory.ts";
+import { loadCompareChunk, type CompareChunkModule } from "./compare/chunk-loader.ts";
+import { createRpcRuntime } from "./compare/runtime.ts";
+import { parseCompareFocus } from "./compare/interop.ts";
+import type { CompareSurfaceProps, CompareViewStrings } from "./compare/view.tsx";
 import {
   createCommitFileJump,
   createCommitReviewJump,
   createJump,
-  createReviewCompareJump,
   groupChanges,
   layoutGraph,
   parseCommitFocus,
@@ -243,6 +247,18 @@ export interface ReferenceWiring {
 /** Resolve the reference writer for one session, or undefined when it cannot. */
 export type ReferenceWiringResolver = (sessionId: string) => ReferenceWiring | undefined;
 
+/**
+ * The comparison surface's wiring.
+ *
+ * The copy is resolved by the entry, because a chunk cannot bind a locale seat;
+ * the loader is injectable so a test can mount a surface without a real chunk.
+ */
+export interface CompareWiring {
+  readonly strings: CompareViewStrings;
+  /** Resolve the lazy half; absent means the package's own chunk route. */
+  readonly load?: () => Promise<CompareChunkModule>;
+}
+
 /** What one view mount closes over. */
 export interface ViewWiring {
   readonly workbench: WorkbenchFace;
@@ -266,6 +282,14 @@ export interface ViewWiring {
    * then stays a plain label rather than a button that cannot do anything.
    */
   readonly workspaces?: WorkspaceSwitchWiring;
+  /**
+   * The comparison surface, when the entry resolved its copy.
+   *
+   * Optional like the other seams above: absent means this host was wired
+   * without one, and the panel then draws no mode switch rather than a button
+   * that cannot load anything.
+   */
+  readonly compare?: CompareWiring;
 }
 
 /** The state a fresh mount paints before the snapshot request settles. */
@@ -348,6 +372,18 @@ type LoadState =
   | { readonly kind: "ready"; readonly snapshot: GitSnapshot };
 
 const statsStyle: CSSProperties = { display: "flex", alignItems: "center", gap: 8 };
+
+/**
+ * What the panel knows about the comparison surface's chunk.
+ *
+ * A failed load keeps its message and stays retryable: the loader does not cache
+ * a rejection, so a transient 404 must not make compare mode unreachable for the
+ * life of the page.
+ */
+type CompareChunkState =
+  | { readonly kind: "loading" }
+  | { readonly kind: "failed"; readonly message: string }
+  | { readonly kind: "ready"; readonly Surface: ComponentType<CompareSurfaceProps> };
 
 /**
  * localStorage for pane widths; null outside a browser or when access throws.
@@ -583,6 +619,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
     reference: resolveReference,
     referenceSourceAvailable,
     workspaces,
+    compare,
   } = wiring;
 
   // Built once per mount, not per render: the component owns its own open state
@@ -622,6 +659,21 @@ export function createGitExplorerView(wiring: ViewWiring) {
     const [loadingMore, setLoadingMore] = useState(false);
     const [loadError, setLoadError] = useState<string | undefined>(undefined);
     const [selected, setSelected] = useState<string | undefined>(() => memory.history.selected);
+    // Which pane is showing. Read from the session record so a tab switch comes
+    // back to the mode the reader left, not to history.
+    const [mode, setMode] = useState<ViewMode>(() => memory.mode ?? "history");
+    // The lazy half: null until compare mode is first entered, then whatever the
+    // chunk route answered.
+    const [chunk, setChunk] = useState<CompareChunkState | null>(null);
+    // Bumped by the retry button; a chunk that failed is fetched again rather
+    // than remembered as broken.
+    const [chunkAttempt, setChunkAttempt] = useState(0);
+    // The pair an external focus asked for, held until the surface takes it: a
+    // focus can arrive while the chunk is still loading, and that gap is the
+    // whole reason it waits here instead of in the surface.
+    const [comparePair, setComparePair] = useState<{ readonly base: string; readonly head: string } | undefined>(
+      undefined,
+    );
     // The commit menu and the row it hangs from. The trigger is recorded so the
     // keyboard can go back to the row that opened it, which is also how the
     // view tells "the row is still there" from "a refresh replaced the page".
@@ -726,6 +778,13 @@ export function createGitExplorerView(wiring: ViewWiring) {
     // resize instead of turning a tall screen's drag into a short one's fate.
     const [detailHeight, setDetailHeight] = useState<number | null>(() => readDetailHeight(paneStorage));
 
+    // The record the surface reads and writes in place. Created on first entry
+    // so a reader who never opens compare mode leaves nothing behind.
+    const compareMemory = useMemo<CompareViewMemory>(() => (memory.compare ??= {}), [memory]);
+    // Built over the resolver rather than a snapshot of it: the host half may
+    // mount after this panel did, and the surface must start working then.
+    const compareRuntime = useMemo(() => createRpcRuntime(resolveRemote), [resolveRemote]);
+
     /** Re-read the snapshot: history, refs, worktree and branch counts. */
     const refresh = useCallback((): void => setReloadToken(token => token + 1), []);
     const retry = (): void => setReloadToken(token => token + 1);
@@ -745,6 +804,22 @@ export function createGitExplorerView(wiring: ViewWiring) {
       },
       [memory],
     );
+
+    /**
+     * Switch to compare mode, optionally on a pair someone else asked for.
+     * @param pair - the range to open, or absent to keep the remembered one.
+     */
+    const enterCompare = useCallback(
+      (pair?: { readonly base: string; readonly head: string }): void => {
+        if (compare === undefined) return;
+        setComparePair(pair);
+        setMode("compare");
+      },
+      [compare],
+    );
+
+    /** Go back to the history pane. */
+    const leaveCompare = useCallback((): void => setMode("history"), []);
 
     const selectFromFocus = useCallback(
       (hash: string): void => {
@@ -1084,11 +1159,20 @@ export function createGitExplorerView(wiring: ViewWiring) {
       const key = `${request.view}:${request.focus}`;
       if (handledRequest.current === key) return;
       handledRequest.current = key;
+      const pair = parseCompareFocus(request.focus);
+      if (pair !== undefined) {
+        // The shell clears its request only after this callback, and the pair
+        // waits in state until the surface (or the chunk that will mount it)
+        // takes it.
+        enterCompare(pair);
+        props.completeViewRequest?.();
+        return;
+      }
       consumeCommitFocus(request.focus, {
         select: selectFromFocus,
         complete: () => props.completeViewRequest?.(),
       });
-    }, [props.viewRequest, props.completeViewRequest, selectFromFocus]);
+    }, [props.viewRequest, props.completeViewRequest, selectFromFocus, enterCompare]);
 
     // A caller that cannot hand the host's focus to this view (the command
     // panel when the tab is already on screen) leaves one in the core's queue
@@ -1100,11 +1184,47 @@ export function createGitExplorerView(wiring: ViewWiring) {
       const consume = (): void => {
         const focus = queue.take(VIEW_ID);
         if (focus === undefined) return;
+        const pair = parseCompareFocus(focus);
+        if (pair !== undefined) {
+          enterCompare(pair);
+          return;
+        }
         consumeCommitFocus(focus, { select: selectFromFocus });
       };
       consume();
       return queue.subscribe(consume);
-    }, [workbench, sessionId, selectFromFocus]);
+    }, [workbench, sessionId, selectFromFocus, enterCompare]);
+
+    // The chunk is fetched on the first entry into compare mode, and again only
+    // when the reader asks to retry: a resolved module is kept, a rejection is
+    // not (the loader drops it), which is what makes the retry meaningful.
+    useEffect(() => {
+      if (mode !== "compare" || compare === undefined) return undefined;
+      if (chunk !== null && chunk.kind === "ready") return undefined;
+      let alive = true;
+      setChunk({ kind: "loading" });
+      const load = compare.load ?? loadCompareChunk;
+      void load().then(
+        module => {
+          if (alive) setChunk({ kind: "ready", Surface: module.createCompareSurface() });
+        },
+        (error: unknown) => {
+          if (alive) setChunk({ kind: "failed", message: describeFailure(error) });
+        },
+      );
+      return () => {
+        alive = false;
+      };
+    }, [mode, chunkAttempt, compare]);
+
+    /** Fetch the chunk again after a failed load. */
+    const retryCompareChunk = useCallback((): void => setChunkAttempt(attempt => attempt + 1), []);
+
+    // The mode is part of the session record: the host unmounts this view on
+    // every tab switch, and coming back must land where the reader left.
+    useEffect(() => {
+      memory.mode = mode;
+    }, [memory, mode]);
 
     const graph = useMemo<readonly GraphRow[]>(() => layoutGraph(commits), [commits]);
 
@@ -1349,29 +1469,30 @@ export function createGitExplorerView(wiring: ViewWiring) {
       if (sessionId !== undefined && selected !== undefined) commitJump(selected, path, line);
     };
 
+    /** Show one commit the comparison surface named in this panel's history. */
+    const openCompareCommit = useCallback(
+      (hash: string): void => {
+        setMode("history");
+        selectFromFocus(hash);
+      },
+      [selectFromFocus],
+    );
+
+    /** Acknowledge the pair the surface took, so a remount does not replay it. */
+    const consumeComparePair = useCallback((): void => setComparePair(undefined), []);
+
     /**
-     * Open the PR view on `this commit...HEAD`.
+     * Compare `this commit...HEAD` in this panel's own compare mode.
      *
-     * The request goes into the core's queue before the switch, because the PR
-     * view may not be mounted yet. A switch that delivered the focus directly
-     * takes the request back out; the tab fallback leaves it for the target to
-     * take. Undefined when the core cannot switch views at all, and the button
-     * is then not drawn.
+     * The switch is internal now, so it needs no core capability and the button
+     * is drawn on every host. The pair waits in state until the surface takes it.
      */
-    const onCompareToHead = useMemo((): ((hash: string) => void) | undefined => {
-      const canSwitch =
-        workbench.openViewOrSwitch !== undefined ||
-        workbench.openView !== undefined ||
-        workbench.views !== undefined;
-      if (!canSwitch) return undefined;
-      const seam: ViewJumpSeam = {
-        ...(workbench.views === undefined ? {} : { views: workbench.views }),
-        ...(workbench.openView === undefined ? {} : { openView: workbench.openView }),
-        ...(workbench.openViewOrSwitch === undefined ? {} : { openViewOrSwitch: workbench.openViewOrSwitch }),
-        ...(workbench.viewFocus === undefined ? {} : { viewFocus: workbench.viewFocus }),
-      };
-      return createReviewCompareJump({ seam, sessionId: sessionId ?? "" });
-    }, [workbench, sessionId]);
+    const onCompareToHead = useCallback(
+      (hash: string): void => {
+        enterCompare({ base: hash, head: "HEAD" });
+      },
+      [enterCompare],
+    );
 
     const onReviewCommit = useMemo((): ((hash: string) => void) | undefined => {
       const canSwitch =
@@ -1655,6 +1776,30 @@ export function createGitExplorerView(wiring: ViewWiring) {
             {head?.behind !== undefined && head.behind > 0 ? <span className="gx-chip">{`${t("head.behind")} ${String(head.behind)}`}</span> : null}
           </div>
           <div className="gx-head-meta" style={statsStyle}>
+            {compare === undefined ? null : (
+              <div className="gx-mode" role="tablist" aria-label={t("mode.label")}>
+                <button
+                  type="button"
+                  role="tab"
+                  className="gx-btn"
+                  data-testid="gx-mode-history"
+                  aria-selected={mode === "history"}
+                  onClick={leaveCompare}
+                >
+                  {t("mode.history")}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  className="gx-btn"
+                  data-testid="gx-mode-compare"
+                  aria-selected={mode === "compare"}
+                  onClick={() => enterCompare()}
+                >
+                  {t("mode.compare")}
+                </button>
+              </div>
+            )}
             {snapshot === undefined ? null : (
               <>
                 <span>
@@ -1681,7 +1826,33 @@ export function createGitExplorerView(wiring: ViewWiring) {
           </div>
         </header>
 
-        {sessionId === undefined ? (
+        {mode === "compare" && compare !== undefined ? (
+          <div className="gx-compare" data-testid="gx-compare" data-state={chunk?.kind ?? "loading"}>
+            {chunk === null || chunk.kind === "loading" ? (
+              <p className="gx-compare-note">{t("compare.loading")}</p>
+            ) : chunk.kind === "failed" ? (
+              <div className="gx-compare-note" data-testid="gx-compare-failed">
+                <span>{t("mode.loadFailed")}</span>
+                <span className="gx-compare-reason">{chunk.message}</span>
+                <button type="button" className="gx-btn" onClick={retryCompareChunk}>
+                  {t("action.retry")}
+                </button>
+              </div>
+            ) : (
+              <chunk.Surface
+                sessionId={sessionId ?? ""}
+                runtime={compareRuntime}
+                strings={compare.strings}
+                memory={compareMemory}
+                {...(comparePair === undefined ? {} : { initialPair: comparePair })}
+                onFocusConsumed={consumeComparePair}
+                onOpenInGit={openCompareCommit}
+                onOpenInFiles={onOpenFile}
+                onExit={leaveCompare}
+              />
+            )}
+          </div>
+        ) : sessionId === undefined ? (
           <StateBlock title={t("state.noSession.title")} description={t("state.noSession.description")} />
         ) : load.kind === "no-service" ? (
           <StateBlock title={t("state.noService.title")} description={t("state.noService.description")} />
@@ -1795,7 +1966,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
                   t={t}
                   onSelect={selectRow}
                   onOpenFile={onOpenCommitFile}
-                  {...(onCompareToHead === undefined ? {} : { onCompareToHead })}
+                  onCompareToHead={onCompareToHead}
                   {...(onReviewCommit === undefined ? {} : { onReviewCommit })}
                   refs={selectedRefs}
                   {...(props.inputActions === undefined ? {} : { inputActions: props.inputActions })}

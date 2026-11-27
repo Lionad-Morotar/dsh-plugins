@@ -69,7 +69,7 @@ export async function collectQuery(
   }
   const limit = clampInt(request.limit, options.defaultLimit, 1, MAX_LIMIT);
   const skip = clampInt(request.skip, 0, 0, MAX_SKIP);
-  const argv = ["log", "--topo-order", "--parents", LOG_FORMAT, `--max-count=${limit + 1}`];
+  const argv = ["log", "--no-show-signature", "--topo-order", "--parents", LOG_FORMAT, `--max-count=${limit + 1}`];
   if (skip > 0) argv.push(`--skip=${skip}`);
   const search = cleanFilter(request.search);
   // `-F` because the box is a search field, not a regex editor: a reader who

@@ -49,10 +49,40 @@ export interface ChangesMemory {
   scrollTop?: number;
 }
 
+/** The two ways the comparison surface lists one range. */
+export type CompareTab = "commits" | "files";
+
+/**
+ * What the comparison surface remembers for one session.
+ *
+ * Same fields the standalone comparison tab kept, minus a registry: this record
+ * is handed to the surface in place, so returning to a session reopens the range,
+ * the list and the row the reader was in the middle of.
+ */
+export interface CompareViewMemory {
+  /** The old side the reader pinned, or absent before the first load. */
+  base?: string;
+  /** The new side the reader pinned, or absent before the first load. */
+  head?: string;
+  /** The list tab that was showing. */
+  tab?: CompareTab;
+  /** The selected commit hash, when the commits tab was showing. */
+  selectedCommit?: string;
+  /** The selected file path, when the files tab was showing. */
+  selectedFile?: string;
+}
+
+/** Which pane the Git panel is showing. */
+export type ViewMode = "history" | "compare";
+
 /** Everything one session remembers about its Git view. */
 export interface SessionViewMemory {
   readonly history: HistoryMemory;
   readonly changes: ChangesMemory;
+  /** The pane the panel was showing; absent means history. */
+  mode?: ViewMode;
+  /** The comparison surface's own place in the range it was reading. */
+  compare?: CompareViewMemory;
 }
 
 /** The session-keyed registry the view factory owns. */

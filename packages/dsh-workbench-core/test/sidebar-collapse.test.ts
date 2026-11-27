@@ -65,7 +65,7 @@ describe("sidebar collapse store", () => {
   it("keeps one view's collapse from another on the same workspace", () => {
     const storage = fakeStore();
     writeSidebarCollapsed(storage, "review-map", "/repo", true);
-    expect(readSidebarCollapsed(storage, "pr-explorer", "/repo")).toBe(false);
+    expect(readSidebarCollapsed(storage, "arch", "/repo")).toBe(false);
   });
 
   it("treats the empty workspace key as its own bucket", () => {

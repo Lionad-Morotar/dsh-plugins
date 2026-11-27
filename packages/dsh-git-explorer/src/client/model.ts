@@ -389,30 +389,11 @@ export function createCommitFileJump({ seam, sessionId }: ViewJumpWiring): (hash
 }
 
 /**
- * Build the commit-detail-to-PR-view jump.
- *
- * The PR view reads `compare:<base>:<head>`: this commit is the base and `HEAD`
- * is the head, which is the range a pull request would show.
- * @param wiring - the workbench seams and the session whose views open.
- * @returns a `(hash)` function.
- */
-export function createReviewCompareJump({ seam, sessionId }: ViewJumpWiring): (hash: string) => void {
-  return hash => {
-    const cleanHash = normalizeHash(hash);
-    if (cleanHash === undefined) return;
-    const focus = `compare:${cleanHash}:HEAD`;
-    if (deliverFocus(seam, sessionId, "pr-explorer", focus)) return;
-    seam.viewFocus?.request?.("pr-explorer", focus);
-  };
-}
-
-/**
  * Build the commit-detail-to-review-view jump.
  *
  * The review view reads `commit:<hash>` and compares that commit with its first
- * parent. Unlike the PR jump, this one insists on a hex id: the review view has
- * no `HEAD` to fall back to, so a payload the target cannot resolve would open
- * an empty review.
+ * parent. It insists on a hex id: the review view has no `HEAD` to fall back to,
+ * so a payload the target cannot resolve would open an empty review.
  * @param wiring - the workbench seams and the session whose views open.
  * @returns a `(hash)` function.
  */

@@ -30,6 +30,9 @@ describe("GitExplorerService", () => {
       "run",
       "branches",
       "switchBranch",
+      "refs",
+      "compare",
+      "compareDiff",
     ]);
   });
 

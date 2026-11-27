@@ -6,7 +6,7 @@
  * is read lazily over the connection RPC so an unloaded host half renders the
  * panel's "service unavailable" state instead of keeping the tab hidden.
  */
-import { EN, ZH } from "./copy.ts";
+import { EN, ZH, type Translate } from "./copy.ts";
 import { attachFontScale, type FontScaleContextLike } from "./font-scale.ts";
 import {
   GIT_SERVICE,
@@ -22,6 +22,7 @@ import { createBranchAction } from "./branch-action.tsx";
 import { createBranchStore } from "./branch-store.ts";
 import { computeWindow, createJump, formatCommitDetail, groupChanges } from "./model.ts";
 import { insertStyles } from "./styles.ts";
+import { boot as bootPlatform } from "./platform.ts";
 import {
   gitReferenceSeam,
   registerGitReferenceSource,
@@ -30,10 +31,94 @@ import {
   type ReferenceSpan,
 } from "./reference.ts";
 import { createGitExplorerView, type ReferenceWiring, type ReferenceWiringResolver, type WorkbenchFace } from "./view.tsx";
+import { boot as bootCompareChunk, loadCompareChunk, type LoaderRequire } from "./compare/chunk-loader.ts";
+import type { CompareViewStrings } from "./compare/view.tsx";
 import type { WorkspaceChoice, WorkspaceSwitchWiring } from "./workspace-switch.ts";
 import { createRpcRemoteFace, type GitRemoteFace, type RemoteResolver, type RpcCall } from "./wire.ts";
 
-export { boot } from "./platform.ts";
+export type { LoaderRequire } from "./compare/chunk-loader.ts";
+
+/**
+ * Hand the loader's `require` to everything that needs it.
+ *
+ * The wrapper calls this once, right after the module body, which is the only
+ * moment the factory's `require` is reachable. Two consumers now: the platform
+ * modules the header action borrows at runtime, and the chunk route compare mode
+ * fetches through. Both are handed the same object; neither caches a miss.
+ * @param require - the factory's require, with `async` attached.
+ */
+export function boot(require: LoaderRequire): void {
+  bootPlatform(require);
+  bootCompareChunk(require);
+}
+
+/**
+ * Resolve the comparison surface's copy from this package's dictionary.
+ *
+ * The surface is a chunk and cannot bind a locale seat of its own, so the entry
+ * resolves every sentence it renders here and hands it over as values. The keys
+ * all carry the `compare.` prefix and live in the same namespace as the panel's
+ * own chrome.
+ * @param t - the dictionary binder for this package's namespace.
+ * @returns the strings the surface renders.
+ */
+export function createCompareStrings(t: Translate): CompareViewStrings {
+  return {
+    title: t("compare.tabTitle"),
+    repoFallback: t("compare.repoFallback"),
+    baseLabel: t("compare.baseLabel"),
+    headLabel: t("compare.headLabel"),
+    swap: t("compare.swap"),
+    refresh: t("compare.refresh"),
+    tabCommits: t("compare.tabCommits"),
+    tabFiles: t("compare.tabFiles"),
+    collapseSidebar: t("compare.collapseSidebar"),
+    expandSidebar: t("compare.expandSidebar"),
+    ahead: t("compare.ahead"),
+    behind: t("compare.behind"),
+    filesCount: t("compare.filesCount"),
+    commitsTruncated: t("compare.commitsTruncated"),
+    markBinary: t("compare.markBinary"),
+    markUnknown: t("compare.markUnknown"),
+    statusAdded: t("compare.statusAdded"),
+    statusModified: t("compare.statusModified"),
+    statusDeleted: t("compare.statusDeleted"),
+    statusRenamed: t("compare.statusRenamed"),
+    statusCopied: t("compare.statusCopied"),
+    statusTypeChanged: t("compare.statusTypeChanged"),
+    statusUnknown: t("compare.statusUnknown"),
+    loading: t("compare.loading"),
+    empty: t("compare.empty"),
+    emptyHint: t("compare.emptyHint"),
+    noDifference: t("compare.noDifference"),
+    detailEmpty: t("compare.detailEmpty"),
+    detailTruncated: t("compare.detailTruncated"),
+    detailBinary: t("compare.detailBinary"),
+    detailUnknownSize: t("compare.detailUnknownSize"),
+    commitHash: t("compare.commitHash"),
+    commitAuthor: t("compare.commitAuthor"),
+    commitDate: t("compare.commitDate"),
+    commitSubject: t("compare.commitSubject"),
+    commitRefs: t("compare.commitRefs"),
+    commitFiles: t("compare.commitFiles"),
+    commitRoot: t("compare.commitRoot"),
+    commitEmpty: t("compare.commitEmpty"),
+    openInFiles: t("compare.openInFiles"),
+    openInGit: t("compare.openInGit"),
+    exit: t("compare.exit"),
+    // The comparison's divider is the panel's own width store, so it borrows the
+    // panel's hint rather than growing a second sentence for the same gesture.
+    resizeHint: t("pane.resizeHint"),
+    errorNotARepo: t("compare.errorNotARepo"),
+    errorInvalidRef: t("compare.errorInvalidRef"),
+    errorNoMergeBase: t("compare.errorNoMergeBase"),
+    errorNoSession: t("compare.errorNoSession"),
+    errorTooLarge: t("compare.errorTooLarge"),
+    errorUnreadable: t("compare.errorUnreadable"),
+    errorBadRequest: t("compare.errorBadRequest"),
+    errorUnknown: t("compare.errorUnknown"),
+  };
+}
 
 /** The slice of the client context this entry uses. */
 export interface ClientContextLike {
@@ -330,6 +415,7 @@ export function apply(ctx: ClientContextLike): () => void {
       // this view is built.
       referenceSourceAvailable: () => referenceSource.available,
       workspaces,
+      compare: { strings: createCompareStrings(t), load: loadCompareChunk },
     });
     ctx.slots.inject(VIEW_SLOT, () =>
       ctx.slots.register(

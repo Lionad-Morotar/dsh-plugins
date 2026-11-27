@@ -13,7 +13,18 @@ import type { GitRunResult } from "../src/host/types.ts";
 
 describe("GIT_RPC_METHODS", () => {
   it("mirrors the host endpoints the client consumes, branch pair, show and run included", () => {
-    expect(GIT_RPC_METHODS).toEqual(["snapshot", "query", "commit", "show", "run", "branches", "switchBranch"]);
+    expect(GIT_RPC_METHODS).toEqual([
+      "snapshot",
+      "query",
+      "commit",
+      "show",
+      "run",
+      "branches",
+      "switchBranch",
+      "refs",
+      "compare",
+      "compareDiff",
+    ]);
   });
 });
 
@@ -44,7 +55,18 @@ describe("unwrapTransport", () => {
 
 describe("rpc face", () => {
   it("covers show alongside the data endpoints", async () => {
-    expect(GIT_RPC_METHODS).toEqual(["snapshot", "query", "commit", "show", "run", "branches", "switchBranch"]);
+    expect(GIT_RPC_METHODS).toEqual([
+      "snapshot",
+      "query",
+      "commit",
+      "show",
+      "run",
+      "branches",
+      "switchBranch",
+      "refs",
+      "compare",
+      "compareDiff",
+    ]);
     const calls: Array<[string, unknown]> = [];
     const face = createRpcRemoteFace((endpoint, payload) => {
       calls.push([endpoint, payload]);

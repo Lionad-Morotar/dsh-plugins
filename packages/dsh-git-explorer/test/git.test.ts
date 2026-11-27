@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createGitRunner, type SpawnedProcess, type SubprocessLike } from "../src/host/git.ts";
+import { createGitRunner, READ_ONLY_ENV, type SpawnedProcess, type SubprocessLike } from "../src/host/git.ts";
 
 interface SpawnCall {
   readonly argv: readonly string[];
@@ -36,7 +36,7 @@ describe("createGitRunner", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]?.argv).toEqual(["git", "status", "--porcelain=v2", "-z"]);
     expect(calls[0]?.cwd).toBe("/tmp/repo");
-    expect(calls[0]?.env).toEqual({ GIT_TERMINAL_PROMPT: "0" });
+    expect(calls[0]?.env).toBe(READ_ONLY_ENV);
     expect(calls[0]?.stdin).toBe("ignore");
   });
 

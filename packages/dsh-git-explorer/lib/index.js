@@ -1672,6 +1672,491 @@ async function runGitAction(options, request, signal) {
   });
 }
 
+// src/host/compare/contract.ts
+import { basename, posix } from "node:path";
+var READ_ONLY_SUBCOMMANDS = /* @__PURE__ */ new Set([
+  "rev-parse",
+  "symbolic-ref",
+  "merge-base",
+  "rev-list",
+  "log",
+  "diff",
+  "for-each-ref",
+  "cat-file"
+]);
+var FORBIDDEN_FLAGS = ["--output", "--ext-diff", "--textconv", "--no-index", "--stdin"];
+function fail2(code, message) {
+  return { ok: false, error: { code, message } };
+}
+function readOnlyViolation(args) {
+  const subcommand = args[0];
+  if (subcommand === void 0) return "empty command";
+  if (!READ_ONLY_SUBCOMMANDS.has(subcommand)) return `subcommand ${subcommand} is not read-only here`;
+  for (const arg of args) {
+    for (const flag of FORBIDDEN_FLAGS) {
+      if (arg === flag || arg.startsWith(`${flag}=`)) return `flag ${flag} is not allowed`;
+    }
+  }
+  return null;
+}
+async function runReadOnly(runner, args, options = {}) {
+  const violation = readOnlyViolation(args);
+  if (violation !== null) return { refused: violation };
+  return runner.run(args, options);
+}
+function isRefused(result) {
+  return "refused" in result;
+}
+function safeRelativePath(raw) {
+  if (raw === "" || raw.includes("\0")) return void 0;
+  const normalized = posix.normalize(raw.split("\\").join("/"));
+  if (normalized === "" || normalized === ".") return void 0;
+  if (normalized.startsWith("/") || normalized.startsWith("../") || normalized === "..") return void 0;
+  return normalized;
+}
+async function repoRoot(runner, cwd, signal) {
+  const result = await runReadOnly(runner, ["rev-parse", "--show-toplevel"], { cwd, signal });
+  if (isRefused(result)) return null;
+  if (result.exitCode !== 0) return null;
+  const root = result.stdout.trim();
+  return root === "" ? null : root;
+}
+async function resolveRef(runner, cwd, ref, signal) {
+  if (ref === "" || ref.includes("\0")) return fail2("invalid-ref", "a ref name is required");
+  const result = await runReadOnly(runner, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd, signal });
+  if (isRefused(result)) return fail2("bad-request", "a read-only command was refused");
+  const hash = result.stdout.trim();
+  if (result.exitCode !== 0 || hash === "") return fail2("invalid-ref", `${ref} does not name a commit`);
+  return { ok: true, hash };
+}
+async function readRef(runner, cwd, input, signal) {
+  const resolved = await resolveRef(runner, cwd, input, signal);
+  if (!resolved.ok) return resolved;
+  return { ok: true, reading: { input, hash: resolved.hash, short: resolved.hash.slice(0, 7) } };
+}
+async function resolveCompare(runner, cwd, baseInput, headInput, signal) {
+  const base = await readRef(runner, cwd, baseInput, signal);
+  if (!base.ok) return base;
+  const head = await readRef(runner, cwd, headInput, signal);
+  if (!head.ok) return head;
+  const mergeBaseResult = await runReadOnly(runner, ["merge-base", base.reading.hash, head.reading.hash], { cwd, signal });
+  if (isRefused(mergeBaseResult)) return fail2("bad-request", "a read-only command was refused");
+  const mergeBase = mergeBaseResult.stdout.trim();
+  if (mergeBaseResult.exitCode !== 0 || mergeBase === "") {
+    return fail2("no-merge-base", `${baseInput} and ${headInput} share no commit`);
+  }
+  const counts = await runReadOnly(
+    runner,
+    ["rev-list", "--left-right", "--count", `${base.reading.hash}...${head.reading.hash}`],
+    { cwd, signal }
+  );
+  if (isRefused(counts)) return fail2("bad-request", "a read-only command was refused");
+  if (counts.exitCode !== 0) return fail2("unreadable", counts.stderr.trim() || "git rev-list failed");
+  const [behindRaw, aheadRaw] = counts.stdout.trim().split(/\s+/u);
+  const behind = Number.parseInt(behindRaw ?? "", 10);
+  const ahead = Number.parseInt(aheadRaw ?? "", 10);
+  if (!Number.isFinite(behind) || !Number.isFinite(ahead)) {
+    return fail2("unreadable", "git rev-list did not report both counts");
+  }
+  const reading = {
+    base: base.reading,
+    head: head.reading,
+    mergeBase: { hash: mergeBase, short: mergeBase.slice(0, 7) },
+    ahead,
+    behind
+  };
+  return { ok: true, reading };
+}
+async function refExists2(runner, cwd, ref, signal) {
+  const result = await runReadOnly(runner, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd, signal });
+  if (isRefused(result)) return false;
+  return result.exitCode === 0 && result.stdout.trim() !== "";
+}
+async function remoteDefaultRef(runner, cwd, signal) {
+  const result = await runReadOnly(runner, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd, signal });
+  if (isRefused(result)) return null;
+  if (result.exitCode !== 0) return null;
+  const ref = result.stdout.trim();
+  return ref === "" ? null : ref;
+}
+async function resolveDefaultBase(runner, cwd, signal) {
+  const candidates = [await remoteDefaultRef(runner, cwd, signal), "main", "master"];
+  for (const candidate of candidates) {
+    if (candidate === null) continue;
+    if (await refExists2(runner, cwd, candidate, signal)) return candidate;
+  }
+  return null;
+}
+function kindOf(refname) {
+  if (refname.startsWith("refs/heads/")) return "branch";
+  if (refname.startsWith("refs/remotes/")) return "remote";
+  if (refname.startsWith("refs/tags/")) return "tag";
+  return null;
+}
+async function readHead(runner, cwd, signal) {
+  const options = { cwd, signal };
+  const [short, branch] = await Promise.all([
+    runReadOnly(runner, ["rev-parse", "--short", "HEAD"], options),
+    runReadOnly(runner, ["symbolic-ref", "--short", "HEAD"], options)
+  ]);
+  if (isRefused(short) || isRefused(branch)) return null;
+  const shortHash = short.stdout.trim();
+  if (short.exitCode !== 0 || shortHash === "") return null;
+  const ref = branch.exitCode === 0 ? branch.stdout.trim() : "";
+  return ref === "" ? { kind: "detached", ref: "HEAD", shortHash } : { kind: "branch", ref, shortHash };
+}
+function parseRefListing2(text) {
+  const seen = /* @__PURE__ */ new Set();
+  const entries = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (line === "") continue;
+    const tab = line.indexOf("	");
+    if (tab < 0) continue;
+    const refname = line.slice(0, tab);
+    const kind = kindOf(refname);
+    if (kind === null) continue;
+    const name2 = kind === "branch" ? refname.slice("refs/heads/".length) : kind === "remote" ? refname.slice("refs/remotes/".length) : refname.slice("refs/tags/".length);
+    if (name2 === "" || name2.endsWith("/HEAD")) continue;
+    if (seen.has(name2)) continue;
+    seen.add(name2);
+    entries.push({ name: name2, kind });
+  }
+  return entries;
+}
+var KIND_ORDER = { branch: 0, remote: 1, tag: 2 };
+async function readRefs(runner, cwd, signal) {
+  const root = await repoRoot(runner, cwd, signal);
+  if (root === null) return fail2("not-a-repo", `${cwd} is not inside a git worktree`);
+  const [listing, head, defaultBase] = await Promise.all([
+    runReadOnly(runner, ["for-each-ref", "--format=%(refname)%09%(objecttype)", "refs/heads", "refs/remotes", "refs/tags"], {
+      cwd: root,
+      signal
+    }),
+    readHead(runner, root, signal),
+    resolveDefaultBase(runner, root, signal)
+  ]);
+  if (isRefused(listing)) return fail2("bad-request", "a read-only command was refused");
+  if (listing.exitCode !== 0) return fail2("unreadable", listing.stderr.trim() || "git for-each-ref failed");
+  if (head === null) return fail2("invalid-ref", "HEAD does not name a commit");
+  const refs = parseRefListing2(listing.stdout).map((entry) => ({ ...entry, isDefault: entry.name === defaultBase })).sort((left, right) => {
+    const byKind = KIND_ORDER[left.kind] - KIND_ORDER[right.kind];
+    if (byKind !== 0) return byKind;
+    return left.name < right.name ? -1 : left.name > right.name ? 1 : 0;
+  });
+  const value = { repo: basename(root), root, head, refs, defaultBase };
+  return { ok: true, listing: value };
+}
+
+// src/host/compare/compare.ts
+var MAX_COMMITS = 400;
+var RECORD = "";
+var FIELD = "%x00";
+var LOG_FORMAT = `--format=%H${FIELD}%h${FIELD}%an${FIELD}%ad${FIELD}%s${FIELD}%D${RECORD}`;
+var DATE_FORMAT = "--date=short";
+function parseLog2(text) {
+  const entries = [];
+  for (const raw of text.split(RECORD)) {
+    const record = raw.replace(/^\n/u, "");
+    if (record.trim() === "") continue;
+    const fields = record.split("\0");
+    const hash = fields[0] ?? "";
+    if (hash === "") continue;
+    const refs = fields[5] ?? "";
+    entries.push({
+      hash,
+      short: fields[1] ?? hash.slice(0, 7),
+      author: fields[2] ?? "",
+      date: fields[3] ?? "",
+      subject: fields[4] ?? "",
+      ...refs === "" ? {} : { refs }
+    });
+  }
+  return entries;
+}
+async function collectCommits(runner, cwd, range, signal) {
+  const root = await repoRoot(runner, cwd, signal);
+  if (root === null) return fail2("not-a-repo", `${cwd} is not inside a git worktree`);
+  const pinned = await resolveCompare(runner, root, range.base, range.head, signal);
+  if (!pinned.ok) return pinned;
+  const result = await runReadOnly(
+    runner,
+    ["log", "--no-show-signature", `${pinned.reading.head.hash}`, `^${pinned.reading.base.hash}`, LOG_FORMAT, DATE_FORMAT, `-n`, String(MAX_COMMITS + 1)],
+    { cwd: root, signal }
+  );
+  if (isRefused(result)) return fail2("bad-request", "a read-only command was refused");
+  if (result.exitCode !== 0) return fail2("unreadable", result.stderr.trim() || "git log failed");
+  if (result.stdoutLossy) return fail2("too-large", "the commit list exceeded the read budget");
+  const all = parseLog2(result.stdout);
+  const truncated = all.length > MAX_COMMITS;
+  return { ok: true, list: { commits: truncated ? all.slice(0, MAX_COMMITS) : all, truncated } };
+}
+function parseNumStatZ2(text) {
+  const parts = text.split("\0");
+  const stats = [];
+  for (let index = 0; index < parts.length; index += 1) {
+    const record = parts[index];
+    if (record === void 0 || record === "") continue;
+    const firstTab = record.indexOf("	");
+    const secondTab = record.indexOf("	", firstTab + 1);
+    if (firstTab < 0 || secondTab < 0) continue;
+    const addRaw = record.slice(0, firstTab);
+    const delRaw = record.slice(firstTab + 1, secondTab);
+    const path = record.slice(secondTab + 1);
+    const additions = addRaw === "-" ? null : Number.parseInt(addRaw, 10);
+    const deletions = delRaw === "-" ? null : Number.parseInt(delRaw, 10);
+    if (additions !== null && !Number.isFinite(additions)) continue;
+    if (deletions !== null && !Number.isFinite(deletions)) continue;
+    if (path === "") {
+      const newPath = parts[index + 2];
+      if (newPath === void 0 || newPath === "") continue;
+      index += 2;
+      stats.push({ path: newPath, additions, deletions });
+      continue;
+    }
+    stats.push({ path, additions, deletions });
+  }
+  return stats;
+}
+function parseNameStatusZ2(text) {
+  const parts = text.split("\0");
+  const records = [];
+  for (let index = 0; index < parts.length; index += 1) {
+    const code = parts[index];
+    if (code === void 0 || code === "") continue;
+    const letter = code.slice(0, 1);
+    if (letter === "R" || letter === "C") {
+      const oldPath = parts[index + 1];
+      const newPath = parts[index + 2];
+      if (oldPath === void 0 || newPath === void 0 || newPath === "") continue;
+      index += 2;
+      records.push({ path: newPath, oldPath, code: letter });
+      continue;
+    }
+    const path = parts[index + 1];
+    if (path === void 0 || path === "") continue;
+    index += 1;
+    records.push({ path, code: letter });
+  }
+  return records;
+}
+function statusFromLetter(letter) {
+  switch (letter) {
+    case "A":
+      return "added";
+    case "M":
+      return "modified";
+    case "D":
+      return "deleted";
+    case "R":
+      return "renamed";
+    case "C":
+      return "copied";
+    case "T":
+      return "type-changed";
+    default:
+      return "unknown";
+  }
+}
+function mergeRecords(records, stats) {
+  const counts = new Map(stats.map((stat) => [stat.path, stat]));
+  const files = records.map((record) => {
+    const stat = counts.get(record.path);
+    const binary = stat !== void 0 && stat.additions === null && stat.deletions === null;
+    return {
+      path: record.path,
+      ...record.oldPath === void 0 ? {} : { oldPath: record.oldPath },
+      status: statusFromLetter(record.code),
+      additions: binary ? null : stat?.additions ?? null,
+      deletions: binary ? null : stat?.deletions ?? null,
+      binary
+    };
+  });
+  return files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+}
+async function collectFiles(runner, cwd, range, signal) {
+  const root = await repoRoot(runner, cwd, signal);
+  if (root === null) return fail2("not-a-repo", `${cwd} is not inside a git worktree`);
+  const pinned = await resolveCompare(runner, root, range.base, range.head, signal);
+  if (!pinned.ok) return pinned;
+  const [nameStatus, numstat] = await Promise.all([
+    runReadOnly(
+      runner,
+      ["diff", "--name-status", "-M", "-z", "--no-ext-diff", "--no-textconv", pinned.reading.mergeBase.hash, pinned.reading.head.hash],
+      { cwd: root, signal }
+    ),
+    runReadOnly(
+      runner,
+      ["diff", "-M", "--numstat", "-z", "--no-ext-diff", "--no-textconv", pinned.reading.mergeBase.hash, pinned.reading.head.hash],
+      { cwd: root, signal }
+    )
+  ]);
+  if (isRefused(nameStatus) || isRefused(numstat)) return fail2("bad-request", "a read-only command was refused");
+  if (nameStatus.exitCode !== 0) return fail2("unreadable", nameStatus.stderr.trim() || "git diff failed");
+  if (numstat.exitCode !== 0) return fail2("unreadable", numstat.stderr.trim() || "git diff failed");
+  if (nameStatus.stdoutLossy || numstat.stdoutLossy) return fail2("too-large", "the file list exceeded the read budget");
+  const files = mergeRecords(parseNameStatusZ2(nameStatus.stdout), parseNumStatZ2(numstat.stdout));
+  const additions = files.reduce((sum, file) => sum + (file.additions ?? 0), 0);
+  const deletions = files.reduce((sum, file) => sum + (file.deletions ?? 0), 0);
+  return { ok: true, comparison: { files, summary: { files: files.length, additions, deletions } } };
+}
+async function pinRange(runner, cwd, range, signal) {
+  return resolveCompare(runner, cwd, range.base, range.head, signal);
+}
+async function collectCompare(runner, cwd, range, signal) {
+  const pinned = await pinRange(runner, cwd, range, signal);
+  if (!pinned.ok) return pinned;
+  const pinnedRange = { base: pinned.reading.base.hash, head: pinned.reading.head.hash };
+  const [commits, files] = await Promise.all([
+    collectCommits(runner, cwd, pinnedRange, signal),
+    collectFiles(runner, cwd, pinnedRange, signal)
+  ]);
+  if (!commits.ok) return commits;
+  if (!files.ok) return files;
+  return { ok: true, compare: { reading: pinned.reading, commits: commits.list, files: files.comparison } };
+}
+
+// src/host/compare/diff.ts
+var MAX_DIFF_BYTES = 1024 * 1024;
+var MAX_DIFF_LINES = 5e3;
+var CONTEXT_LINES = 3;
+function parseHunkHeader(line) {
+  const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/u.exec(line);
+  if (match === null) return null;
+  const heading = match[5] ?? "";
+  return {
+    oldStart: Number.parseInt(match[1] ?? "0", 10),
+    oldLines: Number.parseInt(match[2] ?? "1", 10),
+    newStart: Number.parseInt(match[3] ?? "0", 10),
+    newLines: Number.parseInt(match[4] ?? "1", 10),
+    ...heading === "" ? {} : { heading }
+  };
+}
+function splitLines(text) {
+  if (text === "") return [];
+  const trimmed = text.endsWith("\n") ? text.slice(0, -1) : text;
+  return trimmed.split("\n");
+}
+function parseHunks(text) {
+  const hunks = [];
+  let current = null;
+  const flush = () => {
+    if (current === null) return;
+    hunks.push({
+      oldStart: current.header.oldStart,
+      oldLines: current.header.oldLines,
+      newStart: current.header.newStart,
+      newLines: current.header.newLines,
+      ...current.header.heading === void 0 ? {} : { heading: current.header.heading },
+      lines: current.lines
+    });
+    current = null;
+  };
+  for (const raw of splitLines(text)) {
+    if (raw.startsWith("@@")) {
+      flush();
+      const header = parseHunkHeader(raw);
+      if (header === null) continue;
+      current = { header, lines: [], oldLine: header.oldStart, newLine: header.newStart };
+      continue;
+    }
+    if (current === null) continue;
+    if (raw.startsWith("\\")) continue;
+    const marker = raw.slice(0, 1);
+    const body = raw.slice(1);
+    if (marker === "+") {
+      current.lines.push({ kind: "add", oldLine: null, newLine: current.newLine, text: body });
+      current.newLine += 1;
+      continue;
+    }
+    if (marker === "-") {
+      current.lines.push({ kind: "del", oldLine: current.oldLine, newLine: null, text: body });
+      current.oldLine += 1;
+      continue;
+    }
+    current.lines.push({ kind: "context", oldLine: current.oldLine, newLine: current.newLine, text: body });
+    current.oldLine += 1;
+    current.newLine += 1;
+  }
+  flush();
+  return hunks;
+}
+async function readFromRevision(runner, cwd, rev, path, signal) {
+  const result = await runReadOnly(runner, ["cat-file", "-p", `${rev}:${path}`], { cwd, signal });
+  if (isRefused(result) || result.exitCode !== 0) return null;
+  return result.stdout;
+}
+async function sizeInRevision(runner, cwd, rev, path, signal) {
+  const result = await runReadOnly(runner, ["cat-file", "-s", `${rev}:${path}`], { cwd, signal });
+  if (isRefused(result) || result.exitCode !== 0) return null;
+  const bytes = Number.parseInt(result.stdout.trim(), 10);
+  return Number.isFinite(bytes) ? bytes : null;
+}
+function clampHunks(hunks) {
+  const kept = [];
+  let lines = 0;
+  for (const hunk of hunks) {
+    const room = MAX_DIFF_LINES - lines;
+    if (room <= 0) break;
+    if (hunk.lines.length <= room) {
+      kept.push(hunk);
+      lines += hunk.lines.length;
+      continue;
+    }
+    kept.push({ ...hunk, lines: hunk.lines.slice(0, room) });
+    lines += room;
+    break;
+  }
+  return kept;
+}
+async function collectFileDiff(runner, cwd, request, signal) {
+  if (request.path === "" || request.path.includes("\0")) return fail2("bad-request", "a file path is required");
+  const root = await repoRoot(runner, cwd, signal);
+  if (root === null) return fail2("not-a-repo", `${cwd} is not inside a git worktree`);
+  const pinned = await pinRange(runner, root, { base: request.base, head: request.head }, signal);
+  if (!pinned.ok) return pinned;
+  const files = await collectFiles(runner, root, { base: request.base, head: request.head }, signal);
+  if (!files.ok) return files;
+  const file = files.comparison.files.find((candidate) => candidate.path === request.path);
+  if (file === void 0) return fail2("bad-request", `${request.path} is not changed in this range`);
+  const mergeBase = pinned.reading.mergeBase.hash;
+  const head = pinned.reading.head.hash;
+  if (file.binary) {
+    const side = file.status === "deleted" ? mergeBase : head;
+    const bytes = await sizeInRevision(runner, root, side, file.path, signal);
+    if (bytes !== null && bytes > MAX_DIFF_BYTES) return fail2("too-large", `${file.path} is ${String(bytes)} bytes`);
+    return { ok: true, diff: { kind: "binary", path: file.path, bytes } };
+  }
+  if (file.status === "deleted") {
+    const text = await readFromRevision(runner, root, mergeBase, file.path, signal);
+    if (text === null) return fail2("unreadable", `${file.path} could not be read from the merge base`);
+    if (Buffer.byteLength(text, "utf8") > MAX_DIFF_BYTES) {
+      return fail2("too-large", `${file.path} is ${String(Buffer.byteLength(text, "utf8"))} bytes`);
+    }
+    const lines = splitLines(text);
+    if (lines.length > MAX_DIFF_LINES) return fail2("too-large", `${file.path} has ${String(lines.length)} lines`);
+    return { ok: true, diff: { kind: "deleted", path: file.path, lines } };
+  }
+  return collectTextDiff(runner, root, mergeBase, head, file.path, file.oldPath, signal);
+}
+async function collectTextDiff(runner, root, mergeBase, head, path, oldPath, signal) {
+  const paths = oldPath === void 0 ? ["--", path] : ["--", oldPath, path];
+  const result = await runReadOnly(
+    runner,
+    ["diff", "-M", `-U${String(CONTEXT_LINES)}`, "--no-ext-diff", "--no-textconv", mergeBase, head, ...paths],
+    { cwd: root, signal }
+  );
+  if (isRefused(result)) return fail2("bad-request", "a read-only command was refused");
+  if (result.exitCode !== 0) return fail2("unreadable", result.stderr.trim() || "git diff failed");
+  if (result.stdoutLossy) return fail2("too-large", `${path} exceeded the read budget`);
+  const text = result.stdout;
+  const hunks = parseHunks(text);
+  const lineCount = hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
+  const truncated = Buffer.byteLength(text, "utf8") > MAX_DIFF_BYTES || lineCount > MAX_DIFF_LINES;
+  const diff = { kind: "text", path, hunks: truncated ? clampHunks(hunks) : hunks, truncated };
+  return { ok: true, diff };
+}
+
 // src/host/detail.ts
 var SAFE_HASH = /^[0-9a-fA-F]{4,64}$/u;
 var META_FORMAT = "--format=%H%x00%P%x00%an%x00%at%x00%s%x00%b";
@@ -1716,6 +2201,11 @@ import { readFile } from "node:fs/promises";
 var DEFAULT_TIMEOUT_MS = 2e4;
 var DEFAULT_MAX_BYTES = 4 * 1024 * 1024;
 var SPILL_FACTOR = 16;
+var READ_ONLY_ENV = {
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_PAGER: "cat",
+  GIT_EXTERNAL_DIFF: ""
+};
 function assertArgv(args) {
   for (const arg of args) {
     if (typeof arg !== "string" || arg.includes("\0")) {
@@ -1749,9 +2239,7 @@ function createGitRunner(options) {
         const handle = options.subprocess.spawn({
           argv,
           cwd: runOptions.cwd ?? options.cwd,
-          // A network command in a repository without credentials must fail
-          // fast instead of waiting for a prompt that has no stdin to read.
-          env: { GIT_TERMINAL_PROMPT: "0" },
+          env: READ_ONLY_ENV,
           stdio: {
             stdin: runOptions.stdinData === void 0 ? "ignore" : { data: runOptions.stdinData },
             stdout: { collect: { maxBytes, spill: { maxBytes: spillMaxBytes } } },
@@ -1934,7 +2422,7 @@ var GIT_SERVICE = "gitExplorer";
 // src/host/query.ts
 var MAX_LIMIT = 5e3;
 var MAX_SKIP = 1e6;
-var LOG_FORMAT = "--pretty=format:%H|%P|%an|%at|%s";
+var LOG_FORMAT2 = "--pretty=format:%H|%P|%an|%at|%s";
 function clampInt(value, fallback, min, max) {
   if (value === void 0 || !Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, Math.trunc(value)));
@@ -1960,7 +2448,7 @@ async function collectQuery(options, request = {}, signal) {
   }
   const limit = clampInt(request.limit, options.defaultLimit, 1, MAX_LIMIT);
   const skip = clampInt(request.skip, 0, 0, MAX_SKIP);
-  const argv = ["log", "--topo-order", "--parents", LOG_FORMAT, `--max-count=${limit + 1}`];
+  const argv = ["log", "--no-show-signature", "--topo-order", "--parents", LOG_FORMAT2, `--max-count=${limit + 1}`];
   if (skip > 0) argv.push(`--skip=${skip}`);
   const search = cleanFilter(request.search);
   if (search !== void 0) argv.push("-F", `--grep=${search}`);
@@ -2035,7 +2523,7 @@ async function resolveRevision(options, cwd, spec, signal) {
   }
   return { revision };
 }
-function splitLines(text) {
+function splitLines2(text) {
   if (text === "") return [];
   const lines = text.split("\n");
   if (lines.at(-1) === "") lines.pop();
@@ -2140,14 +2628,14 @@ async function collectShow(options, request, signal) {
   }
   return {
     ok: true,
-    page: pageOf(path, revisionResult.revision, source, bytes, false, splitLines(text), offset, limit)
+    page: pageOf(path, revisionResult.revision, source, bytes, false, splitLines2(text), offset, limit)
   };
 }
 
 // src/host/snapshot.ts
 var MAX_SNAPSHOT_COMMITS = 5e3;
 var REF_FORMAT2 = "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(*objectname)";
-var LOG_FORMAT2 = "--pretty=format:%H|%P|%an|%at|%s";
+var LOG_FORMAT3 = "--pretty=format:%H|%P|%an|%at|%s";
 function emptySnapshot(root) {
   return {
     root,
@@ -2245,7 +2733,7 @@ async function collectSnapshot(options, request = {}, signal) {
     options.runner.run(["remote", "-v"], { cwd: root, signal })
   ];
   const historyCommands = unborn ? null : [
-    options.runner.run(["log", "--all", "--topo-order", "--parents", LOG_FORMAT2, `--max-count=${maxCommits}`], {
+    options.runner.run(["log", "--no-show-signature", "--all", "--topo-order", "--parents", LOG_FORMAT3, `--max-count=${maxCommits}`], {
       cwd: root,
       signal
     }),
@@ -2324,8 +2812,8 @@ function requestSessionId(request) {
   const value = request?.sessionId;
   return typeof value === "string" && value !== "" ? value : null;
 }
-var _switchBranch_dec, _branches_dec, _run_dec, _show_dec, _commit_dec, _query_dec, _snapshot_dec, _a, _init;
-var GitExplorerService = class extends (_a = TypertRemoteService, _snapshot_dec = [Remote("snapshot")], _query_dec = [Remote("query")], _commit_dec = [Remote("commit")], _show_dec = [Remote("show")], _run_dec = [Remote("run")], _branches_dec = [Remote("branches")], _switchBranch_dec = [Remote("switchBranch")], _a) {
+var _compareDiff_dec, _compare_dec, _refs_dec, _switchBranch_dec, _branches_dec, _run_dec, _show_dec, _commit_dec, _query_dec, _snapshot_dec, _a, _init;
+var GitExplorerService = class extends (_a = TypertRemoteService, _snapshot_dec = [Remote("snapshot")], _query_dec = [Remote("query")], _commit_dec = [Remote("commit")], _show_dec = [Remote("show")], _run_dec = [Remote("run")], _branches_dec = [Remote("branches")], _switchBranch_dec = [Remote("switchBranch")], _refs_dec = [Remote("refs")], _compare_dec = [Remote("compare")], _compareDiff_dec = [Remote("compareDiff")], _a) {
   constructor(ctx, config) {
     super(ctx, GIT_SERVICE);
     __runInitializers(_init, 5, this);
@@ -2444,6 +2932,32 @@ var GitExplorerService = class extends (_a = TypertRemoteService, _snapshot_dec 
       return fail("internal", messageOf(error));
     }
   }
+  async refs(request, signal) {
+    const cwd = await this.baseDirectory(request.sessionId, request.cwd);
+    try {
+      return await readRefs(this.runnerFor(cwd), cwd, signal);
+    } catch (error) {
+      return fail2("internal", messageOf(error));
+    }
+  }
+  async compare(request, signal) {
+    const cwd = await this.baseDirectory(request.sessionId, request.cwd);
+    try {
+      return await collectCompare(this.runnerFor(cwd), cwd, { base: request.base, head: request.head }, signal);
+    } catch (error) {
+      return fail2("internal", messageOf(error));
+    }
+  }
+  async compareDiff(request, signal) {
+    const cwd = await this.baseDirectory(request.sessionId, request.cwd);
+    const path = safeRelativePath(request.path);
+    if (path === void 0) return fail2("bad-request", `${request.path} is not a repository-relative path`);
+    try {
+      return await collectFileDiff(this.runnerFor(cwd), cwd, { base: request.base, head: request.head, path }, signal);
+    } catch (error) {
+      return fail2("internal", messageOf(error));
+    }
+  }
 };
 _init = __decoratorStart(_a);
 __decorateElement(_init, 1, "snapshot", _snapshot_dec, GitExplorerService);
@@ -2453,6 +2967,9 @@ __decorateElement(_init, 1, "show", _show_dec, GitExplorerService);
 __decorateElement(_init, 1, "run", _run_dec, GitExplorerService);
 __decorateElement(_init, 1, "branches", _branches_dec, GitExplorerService);
 __decorateElement(_init, 1, "switchBranch", _switchBranch_dec, GitExplorerService);
+__decorateElement(_init, 1, "refs", _refs_dec, GitExplorerService);
+__decorateElement(_init, 1, "compare", _compare_dec, GitExplorerService);
+__decorateElement(_init, 1, "compareDiff", _compareDiff_dec, GitExplorerService);
 __decoratorMetadata(_init, GitExplorerService);
 __publicField(GitExplorerService, "inject", inject);
 __publicField(GitExplorerService, "Config", Schema.object({

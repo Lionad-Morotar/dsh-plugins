@@ -12,7 +12,7 @@
 **次要：**
 - CSS——`packages/dsh-client-ui-skin-ascii-rest/src/client/styles.ts`（内联字符串）与 `vendor/lil-gui.css`（以 text loader 打进 gui 分块）；文件面板、评审、测试看板等包的样式同样以内联字符串随客户端分包走
 - JSON——`skin.json`（皮肤管理器清单）、14 个包的 `locale/{zh,en}.json`（实测 28 个文件，市场条目那几份只含 `meta.title` 与 `meta.description`）、`packages/dsh-slash-commands/dsh-plugin.json`（TUI 准入清单，manifestVersion `0.15`）
-- YAML——29 份 `packages/*/cordis.patch.yml`（每条一个 `insert` Loader row，实测 29 条；row 的 `name` 是包名，`id` 是短形，多数为去掉 `dsh-` 前缀的包名，例外是 `ui-skin-ascii-rest`（皮肤）与 `core`（工作台核心））与 `market/awesome/*.yml`（社区目录条目，单引号标量、`description` 分 `en`/`zh` 两行）
+- YAML——30 份 `packages/*/cordis.patch.yml`（每条一个 `insert` Loader row，实测 31 条；row 的 `name` 是包名，`id` 是短形，多数为去掉 `dsh-` 前缀的包名，例外是 `ui-skin-ascii-rest`（皮肤）与 `core`（工作台核心））与 `market/awesome/*.yml`（社区目录条目，单引号标量、`description` 分 `en`/`zh` 两行）
 
 ## 运行时
 
@@ -20,7 +20,7 @@
 - Node.js v24.15.0（本机 shell 实测）跑开发、构建与测试；DSH 桌面运行时实测 0.2.2-rc.5（`node scripts/check-market-manifest.mjs` 的输出 `runtime: desktop runtime 0.2.2-rc.5 (asar)`），全局 CLI `dsh --version` 仍是 0.2.1-rc.5。29 个发行包的宿主半 `lib/index.js` 由 Node 以 ESM 直接导入；6 个内部源码包（`ascii-rest-scenes`、`dsh-fs-address`、`dsh-preview-viewers`、`dsh-resize`、`dsh-text-highlight`、`dsh-text-languages`）`exports` 直指 `src/`，只在构建期被消费包打进各自的 chunk
 - 客户端半边跑在 DSH Web/desktop 的浏览器环境，构建目标 ES2022：27 个包在 `package.json` 里声明 `dsh.client.platform: "web"`，产物是 esbuild 打的 browser bundle 再套 `__ModuleLoader__` 工厂。宿主-only 的两个包不声明该字段：`dsh-repo-harness`（reflog 监视与 steer）与 `dsh-wakeup`（HTTP 唤醒路由）
 - `packages/dsh-slash-commands` 仍是双半边包：宿主半跑在 DSH 进程内（Node），三端共用 `/rename`；`/copy` 只在终端组合里注册，运行期用 `node:child_process` 拉起本地剪贴板工具并用 `process.stdout.write` 发 OSC 52；客户端半边跑浏览器（`/resume`、顿号折叠、有界剪贴板包装）
-- 长活进程与子进程面按包分散：`dsh-repo-tasks` 以 detached 子进程托管 package.json 脚本，`dsh-testboard` 用 subprocess 跑 vitest，`dsh-term-dock` 持有 PTY shell，七个包以 argv 数组调 `git`（`dsh-fs-explorer`、`dsh-git-explorer`、`dsh-pr-explorer`、`dsh-pr-review`、`dsh-repo-harness`、`dsh-review-map`、`dsh-term-dock`），不拼 shell
+- 长活进程与子进程面按包分散：`dsh-repo-tasks` 以 detached 子进程托管 package.json 脚本，`dsh-testboard` 用 subprocess 跑 vitest，`dsh-term-dock` 持有 PTY shell，六个包以 argv 数组调 `git`（`dsh-fs-explorer`、`dsh-git-explorer`、`dsh-pr-review`、`dsh-repo-harness`、`dsh-review-map`、`dsh-term-dock`），不拼 shell
 - 构建期另需 Node 读取 `ascii.rest` 的 git 依赖（见「平台要求」）
 
 **包管理器：**
@@ -38,7 +38,7 @@
 - 架构图：`dsh-arch` 用 `@likec4/language-services` ^1.60.0 在宿主进程内布局、`bundle-require` ^5.0.0 加载 `.c4`、`zod` ^4.4.3 校验
 - 终端：`@xterm/xterm` ^6.0.0 与 `@xterm/addon-fit` ^0.11.0（`dsh-term-dock` 的 devDependency，运行时在懒 chunk 里）
 - ascii.rest（`github:bas3line/ascii#c556be4284a97599f78197c09ba744ad11c0145e`，git 依赖钉 commit，包版本 0.4.0，34 个场景）——场景图形上游，`packages/ascii-rest-scenes` 与 `packages/dsh-client-ui-skin-ascii-rest` 直接依赖；`lil-gui` ^0.21.0 是皮肤包的调参面板，独立分块 `lib/client.gui.js`
-- 其余第三方依赖面收得很窄：`dsh-testboard` 只要 `yaml` 2.9.1，`dsh-wakeup`、`dsh-repo-tasks`、`dsh-pr-explorer`、`dsh-review-map`、`dsh-workspace-open-local` 零三方运行时依赖
+- 其余第三方依赖面收得很窄：`dsh-testboard` 只要 `yaml` 2.9.1，`dsh-wakeup`、`dsh-repo-tasks`、`dsh-review-map`、`dsh-workspace-open-local` 零三方运行时依赖
 
 **测试：**
 - vitest ^3.2.0（根 devDependencies 一份，另 32 个包各自声明）——每包 `vitest run`，根 `pnpm test` 即 `pnpm -r test`。实测 583 个 `*.test.ts(x)` 文件（`git ls-tree -r HEAD packages/ | grep -E '\.test\.(ts|tsx)$'` 计数）：`dsh-fs-explorer` 95、`dsh-better` 62、`dsh-git-explorer` 60、`dsh-review-map` 27、`dsh-testboard` 26、`dsh-command-panel` 25、`dsh-arch` 25、`dsh-pr-review` 22、`dsh-fs-markdown` 22、`dsh-term-dock` 21、`dsh-slash-commands` 21、`dsh-preview-viewers` 20，其余包 2–18 个
@@ -59,7 +59,7 @@
 **关键：**
 - `ascii.rest@github:bas3line/ascii#c556be4`——场景代码与 meta 的唯一来源；升级流程见根 `README.md`（换 sha → `pnpm --filter ascii-rest-scenes run build:catalog` → `pnpm build && pnpm test`）
 - `ascii-rest-scenes`（`workspace:*`）——皮肤包纯逻辑层，皮肤包 tsconfig `paths` 直指其源码
-- 内部 `workspace:*` 依赖实测 28 条边，构成六条共享源码包 + 一个服务包的分发网：`dsh-workbench-core` 7 个消费方（`dsh-arch`、`dsh-fs-explorer`、`dsh-git-explorer`、`dsh-pr-explorer`、`dsh-pr-review`、`dsh-review-map`、`dsh-term-dock`）、`dsh-resize` 6 个（`dsh-fs-explorer`、`dsh-fs-markdown`、`dsh-git-explorer`、`dsh-pr-review`、`dsh-term-dock`、`dsh-testboard`）、`dsh-text-languages` 5 个、`dsh-preview-viewers` 3 个、`dsh-text-highlight` 3 个、`dsh-fs-address` 2 个、`dsh-fs-explorer` 1 个（`dsh-command-panel`）、`ascii-rest-scenes` 1 个（皮肤包）
+- 内部 `workspace:*` 依赖实测 27 条边，构成六条共享源码包 + 一个服务包的分发网：`dsh-workbench-core` 6 个消费方（`dsh-arch`、`dsh-fs-explorer`、`dsh-git-explorer`、`dsh-pr-review`、`dsh-review-map`、`dsh-term-dock`）、`dsh-resize` 6 个（`dsh-fs-explorer`、`dsh-fs-markdown`、`dsh-git-explorer`、`dsh-pr-review`、`dsh-term-dock`、`dsh-testboard`）、`dsh-text-languages` 5 个、`dsh-preview-viewers` 3 个、`dsh-text-highlight` 3 个、`dsh-fs-address` 2 个、`dsh-fs-explorer` 1 个（`dsh-command-panel`）、`ascii-rest-scenes` 1 个（皮肤包）
 - `@deepseek-ai/cordis`（^4.0.1）与 `@deepseek-ai/dsh`——部分包把它们写成 optional peerDependencies；当前 28 个包声明 `engines.dsh`（另有 7 个不声明），地板分五档：18 个 `>=0.2.1-rc.3`、4 个 `>=0.2.0-rc.2`、3 个 `>=0.2.2-rc.1`、2 个 `>=0.2.2-rc.2`、1 个 `>=0.2.2-rc.3`（`dsh-chat-search`），上限统一 `<0.3.0-0`。这些包都刻意不 import 宿主类型，契约手写在 `src/shared.ts` 与各 `src/host/*.ts` 的结构类型里
 - `packages/dsh-slash-commands` 不声明任何 peerDependency：宿主面（`commands`、`sessionTitle`、`tuiPluginHost`、`tuiToast`、`logger`）全部以 `src/command.ts` / `src/rename-command.ts` 内的 `HostContextLike`、`RenameContextLike` 等结构类型描述；客户端半边的宿主面（`commandUi`、`sessions`、`workspaces`、`uiWorkspace`）同样手写成 `src/client/resume-command.ts` 的 `ResumeWiringContext` 等结构类型
 
