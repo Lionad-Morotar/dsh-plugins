@@ -32,6 +32,7 @@ const password = randomBytes(12).toString("hex");
  */
 const SEED_SQL = `
 create extension if not exists vector;
+create extension if not exists pg_stat_statements;
 
 create table sandbox_parent (
   id integer primary key,
@@ -84,6 +85,39 @@ create type sandbox_pair as (x integer, y integer);
 create schema drizzle;
 create table drizzle.marker (id integer primary key);
 create role sandbox_role;
+
+-- The performance suite needs real statistics and a login that cannot read
+-- other roles' texts. The fixture is small enough to plan deterministically but
+-- large enough that ANALYZE records real timings; the second schema holds a
+-- same-named table so copying search_path onto the dedicated connection is
+-- observable (the plan must scan ten rows, not five hundred).
+create table perf_fixture (id integer primary key, flag boolean not null, note text);
+insert into perf_fixture
+  select g, g % 2 = 0, 'note ' || g from generate_series(1, 500) as g;
+analyze perf_fixture;
+
+create schema perf_schema;
+create table perf_schema.perf_fixture (id integer primary key, flag boolean not null, note text);
+insert into perf_schema.perf_fixture
+  select g, g % 2 = 0, 'shadow ' || g from generate_series(1, 10) as g;
+analyze perf_schema.perf_fixture;
+
+create role sandbox_limited login password '${password}' nosuperuser;
+grant connect on database sandbox to sandbox_limited;
+grant usage on schema public to sandbox_limited;
+grant select on perf_fixture to sandbox_limited;
+grant usage on schema perf_schema to sandbox_limited;
+grant select on perf_schema.perf_fixture to sandbox_limited;
+grant select on pg_stat_statements to sandbox_limited;
+
+-- Reset after the setup work so the statistics the suite reads are the fixture
+-- queries, then run them a few times each to make calls > 1 observable.
+select pg_stat_statements_reset();
+select count(*) from perf_fixture;
+select count(*) from perf_fixture;
+select count(*) from perf_fixture where flag;
+select count(*) from perf_fixture where flag;
+select count(*) from perf_fixture where flag;
 `;
 
 function docker(args, options = {}) {
@@ -98,15 +132,24 @@ function cleanup() {
   }
 }
 
-/** Wait until the server answers, or fail with the last container log lines. */
+/**
+ * Wait until the server answers, or fail with the last container log lines.
+ *
+ * Two consecutive answers are required: the image's entrypoint runs a temporary
+ * server while it initialises the cluster and stops it again, so a single
+ * success can land in that window and the next `psql` meets "the database system
+ * is shutting down".
+ */
 function waitReady(deadlineMs = 60_000) {
   const startedAt = Date.now();
+  let streak = 0;
   while (Date.now() - startedAt < deadlineMs) {
     const probe = spawnSync("docker", ["exec", container, "pg_isready", "-U", "sandbox", "-d", "sandbox"], {
       encoding: "utf8",
     });
-    if (probe.status === 0) return;
-    spawnSync("sleep", ["1"]);
+    streak = probe.status === 0 ? streak + 1 : 0;
+    if (streak >= 2) return;
+    spawnSync("sleep", ["2"]);
   }
   const logs = (() => {
     try {

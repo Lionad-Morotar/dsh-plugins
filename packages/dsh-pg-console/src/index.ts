@@ -26,6 +26,8 @@ import type { Context } from "@deepseek-ai/cordis";
 import { readEnvCandidates, resolveEnvReference } from "./host/env.ts";
 import { createIntrospectService } from "./host/introspect.ts";
 import { createExecutionService } from "./host/execute.ts";
+import { createHistoryRecorder } from "./host/history-recorder.ts";
+import { createPerfService } from "./host/perf.ts";
 import { listDatabases, probeConnection } from "./host/pg.ts";
 import { createPoolRegistry } from "./host/pool.ts";
 import { createRegistryService } from "./host/registry.ts";
@@ -196,9 +198,20 @@ export function apply(ctx: Context): void {
         },
       });
 
+      const history = createHistoryRecorder({ store: opened.store });
+      const perf = createPerfService({
+        registry,
+        pools,
+        sessions: sqlSessions,
+        sessionDefaults: entryId => sessionService.defaults(entryId),
+        workspaceOf: sessionId => sessionWorkspace(sessionId, sessions, persistence),
+        history,
+      });
+
       const deps: PgConsoleRouteDeps = {
         registry,
         introspect: createIntrospectService({ registry }),
+        perf,
         session: sessionService,
         envCandidates: readEnvCandidates,
         resolveEnv: resolveEnvReference,
@@ -207,9 +220,14 @@ export function apply(ctx: Context): void {
         execute: request => execution.execute(request),
         fetch: request => execution.fetch(request),
         cell: request => execution.cell(request),
-        cancel: request => execution.cancel(request),
+        // The cancel ledger is shared: an execution id belongs to whichever
+        // surface is running it, and the client only knows the id.
+        cancel: async request => {
+          const answer = await execution.cancel(request);
+          return answer.accepted ? answer : await perf.cancel(request.executionId);
+        },
         release: request => execution.release(request),
-        executionExists: executionId => execution.executionExists(executionId),
+        executionExists: executionId => execution.executionExists(executionId) || perf.executionExists(executionId),
         version: HOST_VERSION,
       };
 

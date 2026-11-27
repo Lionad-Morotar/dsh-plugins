@@ -36,9 +36,12 @@ afterEach(() => {
 
 const Repl = () => createElement("div", { "data-testid": "fake-repl" });
 const Editor = () => createElement("div", { "data-testid": "fake-editor" });
+const Perf = () => createElement("div", { "data-testid": "fake-perf" });
 
-async function mount(options: { readonly failEditor?: boolean } = {}): Promise<{ replLoads: number; editorLoads: number }> {
-  const counts = { replLoads: 0, editorLoads: 0 };
+async function mount(
+  options: { readonly failEditor?: boolean; readonly failPerf?: boolean } = {},
+): Promise<{ replLoads: number; editorLoads: number; perfLoads: number }> {
+  const counts = { replLoads: 0, editorLoads: 0, perfLoads: 0 };
   const View = createPgConsoleView({
     getLocale: () => "zh",
     probe: async () => ({ status: "ready", version: "0.1.0" }),
@@ -51,6 +54,11 @@ async function mount(options: { readonly failEditor?: boolean } = {}): Promise<{
       counts.editorLoads += 1;
       if (options.failEditor === true) throw new Error("editor chunk 404");
       return { Editor };
+    },
+    loadPerf: async () => {
+      counts.perfLoads += 1;
+      if (options.failPerf === true) throw new Error("perf chunk 404");
+      return { Perf };
     },
   });
   await act(async () => {
@@ -86,7 +94,7 @@ async function clickTab(id: string): Promise<void> {
 describe("console tab bar", () => {
   it("offers every panel in order, including the REPL button the merge dropped", async () => {
     await mount();
-    expect(tabs()).toEqual(["overview", "schema", "repl", "editor"]);
+    expect(tabs()).toEqual(["overview", "schema", "repl", "editor", "perf"]);
     const selected = [...container.querySelectorAll<HTMLButtonElement>("[data-pgc-view-tab]")].filter(
       tab => tab.getAttribute("aria-selected") === "true",
     );
@@ -115,5 +123,14 @@ describe("console tab bar", () => {
     expect(container.textContent).toContain("编辑器分块没有加载成功");
     expect(container.textContent).toContain("editor chunk 404");
     expect(container.querySelector("[data-pgc-action='reload-editor']")).not.toBeNull();
+  });
+
+  it("names the performance chunk when that chunk is the one that failed", async () => {
+    await mount({ failPerf: true });
+    await clickTab("perf");
+    expect(container.textContent).toContain("性能分块没有加载成功");
+    expect(container.textContent).not.toContain("编辑器分块没有加载成功");
+    expect(container.textContent).toContain("perf chunk 404");
+    expect(container.querySelector("[data-pgc-action='reload-perf']")).not.toBeNull();
   });
 });

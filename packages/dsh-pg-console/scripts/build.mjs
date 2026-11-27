@@ -56,10 +56,12 @@ const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-
  * creeps in. The session bar added its copy dictionary entries to every boot
  * (the dictionary is shared by all panels, and splitting it per chunk would
  * make the translator locale-dependent in a way the host does not model), so
- * the ceiling moved to 96 KiB. The final ceiling is re-pinned in the wrap-up
- * slice, when every tab's weight is known.
+ * the ceiling moved to 96 KiB. The performance panel added its tab, its copy
+ * and its stylesheet (every panel's CSS is inlined into the boot bundle), so
+ * the temporary ceiling is 112 KiB. The final ceiling is re-pinned in the
+ * wrap-up slice, when every tab's weight is known.
  */
-const CLIENT_MAX_BYTES = 96 * 1024;
+const CLIENT_MAX_BYTES = 112 * 1024;
 
 /**
  * The REPL chunk's name and budget.
@@ -97,6 +99,20 @@ const EDITOR_MAX_BYTES = 480 * 1024;
 
 /** The literal the editor chunk must carry, and the boot bundle must not. */
 const EDITOR_MARKER = "data-pgc-editor-cm";
+
+/**
+ * The performance chunk's name and budget.
+ *
+ * The statistics table and the plan treemap are fetched on the first click that
+ * opens the panel; neither is on the boot path. The ceiling is measured from
+ * the shipped artifact plus a small margin; the wrap-up slice re-pins every
+ * chunk against the full tab set.
+ */
+const PERF_CHUNK = "client.perf.js";
+const PERF_MAX_BYTES = 96 * 1024;
+
+/** The literal the perf chunk must carry, and the boot bundle must not. */
+const PERF_MARKER = "data-pgc-perf";
 
 /**
  * Literals that must survive bundling.
@@ -213,6 +229,9 @@ function assertClientHalf(clientText) {
   if (clientText.includes(SESSION_MARKER)) {
     throw new Error("lib/client.js contains the session bar; it belongs with the REPL chunk");
   }
+  if (clientText.includes(PERF_MARKER)) {
+    throw new Error("lib/client.js contains the performance panel; that work belongs in its lazy chunk");
+  }
 }
 
 /**
@@ -250,6 +269,21 @@ function assertEditorChunk(chunkText) {
   const bytes = Buffer.byteLength(chunkText);
   if (bytes > EDITOR_MAX_BYTES) {
     throw new Error(`lib/${EDITOR_CHUNK} is ${bytes}B (> ${EDITOR_MAX_BYTES}B); the editor chunk blew its budget`);
+  }
+}
+
+/**
+ * Assert the perf chunk is the panel and fits its own budget.
+ * @param chunkText - built chunk, wrapper included.
+ * @throws when the marker is missing or the chunk is over budget.
+ */
+function assertPerfChunk(chunkText) {
+  if (!chunkText.includes(PERF_MARKER)) {
+    throw new Error(`lib/${PERF_CHUNK} lost ${PERF_MARKER}; the fetched chunk would not be the performance panel`);
+  }
+  const bytes = Buffer.byteLength(chunkText);
+  if (bytes > PERF_MAX_BYTES) {
+    throw new Error(`lib/${PERF_CHUNK} is ${bytes}B (> ${PERF_MAX_BYTES}B); the performance chunk blew its budget`);
   }
 }
 
@@ -320,7 +354,15 @@ async function main(checkOnly) {
   await emit(EDITOR_CHUNK, editorText);
   assertEditorChunk(editorText);
 
-  const written = ["index.js", "client.js", REPL_CHUNK, EDITOR_CHUNK];
+  const perf = await bundle(join(packageRoot, "src", "client", "perf", "chunk.ts"), "cjs", {
+    external: CLIENT_EXTERNALS,
+    minify: true,
+  });
+  const perfText = wrap(manifest.name, perf, { chunk: PERF_CHUNK });
+  await emit(PERF_CHUNK, perfText);
+  assertPerfChunk(perfText);
+
+  const written = ["index.js", "client.js", REPL_CHUNK, EDITOR_CHUNK, PERF_CHUNK];
 
   if (checkOnly) {
     const stale = [];

@@ -57,6 +57,14 @@ export interface SessionService {
   close(sqlSessionId: string): Promise<SqlSessionCloseResponse>;
   readConfig(entryId: string): Promise<SessionConfigResponse | DomainErrorResponse>;
   saveConfig(entryId: string, gucs: GucMap): Promise<SessionConfigSaveResponse | DomainErrorResponse>;
+  /**
+   * The sparse defaults that apply to one entry right now.
+   *
+   * Read-only and side-effect free: the explain envelope copies these onto its
+   * dedicated connection when there is no live session to read effective values
+   * from. An unknown entry answers `{}` rather than throwing.
+   */
+  defaults(entryId: string): Promise<GucMap>;
 }
 
 /** What the service needs from the host half. */
@@ -219,6 +227,11 @@ export function createSessionService(deps: SessionServiceDeps): SessionService {
 
   return {
     openFor,
+
+    async defaults(entryId) {
+      const entry = await registry.entryRecord(entryId);
+      return entry === undefined ? {} : defaultsFor(entry);
+    },
 
     async open(request) {
       const lease = await leaseOf(request.entryId);

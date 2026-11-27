@@ -113,6 +113,44 @@ export const sessionConfigSchema = z.object({
 /** One entry's persisted defaults. */
 export type SessionConfigRecord = z.infer<typeof sessionConfigSchema>;
 
+/**
+ * One recorded run, as ticket 09 §3 pins it.
+ *
+ * `startedAt` is epoch milliseconds: the wire shape pins the field name but not
+ * the encoding, and milliseconds keep it subtractable with `durationMs` without
+ * a parsing step in the panel. Result rows and parameter values are never
+ * recorded; a parameterized run keeps its `sql` text with `$n` placeholders and
+ * is flagged so the history panel never offers to re-run it.
+ */
+export const historyItemSchema = z.object({
+  id: z.string(),
+  startedAt: z.number(),
+  durationMs: z.number(),
+  sql: z.string(),
+  statementCount: z.number().int().optional(),
+  source: z.enum(["repl", "editor", "data-read", "data-write", "perf"]),
+  status: z.enum(["ok", "error", "canceled"]),
+  sqlState: z.string().optional(),
+  errorMessage: z.string().optional(),
+  rowCount: z.number().int().nullable().optional(),
+  resultTruncated: z.boolean().optional(),
+  parameterized: z.boolean().optional(),
+  workspace: z.string().optional(),
+  sqlTruncated: z.object({ originalBytes: z.number().int() }).optional(),
+});
+
+/** One recorded run. */
+export type HistoryItemRecord = z.infer<typeof historyItemSchema>;
+
+/** One entry's history ring, newest first. */
+export const historyRecordSchema = z.object({
+  version: z.literal(1),
+  items: z.array(historyItemSchema),
+});
+
+/** One entry's persisted history. */
+export type HistoryRecord = z.infer<typeof historyRecordSchema>;
+
 /** Both directions assignable, so each schema and its record type cannot drift apart silently. */
 type MirrorOf<T, U> = [T] extends [U] ? ([U] extends [T] ? unknown : never) : never;
 const _instanceMirrors: MirrorOf<z.infer<typeof instanceSchema>, InstanceRecord> = undefined;
@@ -123,12 +161,12 @@ void _entryMirrors;
 /**
  * Domain declaration handed to `storageDomain.open()`.
  *
- * `session_config` now carries its real schema: the session slice owns that
- * record's shape, and the host re-parses every stored record at open, so a
- * strict schema is what turns a malformed record into a quarantined one instead
- * of a crash on the first read (see the storage-domain table contract).
- * `history` stays tolerant until its slice lands; a schema now would quarantine
- * records the history writer legitimately wrote later.
+ * Both `session_config` and `history` now carry their real schemas. The host
+ * re-parses every stored record at open, so a strict schema is what turns a
+ * malformed record into a quarantined one instead of a crash on the first read
+ * (see the storage-domain table contract). The history shape is ticket 09's
+ * locked field set; the perf slice is its first writer, and the history slice
+ * owns the read/delete endpoints that consume the same record.
  */
 export const PG_CONSOLE_DOMAIN_SPEC = {
   name: PG_CONSOLE_DOMAIN_NAME,
@@ -138,7 +176,7 @@ export const PG_CONSOLE_DOMAIN_SPEC = {
     [INSTANCE_TABLE]: { valueSchema: instanceSchema },
     [ENTRY_TABLE]: { valueSchema: entrySchema },
     [BINDING_TABLE]: { valueSchema: bindingSchema },
-    [HISTORY_TABLE]: { valueSchema: z.unknown() },
+    [HISTORY_TABLE]: { valueSchema: historyRecordSchema },
     [SESSION_CONFIG_TABLE]: { valueSchema: sessionConfigSchema },
   },
 } as const;
@@ -171,6 +209,9 @@ export interface RegistryStore {
   deleteEntry(id: string): Promise<void>;
   putBinding(workspacePath: string, entryId: string): Promise<void>;
   deleteBinding(workspacePath: string): Promise<void>;
+  /** One entry's history ring; undefined when it has none (or the record is bad). */
+  loadHistory(entryId: string): Promise<HistoryRecord | undefined>;
+  putHistory(entryId: string, record: HistoryRecord): Promise<void>;
   /** How many history records one entry holds (0 when there is no record). */
   countHistory(entryId: string): Promise<number>;
   deleteHistory(entryId: string): Promise<void>;
@@ -226,6 +267,21 @@ function sessionConfigCount(record: unknown): number {
 export function parseSessionConfigRecord(value: unknown): SessionConfigRecord | undefined {
   if (value === undefined || value === null) return undefined;
   const parsed = sessionConfigSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * Read one stored history ring the tolerant way.
+ *
+ * The same rule as session defaults: a hand-edited `~/.data` document must not
+ * take the registry down. A bad ring reads as "no history"; the writer will
+ * start a fresh one on the next run.
+ * @param value - whatever the tier returned.
+ * @returns the parsed ring, or undefined.
+ */
+export function parseHistoryRecord(value: unknown): HistoryRecord | undefined {
+  if (value === undefined || value === null) return undefined;
+  const parsed = historyRecordSchema.safeParse(value);
   return parsed.success ? parsed.data : undefined;
 }
 
@@ -315,6 +371,14 @@ function createDocumentStore(
     async deleteBinding(workspacePath) {
       await mutate(document => {
         delete document.bindings[workspacePath];
+      });
+    },
+    async loadHistory(entryId) {
+      return parseHistoryRecord((await load()).history[entryId]);
+    },
+    async putHistory(entryId, record) {
+      await mutate(document => {
+        document.history[entryId] = record;
       });
     },
     async countHistory(entryId) {
@@ -520,6 +584,12 @@ export async function openDomainStore(storageDomain: StorageDomainFace): Promise
         bindings.delete(workspacePath);
         await bindingTable.delete(workspacePath);
       });
+    },
+    async loadHistory(entryId) {
+      return parseHistoryRecord(historyTable.get(entryId));
+    },
+    async putHistory(entryId, record) {
+      await historyTable.put(entryId, record);
     },
     async countHistory(entryId) {
       return historyCount(historyTable.get(entryId));

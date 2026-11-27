@@ -3,18 +3,19 @@
 DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台」标签页，浏览结构、
 跑只读查询、看结果。
 
-当前是第六片（SQL 会话与配置面板）：在前五片的标签页、连接注册表、结构树、REPL 执行链与
-查询编辑器之上，补上执行一直暗含的另一半——执行跑在一条有身份、有事务态、有会话默认的钉住
-连接上。REPL 编辑器上方多出会话条：八项白名单 GUC 可显式保存（`set_config` / `SET ROLE`
-应用，列表 GUC 保留逗号语义），控制台 `SET` 只影响运行态；会话默认应用失败即阻断执行
-（fail-closed），只读条目在取连接前拒绝改读写模式的六形与 `RESET ALL`，事务态 I/T/E 与忙碌态
-在会话条上如实呈现。查询历史、数据网格与其余功能页由后续切片补上。
+当前是第十二片（性能与执行计划）：在连接注册表、结构树、REPL 执行链、查询编辑器与 SQL 会话
+面板之上，补上回答「为什么慢」的两面。一是 `pg_stat_statements` 宽表，按总耗时、平均耗时、
+调用次数或行数排序（排序由服务端做），bigint 计数保持十进制字符串并右对齐，扩展未安装、
+模块未预加载、当前角色读不到他人查询文本三种情况各有说明。二是 `EXPLAIN` 计划：表单可带
+`ANALYZE` 与八个选项，计划树按 squarified treemap 画出，面积在时间与成本两种权重间切换，
+悬停给出 `Actual Total Time × Actual Loops` 与自身耗时；原始计划 JSON 折叠可查。查询历史、
+数据网格与其余功能页由后续切片补上。
 
 ## 现在能看到什么
 
 - 会话顶栏多一个「PG 控制台」标签（`conversation.view`，order 150，排在工作台既有视图之后）。
-- 标签页内分「概览 / 结构 / REPL / 编辑器」四页。REPL 与编辑器面板本身是懒分块
-  （`client.repl.js` / `client.editor.js`），第一次点开才取，启动包不为它们付费。
+- 标签页内分「概览 / 结构 / REPL / 编辑器 / 性能」五页。REPL、编辑器与性能面板本身是懒分块
+  （`client.repl.js` / `client.editor.js` / `client.perf.js`），第一次点开才取，启动包不为它们付费。
 - REPL 的编辑器上方是 SQL 会话条：状态与后端进程、八项白名单默认值（只列白名单，没有
   改只读模式的行）、当前运行态、保存/清除/打开/刷新/关闭。执行过一次查询后会话条自动接上
   那条钉住的连接并显示事务态；降级会话会指名是哪个默认没应用上。
@@ -64,6 +65,21 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
     再刷新，版本变化、树跟着更新。
   - DDL 预览标注来源（目录函数 / 目录重建）。聚合与窗口函数、以及基础类型没有可生成的
     SQL 定义时，面板明说原因，不假装成功；同名约束/触发器/重载会列出候选供选择。
+- 「性能」面板（`client.perf.js`，第五个标签）：
+  - 上半是 `pg_stat_statements` 宽表：查询文本、总耗时、调用次数、平均耗时、行数。四个
+    数值列都可点排序（`total_exec_time` / `mean_exec_time` / `calls` / `rows`），排序参数
+    送到网关、由 SQL 的 `ORDER BY` 执行，客户端不重排服务端给的顺序。`calls` / `rows` 是
+    bigint，保持十进制字符串并以分组形式右对齐。
+  - 降级态分开说：扩展未安装（附 `CREATE EXTENSION` 提示）、扩展已装但服务端未预加载
+    （附 `shared_preload_libraries` 提示）、当前角色读不到其他用户的查询文本（数字仍可用，
+    文本显示为服务器的 `<insufficient privilege>`）。
+  - 下半是执行计划：输入 SQL，可选 `ANALYZE` 与八个布尔选项。冲突项按当前状态禁用
+    （`GENERIC_PLAN` × `ANALYZE`，`WAL`/`TIMING` × 非 `ANALYZE`）。响应里的历史条目 id
+    直接显示在结果头上，原始计划 JSON 可展开对照。
+  - treemap 每个计划节点一个矩形，面积是它在父节点权重中的占比；「时间 / 成本」切换改变
+    权重（时间 = `Actual Total Time × Actual Loops`，成本 = `Total Cost`）。节点标签画在
+    父节点自己的剩余区域上，避免与子节点标签重叠；悬停任一节点，右侧给出实际总时间、循环
+    次数、两者乘积与自身耗时。
 
 ## 执行链（第四片）
 
@@ -310,12 +326,39 @@ entry × domain × scope 上次返回过同一版本时，答 `{ok,version,scope
   （table/sequence/enum/type）。基础/range 类型没有可重建的 SQL 定义，预览给出说明性
   注释而不是编造 `CREATE TYPE`。
 
+### 性能面的三个端点与 explain 安全包络
+
+- `GET perf-stats?entryId=&limit=&sort=&order=`：`sort` 只认
+  `total_exec_time|mean_exec_time|calls|rows`（服务端拼进 `ORDER BY` 之前先过白名单），
+  `order` 只认 `asc|desc`，`limit` 默认 100、上限 1000。行字段是票 11 的封闭集：
+  `queryid/query/calls/rows/shared_blks_*` 等 bigint 走十进制字符串，`total_exec_time`
+  等 double 走 JSON number，`toplevel` 是布尔。`page` 与 `total` 一次返回（`count(*) over ()`）。
+  扩展缺失（42P01）、模块未预加载（55000）、视图无权限（42501）与“登录读不到他人文本”
+  都答 200 + `degraded.reason`，不把降级伪装成失败。
+- `GET status?entryId=`：服务器版本、扩展清单、`capabilities.statStatements.{installed,
+  readableText}` 与 `vector`、数据库大小与九项 `pg_stat_database` 计数器（全 bigint→string）、
+  池读数（max/total/idle/waiting 与钉住会话数）。连不上时仍答 200，`reachable:false` 并带
+  错误信封。
+- `POST explain`：请求形如
+  `{entryId, sessionId?, executionId, sql, params?, analyze?, options?:{verbose,costs,settings,
+  buffers,wal,timing,summary,generic_plan}, source:"perf"}`。`analyze=true` 永远走专用池连接，
+  先把生效 GUC 拷上去（有活会话取会话的 `SHOW` 真值，否则取条目保存的默认），再
+  `BEGIN` → `EXPLAIN (ANALYZE, …, FORMAT JSON)` → 无论成败都 `ROLLBACK`。`ANALYZE` 会真正
+  执行语句，所以绝不在读者的事务里跑；`analyze=false` 且带 `sessionId` 时在会话连接上执行，
+  继承事务快照。选项冲突（`GENERIC_PLAN`×`ANALYZE`、`WAL`/`TIMING`×非 `ANALYZE`）在连库前
+  以 `invalid-explain-options` 拒绝。响应 `plan` 是 PostgreSQL 原生 JSON 数组，`historyId`
+  在成功与失败响应里都有；历史记录 `source=perf`、`sql` 存包络后的实际文本，带参数时
+  `parameterized=true`（历史面板因此不提供重跑）。explain 的 executionId 与执行共用一个
+  取消台账，`POST cancel` 先问执行服务再问 explain。
+
 ### 沙箱测试
 
 需要 DDL 的验收（物化视图、procedure、trigger、跨表同名约束/触发器、函数重载、
 `CREATE TABLE` 后的指纹刷新）与执行链的真链路验收（游标 5000 行续取、release 后 backendPid
 不变、多语句隐式回滚、T/E 态 25P02 与显式 ROLLBACK、statement_timeout 复位、CancelRequest、
-200 KB cell 截断与全值取回）跑一次性容器：
+200 KB cell 截断与全值取回）跑一次性容器。性能面也在这里验收：`pg_stat_statements` 字段
+类型与服务端排序、受限角色（`sandbox_limited`，无 `pg_read_all_stats`）的文本降级、
+`ANALYZE` 写入回滚、以及 GUC 拷贝改变扫描目标（`perf_schema` 同名表 10 行 vs public 500 行）：
 
 ```sh
 pnpm --filter dsh-pg-console run test:sandbox

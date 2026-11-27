@@ -22,14 +22,15 @@ import { bindCopy, type Translate } from "./copy.ts";
 import type { EditorProps } from "./editor/Editor.tsx";
 import { probeGateway, type ProbeResult } from "./gateway.ts";
 import { Overview } from "./overview/Overview.tsx";
+import type { PerfProps } from "./perf/Perf.tsx";
 import { Schema } from "./schema/Schema.tsx";
 import type { ReplProps } from "./repl/Repl.tsx";
 
 /** The panels the console frame carries so far. */
-type Panel = "overview" | "schema" | "repl" | "editor";
+type Panel = "overview" | "schema" | "repl" | "editor" | "perf";
 
 /** The tab bar order; each panel is reachable by its own button. */
-const PANELS: readonly Panel[] = ["overview", "schema", "repl", "editor"];
+const PANELS: readonly Panel[] = ["overview", "schema", "repl", "editor", "perf"];
 
 /** The label each tab reads from the dictionary. */
 const PANEL_COPY = {
@@ -37,6 +38,7 @@ const PANEL_COPY = {
   schema: "pg-console.viewSchema",
   repl: "pg-console.tabRepl",
   editor: "pg-console.tabEditor",
+  perf: "pg-console.viewPerf",
 } as const satisfies Record<Panel, string>;
 
 /** Props the conversation view slot passes to the component. */
@@ -69,6 +71,13 @@ export interface PgConsoleViewOptions {
    * not be on the boot path whether or not the editor is ever opened.
    */
   loadEditor?: () => Promise<{ readonly Editor: ComponentType<EditorProps> }>;
+  /**
+   * Fetch the performance panel.
+   *
+   * Same lazy rule; the treemap and the statistics table are only fetched when
+   * the reader opens the panel.
+   */
+  loadPerf?: () => Promise<{ readonly Perf: ComponentType<PerfProps> }>;
 }
 
 /**
@@ -133,6 +142,7 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
     const [editor, setEditor] = useState<
       { readonly Component: ComponentType<EditorProps> } | { readonly error: string } | undefined
     >(undefined);
+    const [perf, setPerf] = useState<{ readonly Component: ComponentType<PerfProps> } | { readonly error: string } | undefined>(undefined);
 
     // The REPL chunk is fetched on the first click that needs it, and the
     // failure is kept on screen with a retry rather than swallowed: a chunk
@@ -170,6 +180,22 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
     }, [panel, editor, options]);
 
     useEffect(() => {
+      if (panel !== "perf" || perf !== undefined || options.loadPerf === undefined) return;
+      let live = true;
+      options
+        .loadPerf()
+        .then(module => {
+          if (live) setPerf({ Component: module.Perf });
+        })
+        .catch((error: unknown) => {
+          if (live) setPerf({ error: error instanceof Error ? error.message : String(error) });
+        });
+      return () => {
+        live = false;
+      };
+    }, [panel, perf, options]);
+
+    useEffect(() => {
       let live = true;
       setState({ status: "probing" });
       void probe().then(result => {
@@ -187,6 +213,7 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
     // intrinsic element, which would render nothing at all.
     const ReplPanel = repl !== undefined && !("error" in repl) ? repl.Component : undefined;
     const EditorPanel = editor !== undefined && !("error" in editor) ? editor.Component : undefined;
+    const PerfPanel = perf !== undefined && !("error" in perf) ? perf.Component : undefined;
 
     return (
       <div className="pgc-root" data-pgc-root="" data-pgc-state={state.status}>
@@ -262,6 +289,23 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
               </section>
             ) : EditorPanel === undefined ? null : (
               <EditorPanel api={api} sessionId={sessionId} t={t} />
+            )
+          ) : null}
+          {state.status === "ready" && panel === "perf" ? (
+            perf === undefined ? (
+              <p className="pgc-probing" role="status" data-pgc-chunk="loading-perf">
+                {t("pg-console.perfLoading")}
+              </p>
+            ) : "error" in perf ? (
+              <section className="pgc-panel pgc-unavailable" data-pgc-chunk="failed-perf" role="alert">
+                <span className="pgc-kicker">{t("pg-console.perfChunkFailed")}</span>
+                <p className="pgc-diagnostic">{perf.error}</p>
+                <button type="button" className="pgc-button" data-pgc-action="reload-perf" onClick={() => setPerf(undefined)}>
+                  {t("pg-console.retry")}
+                </button>
+              </section>
+            ) : PerfPanel === undefined ? null : (
+              <PerfPanel api={api} sessionId={sessionId} t={t} />
             )
           ) : null}
         </div>
