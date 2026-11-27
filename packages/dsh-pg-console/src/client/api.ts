@@ -15,8 +15,12 @@ import {
   type BindingOverrideResponse,
   type BindingResolveResponse,
   type BindingSetResponse,
+  type CancelRequest,
+  type CancelResponse,
   type CellRequest,
   type CellResponse,
+  type CursorPageRequest,
+  type CursorPageResponse,
   type DatabasesResponse,
   type DdlKind,
   type DdlResponse,
@@ -25,6 +29,7 @@ import {
   type EntrySaveRequest,
   type EntrySaveResponse,
   type EnvCandidatesResponse,
+  type ExecuteFailure,
   type ExecuteRequest,
   type ExecuteResponse,
   type InstanceDeleteResponse,
@@ -33,6 +38,8 @@ import {
   type ProbeRequest,
   type ProbeResponse,
   type RegistryResponse,
+  type ReleaseRequest,
+  type ReleaseResponse,
   type SchemaDomain,
   type SchemaResponse,
   type SchemaScope,
@@ -84,8 +91,11 @@ export interface PgConsoleApi {
   databases(instanceId: string): Promise<DatabasesResponse | DomainErrorResponse>;
   schema(query: SchemaApiQuery): Promise<SchemaResponse | SchemaUnchangedResponse | DomainErrorResponse>;
   ddl(query: DdlApiQuery): Promise<DdlResponse | DomainErrorResponse>;
-  execute(request: ExecuteRequest): Promise<ExecuteResponse | DomainErrorResponse>;
+  execute(request: ExecuteRequest): Promise<ExecuteResponse | ExecuteFailure>;
+  fetch(request: CursorPageRequest): Promise<CursorPageResponse | DomainErrorResponse>;
   cell(request: CellRequest): Promise<CellResponse | DomainErrorResponse>;
+  cancel(request: CancelRequest): Promise<CancelResponse>;
+  release(request: ReleaseRequest): Promise<ReleaseResponse>;
 }
 
 /** What a call needs from its environment. */
@@ -165,7 +175,10 @@ export function createPgConsoleApi(options: ApiOptions = {}): PgConsoleApi {
       if (query.table !== undefined) params.set("table", query.table);
       return call<DdlResponse | DomainErrorResponse>(`ddl?${params.toString()}`);
     },
-    execute: request => call<ExecuteResponse | DomainErrorResponse>("execute", { method: "POST", body: request }),
+    execute: request => call<ExecuteResponse | ExecuteFailure>("execute", { method: "POST", body: request }),
+    fetch: request => call<CursorPageResponse | DomainErrorResponse>("fetch", { method: "POST", body: request }),
     cell: request => call<CellResponse | DomainErrorResponse>("cell", { method: "POST", body: request }),
+    cancel: request => call<CancelResponse>("cancel", { method: "POST", body: request }),
+    release: request => call<ReleaseResponse>("release", { method: "POST", body: request }),
   };
 }

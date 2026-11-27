@@ -16,7 +16,7 @@
 import type { CursorPageRequest, ExecuteRequest } from "../../src/shared.ts";
 import { createExecutionService, type CursorFace, type DriverResultFace } from "../../src/host/execute.ts";
 import { createTypeNames } from "../../src/host/serialize.ts";
-import type { PoolClientFace, PoolLease, PoolRegistry } from "../../src/host/pool.ts";
+import type { PoolClientFace, PoolRegistry } from "../../src/host/pool.ts";
 import { createSqlSessionRegistry } from "../../src/host/session.ts";
 
 /** One scripted answer for the extended protocol, or "stay pending". */
@@ -38,7 +38,7 @@ export interface FakeScript {
 /** What the engine sent to the driver, in order. */
 export type Sent =
   | { readonly kind: "cursor"; readonly sql: string; readonly values: readonly unknown[]; readonly rowMode?: string }
-  | { readonly kind: "text"; readonly sql: string; readonly rowMode?: string };
+  | { readonly kind: "text"; readonly sql: string; readonly rowMode?: string; readonly values?: readonly unknown[] };
 
 /** A cursor read the test can settle by hand. */
 interface PendingRead {
@@ -98,6 +98,8 @@ export function makeCursorClass(script: FakeScript, sent: Sent[], pending: Pendi
 /** A client whose transaction indicator moves the way a server's would. */
 export interface FakeClient extends PoolClientFace {
   _txStatus?: string;
+  /** The query constructor the engine reads off a real pg Client. */
+  readonly Query?: unknown;
 }
 
 /** What the fake pool did, for assertions about lifecycle. */
@@ -120,10 +122,52 @@ export function makeFakeClient(options: {
   readonly pid?: number;
 }): FakeClient {
   const { script, sent } = options;
+
+  /**
+   * The simple-protocol query object the engine constructs (pg.Query).
+   *
+   * It keeps the completed Results in `_results` exactly as pg does, so the
+   * engine's "results before the failure" extraction is exercised against the
+   * same shape a real driver produces.
+   */
+  class FakeQuery {
+    _results: unknown = undefined;
+    private readonly listeners = new Map<string, Array<(value: unknown) => void>>();
+    constructor(readonly config: { readonly text: string; readonly rowMode?: string }) {}
+
+    on(event: string, listener: (value: never) => void): this {
+      const list = this.listeners.get(event) ?? [];
+      list.push(listener as (value: unknown) => void);
+      this.listeners.set(event, list);
+      return this;
+    }
+
+    private emit(event: string, value: unknown): void {
+      for (const listener of this.listeners.get(event) ?? []) listener(value);
+    }
+
+    run(): void {
+      sent.push({ kind: "text", sql: this.config.text, ...(this.config.rowMode === undefined ? {} : { rowMode: this.config.rowMode }) });
+      const answer = script.simple?.(this.config.text);
+      if (answer instanceof Error) {
+        this._results = script.partial?.(this.config.text) ?? [];
+        this.emit("error", answer);
+        return;
+      }
+      this._results = answer ?? [{ command: "SELECT", rowCount: 0, fields: [] }];
+      this.emit("end", this._results);
+    }
+  }
+
   const client: FakeClient = {
+    Query: FakeQuery,
     _txStatus: "I",
     processID: options.pid ?? 4242,
     async query(config: unknown): Promise<unknown> {
+      if (config instanceof FakeQuery) {
+        config.run();
+        return config;
+      }
       if (config !== null && typeof config === "object" && "read" in config && "close" in config) {
         // A cursor handed to the client is submitted; its read() records.
         return undefined;
@@ -141,7 +185,12 @@ export function makeFakeClient(options: {
       }
       const record = config as { readonly text?: string; readonly rowMode?: string; readonly values?: readonly unknown[] };
       if (typeof record.text === "string") {
-        sent.push({ kind: "text", sql: record.text, ...(typeof record.rowMode === "string" ? { rowMode: record.rowMode } : {}) });
+        sent.push({
+          kind: "text",
+          sql: record.text,
+          ...(typeof record.rowMode === "string" ? { rowMode: record.rowMode } : {}),
+          ...(record.values === undefined ? {} : { values: record.values }),
+        });
         // A parameterised config object is the gateway's own bookkeeping
         // (`set_config`), not a statement under test.
         if (record.values !== undefined) return { command: "SELECT", rowCount: 1, rows: [{}], fields: [] };
@@ -198,6 +247,8 @@ export function harness(
     readonly cursorIdleTtlMs?: number;
     readonly retentionByteLimit?: number;
     readonly cellByteLimit?: number;
+    /** Whether the fake pool can send a CancelRequest (false = driver lacks a key). */
+    readonly cancelSends?: boolean;
   } = {},
 ): Harness {
   const sent: Sent[] = [];
@@ -214,6 +265,7 @@ export function harness(
       trace.poolReleases += 1;
     },
     cancel: async () => {
+      if (options.cancelSends === false) return false;
       trace.cancels += 1;
       return true;
     },

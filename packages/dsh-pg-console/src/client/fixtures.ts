@@ -219,6 +219,9 @@ export function createDemoApi(): PgConsoleApi {
       session: { sqlSessionId: "sql-demo", transaction: { status: "I" } },
       durationMs: 3,
     }),
+    fetch: async () => ({ ok: true, rows: [], hasMore: false }),
     cell: async () => ({ ok: true, value: null }),
+    cancel: async () => ({ ok: true, accepted: false }),
+    release: async () => ({ ok: true, alreadyReleased: true }),
   };
 }

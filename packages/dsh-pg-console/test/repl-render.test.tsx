@@ -52,7 +52,10 @@ function fakeApi(state: FakeState): PgConsoleApi {
       state.requests.push(request);
       return state.answer;
     },
+    fetch: unused,
     cell: unused,
+    cancel: unused,
+    release: unused,
   };
 }
 

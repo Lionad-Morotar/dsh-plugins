@@ -264,6 +264,8 @@ function byClass(sqlState: string): SqlStateUi | undefined {
 export interface ErrorFacts {
   readonly sqlState?: string;
   readonly message?: string;
+  /** The gateway's cancel ledger mark; the primary 57014 discriminator. */
+  readonly canceled?: boolean;
 }
 
 /**
@@ -285,11 +287,14 @@ export function uiStateOf(error: DomainErrorResponse["error"]): SqlStateUi {
   const sqlState = error.sqlState;
   if (sqlState === undefined) return "generic";
   if (sqlState === "57014") {
+    // The gateway's ledger is the fact it owns: a reader-issued cancel is a
+    // cancel regardless of the wording the server chose. Without a mark, the
+    // message disambiguates; anything unreadable lands on `canceled` with the
+    // text shown as-is (the more common cause).
+    if (error.canceled === true) return "canceled";
     const message = error.message.toLowerCase();
     if (message.includes("statement timeout")) return "timeout";
     if (message.includes("lock timeout")) return "lock-timeout";
-    // Without a cancel ledger yet (next slice), an unreadable 57014 lands on
-    // `canceled` with its message shown as-is; that is the more common cause.
     return "canceled";
   }
   return EXACT[sqlState] ?? byClass(sqlState) ?? "generic";
