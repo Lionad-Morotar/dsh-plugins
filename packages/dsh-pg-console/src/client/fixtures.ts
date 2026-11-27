@@ -18,6 +18,10 @@ import type {
   DomainErrorResponse,
   EntryDeleteResponse,
   EnvCandidatesResponse,
+  HistoryClearResponse,
+  HistoryDeleteResponse,
+  HistoryItem,
+  HistoryResponse,
   InstanceDeleteResponse,
   InstanceSaveResponse,
   ProbeResponse,
@@ -242,7 +246,83 @@ export function createDemoApi(): PgConsoleApi {
       idleSince: Date.now(),
     }),
     closeSqlSession: async () => ({ ok: true }),
+    history: async (): Promise<HistoryResponse | DomainErrorResponse> => ({
+      ok: true,
+      items: demoHistory(),
+      total: demoHistory().length,
+      hasMore: false,
+      storage: "memory",
+    }),
+    deleteHistory: async (): Promise<HistoryDeleteResponse | DomainErrorResponse> => ({ ok: true }),
+    clearHistory: async (): Promise<HistoryClearResponse | DomainErrorResponse> => ({ ok: true, deleted: demoHistory().length }),
   };
+}
+
+/**
+ * One demo history page, one entry per source.
+ *
+ * The five sources are here on purpose: the preview is where a reader can see
+ * the loadability rule in action — `data-write` and the parameterised editor
+ * entry carry no load button, and the write entry says why.
+ */
+function demoHistory(): HistoryItem[] {
+  const at = Date.now();
+  return [
+    {
+      id: "demo-h-5",
+      startedAt: at - 12_000,
+      durationMs: 41,
+      sql: "EXPLAIN (FORMAT JSON, ANALYZE) SELECT * FROM agents WHERE active",
+      source: "perf",
+      status: "ok",
+      rowCount: 1,
+      workspace: "/Users/example/project",
+    },
+    {
+      id: "demo-h-4",
+      startedAt: at - 60_000,
+      durationMs: 87,
+      sql: 'UPDATE public.agents SET name = $1 WHERE id = $2;\nUPDATE public.agents SET active = $3 WHERE id = $2;',
+      source: "data-write",
+      status: "ok",
+      rowCount: 2,
+      parameterized: true,
+      statementCount: 2,
+      workspace: "/Users/example/project",
+    },
+    {
+      id: "demo-h-3",
+      startedAt: at - 120_000,
+      durationMs: 14,
+      sql: "SELECT id, name FROM agents LIMIT 500",
+      source: "data-read",
+      status: "ok",
+      rowCount: 500,
+      resultTruncated: true,
+      workspace: "/Users/example/project",
+    },
+    {
+      id: "demo-h-2",
+      startedAt: at - 300_000,
+      durationMs: 22,
+      sql: "SELECT * FROM agents WHERE id = $1",
+      source: "editor",
+      status: "error",
+      sqlState: "42P01",
+      errorMessage: 'relation "agents" does not exist',
+      parameterized: true,
+    },
+    {
+      id: "demo-h-1",
+      startedAt: at - 900_000,
+      durationMs: 5,
+      sql: "SHOW search_path",
+      source: "repl",
+      status: "ok",
+      rowCount: 1,
+      workspace: "/Users/example/project",
+    },
+  ];
 }
 
 /** The demo session's effective values, so the preview shows a populated grid. */

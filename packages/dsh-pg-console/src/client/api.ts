@@ -32,6 +32,9 @@ import {
   type ExecuteFailure,
   type ExecuteRequest,
   type ExecuteResponse,
+  type HistoryClearResponse,
+  type HistoryDeleteResponse,
+  type HistoryResponse,
   type InstanceDeleteResponse,
   type InstanceSaveRequest,
   type InstanceSaveResponse,
@@ -71,6 +74,13 @@ export interface SchemaApiQuery {
   readonly knownVersion?: string;
 }
 
+/** One `GET history` call; `before` is the previous page's last id. */
+export interface HistoryApiQuery {
+  readonly entryId: string;
+  readonly limit?: number;
+  readonly before?: string;
+}
+
 /** One `GET ddl` call. */
 export interface DdlApiQuery {
   readonly entryId: string;
@@ -107,6 +117,9 @@ export interface PgConsoleApi {
   closeSqlSession(sqlSessionId: string): Promise<SqlSessionCloseResponse>;
   sessionConfig(entryId: string): Promise<SessionConfigResponse | DomainErrorResponse>;
   saveSessionConfig(entryId: string, gucs: Record<string, string>): Promise<SessionConfigSaveResponse | DomainErrorResponse>;
+  history(query: HistoryApiQuery): Promise<HistoryResponse | DomainErrorResponse>;
+  deleteHistory(entryId: string, id: string): Promise<HistoryDeleteResponse | DomainErrorResponse>;
+  clearHistory(entryId: string): Promise<HistoryClearResponse | DomainErrorResponse>;
 }
 
 /** What a call needs from its environment. */
@@ -199,5 +212,13 @@ export function createPgConsoleApi(options: ApiOptions = {}): PgConsoleApi {
     sessionConfig: entryId => call<SessionConfigResponse | DomainErrorResponse>(`session-config?entryId=${encodeURIComponent(entryId)}`),
     saveSessionConfig: (entryId, gucs) =>
       call<SessionConfigSaveResponse | DomainErrorResponse>("session-config/save", { method: "POST", body: { entryId, gucs } }),
+    history: query => {
+      const params = new URLSearchParams({ entryId: query.entryId });
+      if (query.limit !== undefined) params.set("limit", String(query.limit));
+      if (query.before !== undefined) params.set("before", query.before);
+      return call<HistoryResponse | DomainErrorResponse>(`history?${params.toString()}`);
+    },
+    deleteHistory: (entryId, id) => call<HistoryDeleteResponse | DomainErrorResponse>("history/delete", { method: "POST", body: { entryId, id } }),
+    clearHistory: entryId => call<HistoryClearResponse | DomainErrorResponse>("history/clear", { method: "POST", body: { entryId } }),
   };
 }

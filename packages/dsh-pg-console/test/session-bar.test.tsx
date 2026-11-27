@@ -70,6 +70,9 @@ function fakeApi(state: FakeState): PgConsoleApi {
       state.saved.push(gucs);
       return state.save;
     },
+    history: unused,
+    deleteHistory: unused,
+    clearHistory: unused,
     openSqlSession: async request => {
       state.opened.push(request);
       return state.open;

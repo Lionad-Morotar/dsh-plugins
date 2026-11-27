@@ -77,6 +77,9 @@ function fakeApi(state: FakeState): PgConsoleApi {
     closeSqlSession: unused,
     sessionConfig: unused,
     saveSessionConfig: unused,
+    history: unused,
+    deleteHistory: unused,
+    clearHistory: unused,
   };
 }
 

@@ -56,10 +56,13 @@ const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-
  * creeps in. The session bar added its copy dictionary entries to every boot
  * (the dictionary is shared by all panels, and splitting it per chunk would
  * make the translator locale-dependent in a way the host does not model), so
- * the ceiling moved to 96 KiB. The final ceiling is re-pinned in the wrap-up
- * slice, when every tab's weight is known.
+ * the ceiling moved to 96 KiB. The history panel added its stylesheet rules:
+ * the sheet is one document-wide `<style>`, so a chunk's CSS cannot live with
+ * the chunk, and its rules now ride every boot. The ceiling moved to 104 KiB.
+ * The final ceiling is re-pinned in the wrap-up slice, when every tab's weight
+ * is known.
  */
-const CLIENT_MAX_BYTES = 96 * 1024;
+const CLIENT_MAX_BYTES = 104 * 1024;
 
 /**
  * The REPL chunk's name and budget.
@@ -71,12 +74,16 @@ const CLIENT_MAX_BYTES = 96 * 1024;
  */
 const REPL_CHUNK = "client.repl.js";
 /**
- * 64 KiB: the panel now carries cursor continuation, cancel, the ROLLBACK
- * affordance, the partial-results block and the SQL session bar (eight GUC
- * rows and their copy). The wrap-up slice re-pins every ceiling against the
- * full tab set; until then this is the measured value plus a small margin.
+ * 80 KiB: the panel carries cursor continuation, cancel, the ROLLBACK
+ * affordance, the partial-results block, the SQL session bar (eight GUC rows and
+ * their copy) and the shared query-history panel (rows, load/delete/clear, the
+ * explain locator). The history panel is shared with the editor chunk and is
+ * bundled into each rather than split a third time: it is fetched only when the
+ * REPL tab is opened, and a fourth artifact would buy back a few kilobytes at
+ * the price of another loader. The wrap-up slice re-pins every ceiling against
+ * the full tab set.
  */
-const REPL_MAX_BYTES = 64 * 1024;
+const REPL_MAX_BYTES = 80 * 1024;
 
 /** The literal the REPL chunk must carry, and the boot bundle must not. */
 const REPL_MARKER = "data-pgc-sql";
@@ -97,6 +104,17 @@ const EDITOR_MAX_BYTES = 480 * 1024;
 
 /** The literal the editor chunk must carry, and the boot bundle must not. */
 const EDITOR_MARKER = "data-pgc-editor-cm";
+
+/**
+ * The history panel rides both lazy chunks, never the boot bundle.
+ *
+ * The marker is the toggle action rather than one of the panel's data
+ * attributes: the compiled stylesheet is inlined into every bundle, and the
+ * history rules key on `data-pgc-history-*`, so an attribute literal would be
+ * present at boot whether or not the panel is. An action name appears in the
+ * component's JSX only.
+ */
+const HISTORY_MARKER = "toggle-history";
 
 /**
  * Literals that must survive bundling.
@@ -213,6 +231,9 @@ function assertClientHalf(clientText) {
   if (clientText.includes(SESSION_MARKER)) {
     throw new Error("lib/client.js contains the session bar; it belongs with the REPL chunk");
   }
+  if (clientText.includes(HISTORY_MARKER)) {
+    throw new Error("lib/client.js contains the history panel; it belongs with the query chunks");
+  }
 }
 
 /**
@@ -226,6 +247,9 @@ function assertReplChunk(chunkText) {
   }
   if (!chunkText.includes(SESSION_MARKER)) {
     throw new Error(`lib/${REPL_CHUNK} lost the session bar (${SESSION_MARKER})`);
+  }
+  if (!chunkText.includes(HISTORY_MARKER)) {
+    throw new Error(`lib/${REPL_CHUNK} lost the history panel (${HISTORY_MARKER})`);
   }
   const bytes = Buffer.byteLength(chunkText);
   if (bytes > REPL_MAX_BYTES) {
@@ -246,6 +270,9 @@ function assertEditorChunk(chunkText) {
   // it in is one of its own DOM class names, not the package specifier.
   if (!chunkText.includes("cm-editor")) {
     throw new Error(`lib/${EDITOR_CHUNK} does not carry CodeMirror; the chunk was built from the wrong entry`);
+  }
+  if (!chunkText.includes(HISTORY_MARKER)) {
+    throw new Error(`lib/${EDITOR_CHUNK} lost the history panel (${HISTORY_MARKER})`);
   }
   const bytes = Buffer.byteLength(chunkText);
   if (bytes > EDITOR_MAX_BYTES) {

@@ -28,6 +28,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BindingResolveResponse, DomainErrorResponse, ExecuteRequest, ExecuteResponse, ResultSet } from "../../shared.ts";
 import type { PgConsoleApi } from "../api.ts";
 import type { CopyKey, Translate } from "../copy.ts";
+import { History, type HistoryFocus } from "../history/History.tsx";
 import { Inspector } from "../inspector/render.tsx";
 import { buildResult } from "../inspector/items.ts";
 import { SessionBar } from "../session/SessionBar.tsx";
@@ -76,6 +77,12 @@ export interface ReplProps {
   readonly api: PgConsoleApi;
   readonly sessionId?: string;
   readonly t: Translate;
+  /**
+   * A history entry to locate, supplied by whoever produced an id worth
+   * opening (the perf tab's explain result). Undefined leaves the panel as it
+   * was; a changed nonce re-locates the same id.
+   */
+  readonly historyFocus?: HistoryFocus | undefined;
 }
 
 /** Copy key for one UI state's explanation. */
@@ -152,7 +159,7 @@ function ErrorPanel({ outcome, t }: { outcome: Extract<Outcome, { kind: "error" 
  * @param props - api, bound session and translator.
  * @returns the panel.
  */
-export function Repl({ api, sessionId, t }: ReplProps) {
+export function Repl({ api, sessionId, t, historyFocus }: ReplProps) {
   const [binding, setBinding] = useState<BindingState>({ status: "loading" });
   const [sql, setSql] = useState("");
   const [running, setRunning] = useState(false);
@@ -162,6 +169,8 @@ export function Repl({ api, sessionId, t }: ReplProps) {
   const [durationMs, setDurationMs] = useState<number | undefined>(undefined);
   /** The pinned session the last execution ran on, so the session bar can read it. */
   const [sqlSessionId, setSqlSessionId] = useState<string | undefined>(undefined);
+  /** Bumped after every settlement so an open history panel refetches. */
+  const [historyRefresh, setHistoryRefresh] = useState(0);
   const textarea = useRef<HTMLTextAreaElement | null>(null);
   const activeExecution = useRef<string | undefined>(undefined);
 
@@ -242,10 +251,24 @@ export function Repl({ api, sessionId, t }: ReplProps) {
         setRunning(false);
         setCanceling(false);
         activeExecution.current = undefined;
+        // Every settled submission lands in history; an open panel would
+        // otherwise keep showing the state before this run.
+        setHistoryRefresh(count => count + 1);
       }
     },
     [api, entryId, running, sessionId],
   );
+
+  /**
+   * Fill the composer from one history entry.
+   *
+   * Loading is deliberately not running: the reader reviews the text and
+   * presses run, which is the whole point of keeping the two apart.
+   */
+  const loadFromHistory = useCallback((text: string) => {
+    setSql(text);
+    textarea.current?.focus();
+  }, []);
 
   const run = useCallback(() => {
     void runSql(sql.trim());
@@ -358,6 +381,15 @@ export function Repl({ api, sessionId, t }: ReplProps) {
           </button>
         ) : null}
       </div>
+      <History
+        api={api}
+        entryId={entryId}
+        t={t}
+        slot="repl"
+        onLoad={loadFromHistory}
+        refreshKey={historyRefresh}
+        focus={historyFocus}
+      />
       {outcome === undefined ? <p className="pgc-empty">{t("pg-console.replEmpty")}</p> : null}
       {outcome?.kind === "error" ? <ErrorPanel outcome={outcome} t={t} /> : null}
       {outcome?.kind === "error" && outcome.results !== undefined && outcome.results.length > 0 ? (
