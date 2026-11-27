@@ -83,6 +83,14 @@ describe("readEnvCandidates", () => {
   it("answers env-file-not-found for a path that does not exist", async () => {
     await expect(readEnvCandidates(join(root, "missing.env"))).rejects.toMatchObject({ code: "env-file-not-found" });
   });
+
+  it("turns a malformed percent escape into a candidate parse error, not a throw", async () => {
+    const file = await writeEnv("escape.env", "BROKEN=postgresql://user:%ZZ@host:5432/db\n");
+    const candidates = await readEnvCandidates(file);
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]?.key).toBe("BROKEN");
+    expect(candidates[0]?.parseError).toBe("malformed percent-encoding");
+  });
 });
 
 describe("resolveEnvReference", () => {
@@ -111,5 +119,11 @@ describe("resolveEnvReference", () => {
       password: "p:ss",
       database: "db name",
     });
+  });
+
+  it("fails closed on a malformed percent escape instead of throwing", async () => {
+    const file = await writeEnv("escape.env", "DATABASE_URL=postgresql://user:%ZZ@host:5432/db\n");
+    await expect(resolveEnvReference(file, "DATABASE_URL")).rejects.toMatchObject({ code: "env-parse-failed" });
+    await expect(resolveEnvReference(file, "DATABASE_URL")).rejects.toBeInstanceOf(EnvError);
   });
 });

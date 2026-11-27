@@ -73,6 +73,13 @@ function parseEnvEntries(text) {
   }
   return [...byKey.entries()].map(([key, value]) => ({ key, value }));
 }
+function decodeComponent(value) {
+  try {
+    return { text: decodeURIComponent(value) };
+  } catch {
+    return { parseError: "malformed percent-encoding" };
+  }
+}
 function parseUrl(value) {
   let url;
   try {
@@ -85,16 +92,20 @@ function parseUrl(value) {
   }
   const host = url.hostname;
   if (host === "") return { parseError: "URL has no host" };
-  const user = decodeURIComponent(url.username);
-  if (user === "") return { parseError: "URL has no user" };
-  const database = decodeURIComponent(url.pathname.replace(/^\//u, ""));
+  const user = decodeComponent(url.username);
+  if ("parseError" in user) return { parseError: user.parseError };
+  if (user.text === "") return { parseError: "URL has no user" };
+  const database = decodeComponent(url.pathname.replace(/^\//u, ""));
+  if ("parseError" in database) return { parseError: database.parseError };
+  const password = decodeComponent(url.password);
+  if ("parseError" in password) return { parseError: password.parseError };
   const port = url.port === "" ? 5432 : Number(url.port);
   return {
     host,
     port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : 5432,
-    user,
-    password: decodeURIComponent(url.password),
-    database
+    user: user.text,
+    password: password.text,
+    database: database.text
   };
 }
 function isParseFailure(value) {

@@ -130,6 +130,25 @@ export function parseEnvEntries(text: string): ParsedEntry[] {
   return [...byKey.entries()].map(([key, value]) => ({ key, value }));
 }
 
+/**
+ * Decode one URL component, turning a malformed escape into a parse failure.
+ *
+ * `decodeURIComponent` throws `URIError` on an incomplete escape (`%ZZ`, `%E0`),
+ * and the URL parser accepts such bytes in the userinfo and path. Letting that
+ * throw escape would turn one bad env file into an HTTP 500 for the whole
+ * discovery or save call, which is exactly the failure mode the two env error
+ * codes exist to prevent.
+ * @param value - the raw component.
+ * @returns the decoded text, or the reason it cannot be decoded.
+ */
+function decodeComponent(value: string): { readonly text: string } | { readonly parseError: string } {
+  try {
+    return { text: decodeURIComponent(value) };
+  } catch {
+    return { parseError: "malformed percent-encoding" };
+  }
+}
+
 /** Parse one PostgreSQL URL into the parts a connection needs. */
 function parseUrl(value: string): ResolvedEnv | { readonly parseError: string } {
   let url: URL;
@@ -143,16 +162,20 @@ function parseUrl(value: string): ResolvedEnv | { readonly parseError: string } 
   }
   const host = url.hostname;
   if (host === "") return { parseError: "URL has no host" };
-  const user = decodeURIComponent(url.username);
-  if (user === "") return { parseError: "URL has no user" };
-  const database = decodeURIComponent(url.pathname.replace(/^\//u, ""));
+  const user = decodeComponent(url.username);
+  if ("parseError" in user) return { parseError: user.parseError };
+  if (user.text === "") return { parseError: "URL has no user" };
+  const database = decodeComponent(url.pathname.replace(/^\//u, ""));
+  if ("parseError" in database) return { parseError: database.parseError };
+  const password = decodeComponent(url.password);
+  if ("parseError" in password) return { parseError: password.parseError };
   const port = url.port === "" ? 5432 : Number(url.port);
   return {
     host,
     port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : 5432,
-    user,
-    password: decodeURIComponent(url.password),
-    database,
+    user: user.text,
+    password: password.text,
+    database: database.text,
   };
 }
 

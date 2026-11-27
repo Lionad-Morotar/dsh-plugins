@@ -30,17 +30,22 @@ probe 28P01 凭据错误态。
 | `04-probe-databases.png` | `连接成功：PostgreSQL 16.14 (Debian 16.14-1.pgdg12+1)`、`9 个非模板库（维护库 postgres）` | 真库探针与非模板库清单 |
 | `05-session-override.png` | 绑定行从「工作区默认」切到「会话覆盖」，出现「清除会话覆盖」 | 会话覆盖生效 |
 | `06-entries.png` | 实例下两条条目（appdb 只读、postgres 维护库只读），刚保存条目的通知 | 条目增改面 |
+| `07a-inline-credential.png` | 浏览器新增的 inline 凭据实例（`密码已保存`），标签经编辑改为 `wrong-credential` | inline 凭据的新增与编辑（编辑不重输密码） |
 | `07-credential-error.png` | `凭据被拒绝（28P01）：password authentication failed for user "appuser"` | 错误密码的凭据错误态 |
 | `08-env-parse-failed.png` | `env 文件解析失败：/tmp/pgc-verify-bad.env has no PostgreSQL URL under DATABASE_URL` | 保存 env 凭据时的解析失败态 |
 | `09-env-file-not-found.png` | `env 文件不可用：/tmp/pgc-no-such-file.env does not exist` | 导入不存在的 env 文件 |
-| `10-final-registry.png` | 收尾注册表：ai86 实例 + `appdb` 只读条目 + 工作区默认绑定 | 交付状态 |
-| `verify-run.log` | 驱动脚本的 30 条断言输出（全部 PASS，exit 0） | 机器可读判据 |
+| `verify-run.log` | 驱动脚本的 33 条断言输出（全部 PASS，exit 0） | 机器可读判据 |
 
 ## 关键读数
 
 - 探针：`serverVersion = 16.14 (Debian 16.14-1.pgdg12+1)`；`GET databases` 返回 9 条、维护库 `postgres`。
 - 凭据边界：页面上下文 `fetch("/pg-console/api/registry")` 的原文与 `document.body.innerText` 均不含
   `.env.local` 里的密码字符串（驱动脚本运行时从文件读取密码后做子串断言，密码不落盘、不进日志）。
+- inline 凭据：浏览器新增实例（表单里直接填密码）→ 列表只显示「密码已保存」；编辑表单的密码框为空
+  （不回传已存密码），只改标签直接保存成功，随后用这个未重输的密码探针得到 28P01。
+- malformed percent escape：代码审查抓到 `decodeURIComponent` 的 `URIError` 会逃出成 HTTP 500
+  （`postgresql://user:%ZZ@host/db`），已改为候选 `parseError` / `env-parse-failed`，
+  单测 `env-candidates.test.ts` 两个方向各一条。
 - 存储层：`GET registry` 的 `storage` 字段实测 `domain`（宿主 storageDomain 可用）。
 - 级联：删条目/删实例的提示写明级联范围，结果行报 `历史 0 条、会话默认 0 条、释放执行 0 个、
   SQL 会话 0 个`——记录者（历史/会话默认）与执行台账分别归 S8 与 S4/S5，本片的级联钩子已接线，
@@ -70,7 +75,7 @@ env -u NODE_OPTIONS node temp/verify-s2.mjs <token>
 
 ## 证据等级
 
-- **测过**：30 条浏览器断言（见 `verify-run.log`）；包内 145 条单测（A/B 11 端点纯函数、
+- **测过**：33 条浏览器断言（见 `verify-run.log`）；包内 147 条单测（A/B 11 端点纯函数、
   三档存储与级联、env 解析、探针错误折叠、overview 模型与渲染）；`build --check` 与 `typecheck`。
 - **模拟**：本片未跑暗色截图；S1 已证明 token 桥随亮暗，本片新增样式沿用同一套 `--pgc-*` 变量。
 - **本片不覆盖**：历史/会话默认记录的真实计数与「释放池/会话」的非零读数（记录者与执行台账归
