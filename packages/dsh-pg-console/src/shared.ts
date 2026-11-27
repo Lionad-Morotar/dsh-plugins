@@ -69,6 +69,19 @@ export const EDITOR_CHUNK = "client.editor.js";
 export const EDITOR_CHUNK_MARKER = "data-pgc-editor-cm";
 
 /**
+ * The performance panel's lazy chunk.
+ *
+ * The plan treemap and the statistics table are only needed when the reader
+ * opens the panel, so they ride their own chunk like the REPL and the editor.
+ * The name must match the artifact `scripts/build.mjs` writes and the `chunk`
+ * field in the ModuleLoader wrapper; the manifest test asserts both sides.
+ */
+export const PERF_CHUNK = "client.perf.js";
+
+/** A literal only the perf chunk carries; the boot bundle must not have it. */
+export const PERF_CHUNK_MARKER = "data-pgc-perf";
+
+/**
  * Why the gateway could not be reached.
  *
  * The three cases are kept apart because they send the reader to different
@@ -1007,3 +1020,201 @@ export interface SessionConfigSaveResponse {
  * forever.
  */
 export const DEFAULT_SESSION_IDLE_TTL_MS = 10 * 60_000;
+
+/**
+ * One `pg_stat_statements` row, as ticket 11 R3 pins it.
+ *
+ * The field set is closed: the columns this console names today are exactly
+ * these. `pg_stat_statements` returns bigint counters and `double precision`
+ * timings; bigint travels as a decimal string because JSON numbers lose
+ * integers above 2^53, while the timings are doubles the reader does maths on
+ * and stay numbers. `queryid::text` is deliberate — the raw bigint is not
+ * representable in JSON either.
+ */
+export interface PerfRow {
+  readonly queryid: string;
+  readonly query: string;
+  readonly calls: string;
+  readonly total_exec_time: number;
+  readonly mean_exec_time: number;
+  readonly min_exec_time: number;
+  readonly max_exec_time: number;
+  readonly rows: string;
+  readonly toplevel: boolean;
+  readonly shared_blks_hit: string;
+  readonly shared_blks_read: string;
+  readonly shared_blks_dirtied: string;
+  readonly shared_blks_written: string;
+  readonly temp_blks_read: string;
+  readonly temp_blks_written: string;
+  readonly blk_read_time: number;
+  readonly blk_write_time: number;
+}
+
+/** Columns `GET perf-stats` accepts in `sort`; anything else is a 400. */
+export const PERF_SORT_COLUMNS = ["total_exec_time", "mean_exec_time", "calls", "rows"] as const;
+
+/** One accepted sort column. */
+export type PerfSortColumn = (typeof PERF_SORT_COLUMNS)[number];
+
+/** Sort direction; the reader's first click asks for the largest first. */
+export type PerfSortOrder = "asc" | "desc";
+
+/** How many statistics rows one page returns when the caller names no limit. */
+export const PERF_DEFAULT_LIMIT = 100;
+
+/** The largest page the endpoint accepts; a bigger ask is a protocol error. */
+export const PERF_MAX_LIMIT = 1000;
+
+/** Why the statistics table cannot be shown in full. */
+export type PerfDegradedReason = "extension-not-installed" | "text-restricted" | "module-error";
+
+/**
+ * `GET perf-stats`.
+ *
+ * A missing extension is an answer with a reason, not a domain error: the panel
+ * still opens and explains what is missing, which is the difference between "no
+ * performance data" and "the console is broken".
+ */
+export interface PerfStatsResponse {
+  readonly ok: true;
+  readonly rows: readonly PerfRow[];
+  /** Rows in `pg_stat_statements` before the page limit. */
+  readonly total: number;
+  readonly degraded?: { readonly reason: PerfDegradedReason; readonly sqlState?: string };
+}
+
+/**
+ * The nine `pg_stat_database` counters `GET status` reports.
+ *
+ * All are bigint on the server and decimal strings on the wire, for the same
+ * reason as the perf counters.
+ */
+export interface DatabaseCounters {
+  readonly xactCommit: string;
+  readonly xactRollback: string;
+  readonly blksRead: string;
+  readonly blksHit: string;
+  readonly tupReturned: string;
+  readonly tupFetched: string;
+  readonly tupInserted: string;
+  readonly tupUpdated: string;
+  readonly tupDeleted: string;
+}
+
+/** Whether one optional capability is present on this server. */
+export interface StatStatementsCapability {
+  readonly installed: boolean;
+  /**
+   * Whether this login can read other roles' query texts. False means the view
+   * answers `<insufficient privilege>` for them, which the perf panel surfaces
+   * as the `text-restricted` degraded state.
+   */
+  readonly readableText: boolean;
+}
+
+/** `GET status` server section. */
+export interface StatusServerWire {
+  readonly version: string;
+  readonly versionNum: string;
+  readonly extensions: readonly SchemaExtensionWire[];
+  readonly capabilities: {
+    readonly statStatements: StatStatementsCapability;
+    readonly vector: { readonly installed: boolean; readonly version?: string };
+  };
+  readonly database: {
+    readonly name: string;
+    readonly sizeBytes: string;
+    readonly counters: DatabaseCounters;
+  };
+}
+
+/** The pool section of `GET status`; counts are read from the registry, not a server. */
+export interface StatusPoolWire {
+  readonly max: number;
+  readonly total: number;
+  readonly idle: number;
+  readonly waiting: number;
+  readonly pinnedSessions: number;
+}
+
+/**
+ * `GET status`.
+ *
+ * An unreachable entry still answers 200 with `reachable:false` and the error
+ * envelope: the entry is registered, the server is not answering, and the
+ * overview card says exactly that instead of rendering a broken tab.
+ */
+export interface StatusResponse {
+  readonly ok: true;
+  readonly reachable: boolean;
+  readonly entry: WireEntry;
+  readonly server?: StatusServerWire;
+  readonly pool: StatusPoolWire;
+  readonly error?: PgErrorWire | GatewayErrorWire;
+}
+
+/** The boolean switches `POST explain` accepts (ticket 11's whitelist). */
+export interface ExplainOptions {
+  readonly verbose?: boolean;
+  readonly costs?: boolean;
+  readonly settings?: boolean;
+  readonly buffers?: boolean;
+  readonly wal?: boolean;
+  readonly timing?: boolean;
+  readonly summary?: boolean;
+  readonly generic_plan?: boolean;
+}
+
+/** Every accepted option name, in the order the envelope text spells them. */
+export const EXPLAIN_OPTION_NAMES = [
+  "verbose",
+  "costs",
+  "settings",
+  "buffers",
+  "wal",
+  "timing",
+  "summary",
+  "generic_plan",
+] as const;
+
+/** One accepted option name. */
+export type ExplainOptionName = (typeof EXPLAIN_OPTION_NAMES)[number];
+
+/** `POST explain`. */
+export interface ExplainRequest {
+  readonly entryId: string;
+  readonly sessionId?: string;
+  readonly executionId: string;
+  readonly sql: string;
+  readonly params?: readonly unknown[];
+  readonly analyze?: boolean;
+  readonly options?: ExplainOptions;
+  readonly source: "perf";
+}
+
+/**
+ * `POST explain` success.
+ *
+ * `plan` is PostgreSQL's own `EXPLAIN (FORMAT JSON)` array, untouched: the
+ * client owns the tree walk, and reshaping it here would put a second dialect
+ * between the server and the renderer.
+ */
+export interface ExplainResponse {
+  readonly ok: true;
+  readonly executionId: string;
+  readonly plan: readonly unknown[];
+  readonly analyzed: boolean;
+  readonly durationMs: number;
+  readonly notices?: readonly NoticeWire[];
+  /** The history record written for this run; present on success and failure. */
+  readonly historyId: string;
+}
+
+/** A refused `POST explain`; the history record still exists and its id travels. */
+export interface ExplainFailure extends DomainErrorResponse {
+  readonly executionId?: string;
+  readonly durationMs?: number;
+  readonly historyId?: string;
+  readonly notices?: readonly NoticeWire[];
+}

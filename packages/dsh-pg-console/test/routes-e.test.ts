@@ -13,6 +13,7 @@ import type { SessionConfigSaveRequest } from "../src/shared.ts";
 import { handleRequest, readGucMap, type PgConsoleRouteDeps } from "../src/host/routes.ts";
 import type { RegistryService } from "../src/host/registry.ts";
 import type { SessionService } from "../src/host/session-service.ts";
+import { unusedPerfService } from "./support/perf-stub.ts";
 
 function deps(session: Partial<SessionService>): PgConsoleRouteDeps {
   return {
@@ -21,6 +22,7 @@ function deps(session: Partial<SessionService>): PgConsoleRouteDeps {
       schema: async () => ({ ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } }),
       ddl: async () => ({ ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } }),
     },
+    perf: unusedPerfService(),
     session: {
       openFor: async () => {
         throw new Error("not used");
@@ -30,6 +32,7 @@ function deps(session: Partial<SessionService>): PgConsoleRouteDeps {
       close: async () => ({ ok: true }),
       readConfig: async () => ({ ok: false, error: { kind: "gateway", code: "entry-not-found", message: "not used" } }),
       saveConfig: async () => ({ ok: false, error: { kind: "gateway", code: "entry-not-found", message: "not used" } }),
+      defaults: async () => ({}),
       ...session,
     },
     envCandidates: async () => [],

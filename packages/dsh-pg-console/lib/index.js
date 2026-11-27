@@ -1153,6 +1153,19 @@ var SESSION_GUC_WHITELIST = [
   "work_mem"
 ];
 var DEFAULT_SESSION_IDLE_TTL_MS = 10 * 6e4;
+var PERF_SORT_COLUMNS = ["total_exec_time", "mean_exec_time", "calls", "rows"];
+var PERF_DEFAULT_LIMIT = 100;
+var PERF_MAX_LIMIT = 1e3;
+var EXPLAIN_OPTION_NAMES = [
+  "verbose",
+  "costs",
+  "settings",
+  "buffers",
+  "wal",
+  "timing",
+  "summary",
+  "generic_plan"
+];
 
 // src/host/serialize.ts
 var TIMESTAMPTZ_OID = 1184;
@@ -2405,13 +2418,681 @@ function createExecutionService(options) {
   };
 }
 
-// src/host/registry.ts
+// src/host/history-recorder.ts
 import { randomUUID } from "node:crypto";
+var HISTORY_SQL_MAX_BYTES = 32 * 1024;
+var HISTORY_ERROR_MAX_BYTES = 2 * 1024;
+var HISTORY_MAX_ITEMS = 500;
+var HISTORY_MAX_BYTES = 1024 * 1024;
+function truncateUtf8(text, maxBytes) {
+  const originalBytes = Buffer.byteLength(text, "utf8");
+  if (originalBytes <= maxBytes) return { text, originalBytes, truncated: false };
+  let cut = Buffer.from(text, "utf8").subarray(0, maxBytes).toString("utf8");
+  while (cut.length > 0 && cut.endsWith("\uFFFD")) cut = cut.slice(0, -1);
+  return { text: cut, originalBytes, truncated: true };
+}
+function createEntryQueue() {
+  const tails = /* @__PURE__ */ new Map();
+  return (entryId, operation) => {
+    const previous = tails.get(entryId) ?? Promise.resolve();
+    const result = previous.then(operation);
+    const tail = result.then(
+      () => void 0,
+      () => void 0
+    );
+    tails.set(entryId, tail);
+    void tail.finally(() => {
+      if (tails.get(entryId) === tail) tails.delete(entryId);
+    });
+    return result;
+  };
+}
+function createHistoryRecorder(deps) {
+  const { store } = deps;
+  const newId = deps.newId ?? (() => `hist-${randomUUID()}`);
+  const enqueue = createEntryQueue();
+  const read = async (entryId) => {
+    return (await store.loadHistory(entryId))?.items ?? [];
+  };
+  return {
+    read,
+    async record(input) {
+      const sql = truncateUtf8(input.sql, HISTORY_SQL_MAX_BYTES);
+      const errorMessage = input.errorMessage === void 0 ? void 0 : truncateUtf8(input.errorMessage, HISTORY_ERROR_MAX_BYTES).text;
+      const item = {
+        id: newId(),
+        startedAt: input.startedAt,
+        durationMs: Math.max(0, input.durationMs),
+        sql: sql.text,
+        ...input.statementCount === void 0 ? {} : { statementCount: input.statementCount },
+        source: input.source,
+        status: input.status,
+        ...input.sqlState === void 0 ? {} : { sqlState: input.sqlState },
+        ...errorMessage === void 0 ? {} : { errorMessage },
+        ...input.rowCount === void 0 ? {} : { rowCount: input.rowCount },
+        ...input.resultTruncated === void 0 ? {} : { resultTruncated: input.resultTruncated },
+        ...input.parameterized === void 0 ? {} : { parameterized: input.parameterized },
+        ...input.workspace === void 0 ? {} : { workspace: input.workspace },
+        ...sql.truncated ? { sqlTruncated: { originalBytes: sql.originalBytes } } : {}
+      };
+      await enqueue(input.entryId, async () => {
+        const existing = (await store.loadHistory(input.entryId))?.items ?? [];
+        const items = [item, ...existing];
+        while (items.length > HISTORY_MAX_ITEMS) items.pop();
+        while (items.length > 1 && Buffer.byteLength(JSON.stringify({ version: 1, items }), "utf8") > HISTORY_MAX_BYTES) {
+          items.pop();
+        }
+        await store.putHistory(input.entryId, { version: 1, items });
+      });
+      return item;
+    }
+  };
+}
+
+// src/host/guc.ts
+function isSessionGucName(name2) {
+  return SESSION_GUC_WHITELIST.includes(name2);
+}
+function sqlStateOf3(error) {
+  if (typeof error !== "object" || error === null) return void 0;
+  const code = error.code;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/u.test(code) ? code : void 0;
+}
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function rowsOf2(result) {
+  if (typeof result !== "object" || result === null) return [];
+  const rows = result.rows;
+  return Array.isArray(rows) ? rows : [];
+}
+function quoteIdent2(value) {
+  return `"${value.replace(/"/gu, '""')}"`;
+}
+async function loadGucSettings(client, names) {
+  const wanted = names.filter((name2) => name2 !== "role" && isSessionGucName(name2));
+  const settings = /* @__PURE__ */ new Map();
+  if (wanted.length === 0) return settings;
+  const result = await client.query({
+    text: "SELECT name, vartype, unit, enumvals FROM pg_settings WHERE name = ANY($1::text[])",
+    values: [wanted],
+    rowMode: "array"
+  });
+  for (const row of rowsOf2(result)) {
+    const name2 = row[0];
+    if (typeof name2 !== "string") continue;
+    settings.set(name2, {
+      name: name2,
+      vartype: typeof row[1] === "string" ? row[1] : "",
+      ...typeof row[2] === "string" ? { unit: row[2] } : {},
+      ...Array.isArray(row[3]) ? { enumvals: row[3].filter((value) => typeof value === "string") } : {}
+    });
+  }
+  return settings;
+}
+function isBooleanValue(value) {
+  return /^(?:true|false|t|f|yes|no|y|n|on|off|1|0)$/iu.test(value.trim());
+}
+function isNumericValue(value) {
+  return /^[+-]?[0-9]+(?:\.[0-9]+)?\s*[a-zA-Z]{0,6}$/u.test(value.trim());
+}
+async function validateGucs(client, gucs) {
+  for (const name2 of Object.keys(gucs)) {
+    if (!isSessionGucName(name2)) {
+      return { ok: false, name: name2, reason: "not in the session-default whitelist" };
+    }
+  }
+  const settings = await loadGucSettings(client, Object.keys(gucs));
+  for (const [name2, value] of Object.entries(gucs)) {
+    if (name2 === "role") {
+      try {
+        const result = await client.query({
+          text: "SELECT pg_has_role(current_user, $1, 'MEMBER') AS ok",
+          values: [value],
+          rowMode: "array"
+        });
+        const row = rowsOf2(result)[0];
+        if (row?.[0] !== true) {
+          return { ok: false, name: name2, reason: `the login role is not a member of ${value}` };
+        }
+      } catch (error) {
+        return { ok: false, name: name2, reason: messageOf(error) };
+      }
+      continue;
+    }
+    const setting = settings.get(name2);
+    if (setting === void 0) {
+      return { ok: false, name: name2, reason: "unknown parameter" };
+    }
+    const trimmed = value.trim();
+    if (trimmed === "") {
+      return { ok: false, name: name2, reason: "the value is empty; remove the row to clear a default" };
+    }
+    if (setting.vartype === "bool") {
+      if (!isBooleanValue(trimmed)) return { ok: false, name: name2, reason: "not a boolean" };
+      continue;
+    }
+    if (setting.vartype === "enum") {
+      const accepted = (setting.enumvals ?? []).map((entry) => entry.toLowerCase());
+      if (!accepted.includes(trimmed.toLowerCase())) {
+        return { ok: false, name: name2, reason: `must be one of ${(setting.enumvals ?? []).join(", ")}` };
+      }
+      continue;
+    }
+    if (setting.vartype === "integer" || setting.vartype === "real") {
+      if (!isNumericValue(trimmed)) {
+        return { ok: false, name: name2, reason: "not a number (a unit suffix such as ms, s or MB is allowed)" };
+      }
+      continue;
+    }
+  }
+  return { ok: true };
+}
+async function applySessionDefaults(client, defaults) {
+  const applied = {};
+  for (const name2 of SESSION_GUC_WHITELIST) {
+    const value = defaults[name2];
+    if (value === void 0) continue;
+    try {
+      if (name2 === "role") {
+        await client.query(`SET ROLE ${quoteIdent2(value)}`);
+      } else {
+        await client.query({ text: "SELECT set_config($1, $2, false)", values: [name2, value] });
+      }
+      applied[name2] = value;
+    } catch (error) {
+      return {
+        applied,
+        failedGuc: {
+          name: name2,
+          ...sqlStateOf3(error) === void 0 ? {} : { sqlState: sqlStateOf3(error) },
+          message: messageOf(error)
+        }
+      };
+    }
+  }
+  return { applied };
+}
+async function readEffectiveGucs(client) {
+  const columns = SESSION_GUC_WHITELIST.map((name2) => `current_setting('${name2}')`).join(", ");
+  const result = await client.query({ text: `SELECT ${columns}`, rowMode: "array" });
+  const row = rowsOf2(result)[0] ?? [];
+  const gucs = {};
+  SESSION_GUC_WHITELIST.forEach((name2, index) => {
+    const value = row[index];
+    if (value !== void 0 && value !== null) gucs[name2] = String(value);
+  });
+  return gucs;
+}
+
+// src/host/perf.ts
 function refuse2(code, message, context) {
   return { ok: false, error: { kind: "gateway", code, message, ...context === void 0 ? {} : { context } } };
 }
+function sqlStateOf4(error) {
+  if (typeof error !== "object" || error === null) return void 0;
+  const code = error.code;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/u.test(code) ? code : void 0;
+}
+function rowsOf3(result) {
+  if (typeof result !== "object" || result === null) return [];
+  const rows = result.rows;
+  return Array.isArray(rows) ? rows : [];
+}
+function rowOf(result) {
+  return rowsOf3(result)[0] ?? [];
+}
+function textOf2(value) {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return "";
+}
+function numberOf2(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+function collectNotices2(client) {
+  const notices = [];
+  const listener = (notice) => {
+    if (typeof notice !== "object" || notice === null) return;
+    const record = notice;
+    if (typeof record.severity !== "string" || typeof record.message !== "string") return;
+    notices.push({
+      severity: record.severity,
+      message: record.message,
+      ...typeof record.code === "string" ? { code: record.code } : {}
+    });
+  };
+  if (client.on !== void 0) client.on("notice", listener);
+  return {
+    notices,
+    stop: () => {
+      client.removeListener?.("notice", listener);
+    }
+  };
+}
+var PERF_ORDER_BY = {
+  total_exec_time: "total_exec_time",
+  mean_exec_time: "mean_exec_time",
+  calls: "calls",
+  rows: "rows"
+};
+function isPerfSortColumn(value) {
+  return PERF_SORT_COLUMNS.includes(value);
+}
+var CAPABILITY_SQL = `
+select current_setting('is_superuser') = 'on' as superuser,
+       pg_has_role(current_user, 'pg_read_all_stats', 'MEMBER') as readable`;
+function explainEnvelope(sql, analyze, options) {
+  const parts = [];
+  if (analyze) parts.push("ANALYZE");
+  for (const name2 of EXPLAIN_OPTION_NAMES) {
+    const value = options[name2];
+    if (value === void 0) continue;
+    parts.push(`${name2.toUpperCase()} ${value ? "true" : "false"}`);
+  }
+  parts.push("FORMAT JSON");
+  return `EXPLAIN (${parts.join(", ")}) ${sql}`;
+}
+function validateExplainOptions(analyze, options) {
+  for (const key of Object.keys(options)) {
+    if (!EXPLAIN_OPTION_NAMES.includes(key)) return `unknown explain option ${key}`;
+  }
+  for (const name2 of EXPLAIN_OPTION_NAMES) {
+    const value = options[name2];
+    if (value !== void 0 && typeof value !== "boolean") return `explain option ${name2} must be a boolean`;
+  }
+  if (analyze && options.generic_plan !== void 0) return "GENERIC_PLAN cannot be combined with ANALYZE";
+  if (!analyze && (options.wal !== void 0 || options.timing !== void 0)) {
+    return "WAL and TIMING require ANALYZE";
+  }
+  return void 0;
+}
+function createPerfService(deps) {
+  const { registry, pools, sessions, history } = deps;
+  const now = deps.now ?? (() => Date.now());
+  const running = /* @__PURE__ */ new Map();
+  const leaseOf = async (entryId) => {
+    const entry = await registry.entryRecord(entryId);
+    if (entry === void 0) return refuse2("entry-not-found", `no entry ${entryId}`);
+    const instance = await registry.instanceRecord(entry.instanceId);
+    if (instance === void 0) return refuse2("instance-not-found", `no instance ${entry.instanceId}`);
+    const target = await registry.connectionTarget(instance, entry.database);
+    if ("ok" in target) return target;
+    return { entryId, target, readOnly: entry.readOnly };
+  };
+  const acquire = async (lease) => {
+    try {
+      return await pools.acquire(lease);
+    } catch (error) {
+      if (error instanceof PoolError) return refuse2(error.code, error.message, error.context);
+      return toDomainError(error);
+    }
+  };
+  const pinnedSession = (entryId, sessionId) => {
+    if (sessionId === void 0) return void 0;
+    const record = sessions.find(entryId, sessionId);
+    return record === void 0 || record.entryId !== entryId ? void 0 : record;
+  };
+  const recordHistory = async (input) => {
+    const workspace = input.sessionId === void 0 || deps.workspaceOf === void 0 ? void 0 : await deps.workspaceOf(input.sessionId).catch(() => void 0);
+    const error = input.error;
+    const item = await history.record({
+      entryId: input.entryId,
+      startedAt: input.startedAt,
+      durationMs: input.durationMs,
+      sql: input.sql,
+      source: "perf",
+      status: input.status,
+      ...error !== void 0 && error.kind === "pg" && error.sqlState !== void 0 ? { sqlState: error.sqlState } : {},
+      ...error === void 0 ? {} : { errorMessage: error.message },
+      ...input.parameterized === void 0 ? {} : { parameterized: input.parameterized },
+      ...workspace === void 0 ? {} : { workspace }
+    });
+    return item.id;
+  };
+  const runExplain = async (client, envelope, params) => {
+    const { notices, stop } = collectNotices2(client);
+    try {
+      const result = await client.query({
+        text: envelope,
+        ...params === void 0 ? {} : { values: params },
+        rowMode: "array"
+      });
+      const value = rowOf(result)[0];
+      const parsed = typeof value === "string" ? JSON.parse(value) : value;
+      if (!Array.isArray(parsed)) throw new Error("EXPLAIN did not answer a JSON array");
+      return { plan: parsed, notices: { notices, stop } };
+    } catch (error) {
+      stop();
+      throw error;
+    }
+  };
+  return {
+    executionExists(executionId) {
+      return running.has(executionId);
+    },
+    async perfStats(query) {
+      const lease = await leaseOf(query.entryId);
+      if ("ok" in lease) return lease;
+      const client = await acquire(lease);
+      if ("ok" in client) return client;
+      const limit = Math.min(query.limit ?? PERF_DEFAULT_LIMIT, PERF_MAX_LIMIT);
+      const orderBy = PERF_ORDER_BY[query.sort ?? "total_exec_time"];
+      const direction = query.order === "asc" ? "asc" : "desc";
+      const text = `
+select count(*) over () as total,
+       queryid::text as queryid,
+       query,
+       calls::text as calls,
+       total_exec_time,
+       mean_exec_time,
+       min_exec_time,
+       max_exec_time,
+       rows::text as rows,
+       toplevel,
+       shared_blks_hit::text as shared_blks_hit,
+       shared_blks_read::text as shared_blks_read,
+       shared_blks_dirtied::text as shared_blks_dirtied,
+       shared_blks_written::text as shared_blks_written,
+       temp_blks_read::text as temp_blks_read,
+       temp_blks_written::text as temp_blks_written,
+       blk_read_time,
+       blk_write_time
+from pg_stat_statements
+order by ${orderBy} ${direction} nulls last
+limit $1`;
+      try {
+        let rows;
+        try {
+          rows = rowsOf3(await client.query({ text, values: [limit], rowMode: "array" }));
+        } catch (error) {
+          const sqlState = sqlStateOf4(error);
+          if (sqlState === "42P01") {
+            return { ok: true, rows: [], total: 0, degraded: { reason: "extension-not-installed", sqlState } };
+          }
+          if (sqlState === "55000") {
+            return { ok: true, rows: [], total: 0, degraded: { reason: "module-error", sqlState } };
+          }
+          if (sqlState === "42501") {
+            return { ok: true, rows: [], total: 0, degraded: { reason: "text-restricted", sqlState } };
+          }
+          throw error;
+        }
+        const perfRows = rows.map((row) => ({
+          queryid: textOf2(row[1]),
+          query: textOf2(row[2]),
+          calls: textOf2(row[3]),
+          total_exec_time: numberOf2(row[4]),
+          mean_exec_time: numberOf2(row[5]),
+          min_exec_time: numberOf2(row[6]),
+          max_exec_time: numberOf2(row[7]),
+          rows: textOf2(row[8]),
+          toplevel: row[9] === true,
+          shared_blks_hit: textOf2(row[10]),
+          shared_blks_read: textOf2(row[11]),
+          shared_blks_dirtied: textOf2(row[12]),
+          shared_blks_written: textOf2(row[13]),
+          temp_blks_read: textOf2(row[14]),
+          temp_blks_written: textOf2(row[15]),
+          blk_read_time: numberOf2(row[16]),
+          blk_write_time: numberOf2(row[17])
+        }));
+        const total = rows.length === 0 ? 0 : Math.trunc(numberOf2(rows[0]?.[0]));
+        let readableText = true;
+        try {
+          const capability = rowOf(await client.query({ text: CAPABILITY_SQL, rowMode: "array" }));
+          readableText = capability[0] === true || capability[1] === true;
+        } catch {
+        }
+        return {
+          ok: true,
+          rows: perfRows,
+          total,
+          ...readableText ? {} : { degraded: { reason: "text-restricted" } }
+        };
+      } catch (error) {
+        return toDomainError(error);
+      } finally {
+        client.release();
+      }
+    },
+    async explain(request) {
+      const analyze = request.analyze === true;
+      const options = request.options ?? {};
+      const invalid = validateExplainOptions(analyze, options);
+      if (invalid !== void 0) return refuse2("invalid-explain-options", invalid);
+      const lease = await leaseOf(request.entryId);
+      if ("ok" in lease) return lease;
+      const envelope = explainEnvelope(request.sql, analyze, options);
+      const parameterized = request.params !== void 0 && request.params.length > 0;
+      const startedAt = now();
+      const attemptOn = async (client2) => {
+        const record = { executionId: request.executionId, lease, client: client2, cancelRequested: false };
+        running.set(request.executionId, record);
+        const queryStarted = now();
+        let sessionTransaction = false;
+        try {
+          if (analyze) {
+            const pinned2 = pinnedSession(request.entryId, request.sessionId);
+            const gucs = pinned2 === void 0 ? await deps.sessionDefaults(request.entryId) : await readEffectiveGucs(pinned2.client);
+            const outcome2 = await applySessionDefaults(client2, gucs);
+            if (outcome2.failedGuc !== void 0) {
+              const failure = refuse2(
+                "defaults-apply-failed",
+                `the saved default ${outcome2.failedGuc.name} could not be applied (${outcome2.failedGuc.message})`,
+                { failedGuc: outcome2.failedGuc.name, ...outcome2.failedGuc.sqlState === void 0 ? {} : { sqlState: outcome2.failedGuc.sqlState } }
+              );
+              const historyId2 = await recordHistory({
+                entryId: request.entryId,
+                startedAt,
+                durationMs: Math.max(0, now() - queryStarted),
+                sql: envelope,
+                status: "error",
+                error: failure.error,
+                parameterized,
+                ...request.sessionId === void 0 ? {} : { sessionId: request.sessionId }
+              });
+              return { ...failure, executionId: request.executionId, durationMs: Math.max(0, now() - queryStarted), historyId: historyId2 };
+            }
+            await client2.query("BEGIN");
+            sessionTransaction = true;
+          }
+          const outcome = await runExplain(client2, envelope, request.params);
+          const durationMs = Math.max(0, now() - queryStarted);
+          outcome.notices.stop();
+          const historyId = await recordHistory({
+            entryId: request.entryId,
+            startedAt,
+            durationMs,
+            sql: envelope,
+            status: record.cancelRequested ? "canceled" : "ok",
+            parameterized,
+            ...request.sessionId === void 0 ? {} : { sessionId: request.sessionId }
+          });
+          return {
+            ok: true,
+            executionId: request.executionId,
+            plan: outcome.plan,
+            analyzed: analyze,
+            durationMs,
+            ...outcome.notices.notices.length === 0 ? {} : { notices: outcome.notices.notices },
+            historyId
+          };
+        } catch (error) {
+          const durationMs = Math.max(0, now() - queryStarted);
+          const failure = toDomainError(error);
+          const errorWire = record.cancelRequested && failure.error.kind === "pg" && failure.error.sqlState === "57014" ? { ...failure.error, canceled: true } : failure.error;
+          const historyId = await recordHistory({
+            entryId: request.entryId,
+            startedAt,
+            durationMs,
+            sql: envelope,
+            status: record.cancelRequested ? "canceled" : "error",
+            error: errorWire,
+            parameterized,
+            ...request.sessionId === void 0 ? {} : { sessionId: request.sessionId }
+          });
+          return {
+            ok: false,
+            error: errorWire,
+            executionId: request.executionId,
+            durationMs,
+            historyId
+          };
+        } finally {
+          if (sessionTransaction) {
+            await client2.query("ROLLBACK").catch(() => void 0);
+          }
+          running.delete(request.executionId);
+        }
+      };
+      if (analyze) {
+        const client2 = await acquire(lease);
+        if ("ok" in client2) return client2;
+        try {
+          return await attemptOn(client2);
+        } finally {
+          client2.release();
+        }
+      }
+      const pinned = pinnedSession(request.entryId, request.sessionId);
+      if (pinned !== void 0) return attemptOn(pinned.client);
+      const client = await acquire(lease);
+      if ("ok" in client) return client;
+      try {
+        return await attemptOn(client);
+      } finally {
+        client.release();
+      }
+    },
+    async cancel(executionId) {
+      const record = running.get(executionId);
+      if (record === void 0) return { ok: true, accepted: false };
+      record.cancelRequested = true;
+      const sent = await pools.cancel(record.lease, record.client).catch(() => false);
+      return { ok: true, accepted: sent };
+    },
+    async status(entryId) {
+      const entry = await registry.entryRecord(entryId);
+      if (entry === void 0) return refuse2("entry-not-found", `no entry ${entryId}`);
+      const instance = await registry.instanceRecord(entry.instanceId);
+      if (instance === void 0) return refuse2("instance-not-found", `no instance ${entry.instanceId}`);
+      const target = await registry.connectionTarget(instance, entry.database);
+      if ("ok" in target) return target;
+      const entryWire = {
+        id: entry.id,
+        instanceId: entry.instanceId,
+        database: entry.database,
+        ...entry.label === void 0 ? {} : { label: entry.label },
+        readOnly: entry.readOnly,
+        ...entry.searchPath === void 0 ? {} : { searchPath: entry.searchPath }
+      };
+      const pool = pools.stats(entryId);
+      const poolWire = { ...pool, pinnedSessions: sessions.list(entryId).length };
+      const client = await acquire({ entryId, target, readOnly: entry.readOnly });
+      if ("ok" in client) {
+        return { ok: true, reachable: false, entry: entryWire, pool: poolWire, error: client.error };
+      }
+      try {
+        let version = "";
+        let versionNum = "";
+        let extensions = [];
+        let statStatements = { installed: false, readableText: false };
+        let vector = { installed: false };
+        let database = { name: entry.database, sizeBytes: "0", counters: emptyCounters() };
+        try {
+          version = textOf2(rowOf(await client.query({ text: "SHOW server_version", rowMode: "array" }))[0]);
+          versionNum = textOf2(rowOf(await client.query({ text: "SHOW server_version_num", rowMode: "array" }))[0]);
+          extensions = rowsOf3(
+            await client.query({
+              text: `
+select e.extname, e.extversion, n.nspname
+from pg_extension e join pg_namespace n on n.oid = e.extnamespace
+order by e.extname`,
+              rowMode: "array"
+            })
+          ).map((row2) => ({ name: textOf2(row2[0]), version: textOf2(row2[1]), schema: textOf2(row2[2]) }));
+          const statRow = rowOf(await client.query({ text: CAPABILITY_SQL, rowMode: "array" }));
+          statStatements = {
+            installed: extensions.some((extension) => extension.name === "pg_stat_statements"),
+            readableText: statRow[0] === true || statRow[1] === true
+          };
+          const vectorRow = extensions.find((extension) => extension.name === "vector");
+          vector = vectorRow === void 0 ? { installed: false } : { installed: true, version: vectorRow.version };
+          const row = rowOf(
+            await client.query({
+              text: `
+select current_database(),
+       pg_database_size(current_database())::text,
+       xact_commit::text, xact_rollback::text, blks_read::text, blks_hit::text,
+       tup_returned::text, tup_fetched::text, tup_inserted::text, tup_updated::text, tup_deleted::text
+from pg_stat_database where datname = current_database()`,
+              rowMode: "array"
+            })
+          );
+          database = {
+            name: textOf2(row[0]),
+            sizeBytes: textOf2(row[1]),
+            counters: {
+              xactCommit: textOf2(row[2]),
+              xactRollback: textOf2(row[3]),
+              blksRead: textOf2(row[4]),
+              blksHit: textOf2(row[5]),
+              tupReturned: textOf2(row[6]),
+              tupFetched: textOf2(row[7]),
+              tupInserted: textOf2(row[8]),
+              tupUpdated: textOf2(row[9]),
+              tupDeleted: textOf2(row[10])
+            }
+          };
+        } catch (error) {
+          return { ok: true, reachable: false, entry: entryWire, pool: poolWire, error: toDomainError(error).error };
+        }
+        return {
+          ok: true,
+          reachable: true,
+          entry: entryWire,
+          server: {
+            version,
+            versionNum,
+            extensions,
+            capabilities: { statStatements, vector },
+            database
+          },
+          pool: poolWire
+        };
+      } finally {
+        client.release();
+      }
+    }
+  };
+}
+function emptyCounters() {
+  return {
+    xactCommit: "0",
+    xactRollback: "0",
+    blksRead: "0",
+    blksHit: "0",
+    tupReturned: "0",
+    tupFetched: "0",
+    tupInserted: "0",
+    tupUpdated: "0",
+    tupDeleted: "0"
+  };
+}
+
+// src/host/registry.ts
+import { randomUUID as randomUUID2 } from "node:crypto";
+function refuse3(code, message, context) {
+  return { ok: false, error: { kind: "gateway", code, message, ...context === void 0 ? {} : { context } } };
+}
 function envRefusal(error) {
-  return refuse2(error.code, error.message, error.context);
+  return refuse3(error.code, error.message, error.context);
 }
 async function toWireInstance(record) {
   if (record.credential.kind === "inline") {
@@ -2452,7 +3133,7 @@ function toWireEntry(record) {
 }
 function createRegistryService(options) {
   const { store, hooks } = options;
-  const newId = options.newId ?? (() => randomUUID());
+  const newId = options.newId ?? (() => randomUUID2());
   const overrides = /* @__PURE__ */ new Map();
   let ready;
   const prepare = () => {
@@ -2503,10 +3184,10 @@ function createRegistryService(options) {
       await prepare();
       const existing = input.id === void 0 ? void 0 : await findInstance(input.id);
       if (input.id !== void 0 && existing === void 0) {
-        return refuse2("instance-not-found", `no instance ${input.id}`);
+        return refuse3("instance-not-found", `no instance ${input.id}`);
       }
       if (existing === void 0 && input.credential === void 0) {
-        return refuse2("env-parse-failed", "a new instance needs a credential");
+        return refuse3("env-parse-failed", "a new instance needs a credential");
       }
       let credential = existing?.credential;
       if (input.credential !== void 0) {
@@ -2523,7 +3204,7 @@ function createRegistryService(options) {
           credential = { kind: "env", file: input.credential.file, key };
         }
       }
-      if (credential === void 0) return refuse2("env-parse-failed", "a new instance needs a credential");
+      if (credential === void 0) return refuse3("env-parse-failed", "a new instance needs a credential");
       const record = {
         id: existing?.id ?? newId(),
         label: input.label,
@@ -2539,7 +3220,7 @@ function createRegistryService(options) {
     async deleteInstance(id) {
       await prepare();
       const instance = await findInstance(id);
-      if (instance === void 0) return refuse2("instance-not-found", `no instance ${id}`);
+      if (instance === void 0) return refuse3("instance-not-found", `no instance ${id}`);
       const children = (await store.loadEntries()).filter((entry) => entry.instanceId === id);
       let history = 0;
       let sessionConfig = 0;
@@ -2554,10 +3235,10 @@ function createRegistryService(options) {
     async saveEntry(input) {
       await prepare();
       const instance = await findInstance(input.instanceId);
-      if (instance === void 0) return refuse2("instance-not-found", `no instance ${input.instanceId}`);
+      if (instance === void 0) return refuse3("instance-not-found", `no instance ${input.instanceId}`);
       const existing = input.id === void 0 ? void 0 : await findEntry(input.id);
       if (input.id !== void 0 && existing === void 0) {
-        return refuse2("entry-not-found", `no entry ${input.id}`);
+        return refuse3("entry-not-found", `no entry ${input.id}`);
       }
       const record = {
         id: existing?.id ?? newId(),
@@ -2573,7 +3254,7 @@ function createRegistryService(options) {
     async deleteEntry(id) {
       await prepare();
       const entry = await findEntry(id);
-      if (entry === void 0) return refuse2("entry-not-found", `no entry ${id}`);
+      if (entry === void 0) return refuse3("entry-not-found", `no entry ${id}`);
       const counts = await cascadeEntry(entry);
       return { ok: true, cascaded: { history: counts.history, sessionConfig: counts.sessionConfig }, released: counts.released };
     },
@@ -2597,7 +3278,7 @@ function createRegistryService(options) {
     async setBinding(sessionId, entryId) {
       await prepare();
       const entry = await findEntry(entryId);
-      if (entry === void 0) return refuse2("entry-not-found", `no entry ${entryId}`);
+      if (entry === void 0) return refuse3("entry-not-found", `no entry ${entryId}`);
       const workspacePath = await hooks.resolveWorkspace(sessionId).catch(() => void 0);
       if (workspacePath === void 0) {
         return { ok: false, protocol: "sessionId does not resolve to a workspace" };
@@ -2612,7 +3293,7 @@ function createRegistryService(options) {
         return { ok: true, entryId: null };
       }
       const entry = await findEntry(entryId);
-      if (entry === void 0) return refuse2("entry-not-found", `no entry ${entryId}`);
+      if (entry === void 0) return refuse3("entry-not-found", `no entry ${entryId}`);
       overrides.set(sessionId, entryId);
       return { ok: true, entryId };
     },
@@ -2807,6 +3488,41 @@ function readExecute(body) {
     ...options === void 0 ? {} : { options }
   };
 }
+function readExplain(body) {
+  if (!isRecord2(body)) return "body must be an object";
+  const entryId = nonEmptyString(body.entryId);
+  if (entryId === void 0) return "entryId is required";
+  const sessionId = optionalString(body.sessionId);
+  if (sessionId === null) return "sessionId must be a string";
+  const executionId = nonEmptyString(body.executionId);
+  if (executionId === void 0) return "executionId is required";
+  const sql = nonEmptyString(body.sql);
+  if (sql === void 0) return "sql is required";
+  if (body.source !== "perf") return "source must be perf";
+  const analyze = body.analyze;
+  if (analyze !== void 0 && typeof analyze !== "boolean") return "analyze must be a boolean";
+  const params = body.params;
+  if (params !== void 0 && !Array.isArray(params)) return "params must be an array";
+  if (body.options !== void 0 && !isRecord2(body.options)) return "options must be an object";
+  const options = {};
+  if (isRecord2(body.options)) {
+    for (const [name2, value] of Object.entries(body.options)) {
+      if (!EXPLAIN_OPTION_NAMES.includes(name2)) return `unknown explain option ${name2}`;
+      if (typeof value !== "boolean") return `options.${name2} must be a boolean`;
+      options[name2] = value;
+    }
+  }
+  return {
+    entryId,
+    executionId,
+    sql,
+    source: "perf",
+    ...sessionId === void 0 || sessionId === "" ? {} : { sessionId },
+    ...analyze === void 0 ? {} : { analyze },
+    ...params === void 0 ? {} : { params },
+    ...Object.keys(options).length === 0 ? {} : { options }
+  };
+}
 function readCell(body) {
   if (!isRecord2(body)) return "body must be an object";
   const executionId = nonEmptyString(body.executionId);
@@ -2959,6 +3675,52 @@ async function handleRequest(deps, request) {
       const target = await deps.registry.connectionTarget(instance);
       if ("ok" in target) return domain(target);
       return { status: 200, body: (await deps.listDatabases(target, {})).body };
+    }
+    if (suffix === "status") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on status`);
+      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      if (entryId === void 0) return protocol(400, "entryId query parameter is required");
+      return { status: 200, body: await deps.perf.status(entryId) };
+    }
+    if (suffix === "perf-stats") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on perf-stats`);
+      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      if (entryId === void 0) return protocol(400, "entryId query parameter is required");
+      const sortParam = url.searchParams.get("sort");
+      if (sortParam !== null && sortParam !== "" && !isPerfSortColumn(sortParam)) {
+        return protocol(400, `sort must be one of ${PERF_SORT_COLUMNS.join(", ")}`);
+      }
+      const orderParam = url.searchParams.get("order");
+      if (orderParam !== null && orderParam !== "" && orderParam !== "asc" && orderParam !== "desc") {
+        return protocol(400, "order must be asc or desc");
+      }
+      const limitParam = url.searchParams.get("limit");
+      let limit;
+      if (limitParam !== null && limitParam !== "") {
+        const parsed = Number(limitParam);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > PERF_MAX_LIMIT) {
+          return protocol(400, `limit must be an integer between 1 and ${String(PERF_MAX_LIMIT)}`);
+        }
+        limit = parsed;
+      }
+      return {
+        status: 200,
+        body: await deps.perf.perfStats({
+          entryId,
+          ...sortParam === null || sortParam === "" ? {} : { sort: sortParam },
+          ...orderParam === null || orderParam === "" ? {} : { order: orderParam },
+          ...limit === void 0 ? {} : { limit }
+        })
+      };
+    }
+    if (suffix === "explain") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on explain`);
+      const input = readExplain(request.body);
+      if (typeof input === "string") return protocol(400, input);
+      if (deps.executionExists(input.executionId)) {
+        return protocol(400, `executionId ${input.executionId} is already registered`);
+      }
+      return { status: 200, body: await deps.perf.explain(input) };
     }
     if (suffix === "execute") {
       if (method !== "POST") return protocol(405, `method ${method} is not allowed on execute`);
@@ -3306,147 +4068,11 @@ function createSqlSessionRegistry(options) {
   };
 }
 
-// src/host/guc.ts
-function isSessionGucName(name2) {
-  return SESSION_GUC_WHITELIST.includes(name2);
-}
-function sqlStateOf3(error) {
-  if (typeof error !== "object" || error === null) return void 0;
-  const code = error.code;
-  return typeof code === "string" && /^[0-9A-Z]{5}$/u.test(code) ? code : void 0;
-}
-function messageOf(error) {
-  return error instanceof Error ? error.message : String(error);
-}
-function rowsOf2(result) {
-  if (typeof result !== "object" || result === null) return [];
-  const rows = result.rows;
-  return Array.isArray(rows) ? rows : [];
-}
-function quoteIdent2(value) {
-  return `"${value.replace(/"/gu, '""')}"`;
-}
-async function loadGucSettings(client, names) {
-  const wanted = names.filter((name2) => name2 !== "role" && isSessionGucName(name2));
-  const settings = /* @__PURE__ */ new Map();
-  if (wanted.length === 0) return settings;
-  const result = await client.query({
-    text: "SELECT name, vartype, unit, enumvals FROM pg_settings WHERE name = ANY($1::text[])",
-    values: [wanted],
-    rowMode: "array"
-  });
-  for (const row of rowsOf2(result)) {
-    const name2 = row[0];
-    if (typeof name2 !== "string") continue;
-    settings.set(name2, {
-      name: name2,
-      vartype: typeof row[1] === "string" ? row[1] : "",
-      ...typeof row[2] === "string" ? { unit: row[2] } : {},
-      ...Array.isArray(row[3]) ? { enumvals: row[3].filter((value) => typeof value === "string") } : {}
-    });
-  }
-  return settings;
-}
-function isBooleanValue(value) {
-  return /^(?:true|false|t|f|yes|no|y|n|on|off|1|0)$/iu.test(value.trim());
-}
-function isNumericValue(value) {
-  return /^[+-]?[0-9]+(?:\.[0-9]+)?\s*[a-zA-Z]{0,6}$/u.test(value.trim());
-}
-async function validateGucs(client, gucs) {
-  for (const name2 of Object.keys(gucs)) {
-    if (!isSessionGucName(name2)) {
-      return { ok: false, name: name2, reason: "not in the session-default whitelist" };
-    }
-  }
-  const settings = await loadGucSettings(client, Object.keys(gucs));
-  for (const [name2, value] of Object.entries(gucs)) {
-    if (name2 === "role") {
-      try {
-        const result = await client.query({
-          text: "SELECT pg_has_role(current_user, $1, 'MEMBER') AS ok",
-          values: [value],
-          rowMode: "array"
-        });
-        const row = rowsOf2(result)[0];
-        if (row?.[0] !== true) {
-          return { ok: false, name: name2, reason: `the login role is not a member of ${value}` };
-        }
-      } catch (error) {
-        return { ok: false, name: name2, reason: messageOf(error) };
-      }
-      continue;
-    }
-    const setting = settings.get(name2);
-    if (setting === void 0) {
-      return { ok: false, name: name2, reason: "unknown parameter" };
-    }
-    const trimmed = value.trim();
-    if (trimmed === "") {
-      return { ok: false, name: name2, reason: "the value is empty; remove the row to clear a default" };
-    }
-    if (setting.vartype === "bool") {
-      if (!isBooleanValue(trimmed)) return { ok: false, name: name2, reason: "not a boolean" };
-      continue;
-    }
-    if (setting.vartype === "enum") {
-      const accepted = (setting.enumvals ?? []).map((entry) => entry.toLowerCase());
-      if (!accepted.includes(trimmed.toLowerCase())) {
-        return { ok: false, name: name2, reason: `must be one of ${(setting.enumvals ?? []).join(", ")}` };
-      }
-      continue;
-    }
-    if (setting.vartype === "integer" || setting.vartype === "real") {
-      if (!isNumericValue(trimmed)) {
-        return { ok: false, name: name2, reason: "not a number (a unit suffix such as ms, s or MB is allowed)" };
-      }
-      continue;
-    }
-  }
-  return { ok: true };
-}
-async function applySessionDefaults(client, defaults) {
-  const applied = {};
-  for (const name2 of SESSION_GUC_WHITELIST) {
-    const value = defaults[name2];
-    if (value === void 0) continue;
-    try {
-      if (name2 === "role") {
-        await client.query(`SET ROLE ${quoteIdent2(value)}`);
-      } else {
-        await client.query({ text: "SELECT set_config($1, $2, false)", values: [name2, value] });
-      }
-      applied[name2] = value;
-    } catch (error) {
-      return {
-        applied,
-        failedGuc: {
-          name: name2,
-          ...sqlStateOf3(error) === void 0 ? {} : { sqlState: sqlStateOf3(error) },
-          message: messageOf(error)
-        }
-      };
-    }
-  }
-  return { applied };
-}
-async function readEffectiveGucs(client) {
-  const columns = SESSION_GUC_WHITELIST.map((name2) => `current_setting('${name2}')`).join(", ");
-  const result = await client.query({ text: `SELECT ${columns}`, rowMode: "array" });
-  const row = rowsOf2(result)[0] ?? [];
-  const gucs = {};
-  SESSION_GUC_WHITELIST.forEach((name2, index) => {
-    const value = row[index];
-    if (value !== void 0 && value !== null) gucs[name2] = String(value);
-  });
-  return gucs;
-}
-
 // src/host/session-service.ts
-function refuse3(code, message, context) {
+function refuse4(code, message, context) {
   return { ok: false, error: { kind: "gateway", code, message, ...context === void 0 ? {} : { context } } };
 }
-function sqlStateOf4(error) {
+function sqlStateOf5(error) {
   if (typeof error !== "object" || error === null) return void 0;
   const code = error.code;
   return typeof code === "string" && /^[0-9A-Z]{5}$/u.test(code) ? code : void 0;
@@ -3455,12 +4081,12 @@ function messageOf2(error) {
   return error instanceof Error ? error.message : String(error);
 }
 function domainFailure(error) {
-  if (error instanceof PoolError) return refuse3(error.code, error.message, error.context);
-  const sqlState = sqlStateOf4(error);
+  if (error instanceof PoolError) return refuse4(error.code, error.message, error.context);
+  const sqlState = sqlStateOf5(error);
   if (sqlState !== void 0) {
     return { ok: false, error: { kind: "pg", sqlState, message: messageOf2(error) } };
   }
-  return refuse3("driver-unavailable", messageOf2(error));
+  return refuse4("driver-unavailable", messageOf2(error));
 }
 function readerStatus(sessions, record) {
   const actual = sessions.transactionStatus(record);
@@ -3470,9 +4096,9 @@ function createSessionService(deps) {
   const { registry, pools, sessions, store } = deps;
   const leaseOf = async (entryId) => {
     const entry = await registry.entryRecord(entryId);
-    if (entry === void 0) return refuse3("entry-not-found", `no entry ${entryId}`);
+    if (entry === void 0) return refuse4("entry-not-found", `no entry ${entryId}`);
     const instance = await registry.instanceRecord(entry.instanceId);
-    if (instance === void 0) return refuse3("instance-not-found", `no instance ${entry.instanceId}`);
+    if (instance === void 0) return refuse4("instance-not-found", `no instance ${entry.instanceId}`);
     const target = await registry.connectionTarget(instance, entry.database);
     if ("ok" in target) return target;
     return { entryId, target, readOnly: entry.readOnly };
@@ -3507,7 +4133,7 @@ function createSessionService(deps) {
       } catch (error) {
         return {
           name: name2,
-          ...sqlStateOf4(error) === void 0 ? {} : { sqlState: sqlStateOf4(error) },
+          ...sqlStateOf5(error) === void 0 ? {} : { sqlState: sqlStateOf5(error) },
           message: messageOf2(error)
         };
       }
@@ -3545,6 +4171,10 @@ function createSessionService(deps) {
   };
   return {
     openFor,
+    async defaults(entryId) {
+      const entry = await registry.entryRecord(entryId);
+      return entry === void 0 ? {} : defaultsFor(entry);
+    },
     async open(request) {
       const lease = await leaseOf(request.entryId);
       if ("ok" in lease) return lease;
@@ -3573,7 +4203,7 @@ function createSessionService(deps) {
     async get(sqlSessionId) {
       const record = sessions.byId(sqlSessionId);
       if (record === void 0) {
-        return refuse3("sql-session-not-found", `no SQL session ${sqlSessionId}`);
+        return refuse4("sql-session-not-found", `no SQL session ${sqlSessionId}`);
       }
       const status = readerStatus(sessions, record);
       const state = record.degraded !== void 0 ? "degraded" : status === "E" ? "failed-transaction" : status === "T" ? "in-transaction" : record.busy ? "active" : "idle";
@@ -3607,13 +4237,13 @@ function createSessionService(deps) {
     },
     async readConfig(entryId) {
       const entry = await registry.entryRecord(entryId);
-      if (entry === void 0) return refuse3("entry-not-found", `no entry ${entryId}`);
+      if (entry === void 0) return refuse4("entry-not-found", `no entry ${entryId}`);
       const record = await store.loadSessionConfig(entryId);
       return { ok: true, gucs: record?.gucs ?? {}, storage: store.tier };
     },
     async saveConfig(entryId, gucs) {
       const entry = await registry.entryRecord(entryId);
-      if (entry === void 0) return refuse3("entry-not-found", `no entry ${entryId}`);
+      if (entry === void 0) return refuse4("entry-not-found", `no entry ${entryId}`);
       const lease = await leaseOf(entryId);
       if ("ok" in lease) return lease;
       let client;
@@ -3625,7 +4255,7 @@ function createSessionService(deps) {
       try {
         const validation = await validateGucs(client, gucs);
         if (!validation.ok) {
-          return refuse3("invalid-guc", `${validation.name}: ${validation.reason}`, { name: validation.name, reason: validation.reason });
+          return refuse4("invalid-guc", `${validation.name}: ${validation.reason}`, { name: validation.name, reason: validation.reason });
         }
       } catch (error) {
         return domainFailure(error);
@@ -3661,7 +4291,7 @@ function createSessionService(deps) {
 }
 
 // src/host/storage.ts
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { randomUUID as randomUUID3 } from "node:crypto";
 import { mkdir, readFile as readFile2, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -3699,6 +4329,26 @@ var sessionConfigSchema = z.object({
   version: z.literal(1),
   gucs: z.record(z.string(), z.string())
 });
+var historyItemSchema = z.object({
+  id: z.string(),
+  startedAt: z.number(),
+  durationMs: z.number(),
+  sql: z.string(),
+  statementCount: z.number().int().optional(),
+  source: z.enum(["repl", "editor", "data-read", "data-write", "perf"]),
+  status: z.enum(["ok", "error", "canceled"]),
+  sqlState: z.string().optional(),
+  errorMessage: z.string().optional(),
+  rowCount: z.number().int().nullable().optional(),
+  resultTruncated: z.boolean().optional(),
+  parameterized: z.boolean().optional(),
+  workspace: z.string().optional(),
+  sqlTruncated: z.object({ originalBytes: z.number().int() }).optional()
+});
+var historyRecordSchema = z.object({
+  version: z.literal(1),
+  items: z.array(historyItemSchema)
+});
 var PG_CONSOLE_DOMAIN_SPEC = {
   name: PG_CONSOLE_DOMAIN_NAME,
   version: 1,
@@ -3707,7 +4357,7 @@ var PG_CONSOLE_DOMAIN_SPEC = {
     [INSTANCE_TABLE]: { valueSchema: instanceSchema },
     [ENTRY_TABLE]: { valueSchema: entrySchema },
     [BINDING_TABLE]: { valueSchema: bindingSchema },
-    [HISTORY_TABLE]: { valueSchema: z.unknown() },
+    [HISTORY_TABLE]: { valueSchema: historyRecordSchema },
     [SESSION_CONFIG_TABLE]: { valueSchema: sessionConfigSchema }
   }
 };
@@ -3727,6 +4377,11 @@ function sessionConfigCount(record) {
 function parseSessionConfigRecord(value) {
   if (value === void 0 || value === null) return void 0;
   const parsed = sessionConfigSchema.safeParse(value);
+  return parsed.success ? parsed.data : void 0;
+}
+function parseHistoryRecord(value) {
+  if (value === void 0 || value === null) return void 0;
+  const parsed = historyRecordSchema.safeParse(value);
   return parsed.success ? parsed.data : void 0;
 }
 function createQueue() {
@@ -3801,6 +4456,14 @@ function createDocumentStore(tier, read, write) {
         delete document.bindings[workspacePath];
       });
     },
+    async loadHistory(entryId) {
+      return parseHistoryRecord((await load()).history[entryId]);
+    },
+    async putHistory(entryId, record) {
+      await mutate((document) => {
+        document.history[entryId] = record;
+      });
+    },
     async countHistory(entryId) {
       return historyCount((await load()).history[entryId]);
     },
@@ -3867,7 +4530,7 @@ async function openFileStore(path) {
   };
   const write = async (document) => {
     const directory = dirname(path);
-    const temporary = join(directory, `.${basename(path)}.tmp-${String(process.pid)}-${randomUUID2()}`);
+    const temporary = join(directory, `.${basename(path)}.tmp-${String(process.pid)}-${randomUUID3()}`);
     try {
       await mkdir(directory, { recursive: true });
       await writeFile(temporary, `${JSON.stringify(document, null, 2)}
@@ -3974,6 +4637,12 @@ async function openDomainStore(storageDomain) {
         bindings.delete(workspacePath);
         await bindingTable.delete(workspacePath);
       });
+    },
+    async loadHistory(entryId) {
+      return parseHistoryRecord(historyTable.get(entryId));
+    },
+    async putHistory(entryId, record) {
+      await historyTable.put(entryId, record);
     },
     async countHistory(entryId) {
       return historyCount(historyTable.get(entryId));
@@ -4135,9 +4804,19 @@ function apply(ctx) {
           openSession: (lease, dshSessionId) => sessionService.openFor(lease, dshSessionId)
         }
       });
+      const history = createHistoryRecorder({ store: opened.store });
+      const perf = createPerfService({
+        registry,
+        pools,
+        sessions: sqlSessions,
+        sessionDefaults: (entryId) => sessionService.defaults(entryId),
+        workspaceOf: (sessionId) => sessionWorkspace(sessionId, sessions, persistence),
+        history
+      });
       const deps = {
         registry,
         introspect: createIntrospectService({ registry }),
+        perf,
         session: sessionService,
         envCandidates: readEnvCandidates,
         resolveEnv: resolveEnvReference,
@@ -4146,9 +4825,14 @@ function apply(ctx) {
         execute: (request) => execution.execute(request),
         fetch: (request) => execution.fetch(request),
         cell: (request) => execution.cell(request),
-        cancel: (request) => execution.cancel(request),
+        // The cancel ledger is shared: an execution id belongs to whichever
+        // surface is running it, and the client only knows the id.
+        cancel: async (request) => {
+          const answer = await execution.cancel(request);
+          return answer.accepted ? answer : await perf.cancel(request.executionId);
+        },
         release: (request) => execution.release(request),
-        executionExists: (executionId) => execution.executionExists(executionId),
+        executionExists: (executionId) => execution.executionExists(executionId) || perf.executionExists(executionId),
         version: HOST_VERSION
       };
       const unregister = registerPgConsoleRoutes(webServer, deps);

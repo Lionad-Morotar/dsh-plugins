@@ -37,6 +37,8 @@ import type {
   ExecuteRequest,
   ExecuteResponse,
   ExecutionSource,
+  ExplainOptions,
+  ExplainRequest,
   IdRequest,
   InstanceSaveRequest,
   ProtocolErrorResponse,
@@ -46,7 +48,10 @@ import type {
   SchemaDomain,
   SchemaScope,
 } from "../shared.ts";
+import { EXPLAIN_OPTION_NAMES, PERF_MAX_LIMIT, PERF_SORT_COLUMNS } from "../shared.ts";
 import type { IntrospectService } from "./introspect.ts";
+import type { PerfService } from "./perf.ts";
+import { isPerfSortColumn } from "./perf.ts";
 import { ROUTE_PREFIX } from "../shared.ts";
 import { EnvError, type ResolvedEnv } from "./env.ts";
 import type { RegistryService } from "./registry.ts";
@@ -95,6 +100,9 @@ export interface PgConsoleRouteDeps {
   readonly listDatabases: (target: ConnTarget, options: PgProbeOptions) => Promise<{ readonly ok: boolean; readonly body: unknown }>;
   /** Schema introspection and the DDL preview. */
   readonly introspect: IntrospectService;
+
+  /** Query statistics, EXPLAIN and the status card (C group's last three). */
+  readonly perf: PerfService;
 
   /** SQL session and session defaults (E group). */
   readonly session: SessionService;
@@ -298,6 +306,50 @@ export function readExecute(body: unknown): ExecuteRequest | string {
   };
 }
 
+/**
+ * Parse one explain body.
+ *
+ * Shape problems are protocol errors (400); a well-formed request whose option
+ * combination the server cannot honour is a semantic refusal the service
+ * answers 200 with `invalid-explain-options`, because the reader asked for
+ * something the product refuses rather than sending a broken request.
+ */
+export function readExplain(body: unknown): ExplainRequest | string {
+  if (!isRecord(body)) return "body must be an object";
+  const entryId = nonEmptyString(body.entryId);
+  if (entryId === undefined) return "entryId is required";
+  const sessionId = optionalString(body.sessionId);
+  if (sessionId === null) return "sessionId must be a string";
+  const executionId = nonEmptyString(body.executionId);
+  if (executionId === undefined) return "executionId is required";
+  const sql = nonEmptyString(body.sql);
+  if (sql === undefined) return "sql is required";
+  if (body.source !== "perf") return "source must be perf";
+  const analyze = body.analyze;
+  if (analyze !== undefined && typeof analyze !== "boolean") return "analyze must be a boolean";
+  const params = body.params;
+  if (params !== undefined && !Array.isArray(params)) return "params must be an array";
+  if (body.options !== undefined && !isRecord(body.options)) return "options must be an object";
+  const options: Record<string, boolean> = {};
+  if (isRecord(body.options)) {
+    for (const [name, value] of Object.entries(body.options)) {
+      if (!(EXPLAIN_OPTION_NAMES as readonly string[]).includes(name)) return `unknown explain option ${name}`;
+      if (typeof value !== "boolean") return `options.${name} must be a boolean`;
+      options[name] = value;
+    }
+  }
+  return {
+    entryId,
+    executionId,
+    sql,
+    source: "perf",
+    ...(sessionId === undefined || sessionId === "" ? {} : { sessionId }),
+    ...(analyze === undefined ? {} : { analyze }),
+    ...(params === undefined ? {} : { params: params as readonly unknown[] }),
+    ...(Object.keys(options).length === 0 ? {} : { options: options as ExplainOptions }),
+  };
+}
+
 /** Parse one cell body. */
 export function readCell(body: unknown): CellRequest | string {
   if (!isRecord(body)) return "body must be an object";
@@ -493,6 +545,57 @@ export async function handleRequest(deps: PgConsoleRouteDeps, request: RouteRequ
       const target = await deps.registry.connectionTarget(instance);
       if ("ok" in target) return domain(target);
       return { status: 200, body: (await deps.listDatabases(target, {})).body };
+    }
+
+    if (suffix === "status") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on status`);
+      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      if (entryId === undefined) return protocol(400, "entryId query parameter is required");
+      return { status: 200, body: await deps.perf.status(entryId) };
+    }
+
+    if (suffix === "perf-stats") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on perf-stats`);
+      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      if (entryId === undefined) return protocol(400, "entryId query parameter is required");
+      const sortParam = url.searchParams.get("sort");
+      if (sortParam !== null && sortParam !== "" && !isPerfSortColumn(sortParam)) {
+        return protocol(400, `sort must be one of ${PERF_SORT_COLUMNS.join(", ")}`);
+      }
+      const orderParam = url.searchParams.get("order");
+      if (orderParam !== null && orderParam !== "" && orderParam !== "asc" && orderParam !== "desc") {
+        return protocol(400, "order must be asc or desc");
+      }
+      const limitParam = url.searchParams.get("limit");
+      let limit: number | undefined;
+      if (limitParam !== null && limitParam !== "") {
+        const parsed = Number(limitParam);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > PERF_MAX_LIMIT) {
+          return protocol(400, `limit must be an integer between 1 and ${String(PERF_MAX_LIMIT)}`);
+        }
+        limit = parsed;
+      }
+      return {
+        status: 200,
+        body: await deps.perf.perfStats({
+          entryId,
+          ...(sortParam === null || sortParam === "" ? {} : { sort: sortParam }),
+          ...(orderParam === null || orderParam === "" ? {} : { order: orderParam }),
+          ...(limit === undefined ? {} : { limit }),
+        }),
+      };
+    }
+
+    if (suffix === "explain") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on explain`);
+      const input = readExplain(request.body);
+      if (typeof input === "string") return protocol(400, input);
+      // The id is the client's handle on a running explain; reusing one would
+      // make the cancel ledger ambiguous (ticket 11: protocol error).
+      if (deps.executionExists(input.executionId)) {
+        return protocol(400, `executionId ${input.executionId} is already registered`);
+      }
+      return { status: 200, body: await deps.perf.explain(input) };
     }
 
     if (suffix === "execute") {
