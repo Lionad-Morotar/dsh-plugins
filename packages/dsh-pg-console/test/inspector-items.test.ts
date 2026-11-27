@@ -18,6 +18,7 @@ import {
   ItemType,
   isContainer,
   toggleExpanded,
+  truncationOf,
   visibleRows,
   type ContainerItem,
   type ResultColumn,
@@ -189,5 +190,19 @@ describe("isContainer", () => {
     const scalar = buildItem({ id: ".", parent: null, depth: 0, dataType: "jsonb" }, 1, false);
     expect(isContainer(object)).toBe(true);
     expect(isContainer(scalar)).toBe(false);
+  });
+});
+
+describe("truncation", () => {
+  it("reads the wire's $trunc envelope and draws it as one scalar row, not a tree", () => {
+    const envelope = { $trunc: { kind: "text" as const, full: 100_000, head: "abc" } };
+    expect(truncationOf(envelope)).toEqual({ kind: "text", full: 100_000, head: "abc" });
+    expect(truncationOf("complete")).toBeUndefined();
+    expect(truncationOf({ $trunc: { kind: "other", full: 1, head: "" } })).toBeUndefined();
+    const item = buildItem({ id: ".", parent: null, depth: 2, dataType: "text" }, envelope, false);
+    expect(item.type).toBe(ItemType.Scalar);
+    if (item.type !== ItemType.Scalar) throw new Error("unreachable");
+    expect(item.valueKind).toBe("truncated");
+    expect(item.truncation?.full).toBe(100_000);
   });
 });

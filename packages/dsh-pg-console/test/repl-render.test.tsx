@@ -12,7 +12,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import type { DomainErrorResponse, ExecuteRequest, ExecuteResponse } from "../src/shared.ts";
+import type { CursorPageResponse, DomainErrorResponse, ExecuteFailure, ExecuteRequest, ExecuteResponse } from "../src/shared.ts";
 import type { PgConsoleApi } from "../src/client/api.ts";
 import { bindCopy } from "../src/client/copy.ts";
 import { Repl } from "../src/client/repl/Repl.tsx";
@@ -21,16 +21,28 @@ import { Repl } from "../src/client/repl/Repl.tsx";
 
 const t = bindCopy("zh");
 
+type ExecuteAnswer = ExecuteResponse | ExecuteFailure | DomainErrorResponse;
+
 interface FakeState {
   bindingEntry: string | null;
-  answer: ExecuteResponse | DomainErrorResponse;
+  answer: ExecuteAnswer;
+  /** A queue of answers; each execute takes the next one, then falls back to `answer`. */
+  answers?: ExecuteAnswer[];
+  /** A gate that holds the first execute open until the test opens it. */
+  gate?: { readonly promise: Promise<void>; readonly resolve: () => void };
+  /** Pages `POST fetch` answers, in order. */
+  pages?: CursorPageResponse[];
   readonly requests: ExecuteRequest[];
+  fetches?: string[];
+  cancels?: string[];
 }
 
 function fakeApi(state: FakeState): PgConsoleApi {
   const unused = async (): Promise<never> => {
     throw new Error("not used in this suite");
   };
+  const fetches = (state.fetches ??= []);
+  const cancels = (state.cancels ??= []);
   return {
     registry: unused,
     saveInstance: unused,
@@ -50,12 +62,19 @@ function fakeApi(state: FakeState): PgConsoleApi {
     ddl: unused,
     execute: async request => {
       state.requests.push(request);
-      return state.answer;
+      if (state.gate !== undefined && state.requests.length === 1) await state.gate.promise;
+      return state.answers?.shift() ?? state.answer;
     },
-    fetch: unused,
+    fetch: async request => {
+      fetches.push(request.executionId);
+      return state.pages?.shift() ?? ({ ok: true, rows: [], hasMore: false } as CursorPageResponse);
+    },
     cell: unused,
-    cancel: unused,
-    release: unused,
+    cancel: async request => {
+      cancels.push(request.executionId);
+      return { ok: true, accepted: true };
+    },
+    release: async () => ({ ok: true }),
   };
 }
 
@@ -253,5 +272,159 @@ describe("REPL", () => {
     await run();
     expect(container.querySelector("[data-pgc-error]")?.getAttribute("data-pgc-state")).toBe("connection-lost");
     expect(container.textContent).toContain("ECONNREFUSED 127.0.0.1:15432");
+  });
+
+  it("continues a cursor page from the load-more button and says when everything is in", async () => {
+    const base = okAnswer("e1");
+    const first: ExecuteResponse = {
+      ...base,
+      cursor: { hasMore: true },
+      results: [{ ...base.results[0]!, truncated: { rows: true, cells: 0 } }],
+    };
+    const state: FakeState = {
+      bindingEntry: "entry-1",
+      answer: first,
+      pages: [
+        {
+          ok: true,
+          rows: [
+            [7, "1", "2026-11-27T02:00:00.000Z"],
+            [8, "2", "2026-11-27T02:00:01.000Z"],
+          ],
+          hasMore: false,
+        },
+      ],
+      requests: [],
+    };
+    await mount(state);
+    await type("SELECT * FROM many");
+    await run();
+
+    const loadMore = container.querySelector<HTMLButtonElement>("[data-pgc-action='fetch']");
+    expect(loadMore).not.toBeNull();
+    await act(async () => {
+      loadMore?.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(state.fetches).toEqual([state.requests[0]?.executionId]);
+    // The page was appended to the first result (2 + 2 rows) and the reader is
+    // told the result is complete; the button is gone.
+    expect(container.querySelectorAll("[data-pgc-row-id^='.']").length).toBeGreaterThanOrEqual(8);
+    expect(container.querySelector("[data-pgc-action='fetch']")).toBeNull();
+    expect(container.querySelector("[data-pgc-loaded-all]")?.textContent).toContain("已加载全部 4 行");
+  });
+
+  it("offers a cancel while the statement is running and calls the gateway with the same execution id", async () => {
+    let release!: () => void;
+    const gate = { promise: new Promise<void>(resolve => (release = resolve)), resolve: () => release() };
+    const state: FakeState = { bindingEntry: "entry-1", answer: okAnswer("e1"), gate, requests: [] };
+    await mount(state);
+    await type("SELECT pg_sleep(10)");
+    await run();
+
+    const cancel = container.querySelector<HTMLButtonElement>("[data-pgc-action='cancel']");
+    expect(cancel).not.toBeNull();
+    await act(async () => {
+      cancel?.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(state.cancels).toEqual([state.requests[0]?.executionId]);
+
+    // Settle the statement: the panel returns to its idle controls.
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.querySelector("[data-pgc-action='cancel']")).toBeNull();
+  });
+
+  it("offers ROLLBACK when the reader's transaction is aborted", async () => {
+    const state: FakeState = {
+      bindingEntry: "entry-1",
+      answer: { ok: false, error: { kind: "pg", sqlState: "25P02", message: "current transaction is aborted" } },
+      answers: [
+        { ok: false, error: { kind: "pg", sqlState: "25P02", message: "current transaction is aborted" } },
+        {
+          ok: true,
+          executionId: "rollback",
+          results: [{ command: "ROLLBACK", rowCount: null, rows: [], columns: [] }],
+          session: { sqlSessionId: "sql-1", transaction: { status: "I" } },
+          durationMs: 1,
+        },
+      ],
+      requests: [],
+    };
+    await mount(state);
+    await type("SELECT 1; SELECT 2");
+    await run();
+    expect(container.querySelector("[data-pgc-error]")?.getAttribute("data-pgc-state")).toBe("transaction-aborted");
+    const rollback = container.querySelector<HTMLButtonElement>("[data-pgc-action='rollback']");
+    expect(rollback).not.toBeNull();
+    await act(async () => {
+      rollback?.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(state.requests[1]?.sql).toBe("ROLLBACK");
+    expect(container.querySelector("[data-pgc-command]")?.getAttribute("data-pgc-command")).toBe("ROLLBACK");
+    expect(container.querySelector("[data-pgc-transaction]")?.getAttribute("data-pgc-transaction")).toBe("I");
+  });
+
+  it("draws the results a multi-statement failure produced before the failing statement", async () => {
+    const state: FakeState = {
+      bindingEntry: "entry-1",
+      answer: {
+        ok: false,
+        error: { kind: "pg", sqlState: "22012", message: "division by zero" },
+        results: [{ command: "SELECT", rowCount: 1, rows: [[1]], columns: [{ name: "n", oid: 23, typeName: "int4" }] }],
+      },
+      requests: [],
+    };
+    await mount(state);
+    await type("SELECT 1; SELECT 1/0; SELECT 3");
+    await run();
+    const partial = container.querySelector("[data-pgc-partial-results]");
+    expect(partial).not.toBeNull();
+    expect(partial?.textContent).toContain("失败前的 1 条语句已有结果");
+    expect(partial?.querySelector("[data-pgc-result]")).not.toBeNull();
+    expect(container.textContent).toContain("1");
+    expect(container.querySelector("[data-pgc-error]")?.getAttribute("data-pgc-state")).toBe("value");
+  });
+
+  it("marks a truncated cell with its preview and its true size", async () => {
+    const state: FakeState = {
+      bindingEntry: "entry-1",
+      answer: {
+        ok: true,
+        executionId: "e1",
+        results: [
+          {
+            command: "SELECT",
+            rowCount: 1,
+            rows: [[{ $trunc: { kind: "text", full: 100000, head: "abc" } }]],
+            columns: [{ name: "body", oid: 25, typeName: "text" }],
+            truncated: { rows: false, cells: 1 },
+          },
+        ],
+        session: { sqlSessionId: "sql-1", transaction: { status: "I" } },
+        durationMs: 3,
+      },
+      requests: [],
+    };
+    await mount(state);
+    await type("SELECT body FROM chat_messages");
+    await run();
+    const cell = container.querySelector("[data-pgc-truncated-cell]");
+    expect(cell).not.toBeNull();
+    expect(cell?.textContent).toContain("'abc…'");
+    expect(container.textContent).toContain("已截断，共 100000 字符");
   });
 });

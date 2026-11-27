@@ -212,6 +212,24 @@ interface RunOutcome {
 /** How long the cursor close may block before the engine gives up on it. */
 const CURSOR_CLOSE_TIMEOUT_MS = 250;
 
+/**
+ * Leading transaction-control keywords.
+ *
+ * A conservative text scan, not SQL parsing: it answers "may this statement
+ * open or end a transaction?" only for the first keyword, which is the one
+ * shape a reader types to take control. It exists because the gateway wraps an
+ * idle-session execution in its own transaction for the cursor's portal; a
+ * reader's `BEGIN` executed inside that wrapper would be ended by the wrapper's
+ * own COMMIT. The gateway still never counts statements (ticket 11's rule):
+ * multi-statement detection remains the server's Parse.
+ */
+const TRANSACTION_CONTROL = /^(?:begin|start\s+transaction|commit|end|rollback|abort|savepoint|release)\b/iu;
+
+/** Whether the statement starts with a transaction-control keyword. */
+export function isTransactionControl(sql: string): boolean {
+  return TRANSACTION_CONTROL.test(sql.trimStart());
+}
+
 let cachedCursor: CursorConstructorFace | undefined | null = null;
 
 /**
@@ -700,6 +718,51 @@ export function createExecutionService(options: {
   };
 
   /**
+   * Run one transaction-control statement on an idle session, without the
+   * gateway's own transaction.
+   *
+   * `BEGIN` has to be the transaction; wrapping it would make the wrapper's
+   * COMMIT end it. A multi-statement batch that starts with BEGIN takes the
+   * same route: the extended Parse refuses it, and the simple retry runs outside
+   * the wrapper so the explicit BEGIN survives the batch.
+   */
+  const runIdleStatement = async (
+    client: PoolClientFace,
+    request: ExecuteRequest,
+    rowLimit: number,
+    record: ExecutionRecord,
+    notices: NoticeWire[],
+  ): Promise<RunOutcome> => {
+    let cursor: CursorFace | undefined;
+    try {
+      cursor = await openCursor(client, request);
+      const page = await nextPage(cursor, rowLimit, record, 0, cellLimitOf(request));
+      // A portal cannot outlive the implicit transaction of an unwrapped
+      // execution, and transaction-control statements return no rows anyway.
+      await closeCursor(cursor);
+      return { results: [page.set], hasMore: false };
+    } catch (error) {
+      if (cursor !== undefined) await closeCursor(cursor);
+      if (sqlStateOf(error) === "42601" && request.params === undefined) {
+        notices.push({ severity: "NOTICE", message: "the statement contains multiple commands; re-ran it on the simple protocol" });
+        const restore = await applySessionBudgets(client, request);
+        try {
+          const simple = await runSimpleQuery(client, request.sql);
+          if (simple.ok) return { results: simpleResults(record, simple.results, rowLimit, cellLimitOf(request)), hasMore: false };
+          return {
+            results: simpleResults(record, simple.partial, rowLimit, cellLimitOf(request)),
+            hasMore: false,
+            failure: simple.error,
+          };
+        } finally {
+          await restore();
+        }
+      }
+      throw error;
+    }
+  };
+
+  /**
    * Run inside the reader's own transaction (T/E): no BEGIN, no COMMIT, and no
    * fallback. A 42601 here has already aborted their transaction; pretending to
    * retry would need a rollback of work the gateway did not open.
@@ -975,9 +1038,12 @@ export function createExecutionService(options: {
       try {
         const before: TransactionStatus = sqlSession === undefined ? "I" : sessions.transactionStatus(sqlSession);
         const inUserTransaction = sqlSession !== undefined && before !== "I";
+        const control = sqlSession !== undefined && !inUserTransaction && isTransactionControl(request.sql);
         const outcome = inUserTransaction
           ? await runInUserTransaction(client, request, rowLimit, record, sqlSession as SqlSessionRecord)
-          : await runGatewayOwned(client, request, rowLimit, record, sqlSession, request.source === "data-read", notices);
+          : control
+            ? await runIdleStatement(client, request, rowLimit, record, notices)
+            : await runGatewayOwned(client, request, rowLimit, record, sqlSession, request.source === "data-read", notices);
         record.state = "retained";
         record.results = outcome.results;
         record.client = undefined;

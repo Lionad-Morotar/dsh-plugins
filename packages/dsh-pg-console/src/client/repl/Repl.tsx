@@ -1,5 +1,5 @@
 /**
- * The REPL: type one statement, read the rows.
+ * The REPL: type one statement, read the rows, continue or stop it.
  *
  * Three decisions shape this panel and are worth stating where they are made:
  *
@@ -11,10 +11,17 @@
  *   ticket 11 pinned, the server's own message, and (for a syntax error) the
  *   character position; all three are shown, and the position is also applied
  *   to the textarea's own selection so the caret lands where the server
- *   complained.
+ *   complained. A multi-statement failure also carries the results of the
+ *   statements that completed; those are drawn above the error, with the
+ *   reminder that the implicit transaction rolled back.
  * - **The binding is the entry.** A session with no bound entry cannot execute;
  *   the panel says so and points at the overview rather than guessing a
  *   connection.
+ *
+ * Two controls exist only because the execution outlives one request: a cursor
+ * page can be continued ("load more") or the running statement can be
+ * canceled. Both act on the execution id the panel generated, never on the
+ * text in the box.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -49,7 +56,17 @@ type Outcome =
       readonly state: SqlStateUi;
       readonly error: DomainErrorResponse["error"];
       readonly position?: PositionInfo;
+      /** Results of the statements before a mid-batch simple-protocol failure. */
+      readonly results?: readonly ResultSet[];
     };
+
+/** One execution's continuation state. */
+interface PageState {
+  readonly executionId: string;
+  readonly hasMore: boolean;
+  readonly loading: boolean;
+  readonly error?: string;
+}
 
 /** Props the view hands the REPL. */
 export interface ReplProps {
@@ -68,8 +85,12 @@ export function stateSentenceKey(state: SqlStateUi): CopyKey {
 }
 
 /** Render one result set: the sentence above, the inspector below. */
-function ResultPanel({ result, t }: { result: ResultSet; t: Translate }) {
+function ResultPanel({ result, t, page }: { result: ResultSet; t: Translate; page?: PageState }) {
   const summary = summarize(result);
+  const truncatedSentence =
+    page?.hasMore === false
+      ? t("pg-console.replLoadedAll", { rows: summary.rows })
+      : t("pg-console.replTruncated", { rows: summary.rows });
   return (
     <section className="pgc-result" data-pgc-result data-pgc-command={summary.command}>
       <header className="pgc-result-head">
@@ -78,8 +99,8 @@ function ResultPanel({ result, t }: { result: ResultSet; t: Translate }) {
           {t("pg-console.replRowsColumns", { rows: summary.rows, columns: summary.columns })}
         </span>
         {summary.truncated ? (
-          <span className="pgc-result-truncated" data-pgc-truncated="">
-            {t("pg-console.replTruncated", { rows: summary.rows })}
+          <span className="pgc-result-truncated" data-pgc-truncated="" data-pgc-more={page === undefined ? "unknown" : String(page.hasMore)}>
+            {truncatedSentence}
           </span>
         ) : null}
       </header>
@@ -132,9 +153,12 @@ export function Repl({ api, sessionId, t }: ReplProps) {
   const [binding, setBinding] = useState<BindingState>({ status: "loading" });
   const [sql, setSql] = useState("");
   const [running, setRunning] = useState(false);
+  const [canceling, setCanceling] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | undefined>(undefined);
+  const [page, setPage] = useState<PageState | undefined>(undefined);
   const [durationMs, setDurationMs] = useState<number | undefined>(undefined);
   const textarea = useRef<HTMLTextAreaElement | null>(null);
+  const activeExecution = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     let live = true;
@@ -160,47 +184,116 @@ export function Repl({ api, sessionId, t }: ReplProps) {
 
   const entryId = binding.status === "ready" ? binding.entryId : null;
 
-  const run = useCallback(async () => {
-    if (entryId === null || sessionId === undefined || running) return;
-    const text = sql.trim();
-    if (text === "") return;
-    setRunning(true);
-    setOutcome(undefined);
-    const request: ExecuteRequest = { entryId, sessionId, executionId: executionIdOf(), sql: text, source: "repl" };
-    try {
-      const answer = await api.execute(request);
-      if (answer.ok) {
-        setOutcome({ kind: "ok", response: answer });
-        setDurationMs(answer.durationMs);
-      } else {
-        const position = answer.error.kind === "pg" ? positionInfo(text, answer.error.position) : undefined;
-        setOutcome({ kind: "error", state: uiStateOf(answer.error), error: answer.error, ...(position === undefined ? {} : { position }) });
-        if (position !== undefined && textarea.current !== null) {
-          // Put the caret where the server pointed. The server's position is a
-          // character offset into the whole text, so it works on any line; the
-          // line/column pair is only for the human-readable marker.
-          const offset = Math.max(0, Math.min(text.length, position.offset - 1));
-          textarea.current.focus();
-          textarea.current.setSelectionRange(offset, offset);
+  /**
+   * Run one piece of SQL. `rollback` reuses this path so the affordance opens a
+   * real execution on the same pinned connection instead of inventing a
+   * second way to talk to the gateway.
+   */
+  const runSql = useCallback(
+    async (text: string) => {
+      if (entryId === null || sessionId === undefined || running) return;
+      if (text === "") return;
+      const executionId = executionIdOf();
+      activeExecution.current = executionId;
+      setRunning(true);
+      setCanceling(false);
+      setOutcome(undefined);
+      setPage(undefined);
+      setDurationMs(undefined);
+      const request: ExecuteRequest = { entryId, sessionId, executionId, sql: text, source: "repl" };
+      try {
+        const answer = await api.execute(request);
+        if (answer.ok) {
+          setOutcome({ kind: "ok", response: answer });
+          setDurationMs(answer.durationMs);
+          if (answer.cursor?.hasMore === true) setPage({ executionId, hasMore: true, loading: false });
+        } else {
+          const position = answer.error.kind === "pg" ? positionInfo(text, answer.error.position) : undefined;
+          setOutcome({
+            kind: "error",
+            state: uiStateOf(answer.error),
+            error: answer.error,
+            ...(position === undefined ? {} : { position }),
+            ...("results" in answer && answer.results !== undefined ? { results: answer.results } : {}),
+          });
+          if (position !== undefined && textarea.current !== null) {
+            // Put the caret where the server pointed. The server's position is a
+            // character offset into the whole text, so it works on any line; the
+            // line/column pair is only for the human-readable marker.
+            const offset = Math.max(0, Math.min(text.length, position.offset - 1));
+            textarea.current.focus();
+            textarea.current.setSelectionRange(offset, offset);
+          }
         }
+      } catch (error) {
+        setOutcome({
+          kind: "error",
+          state: "connection-lost",
+          error: { kind: "gateway", code: "connect-failed", message: error instanceof Error ? error.message : String(error) },
+        });
+      } finally {
+        setRunning(false);
+        setCanceling(false);
+        activeExecution.current = undefined;
       }
-    } catch (error) {
-      setOutcome({
-        kind: "error",
-        state: "connection-lost",
-        error: { kind: "gateway", code: "connect-failed", message: error instanceof Error ? error.message : String(error) },
-      });
-    } finally {
-      setRunning(false);
+    },
+    [api, entryId, running, sessionId],
+  );
+
+  const run = useCallback(() => {
+    void runSql(sql.trim());
+  }, [runSql, sql]);
+
+  const cancel = useCallback(async () => {
+    const executionId = activeExecution.current;
+    if (executionId === undefined) return;
+    setCanceling(true);
+    try {
+      // Best effort by contract: the execute answer decides what happened.
+      await api.cancel({ executionId });
+    } catch {
+      // A cancel that never reached the gateway changes nothing; the running
+      // request still owns the panel until it settles.
     }
-  }, [api, entryId, running, sessionId, sql]);
+  }, [api]);
+
+  const fetchMore = useCallback(async () => {
+    if (page === undefined || !page.hasMore || page.loading || outcome?.kind !== "ok") return;
+    const current = page;
+    setPage({ ...current, loading: true });
+    try {
+      const answer = await api.fetch({ executionId: current.executionId });
+      if (!answer.ok) {
+        setPage({ ...current, loading: false, error: answer.error.message });
+        return;
+      }
+      setOutcome(previous => {
+        if (previous?.kind !== "ok") return previous;
+        const results = previous.response.results.map((result, index) =>
+          index === 0
+            ? {
+                ...result,
+                rows: [...result.rows, ...answer.rows],
+                rowCount: typeof result.rowCount === "number" ? result.rowCount + answer.rows.length : answer.rows.length,
+              }
+            : result,
+        );
+        return { kind: "ok", response: { ...previous.response, results } };
+      });
+      setPage({ executionId: current.executionId, hasMore: answer.hasMore, loading: false });
+    } catch (error) {
+      setPage({ ...current, loading: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  }, [api, outcome, page]);
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
-      void run();
+      run();
     }
   };
+
+  const loadedRows = outcome?.kind === "ok" ? (outcome.response.results[0]?.rows.length ?? 0) : 0;
 
   return (
     <section className="pgc-repl" data-pgc-panel="repl">
@@ -232,13 +325,32 @@ export function Repl({ api, sessionId, t }: ReplProps) {
           className="pgc-button pgc-repl-run"
           data-pgc-action="run"
           disabled={entryId === null || running}
-          onClick={() => void run()}
+          onClick={run}
         >
           {running ? t("pg-console.replRunning") : t("pg-console.replRun")}
         </button>
+        {running ? (
+          <button
+            type="button"
+            className="pgc-button pgc-repl-cancel"
+            data-pgc-action="cancel"
+            disabled={canceling}
+            onClick={() => void cancel()}
+          >
+            {canceling ? t("pg-console.replCanceling") : t("pg-console.replCancel")}
+          </button>
+        ) : null}
       </div>
       {outcome === undefined ? <p className="pgc-empty">{t("pg-console.replEmpty")}</p> : null}
       {outcome?.kind === "error" ? <ErrorPanel outcome={outcome} t={t} /> : null}
+      {outcome?.kind === "error" && outcome.results !== undefined && outcome.results.length > 0 ? (
+        <div className="pgc-results" data-pgc-partial-results>
+          <p className="pgc-multi">{t("pg-console.replPartial", { count: outcome.results.length })}</p>
+          {outcome.results.map((result, index) => (
+            <ResultPanel key={`partial-${String(index)}-${result.command}`} result={result} t={t} />
+          ))}
+        </div>
+      ) : null}
       {outcome?.kind === "ok" ? (
         <div className="pgc-results" data-pgc-results>
           <div className="pgc-result-meta">
@@ -250,23 +362,59 @@ export function Repl({ api, sessionId, t }: ReplProps) {
                 {t("pg-console.replTransaction", { status: transactionWord(outcome.response.session.transaction.status) })}
               </span>
             )}
-            {outcome.response.cursor?.hasMore === true ? (
-              <span className="pgc-result-truncated">{t("pg-console.replTruncated", { rows: outcome.response.results[0]?.rows.length ?? 0 })}</span>
+            {outcome.response.results.length > 1 ? (
+              <span data-pgc-loaded={String(loadedRows)}>{t("pg-console.replRowsColumns", { rows: loadedRows, columns: outcome.response.results[0]?.columns.length ?? 0 })}</span>
             ) : null}
           </div>
           {outcome.response.results.length > 1 ? (
             <p className="pgc-multi">{t("pg-console.replMulti", { count: outcome.response.results.length })}</p>
           ) : null}
           {outcome.response.results.map((result, index) => (
-            <ResultPanel key={`${String(index)}-${result.command}`} result={result} t={t} />
+            <ResultPanel
+              key={`${String(index)}-${result.command}`}
+              result={result}
+              t={t}
+              {...(index === 0 && page !== undefined ? { page } : {})}
+            />
           ))}
         </div>
       ) : null}
-      {outcome?.kind === "error" && retryable(outcome.state) ? (
+      {page !== undefined && outcome?.kind === "ok" ? (
+        <div className="pgc-page-actions">
+          {page.hasMore ? (
+            <button
+              type="button"
+              className="pgc-button"
+              data-pgc-action="fetch"
+              disabled={page.loading}
+              onClick={() => void fetchMore()}
+            >
+              {page.loading ? t("pg-console.replFetching") : t("pg-console.replFetchMore")}
+            </button>
+          ) : (
+            <span className="pgc-result-truncated" data-pgc-loaded-all={String(loadedRows)}>
+              {t("pg-console.replLoadedAll", { rows: loadedRows })}
+            </span>
+          )}
+          {page.error === undefined ? null : (
+            <span className="pgc-diagnostic" data-pgc-page-error="">
+              {t("pg-console.replPageError", { detail: page.error })}
+            </span>
+          )}
+        </div>
+      ) : null}
+      {outcome?.kind === "error" && (retryable(outcome.state) || outcome.state === "transaction-aborted") ? (
         <div className="pgc-error-actions">
-          <button type="button" className="pgc-button" data-pgc-action="retry" onClick={() => void run()}>
-            {t("pg-console.replRetry")}
-          </button>
+          {outcome.state === "transaction-aborted" ? (
+            <button type="button" className="pgc-button" data-pgc-action="rollback" onClick={() => void runSql("ROLLBACK")}>
+              {t("pg-console.replRollback")}
+            </button>
+          ) : null}
+          {retryable(outcome.state) ? (
+            <button type="button" className="pgc-button" data-pgc-action="retry" onClick={run}>
+              {t("pg-console.replRetry")}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </section>

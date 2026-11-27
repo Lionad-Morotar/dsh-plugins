@@ -41,7 +41,35 @@ export type ScalarKind =
   | "temporal"
   | "bytes"
   | "vector"
+  | "truncated"
   | "unknown";
+
+/** The wire's `$trunc` payload, repeated here so the renderer stays client-local. */
+export interface CellTruncation {
+  readonly kind: "text" | "bytes";
+  readonly full: number;
+  readonly head: string;
+}
+
+/**
+ * Read a `$trunc` envelope out of a cell value.
+ *
+ * The gateway sends the envelope instead of a value too large for the inline
+ * wire; the row must say "truncated" rather than draw the head as if it were
+ * the whole value.
+ * @param value - one cell value.
+ * @returns the truncation facts, or undefined when the value is complete.
+ */
+export function truncationOf(value: unknown): CellTruncation | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const envelope = (value as Record<string, unknown>)["$trunc"];
+  if (typeof envelope !== "object" || envelope === null) return undefined;
+  const kind = (envelope as { kind?: unknown }).kind;
+  const full = (envelope as { full?: unknown }).full;
+  const head = (envelope as { head?: unknown }).head;
+  if ((kind !== "text" && kind !== "bytes") || typeof full !== "number" || typeof head !== "string") return undefined;
+  return { kind, full, head };
+}
 
 /** Fields every row carries. */
 export interface ItemBase {
@@ -72,6 +100,8 @@ export interface ScalarItem extends ItemBase {
   readonly type: ItemType.Scalar;
   readonly value: unknown;
   readonly valueKind: ScalarKind;
+  /** Present when the wire carried a `$trunc` envelope instead of the value. */
+  readonly truncation?: CellTruncation;
 }
 
 /** The closing bracket, and any future non-value row. */
@@ -148,6 +178,10 @@ export function buildItem(
   value: unknown,
   comma: boolean,
 ): Item {
+  const truncation = truncationOf(value);
+  if (truncation !== undefined) {
+    return { ...base, type: ItemType.Scalar, value, valueKind: "truncated", truncation, comma };
+  }
   if (Array.isArray(value)) {
     return {
       ...base,

@@ -146,6 +146,17 @@
   color: var(--pgc-orange);
 }
 
+.pgc-page-actions {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.pgc-repl-cancel {
+  align-self: flex-start;
+}
+
 .pgc-multi {
   font-size: 12px;
   color: var(--pgc-muted);

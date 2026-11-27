@@ -1383,6 +1383,10 @@ function createPoolRegistry(options = {}) {
 
 // src/host/execute.ts
 var CURSOR_CLOSE_TIMEOUT_MS = 250;
+var TRANSACTION_CONTROL = /^(?:begin|start\s+transaction|commit|end|rollback|abort|savepoint|release)\b/iu;
+function isTransactionControl(sql) {
+  return TRANSACTION_CONTROL.test(sql.trimStart());
+}
 var cachedCursor = null;
 async function loadCursorModule() {
   if (cachedCursor !== null) return cachedCursor ?? void 0;
@@ -1710,6 +1714,33 @@ function createExecutionService(options) {
       throw error;
     }
   };
+  const runIdleStatement = async (client, request, rowLimit, record, notices) => {
+    let cursor;
+    try {
+      cursor = await openCursor(client, request);
+      const page = await nextPage(cursor, rowLimit, record, 0, cellLimitOf(request));
+      await closeCursor(cursor);
+      return { results: [page.set], hasMore: false };
+    } catch (error) {
+      if (cursor !== void 0) await closeCursor(cursor);
+      if (sqlStateOf2(error) === "42601" && request.params === void 0) {
+        notices.push({ severity: "NOTICE", message: "the statement contains multiple commands; re-ran it on the simple protocol" });
+        const restore = await applySessionBudgets(client, request);
+        try {
+          const simple = await runSimpleQuery(client, request.sql);
+          if (simple.ok) return { results: simpleResults(record, simple.results, rowLimit, cellLimitOf(request)), hasMore: false };
+          return {
+            results: simpleResults(record, simple.partial, rowLimit, cellLimitOf(request)),
+            hasMore: false,
+            failure: simple.error
+          };
+        } finally {
+          await restore();
+        }
+      }
+      throw error;
+    }
+  };
   const runInUserTransaction = async (client, request, rowLimit, record, session) => {
     const restore = await applyUserBudgets(client, request);
     let cursor;
@@ -1927,7 +1958,8 @@ function createExecutionService(options) {
       try {
         const before = sqlSession === void 0 ? "I" : sessions.transactionStatus(sqlSession);
         const inUserTransaction = sqlSession !== void 0 && before !== "I";
-        const outcome = inUserTransaction ? await runInUserTransaction(client, request, rowLimit, record, sqlSession) : await runGatewayOwned(client, request, rowLimit, record, sqlSession, request.source === "data-read", notices);
+        const control = sqlSession !== void 0 && !inUserTransaction && isTransactionControl(request.sql);
+        const outcome = inUserTransaction ? await runInUserTransaction(client, request, rowLimit, record, sqlSession) : control ? await runIdleStatement(client, request, rowLimit, record, notices) : await runGatewayOwned(client, request, rowLimit, record, sqlSession, request.source === "data-read", notices);
         record.state = "retained";
         record.results = outcome.results;
         record.client = void 0;

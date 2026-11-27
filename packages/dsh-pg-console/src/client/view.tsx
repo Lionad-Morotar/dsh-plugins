@@ -165,7 +165,7 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
         </header>
         {state.status === "ready" ? (
           <nav className="pgc-view-tabs" role="tablist" aria-label={t("pg-console.title")}>
-            {(["overview", "schema"] as const).map(id => (
+            {(["overview", "schema", "repl"] as const).map(id => (
               <button
                 key={id}
                 type="button"

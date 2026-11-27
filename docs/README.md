@@ -45,6 +45,7 @@
 | [evidence/261127/pg-console-s2-evidence/README.md](./evidence/261127/pg-console-s2-evidence/README.md) | PG 控制台连接注册表：env 导入、探针与 9 库、绑定、级联与三种错误态 |
 | [evidence/261127/pg-console-s3-evidence/README.md](./evidence/261127/pg-console-s3-evidence/README.md) | PG 控制台内省与 schema 文本面：九类树、scope 口径、全 kind DDL、指纹刷新与沙箱补种 |
 | [evidence/261127/pg-console-s4-evidence/README.md](./evidence/261127/pg-console-s4-evidence/README.md) | PG 控制台执行引擎与 REPL：扁平行、精度与时区、42601 位置标记、JOIN 同名列、多语句回退与只读护栏 |
+| [evidence/261127/pg-console-s5-evidence/README.md](./evidence/261127/pg-console-s5-evidence/README.md) | PG 控制台多语句 / 游标 / 取消 / 大 cell：500 行分页续取、2.4 MB cell 截断、CancelRequest、T/E 态 25P02 与回滚、失败前部分结果 |
 
 ### 评审与思考
 

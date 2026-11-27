@@ -169,7 +169,13 @@ export function makeFakeClient(options: {
         return config;
       }
       if (config !== null && typeof config === "object" && "read" in config && "close" in config) {
-        // A cursor handed to the client is submitted; its read() records.
+        // A cursor handed to the client is submitted; its read() records. A
+        // transaction-control statement moves the indicator the way a server
+        // would when the statement reaches it.
+        const cursorText = (config as { text?: unknown }).text;
+        const text = typeof cursorText === "string" ? cursorText.trim().toUpperCase() : "";
+        if (text === "BEGIN" || text.startsWith("START TRANSACTION")) client._txStatus = "T";
+        if (text === "COMMIT" || text === "ROLLBACK" || text === "END" || text === "ABORT") client._txStatus = "I";
         return undefined;
       }
       if (typeof config === "string") {
