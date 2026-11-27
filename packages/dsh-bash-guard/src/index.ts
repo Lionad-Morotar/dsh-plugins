@@ -20,6 +20,7 @@ import { readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
+import { ancestryOf, makeParentReader } from "./ancestry.js"
 import {
   compileRules,
   decide,
@@ -31,6 +32,7 @@ import {
 } from "./rules.js"
 
 export { compileRules, decide, expandHome, globToRegExp, normalizeCommand, parseRules } from "./rules.js"
+export { ancestryOf, firstLine, makeParentReader, parentOfHeader } from "./ancestry.js"
 export type { CompiledRules, Decision } from "./rules.js"
 
 export const name = "bash-guard"
@@ -174,21 +176,19 @@ export function commandOf(args: unknown): string {
   return ""
 }
 
-/** 调用方会话及其树根（去重、去空）。 */
+/**
+ * 调用方的身份链：自己，加沿 `parentSession` 一路向上到根的每一个祖先。
+ *
+ * 早先这里用宿主 `subagents.rootOf()`，只看「谁是自己这棵树的根」。被约束会话只要新开
+ * 一个可续期子代理，那个子代理就是自己的根，匹配立刻落空——261127 那次绕行就是这么发生的。
+ * 谱系链没有这个缺口：它描述「谁派出了谁」，不依赖树的形状。
+ */
 export function identityOf(
   sessionId: string,
-  rootOf: ((id: string) => string | undefined) | undefined,
+  readParent: ((id: string) => string | null) | undefined,
 ): string[] {
-  const ids = [sessionId]
-  if (rootOf !== undefined) {
-    try {
-      const root = rootOf(sessionId)
-      if (typeof root === "string" && root.length > 0 && root !== sessionId) ids.push(root)
-    } catch {
-      // 宿主没有这个服务或认不出该会话时按自身判定。
-    }
-  }
-  return ids.filter((id) => typeof id === "string" && id.length > 0)
+  if (readParent === undefined) return [sessionId]
+  return ancestryOf(sessionId, readParent).filter((id) => typeof id === "string" && id.length > 0)
 }
 
 /** 一个调用是否落在某个作用域里，落在就给出该作用域的判定。 */
@@ -216,10 +216,6 @@ interface GuardExecutionLike {
   readonly agent?: { readonly id: string }
 }
 
-interface SubagentsLike {
-  rootOf(caller: { readonly id: string }): { readonly id: string } | undefined
-}
-
 interface ToolsLike {
   guard(guard: (execution: GuardExecutionLike) => string | undefined): () => void
 }
@@ -237,16 +233,8 @@ export function apply(ctx: ContextLike, config: Config = {}): void {
   const tools: ToolsLike | undefined = ctx.tools
   if (tools === undefined || typeof tools.guard !== "function") return
 
-  const subagents = (typeof ctx.get === "function" ? ctx.get("subagents") as SubagentsLike | undefined : undefined)
-  const rootOf = subagents !== undefined && typeof subagents.rootOf === "function"
-    ? (id: string): string | undefined => {
-        try {
-          return subagents.rootOf({ id })?.id
-        } catch {
-          return undefined
-        }
-      }
-    : undefined
+  // 谱系读的是会话头，不依赖宿主的 subagents 服务，也就不受「谁是根」这个问题影响。
+  const readParent = makeParentReader()
 
   tools.guard((execution) => {
     if (execution.name !== TARGET_TOOL) return undefined
@@ -254,7 +242,7 @@ export function apply(ctx: ContextLike, config: Config = {}): void {
     if (typeof sessionId !== "string" || sessionId.length === 0) return undefined
     const policy = loadPolicy(rulesFile)
     if (policy.scopes.length === 0) return undefined
-    const identities = identityOf(sessionId, rootOf)
+    const identities = identityOf(sessionId, readParent)
     return decideCall(policy, execution.arguments, identities)?.decision.reason
   })
 }

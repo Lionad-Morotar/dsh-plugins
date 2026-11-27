@@ -76,20 +76,28 @@ describe("commandOf", () => {
 })
 
 describe("identityOf", () => {
-  it("把自身与树根都算上，派生的 worker 因此同受约束", () => {
-    expect(identityOf("worker-1", () => "router-root")).toEqual(["worker-1", "router-root"])
+  it("自己开树根的 worker 也要能追到派出它的会话", () => {
+    // 261127 漏拦的真实形态：runner 在 rootOf 里是它自己的根，
+    // 但会话头写着 parentSession = router。
+    const tree: Record<string, string | null> = { runner: "router-root", "router-root": null }
+    expect(identityOf("runner", (id) => tree[id] ?? null)).toEqual(["runner", "router-root"])
   })
 
-  it("根本没有 subagents 服务时只认自身", () => {
+  it("中间再套一层也跑不掉", () => {
+    const tree: Record<string, string | null> = { leaf: "runner", runner: "router-root", "router-root": null }
+    expect(identityOf("leaf", (id) => tree[id] ?? null)).toContain("router-root")
+  })
+
+  it("拿不到谱系时只认自身", () => {
     expect(identityOf("router-root", undefined)).toEqual(["router-root"])
   })
 
-  it("rootOf 抛异常时不阻塞判定", () => {
+  it("读父会话抛异常时不阻塞判定", () => {
     expect(identityOf("a", () => { throw new Error("no such session") })).toEqual(["a"])
   })
 
-  it("根与自己相同时不重复", () => {
-    expect(identityOf("a", () => "a")).toEqual(["a"])
+  it("根会话的链只有它一个", () => {
+    expect(identityOf("a", () => null)).toEqual(["a"])
   })
 })
 
