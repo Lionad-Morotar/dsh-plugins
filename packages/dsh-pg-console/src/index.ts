@@ -158,8 +158,13 @@ export function apply(ctx: Context): void {
         deps: {
           entryRecord: async entryId => {
             const entry = await registry.entryRecord(entryId);
-            return entry === undefined ? undefined : { readOnly: entry.readOnly };
+            return entry === undefined
+              ? undefined
+              : { readOnly: entry.readOnly, ...(entry.searchPath === undefined ? {} : { searchPath: entry.searchPath }) };
           },
+          // The same stored defaults feed pinned sessions and stateless data
+          // reads, so the grid and the REPL see one role and one search_path.
+          sessionConfig: async entryId => opened.store.loadSessionConfig(entryId),
           connectionTarget: async entryId => {
             const entry = await registry.entryRecord(entryId);
             if (entry === undefined) {

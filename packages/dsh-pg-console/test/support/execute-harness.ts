@@ -18,6 +18,7 @@ import { createExecutionService, type CursorFace, type DriverResultFace } from "
 import { createTypeNames } from "../../src/host/serialize.ts";
 import { PoolError, type PoolClientFace, type PoolRegistry } from "../../src/host/pool.ts";
 import { createSqlSessionRegistry } from "../../src/host/session.ts";
+import type { SessionConfigRecord } from "../../src/host/session-defaults.ts";
 
 /** One scripted answer for the extended protocol, or "stay pending". */
 export type ExtendedAnswer =
@@ -124,6 +125,8 @@ export function makeFakeClient(options: {
   readonly hangSettle?: boolean;
   /** Connections currently checked out of the fake pool. */
   readonly held?: { count: number };
+  /** Make one `set_config` throw, the way a rejected value does. */
+  readonly failSetting?: (name: string, value: string) => Error | undefined;
 }): FakeClient {
   const { script, sent } = options;
 
@@ -205,8 +208,22 @@ export function makeFakeClient(options: {
           ...(record.values === undefined ? {} : { values: record.values }),
         });
         // A parameterised config object is the gateway's own bookkeeping
-        // (`set_config`), not a statement under test.
-        if (record.values !== undefined) return { command: "SELECT", rowCount: 1, rows: [{}], fields: [] };
+        // (`set_config`), not a statement under test. `current_setting` is
+        // answered with a plausible prior value so the defaults restore path
+        // can be asserted end to end.
+        if (record.values !== undefined) {
+          if (record.text.startsWith("SELECT current_setting(")) {
+            const name = String(record.values[0] ?? "");
+            const previous =
+              name === "search_path" ? `"$user", public` : name === "work_mem" ? "4MB" : name === "statement_timeout" ? "30s" : name === "lock_timeout" ? "5s" : null;
+            return { command: "SELECT", rowCount: 1, rows: [[previous]], fields: [] };
+          }
+          if (record.text.startsWith("SELECT set_config(") && options.failSetting !== undefined) {
+            const failure = options.failSetting(String(record.values[0] ?? ""), String(record.values[1] ?? ""));
+            if (failure !== undefined) throw failure;
+          }
+          return { command: "SELECT", rowCount: 1, rows: [{}], fields: [] };
+        }
         // `SHOW` answers the session's current budget, as a server would; the
         // gateway reads it before overriding so it can restore it afterwards.
         if (record.text.startsWith("SHOW ")) {
@@ -260,13 +277,20 @@ export function harness(
     readonly pid?: number;
     readonly cursorIdleTtlMs?: number;
     readonly retentionByteLimit?: number;
+    readonly totalRetentionByteLimit?: number;
     readonly cellByteLimit?: number;
+    /** The entry's own search_path field, when it has one. */
+    readonly searchPath?: string;
+    /** Stored session defaults for the entry. */
+    readonly sessionConfig?: SessionConfigRecord;
     /** Whether the fake pool can send a CancelRequest (false = driver lacks a key). */
     readonly cancelSends?: boolean;
     /** Make COMMIT/ROLLBACK never settle, the way a dead socket leaves pg. */
     readonly hangSettle?: boolean;
     /** Connections the fake pool may hand out at once (Infinity when omitted). */
     readonly poolLimit?: number;
+    /** Make one `set_config` throw, the way a rejected value does. */
+    readonly failSetting?: (name: string, value: string) => Error | undefined;
   } = {},
 ): Harness {
   const sent: Sent[] = [];
@@ -280,6 +304,7 @@ export function harness(
     held,
     ...(options.pid === undefined ? {} : { pid: options.pid }),
     ...(options.hangSettle === undefined ? {} : { hangSettle: options.hangSettle }),
+    ...(options.failSetting === undefined ? {} : { failSetting: options.failSetting }),
   });
   const clock = { value: 1_000 };
   const pools: PoolRegistry = {
@@ -308,12 +333,17 @@ export function harness(
     pools,
     sessions,
     deps: {
-      entryRecord: async () => ({ readOnly: options.readOnly ?? false }),
+      entryRecord: async () => ({
+        readOnly: options.readOnly ?? false,
+        ...(options.searchPath === undefined ? {} : { searchPath: options.searchPath }),
+      }),
       connectionTarget: async () => ({ host: "db", port: 5432, user: "u", password: "p", database: "d", ssl: "disable" }),
       cursorLoader: async () => makeCursorClass(script, sent, pendingReads),
       now: () => clock.value,
+      ...(options.sessionConfig === undefined ? {} : { sessionConfig: async () => options.sessionConfig }),
       ...(options.cursorIdleTtlMs === undefined ? {} : { cursorIdleTtlMs: options.cursorIdleTtlMs }),
       ...(options.retentionByteLimit === undefined ? {} : { retentionByteLimit: options.retentionByteLimit }),
+      ...(options.totalRetentionByteLimit === undefined ? {} : { totalRetentionByteLimit: options.totalRetentionByteLimit }),
       ...(options.cellByteLimit === undefined ? {} : { cellByteLimit: options.cellByteLimit }),
     },
   });

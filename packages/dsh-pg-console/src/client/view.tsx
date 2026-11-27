@@ -21,20 +21,22 @@ import { createPgConsoleApi, type PgConsoleApi } from "./api.ts";
 import { bindCopy, type Translate } from "./copy.ts";
 import type { EditorProps } from "./editor/Editor.tsx";
 import { probeGateway, type ProbeResult } from "./gateway.ts";
+import type { DataProps } from "./data/Data.tsx";
 import { Overview } from "./overview/Overview.tsx";
 import { Schema } from "./schema/Schema.tsx";
 import type { ReplProps } from "./repl/Repl.tsx";
 
 /** The panels the console frame carries so far. */
-type Panel = "overview" | "schema" | "repl" | "editor";
+type Panel = "overview" | "schema" | "data" | "repl" | "editor";
 
 /** The tab bar order; each panel is reachable by its own button. */
-const PANELS: readonly Panel[] = ["overview", "schema", "repl", "editor"];
+const PANELS: readonly Panel[] = ["overview", "schema", "data", "repl", "editor"];
 
 /** The label each tab reads from the dictionary. */
 const PANEL_COPY = {
   overview: "pg-console.viewOverview",
   schema: "pg-console.viewSchema",
+  data: "pg-console.tabData",
   repl: "pg-console.tabRepl",
   editor: "pg-console.tabEditor",
 } as const satisfies Record<Panel, string>;
@@ -69,6 +71,13 @@ export interface PgConsoleViewOptions {
    * not be on the boot path whether or not the editor is ever opened.
    */
   loadEditor?: () => Promise<{ readonly Editor: ComponentType<EditorProps> }>;
+  /**
+   * Fetch the data grid panel.
+   *
+   * Same rule as the REPL and the editor: the grid and its viewers are only
+   * needed after a click, so they ride their own chunk.
+   */
+  loadData?: () => Promise<{ readonly Data: ComponentType<DataProps> }>;
 }
 
 /**
@@ -133,6 +142,9 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
     const [editor, setEditor] = useState<
       { readonly Component: ComponentType<EditorProps> } | { readonly error: string } | undefined
     >(undefined);
+    const [dataPanel, setDataPanel] = useState<
+      { readonly Component: ComponentType<DataProps> } | { readonly error: string } | undefined
+    >(undefined);
 
     // The REPL chunk is fetched on the first click that needs it, and the
     // failure is kept on screen with a retry rather than swallowed: a chunk
@@ -152,6 +164,22 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
         live = false;
       };
     }, [panel, repl]);
+
+    useEffect(() => {
+      if (panel !== "data" || dataPanel !== undefined || options.loadData === undefined) return;
+      let live = true;
+      options
+        .loadData()
+        .then(module => {
+          if (live) setDataPanel({ Component: module.Data });
+        })
+        .catch((error: unknown) => {
+          if (live) setDataPanel({ error: error instanceof Error ? error.message : String(error) });
+        });
+      return () => {
+        live = false;
+      };
+    }, [panel, dataPanel, options]);
 
     useEffect(() => {
       if (panel !== "editor" || editor !== undefined || options.loadEditor === undefined) return;
@@ -187,6 +215,7 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
     // intrinsic element, which would render nothing at all.
     const ReplPanel = repl !== undefined && !("error" in repl) ? repl.Component : undefined;
     const EditorPanel = editor !== undefined && !("error" in editor) ? editor.Component : undefined;
+    const DataPanel = dataPanel !== undefined && !("error" in dataPanel) ? dataPanel.Component : undefined;
 
     return (
       <div className="pgc-root" data-pgc-root="" data-pgc-state={state.status}>
@@ -230,6 +259,23 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
           {state.status === "unavailable" ? <GatewayUnavailablePanel state={state} t={t} onRetry={retry} /> : null}
           {state.status === "ready" && panel === "overview" ? <Overview api={api} sessionId={sessionId} t={t} /> : null}
           {state.status === "ready" && panel === "schema" ? <Schema api={api} sessionId={sessionId} t={t} /> : null}
+          {state.status === "ready" && panel === "data" ? (
+            dataPanel === undefined ? (
+              <p className="pgc-probing" role="status" data-pgc-chunk="loading-data">
+                {t("pg-console.dataChunkLoading")}
+              </p>
+            ) : "error" in dataPanel ? (
+              <section className="pgc-panel pgc-unavailable" data-pgc-chunk="failed-data" role="alert">
+                <span className="pgc-kicker">{t("pg-console.dataChunkFailed")}</span>
+                <p className="pgc-diagnostic">{dataPanel.error}</p>
+                <button type="button" className="pgc-button" data-pgc-action="reload-data" onClick={() => setDataPanel(undefined)}>
+                  {t("pg-console.retry")}
+                </button>
+              </section>
+            ) : DataPanel === undefined ? null : (
+              <DataPanel api={api} sessionId={sessionId} t={t} />
+            )
+          ) : null}
           {state.status === "ready" && panel === "repl" ? (
             repl === undefined ? (
               <p className="pgc-probing" role="status" data-pgc-chunk="loading">

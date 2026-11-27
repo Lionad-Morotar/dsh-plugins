@@ -53,10 +53,12 @@ const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-
  * DDL preview, which are core views that need no engine. The ceiling covers
  * those panels and their copy but still refuses a query editor or a graph
  * engine — those belong in lazy chunks and the assertion below fails if one
- * creeps in. The final ceiling is re-pinned in the wrap-up slice, when every
- * tab's weight is known.
+ * creeps in. The data tab's stylesheet rides this bundle because every panel's
+ * styles do (the chunk carries code, not a second style injector), which is
+ * the 12 KB this slice adds; the final ceiling is re-pinned in the wrap-up
+ * slice, when every tab's weight is known.
  */
-const CLIENT_MAX_BYTES = 84 * 1024;
+const CLIENT_MAX_BYTES = 100 * 1024;
 
 /**
  * The REPL chunk's name and budget.
@@ -68,12 +70,14 @@ const CLIENT_MAX_BYTES = 84 * 1024;
  */
 const REPL_CHUNK = "client.repl.js";
 /**
- * 48 KiB: the panel now carries cursor continuation, cancel, the ROLLBACK
- * affordance and the partial-results block on top of the first slice's editor
- * and result panel. The wrap-up slice re-pins every ceiling against the full
- * tab set; until then this is the measured value plus a small margin.
+ * 56 KiB: the panel carries cursor continuation, cancel, the ROLLBACK
+ * affordance and the partial-results block, and it imports the shared copy
+ * dictionary — which grew when the data tab added its keys, even though the
+ * data panel itself stays in its own chunk. The wrap-up slice re-pins every
+ * ceiling against the full tab set; until then this is the measured value plus
+ * a small margin.
  */
-const REPL_MAX_BYTES = 48 * 1024;
+const REPL_MAX_BYTES = 56 * 1024;
 
 /** The literal the REPL chunk must carry, and the boot bundle must not. */
 const REPL_MARKER = "data-pgc-sql";
@@ -91,6 +95,22 @@ const EDITOR_MAX_BYTES = 480 * 1024;
 
 /** The literal the editor chunk must carry, and the boot bundle must not. */
 const EDITOR_MARKER = "data-pgc-editor-cm";
+
+/**
+ * The data chunk's name and budget.
+ *
+ * The grid, the drawer and six viewers are only needed after the data tab is
+ * opened. The ceiling is measured from the shipped artifact with headroom for
+ * a point release; the wrap-up slice re-pins every ceiling against the full
+ * tab set.
+ */
+const DATA_CHUNK = "client.data.js";
+/** 32 KiB: the measured artifact is ~22 KB; the margin covers a viewer tweak, not a new engine. */
+const DATA_MAX_BYTES = 32 * 1024;
+
+/** The literals the data chunk must carry, and the boot bundle must not. */
+const DATA_MARKER = "data-pgc-grid";
+const DATA_VIEWER_MARKER = "data-pgc-pg-literal";
 
 /**
  * Literals that must survive bundling.
@@ -204,6 +224,9 @@ function assertClientHalf(clientText) {
   if (clientText.includes(EDITOR_MARKER)) {
     throw new Error("lib/client.js contains the editor panel; that work belongs in its lazy chunk");
   }
+  if (clientText.includes(DATA_MARKER)) {
+    throw new Error("lib/client.js contains the data panel; that work belongs in its lazy chunk");
+  }
 }
 
 /**
@@ -218,6 +241,21 @@ function assertReplChunk(chunkText) {
   const bytes = Buffer.byteLength(chunkText);
   if (bytes > REPL_MAX_BYTES) {
     throw new Error(`lib/${REPL_CHUNK} is ${bytes}B (> ${REPL_MAX_BYTES}B); the REPL chunk blew its budget`);
+  }
+}
+
+/**
+ * Assert the data chunk is the grid plus its viewer registry, and fits its budget.
+ * @param chunkText - built chunk, wrapper included.
+ * @throws when a marker is missing or the chunk is over budget.
+ */
+function assertDataChunk(chunkText) {
+  if (!chunkText.includes(DATA_MARKER) || !chunkText.includes(DATA_VIEWER_MARKER)) {
+    throw new Error(`lib/${DATA_CHUNK} lost the grid or its viewer registry; the fetched chunk would not be the data panel`);
+  }
+  const bytes = Buffer.byteLength(chunkText);
+  if (bytes > DATA_MAX_BYTES) {
+    throw new Error(`lib/${DATA_CHUNK} is ${bytes}B (> ${DATA_MAX_BYTES}B); the data chunk blew its budget`);
   }
 }
 
@@ -308,7 +346,15 @@ async function main(checkOnly) {
   await emit(EDITOR_CHUNK, editorText);
   assertEditorChunk(editorText);
 
-  const written = ["index.js", "client.js", REPL_CHUNK, EDITOR_CHUNK];
+  const data = await bundle(join(packageRoot, "src", "client", "data", "chunk.ts"), "cjs", {
+    external: CLIENT_EXTERNALS,
+    minify: true,
+  });
+  const dataText = wrap(manifest.name, data, { chunk: DATA_CHUNK });
+  await emit(DATA_CHUNK, dataText);
+  assertDataChunk(dataText);
+
+  const written = ["index.js", "client.js", REPL_CHUNK, EDITOR_CHUNK, DATA_CHUNK];
 
   if (checkOnly) {
     const stale = [];

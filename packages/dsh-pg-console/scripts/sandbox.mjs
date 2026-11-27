@@ -77,6 +77,19 @@ create sequence sandbox_seq as bigint start with 5 increment by 2;
 
 create type sandbox_mood as enum ('calm', 'busy');
 create type sandbox_pair as (x integer, y integer);
+
+-- S9 session-defaults corpus: a second schema for the search_path value and a
+-- restricted role for the SET ROLE leg. The sandbox user is a superuser, so it
+-- can SET ROLE to any role; the role itself cannot log in, which is enough.
+create schema if not exists drizzle;
+create table drizzle.seed_items (
+  id integer primary key,
+  label text not null
+);
+insert into drizzle.seed_items (id, label) values (1, 'alpha'), (2, 'beta');
+create role sandbox_limited nologin;
+grant usage on schema public, drizzle to sandbox_limited;
+grant select on all tables in schema public, drizzle to sandbox_limited;
 `;
 
 function docker(args, options = {}) {

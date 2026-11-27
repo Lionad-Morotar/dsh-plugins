@@ -126,9 +126,11 @@ export interface PoolRegistry {
    *
    * Synchronous on purpose: it is read while serialising a result that the
    * driver just produced, so the driver is necessarily loaded by then; before
-   * that it answers the fallback table.
+   * that it answers the fallback table. `entryId` selects the names learned
+   * from that entry's database: user-defined OIDs are per database, so two
+   * entries can disagree about what OID 16384 means.
    */
-  typeNames(): ReadonlyMap<number, string>;
+  typeNames(entryId?: string): ReadonlyMap<number, string>;
   /** Close every pool. */
   closeAll(): Promise<void>;
 }
@@ -169,6 +171,16 @@ export function poolFingerprint(target: ConnectionTarget, readOnly: boolean): st
  */
 export function createPoolRegistry(options: { readonly loadDriver?: PoolDriverLoader } = {}): PoolRegistry {
   const pools = new Map<string, PoolRecord>();
+  /**
+   * User-defined type names per entry, learned once from `pg_type`.
+   *
+   * The driver only ships `pg_catalog` names, so an extension type (pgvector's
+   * `vector`) arrives as an OID and the serialiser would hand the raw text
+   * through — a vector then reaches the grid as a string instead of numbers.
+   * OIDs for user types are database-local, which is why the cache is keyed by
+   * entry rather than kept in one map.
+   */
+  const typesByEntry = new Map<string, ReadonlyMap<number, string>>();
   let driverPromise: Promise<PoolDriverFace | undefined> | undefined;
   let loadedDriver: PoolDriverFace | undefined;
 
@@ -232,6 +244,35 @@ export function createPoolRegistry(options: { readonly loadDriver?: PoolDriverLo
     await client.query("SET default_transaction_read_only = on");
   };
 
+  /**
+   * Learn one entry's user-defined type names, once.
+   *
+   * Runs on the first acquired connection of an entry and never blocks that
+   * acquisition's caller on a second round trip: the query is one catalogue
+   * read and its answer is cached for every later result.
+   * @param client - the connection just taken from the pool.
+   * @param entryId - the entry the names belong to.
+   */
+  const learnTypeNames = async (client: PoolClientFace, entryId: string): Promise<void> => {
+    if (typesByEntry.has(entryId)) return;
+    try {
+      const answer = (await client.query({ text: "SELECT oid, typname FROM pg_type", rowMode: "array" })) as {
+        readonly rows?: readonly (readonly unknown[])[];
+      };
+      const names = new Map<number, string>();
+      for (const row of answer.rows ?? []) {
+        const oid = Number(row[0]);
+        const name = row[1];
+        if (Number.isFinite(oid) && typeof name === "string" && name !== "") names.set(oid, name);
+      }
+      typesByEntry.set(entryId, names);
+    } catch {
+      // A catalogue read that fails leaves the driver's builtin table in
+      // place; the result is still readable, just without extension names.
+      typesByEntry.set(entryId, new Map());
+    }
+  };
+
   return {
     async acquire(lease) {
       const fingerprint = poolFingerprint(lease.target, lease.readOnly);
@@ -255,6 +296,7 @@ export function createPoolRegistry(options: { readonly loadDriver?: PoolDriverLo
       }
       try {
         await applyGuard(client, lease);
+        await learnTypeNames(client, lease.entryId);
       } catch (error) {
         client.release(true);
         throw error;
@@ -306,6 +348,7 @@ export function createPoolRegistry(options: { readonly loadDriver?: PoolDriverLo
       const record = pools.get(entryId);
       if (record === undefined) return;
       pools.delete(entryId);
+      typesByEntry.delete(entryId);
       await record.pool.end().catch(() => undefined);
     },
 
@@ -320,13 +363,19 @@ export function createPoolRegistry(options: { readonly loadDriver?: PoolDriverLo
       };
     },
 
-    typeNames() {
-      return createTypeNames(loadedDriver?.types?.builtins);
+    typeNames(entryId) {
+      const names = new Map(createTypeNames(loadedDriver?.types?.builtins));
+      const learned = entryId === undefined ? undefined : typesByEntry.get(entryId);
+      if (learned !== undefined) {
+        for (const [oid, name] of learned) names.set(oid, name);
+      }
+      return names;
     },
 
     async closeAll() {
       const records = [...pools.values()];
       pools.clear();
+      typesByEntry.clear();
       await Promise.all(records.map(record => record.pool.end().catch(() => undefined)));
     },
   };

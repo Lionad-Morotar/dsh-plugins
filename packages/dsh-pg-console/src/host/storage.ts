@@ -24,6 +24,7 @@ import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 
 import type { SslMode, StorageTier, WireBinding } from "../shared.ts";
+import { parseSessionConfig, type SessionConfigRecord } from "./session-defaults.ts";
 
 /** Domain name; snake_case because the host's UNIT_NAME_RE rejects dashes. */
 export const PG_CONSOLE_DOMAIN_NAME = "dsh_pg_console";
@@ -159,6 +160,10 @@ export interface RegistryStore {
   deleteHistory(entryId: string): Promise<void>;
   /** Whether one entry has a session-default record (0 or 1). */
   countSessionConfig(entryId: string): Promise<number>;
+  /** Read one entry's session defaults; undefined when it has none. */
+  loadSessionConfig(entryId: string): Promise<SessionConfigRecord | undefined>;
+  /** Replace one entry's session defaults wholesale (sparse map semantics). */
+  putSessionConfig(entryId: string, record: SessionConfigRecord): Promise<void>;
   deleteSessionConfig(entryId: string): Promise<void>;
   /** Drop history/session-default records whose entry no longer exists. */
   sweepOrphans(entryIds: readonly string[]): Promise<{ readonly history: number; readonly sessionConfig: number }>;
@@ -291,6 +296,14 @@ function createDocumentStore(
     },
     async countSessionConfig(entryId) {
       return sessionConfigCount((await load()).sessionConfig[entryId]);
+    },
+    async loadSessionConfig(entryId) {
+      return parseSessionConfig((await load()).sessionConfig[entryId]);
+    },
+    async putSessionConfig(entryId, record) {
+      await mutate(document => {
+        document.sessionConfig[entryId] = record;
+      });
     },
     async deleteSessionConfig(entryId) {
       await mutate(document => {
@@ -485,6 +498,14 @@ export async function openDomainStore(storageDomain: StorageDomainFace): Promise
     },
     async countSessionConfig(entryId) {
       return sessionConfigCount(sessionConfigTable.get(entryId));
+    },
+    async loadSessionConfig(entryId) {
+      return parseSessionConfig(sessionConfigTable.get(entryId));
+    },
+    async putSessionConfig(entryId, record) {
+      await enqueue(async () => {
+        await sessionConfigTable.put(entryId, record);
+      });
     },
     async deleteSessionConfig(entryId) {
       await sessionConfigTable.delete(entryId);

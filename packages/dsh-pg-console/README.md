@@ -3,24 +3,19 @@
 DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台」标签页，浏览结构、
 跑只读查询、看结果。
 
-当前是第五片（查询编辑器）：在第三片的结构面板与第四片的执行链之上，加了「编辑器」页——
-CodeMirror 6 + `@codemirror/lang-sql`，补全直接吃 `GET schema?domain=completion` 的嵌套
-`SQLNamespace`（网关已按 schema → table → columns 分组，客户端零映射），`$n` 位置参数由
-客户端扫描成输入框、经同一执行引擎发送。编辑器与 REPL 各自是懒分块，启动包不为它们付费。
-游标续取、取消、大 cell、SQL 会话面板与其余功能页由后续切片补上。
-当前是第五片（多语句 / 游标 / 取消 / 大 cell）：在前四片的标签页、网关探活、连接注册表、
-结构树与单语句 REPL 之上，执行记录长成一条有生命周期的东西——单语句的大结果由服务端游标
-分页并跨请求续取，多语句经 42601 回退 simple 且中途报错时前序结果照常返回，长查询可取消，
-超大的 cell 走 `$trunc` 信封并可按需取回全值，release 与空闲 TTL 按执行模式收口。
-SQL 会话面板、查询历史、数据网格与其余功能页由后续切片补上。
+当前是数据网格片：在标签页、网关探活、连接注册表、结构树、执行链（游标/取消/大 cell）与
+查询编辑器之上，加了「数据」页——按表浏览行、宽表横向滚动、单元格抽屉按类型渲染
+（text / hex / json / vector / array / time 六个查看器）。网格的读走 `source=data-read` 的
+无状态连接，与钉住的 REPL 会话经同一个应用函数获得会话默认（`search_path` 与 `SET ROLE`），
+所以两条路径看到同一个 schema 视角与同一套权限。网格与查看器是懒分块
+（`client.data.js`），启动包不为它们付费。
+SQL 会话面板、查询历史、写路径与其余功能页由后续切片补上。
 
 ## 现在能看到什么
 
 - 会话顶栏多一个「PG 控制台」标签（`conversation.view`，order 150，排在工作台既有视图之后）。
-- 标签页内分「总览 / 结构 / REPL / 编辑器」四页。REPL 与编辑器面板本身是懒分块
-  （`client.repl.js` / `client.editor.js`），第一次点开才取，启动包不为它们付费。
-- 标签页内分「概览 / 结构 / REPL」三页。REPL 面板本身是懒分块（`client.repl.js`），
-  第一次点开才取，启动包不为它付费。
+- 标签页内分「概览 / 结构 / 数据 / REPL / 编辑器」五页。REPL、编辑器与数据面板本身是懒分块
+  （`client.repl.js` / `client.editor.js` / `client.data.js`），第一次点开才取，启动包不为它们付费。
 - 网关在线后是连接注册表：实例（host/port/用户/凭据来源）按条目（database）分组平铺，
   每条目带只读标记。
 - 新增/编辑实例支持两种凭据来源：直接存密码（编辑时留空即保持原密码），或只读引用
@@ -57,6 +52,22 @@ SQL 会话面板、查询历史、数据网格与其余功能页由后续切片�
   - `transaction-aborted`（25P02）多一个「回滚事务」按钮，执行 `ROLLBACK` 后回到 idle。
   - 超过 `cellByteLimit` 的 cell 显示「已截断，共 N 字符/字节」徽章与前缀预览，不把前缀
     假装成完整值。
+- 「数据」页（`client.data.js`）：
+  - 左栏是从 `GET schema?domain=tree` 来的表清单（可筛选，标 schema 与列数）；选中一张表就发
+    `SELECT * FROM "schema"."table"`，`source=data-read`，每页 200 行。
+  - 网格按结果列描述符取列，不按对象键名：JOIN 出来的两个同名 `id` 各占一列、各自取值。
+    表头显示列名与 `format_type`（`vector(1024)`、`text[]`、`chat_role` 都保留修饰）；
+    首列与表头 sticky，宽表在自己的滚动容器里横向滚动。
+  - 空表仍然显示列：`eval_scores` 0 行时表头照常画出来，下面写明「这张表没有行」。
+  - 每格是类型查看器的摘要：bytea 显示十六进制前缀 + 真实字节数徽章，vector 显示维数与前几个数，
+    text[] 显示数组摘要，jsonb 对象显示键名与键数，enum 显示标签，timestamptz 显示本地时间。
+  - 点格子打开右侧抽屉：jsonb 对象/数组是可折叠树（默认只展开根，数组每 50 项「显示更多」），
+    jsonb 字符串标量走文本面（typeof 分流）；text[] 同时列出元素与 PostgreSQL 字面量，
+    便于和 psql 输出对照；vector 列出全部维度；bytea 是十六进制 dump（前缀 + 真实字节数）；
+    enum 列出允许值；timestamptz 给出 UTC 原文与浏览器本地时间。
+  - 超过 `cellByteLimit` 的格子只显示前缀与「已截断，共 N 字符/字节」；抽屉里点「加载完整值」
+    经 `POST cell` 取回全值后再按类型渲染，取不到时如实报 `cell-not-retained` 的原因。
+  - 结果超过一页时「加载更多」按 `executionId` 续取；离开表或换表时 `POST release` 收口游标。
 - 宿主半完全缺席时仍是 `gateway-unavailable` 降级态：写明探测的端点、失败原因并提供重试。
 - 「结构」面板（视图内第二个标签）：
   - 连接条目选择器 + `scope` 切换（`public` / 全部 schema）+「刷新结构」。
@@ -76,6 +87,12 @@ SQL 会话面板、查询历史、数据网格与其余功能页由后续切片�
   env 文件里的密码轮换后旧池会被重建，而不是继续用创建时的旧密码拨号。
 - `source=repl|editor` 的会话钉一条连接（键 `entryId × DSH sessionId`），事务状态取自服务器
   自己的 ReadyForQuery 指示；`source=data-read` 走无状态「取连接→执行→归还」。
+- 会话默认（`entry.searchPath` + `session_config` 的 GUC 与 `role`）由同一个应用函数施加到
+  两条路径：普通 GUC 走参数化 `SELECT set_config($1,$2,false)`（`search_path` 的逗号列表原样
+  传入），`role` 走 `SET ROLE`；`session_config.search_path` 优先于条目的 `searchPath`。
+  无状态读在归还连接前恢复借出时的值（游标未读完时延迟到游标收口），钉住会话在关闭时恢复；
+  任一默认应用失败即 fail-closed 答 `defaults-apply-failed`（带 `context.guc` 与 SQLSTATE），
+  不让读者在错误的 role/search_path 下继续执行。
 - 协议选择：无参数 SQL 先走 extended（pg-cursor，`rowLimit` 由 Execute 行数限制，默认 500），
   Parse 报 42601 且会话在 I 态时网关内部消费该错误、`ROLLBACK` 自己开的事务（不是用户的）
   并改走 simple；T/E 态不回落也不自动 rollback，返回 25P02 信封由读者决定；带参数永远 extended。
@@ -108,16 +125,18 @@ SQL 会话面板、查询历史、数据网格与其余功能页由后续切片�
   不改宿主进程的全局 `pg.types`（同宿主其它插件不受影响）。
 - 截断与 retention：超过 `cellByteLimit`（默认 64 KiB）的 cell 在 wire 上变成
   `{$trunc:{kind:"text"|"bytes", full, head}}`：text 按字符计 `full`、jsonb/bytea 按字节计，
-  head 是原显示文本的前 2000 字符。全值只为被截断的 cell 保留在宿主侧，单次执行累计 8 MiB，
-  超出预算的位置答 `cell-not-retained{reason:"beyond-retention-budget"}`；已释放的执行答
+  head 是原显示文本的前 2000 字符。全值只为被截断的 cell 保留在宿主侧：单次执行累计 8 MiB，
+  全部保留执行再共享 64 MiB 总量预算——超总量时最旧执行的完整值先被丢弃（行仍在，只是
+  `POST cell` 答 `cell-not-retained{reason:"beyond-retention-budget"}`），因此 32 条保留记录的
+  最坏驻留从 256 MiB 收到 64 MiB。已释放的执行答
   `cell-not-retained{reason:"execution-released"}`。
 - `POST cell {executionId,row,column,result?}` 里 `row`/`column` 是 `rows` 数组下标，因此 JOIN
   出来的两个同名列各取各的；`result` 加性指向多语句的第 N 个结果集（默认 0）。执行记录保留
   最近 32 条（更早的按最旧先逐，带游标的会先收口），`POST cell` 对超出范围的位置答
   `execution-not-found`。
-- 本片未实现（后续切片）：SQL 会话面板与 `sql-session/*` 端点（S6）、查询历史与编辑器（S7/S8）、
-  数据网格与写路径（S9/S10）、性能与 explain（S12）。数据网格之前的 fetch 页 cell 不留在网关，
-  只能从当前页重新读取。
+- 本片未实现（后续切片）：SQL 会话面板与 `session-config` 保存端点（S6）、查询历史（S8）、
+  数据编辑写路径（S10）、性能与 explain（S12）。fetch 页的 cell 不留在网关，只能从当前页重新
+  读取；数据网格是只读面，就地编辑归 S10。
 - S6 前置：关闭单个 SQL 会话前必须先经 `ExecutionService` 收口该会话的游标（`release` 或会话级
   清理），再调 `SqlSessionRegistry.close`。当前 `close` 只做 ROLLBACK 并还池；若连接上仍挂着网关
   自持的游标事务，ROLLBACK 会落在网关事务上并让后续 `fetch` 在已被别的会话取走的连接上执行。

@@ -47,6 +47,7 @@
 | [evidence/261127/pg-console-s4-evidence/README.md](./evidence/261127/pg-console-s4-evidence/README.md) | PG 控制台执行引擎与 REPL：扁平行、精度与时区、42601 位置标记、JOIN 同名列、多语句回退与只读护栏 |
 | [evidence/261127/pg-console-s7-evidence/README.md](./evidence/261127/pg-console-s7-evidence/README.md) | PG 控制台查询编辑器：真实目录的表/列补全、版本变化重配置、$n 参数执行；含 completion 列名全空缺陷的修复证据 |
 | [evidence/261127/pg-console-s5-evidence/README.md](./evidence/261127/pg-console-s5-evidence/README.md) | PG 控制台多语句 / 游标 / 取消 / 大 cell：500 行分页续取、2.4 MB cell 截断、CancelRequest、T/E 态 25P02 与回滚、失败前部分结果 |
+| [evidence/261127/pg-console-s9-evidence/README.md](./evidence/261127/pg-console-s9-evidence/README.md) | PG 控制台数据网格：26 列宽表 sticky 横滚、空态 10 列、vector(1024)/bytea/text[]/enum/jsonb 查看器抽屉、截断 cell 取全值、data-read 分页；沙箱会话默认一致性 |
 
 ### 评审与思考
 

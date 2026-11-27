@@ -16,6 +16,7 @@
  */
 import type { TransactionStatus } from "../shared.ts";
 import type { PoolClientFace, PoolLease, PoolRegistry } from "./pool.ts";
+import type { AppliedSessionDefaults } from "./session-defaults.ts";
 
 /** One pinned conversation. */
 export interface SqlSessionRecord {
@@ -32,6 +33,19 @@ export interface SqlSessionRecord {
    * responses present `I`, and any new execution settles the cursor first.
    */
   gatewayTransaction: boolean;
+  /**
+   * Whether the entry's session defaults were applied to this connection.
+   *
+   * A fresh pin starts `pending`; the execution engine applies the defaults
+   * before the session's first statement. A failed application stays `failed`
+   * and blocks every later execution (ticket 09's fail-closed rule): running
+   * user SQL under the wrong role or `search_path` is worse than an error.
+   */
+  defaultsState: "pending" | "applied" | "failed";
+  /** The setting that refused, while `defaultsState` is `failed`. */
+  defaultsFailure?: { readonly guc: string; readonly message: string; readonly sqlState?: string };
+  /** Restores the connection's own values before it goes back to the pool. */
+  defaults?: AppliedSessionDefaults;
 }
 
 /** The session registry face. */
@@ -103,6 +117,14 @@ export function createSqlSessionRegistry(options: {
       // The connection is going back to the pool either way; if the rollback
       // itself failed the pool will discard it on the next error.
     }
+    // Session defaults are session-scoped: a connection returned with another
+    // session's role or search_path would hand them to the next pin.
+    try {
+      await record.defaults?.reset();
+    } catch {
+      // Same posture as the rollback: the pool discards a connection that
+      // cannot be put back into a known state.
+    }
     record.client.release();
   };
 
@@ -123,6 +145,7 @@ export function createSqlSessionRegistry(options: {
         backendPid: typeof client.processID === "number" ? client.processID : undefined,
         lastUsedAt: now(),
         gatewayTransaction: false,
+        defaultsState: "pending",
       };
       byKey.set(key, record);
       byId.set(record.sqlSessionId, record);

@@ -1,0 +1,542 @@
+/**
+ * The data tab: a table picker on the left, the grid in the middle and one
+ * cell drawer on the right.
+ *
+ * The grid is variant A of ticket 07's prototype: PostgreSQL's own flat shape,
+ * scanned as a table, with the type-specific understanding moved into a cell
+ * drawer. Two consequences are deliberate:
+ *
+ * - **Columns come from the result descriptor, never from object keys.** The
+ *   descriptor list and the row arrays are the same length and order, so a
+ *   join with two `id` columns keeps both. The catalog supplies `format_type`
+ *   (which is where `vector(1024)` and `text[]` survive) and enum labels.
+ * - **The read is stateless.** Every page is one `source: "data-read"`
+ *   execution continued by `POST fetch`; the gateway applies the entry's
+ *   session defaults to the borrowed connection and restores them before the
+ *   connection returns to the pool, so the grid sees the same role and
+ *   `search_path` as the REPL.
+ *
+ * A table with no rows still has columns: the empty state renders the header
+ * from the descriptors instead of an empty panel, because the shape is what
+ * the reader came for.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import type { ColumnDescriptor, ExecuteResponse, GatewayErrorWire, PgErrorWire, Row, SchemaResponse, SchemaTreeWire, WireEntry } from "../../shared.ts";
+import type { PgConsoleApi } from "../api.ts";
+import type { Translate } from "../copy.ts";
+import { executionIdOf } from "../repl/model.ts";
+import {
+  classifyCell,
+  columnMeta,
+  enumLabelsByName,
+  isTruncationEnvelope,
+  selectAllSql,
+  summarizeCell,
+  tableColumns,
+  type ColumnMeta,
+} from "./model.ts";
+import { viewerFor } from "./viewers.tsx";
+
+/** How many rows one page carries; the gateway's cursor does the rest. */
+const PAGE_SIZE = 200;
+
+/** Props the view hands the data tab. */
+export interface DataProps {
+  readonly api: PgConsoleApi;
+  readonly sessionId?: string;
+  readonly t: Translate;
+}
+
+/** The table the reader picked. */
+interface SelectedTable {
+  readonly schema: string;
+  readonly name: string;
+  readonly kind: string;
+}
+
+/** One loaded grid and the execution it is a window into. */
+interface GridState {
+  readonly executionId: string;
+  readonly columns: readonly ColumnDescriptor[];
+  readonly metas: readonly ColumnMeta[];
+  readonly rows: readonly Row[];
+  readonly hasMore: boolean;
+  readonly truncatedRows: boolean;
+  readonly truncatedCells: number;
+}
+
+/** The open cell drawer. */
+interface DrawerState {
+  readonly row: number;
+  readonly column: number;
+  readonly value: unknown;
+  readonly meta: ColumnMeta;
+  readonly full?: unknown;
+  readonly loading?: boolean;
+  readonly error?: string;
+}
+
+type GridFailure = PgErrorWire | GatewayErrorWire;
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function failureCode(failure: GridFailure): string {
+  return failure.kind === "pg" ? (failure.sqlState ?? "pg") : failure.code;
+}
+
+function failureText(failure: GridFailure, t: Translate): string {
+  return t("pg-console.dataError", { code: failureCode(failure), message: failure.message });
+}
+
+/**
+ * Render the data tab.
+ * @param props - the API face, the bound session and the translator.
+ */
+export function Data({ api, sessionId, t }: DataProps) {
+  const [entries, setEntries] = useState<readonly WireEntry[]>([]);
+  const [entryId, setEntryId] = useState<string>();
+  const [tree, setTree] = useState<SchemaTreeWire>();
+  const [treeError, setTreeError] = useState<string>();
+  const [filter, setFilter] = useState("");
+  const [selected, setSelected] = useState<SelectedTable>();
+  const [grid, setGrid] = useState<GridState>();
+  const [gridLoading, setGridLoading] = useState(false);
+  const [gridFailure, setGridFailure] = useState<GridFailure>();
+  const [pageLoading, setPageLoading] = useState(false);
+  const [pageError, setPageError] = useState<string>();
+  const [drawer, setDrawer] = useState<DrawerState>();
+  const [epoch, setEpoch] = useState(0);
+  /** Keeps a late table answer from writing into a table the reader left. */
+  const sequence = useRef(0);
+
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      try {
+        const registry = await api.registry();
+        if (!live) return;
+        setEntries(registry.entries);
+        const binding =
+          sessionId === undefined || sessionId === "" ? undefined : await api.resolveBinding(sessionId).catch(() => undefined);
+        setEntryId(current => current ?? binding?.entryId ?? registry.entries[0]?.id);
+      } catch (error) {
+        if (live) setTreeError(messageOf(error));
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [api, sessionId]);
+
+  useEffect(() => {
+    if (entryId === undefined) return;
+    let live = true;
+    setTree(undefined);
+    setTreeError(undefined);
+    setSelected(undefined);
+    api
+      .schema({ entryId, domain: "tree", scope: "public" })
+      .then(answer => {
+        if (!live) return;
+        if (answer.ok === false) {
+          setTreeError(answer.error.message);
+          return;
+        }
+        if ("unchanged" in answer && answer.unchanged) return;
+        const full = answer as SchemaResponse;
+        if (full.domain === "tree") setTree(full.data);
+      })
+      .catch(error => {
+        if (live) setTreeError(messageOf(error));
+      });
+    return () => {
+      live = false;
+    };
+  }, [api, entryId, epoch]);
+
+  useEffect(() => {
+    if (entryId === undefined || selected === undefined) return;
+    const run = sequence.current + 1;
+    sequence.current = run;
+    const executionId = executionIdOf();
+    setGrid(undefined);
+    setGridFailure(undefined);
+    setGridLoading(true);
+    setPageError(undefined);
+    setDrawer(undefined);
+
+    const sql = selectAllSql(selected.schema, selected.name);
+    api
+      .execute({
+        entryId,
+        sessionId: sessionId === undefined || sessionId === "" ? "pg-console-data" : sessionId,
+        executionId,
+        sql,
+        source: "data-read",
+        options: { rowLimit: PAGE_SIZE },
+      })
+      .then(answer => {
+        if (sequence.current !== run) {
+          void api.release({ executionId });
+          return;
+        }
+        if (!answer.ok) {
+          setGridFailure(answer.error);
+          return;
+        }
+        const response = answer as ExecuteResponse;
+        const result = response.results[0];
+        setGrid({
+          executionId,
+          columns: result?.columns ?? [],
+          metas: (result?.columns ?? []).map(descriptor =>
+            columnMeta(descriptor, tableColumns(tree ?? EMPTY_TREE, selected.schema, selected.name), enumLabelsByName(tree?.enums ?? [])),
+          ),
+          rows: result?.rows ?? [],
+          hasMore: response.cursor?.hasMore === true,
+          truncatedRows: result?.truncated?.rows === true,
+          truncatedCells: result?.truncated?.cells ?? 0,
+        });
+      })
+      .catch(error => {
+        if (sequence.current === run) {
+          setGridFailure({ kind: "gateway", code: "connect-failed", message: messageOf(error) });
+        }
+      })
+      .finally(() => {
+        if (sequence.current === run) setGridLoading(false);
+      });
+
+    return () => {
+      // Leaving the table lets go of the portal; the rows stay on the host
+      // only while somebody can still ask for a cell.
+      void api.release({ executionId });
+    };
+  }, [api, entryId, selected, sessionId, tree, epoch]);
+
+  const loadMore = useCallback(async () => {
+    if (grid === undefined || !grid.hasMore || pageLoading) return;
+    setPageLoading(true);
+    setPageError(undefined);
+    try {
+      const answer = await api.fetch({ executionId: grid.executionId });
+      if (!answer.ok) {
+        setPageError(answer.error.message);
+        setGrid(current => (current === undefined ? current : { ...current, hasMore: false }));
+        return;
+      }
+      setGrid(current =>
+        current === undefined
+          ? current
+          : {
+              ...current,
+              rows: [...current.rows, ...answer.rows],
+              columns: answer.columns ?? current.columns,
+              hasMore: answer.hasMore,
+            },
+      );
+    } catch (error) {
+      setPageError(messageOf(error));
+      setGrid(current => (current === undefined ? current : { ...current, hasMore: false }));
+    } finally {
+      setPageLoading(false);
+    }
+  }, [api, grid, pageLoading]);
+
+  const openCell = useCallback(
+    (row: number, column: number) => {
+      if (grid === undefined) return;
+      const meta = grid.metas[column];
+      if (meta === undefined) return;
+      setDrawer({ row, column, value: grid.rows[row]?.[column], meta });
+    },
+    [grid],
+  );
+
+  const loadFull = useCallback(async () => {
+    if (grid === undefined || drawer === undefined || !isTruncationEnvelope(drawer.value)) return;
+    setDrawer(current => (current === undefined ? current : { ...current, loading: true, error: undefined }));
+    try {
+      const answer = await api.cell({ executionId: grid.executionId, row: drawer.row, column: drawer.column });
+      if (!answer.ok) {
+        setDrawer(current => (current === undefined ? current : { ...current, loading: false, error: answer.error.message }));
+        return;
+      }
+      setDrawer(current => (current === undefined ? current : { ...current, loading: false, full: answer.value }));
+    } catch (error) {
+      setDrawer(current => (current === undefined ? current : { ...current, loading: false, error: messageOf(error) }));
+    }
+  }, [api, drawer, grid]);
+
+  useEffect(() => {
+    if (drawer === undefined) return;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setDrawer(undefined);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawer]);
+
+  const tables = useMemo(() => {
+    if (tree === undefined) return [];
+    const needle = filter.trim().toLowerCase();
+    return tree.tables.filter(table => needle === "" || `${table.schema}.${table.name}`.toLowerCase().includes(needle));
+  }, [filter, tree]);
+
+  const columnCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const column of tree?.columns ?? []) {
+      const key = `${column.schema}.${column.table}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [tree]);
+
+  const drawerViewer = drawer === undefined ? undefined : viewerFor(classifyCell(drawer.full ?? drawer.value, drawer.meta));
+  const drawerValue = drawer === undefined ? undefined : drawer.full !== undefined ? drawer.full : drawer.value;
+
+  if (entries.length === 0) {
+    return (
+      <section className="pgc-panel" data-pgc-panel="data" data-pgc-data-empty="">
+        <p className="pgc-panel-body">{t("pg-console.dataNoEntry")}</p>
+      </section>
+    );
+  }
+
+  return (
+    <section className="pgc-data" data-pgc-panel="data" data-pgc-grid="">
+      <aside className="pgc-data-tables" data-pgc-data-tables="">
+        <label className="pgc-data-field">
+          <span>{t("pg-console.dataEntry")}</span>
+          <select
+            value={entryId ?? ""}
+            data-pgc-data-entry=""
+            onChange={event => {
+              if (event.target.value === entryId) return;
+              setEntryId(event.target.value);
+              setSelected(undefined);
+            }}
+          >
+            {entries.map(entry => (
+              <option key={entry.id} value={entry.id}>
+                {entry.label ?? entry.database}
+              </option>
+            ))}
+          </select>
+        </label>
+        <input
+          type="search"
+          className="pgc-data-filter"
+          data-pgc-data-filter=""
+          placeholder={t("pg-console.dataFilter")}
+          value={filter}
+          onChange={event => setFilter(event.target.value)}
+        />
+        {treeError === undefined ? null : (
+          <p className="pgc-diagnostic" role="alert" data-pgc-data-tree-error="">
+            {t("pg-console.dataTreeError", { message: treeError })}
+          </p>
+        )}
+        {tree === undefined && treeError === undefined ? (
+          <p className="pgc-probing" role="status">
+            {t("pg-console.dataLoadingTree")}
+          </p>
+        ) : null}
+        <ul className="pgc-data-table-list" data-pgc-table-list="">
+          {tables.map(table => {
+            const key = `${table.schema}.${table.name}`;
+            const current = selected?.schema === table.schema && selected.name === table.name;
+            return (
+              <li key={key}>
+                <button
+                  type="button"
+                  className="pgc-data-table-row"
+                  data-pgc-table={key}
+                  data-pgc-table-kind={table.kind}
+                  aria-pressed={current}
+                  onClick={() => {
+                    setSelected({ schema: table.schema, name: table.name, kind: table.kind });
+                    // Drop the previous grid in the same render that moves the
+                    // heading; otherwise the old table stays on screen until
+                    // the new page arrives and every selector reads it.
+                    setGrid(undefined);
+                    setGridFailure(undefined);
+                  }}
+                >
+                  <span className="pgc-data-table-name">{table.name}</span>
+                  <span className="pgc-data-table-meta">
+                    {table.schema} · {columnCounts.get(key) ?? 0}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        {tree !== undefined && tables.length === 0 ? <p className="pgc-data-empty-list">{t("pg-console.dataTablesEmpty")}</p> : null}
+      </aside>
+
+      <section className="pgc-data-main">
+        <header className="pgc-data-toolbar">
+          <div className="pgc-data-heading">
+            <h3 className="pgc-panel-title">{selected === undefined ? t("pg-console.dataTitle") : `${selected.schema}.${selected.name}`}</h3>
+            <p className="pgc-panel-body">{t("pg-console.dataHint")}</p>
+          </div>
+          {selected === undefined ? null : (
+            <button type="button" className="pgc-button" data-pgc-action="data-reload" onClick={() => setEpoch(value => value + 1)}>
+              {t("pg-console.dataReload")}
+            </button>
+          )}
+          {grid === undefined ? null : (
+            <span className="pgc-data-readout" data-pgc-grid-readout="">
+              <span data-pgc-loaded-rows={String(grid.rows.length)}>{t("pg-console.dataRowsCount", { rows: grid.rows.length })}</span>
+              <span data-pgc-loaded-columns={String(grid.columns.length)}>{t("pg-console.dataColumnsCount", { columns: grid.columns.length })}</span>
+            </span>
+          )}
+        </header>
+
+        {selected === undefined ? (
+          <p className="pgc-empty" data-pgc-data-pick="">
+            {t("pg-console.dataSelectTable")}
+          </p>
+        ) : gridLoading ? (
+          <p className="pgc-probing" role="status">
+            {t("pg-console.dataLoading")}
+          </p>
+        ) : gridFailure !== undefined ? (
+          <p className="pgc-diagnostic" role="alert" data-pgc-data-error={failureCode(gridFailure)}>
+            {failureText(gridFailure, t)}
+          </p>
+        ) : grid === undefined ? null : (
+          <>
+            <div className="pgc-data-grid-scroll" data-pgc-grid-scroll="">
+              <table className="pgc-data-grid" data-pgc-grid-table={`${selected.schema}.${selected.name}`}>
+                <thead>
+                  <tr>
+                    {grid.columns.map((column, index) => (
+                      <th key={`${String(index)}-${column.name}`} data-pgc-col={String(index)} data-pgc-col-name={column.name}>
+                        <span className="pgc-data-col-name">{column.name}</span>
+                        <span className="pgc-data-col-type" data-pgc-col-type={grid.metas[index]?.formatType ?? column.typeName}>
+                          {grid.metas[index]?.formatType ?? column.typeName}
+                        </span>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {grid.rows.map((row, rowIndex) => (
+                    <tr key={String(rowIndex)} data-pgc-row={String(rowIndex)}>
+                      {grid.columns.map((column, columnIndex) => {
+                        const meta = grid.metas[columnIndex] ?? { name: column.name, typeName: column.typeName };
+                        const raw = row[columnIndex];
+                        const summary = summarizeCell(raw, meta);
+                        const SummaryView = viewerFor(summary.viewer).Summary;
+                        return (
+                          <td
+                            key={`${String(rowIndex)}:${String(columnIndex)}`}
+                            data-pgc-cell={`${String(rowIndex)}:${String(columnIndex)}`}
+                            data-pgc-cell-viewer={summary.viewer}
+                            className="pgc-data-cell"
+                          >
+                            <button type="button" className="pgc-cell-button" title={summary.text} onClick={() => openCell(rowIndex, columnIndex)}>
+                              <span className="pgc-cell-main">
+                                {isTruncationEnvelope(raw) ? <span className="pgc-cell-text">{summary.text}</span> : <SummaryView value={raw} column={meta} t={t} />}
+                              </span>
+                              {summary.badge === undefined ? null : (
+                                <span className="pgc-cell-badge" data-pgc-cell-badge="">
+                                  {summary.badge}
+                                </span>
+                              )}
+                            </button>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {grid.rows.length === 0 ? (
+                <p className="pgc-data-empty-grid" data-pgc-grid-empty="">
+                  {t("pg-console.dataEmptyTable")}
+                </p>
+              ) : null}
+            </div>
+            <div className="pgc-page-actions">
+              {grid.hasMore ? (
+                <button type="button" className="pgc-button" data-pgc-action="data-more" disabled={pageLoading} onClick={() => void loadMore()}>
+                  {pageLoading ? t("pg-console.dataLoadingMore") : t("pg-console.dataLoadMore")}
+                </button>
+              ) : (
+                <span className="pgc-result-truncated" data-pgc-data-loaded-all="">
+                  {t("pg-console.dataLoadedAll", { rows: grid.rows.length })}
+                </span>
+              )}
+              {grid.truncatedRows ? <span className="pgc-result-truncated">{t("pg-console.dataPageCut", { rows: grid.rows.length })}</span> : null}
+              {pageError === undefined ? null : (
+                <span className="pgc-diagnostic" role="alert" data-pgc-data-page-error="">
+                  {t("pg-console.dataPageError", { detail: pageError })}
+                </span>
+              )}
+            </div>
+          </>
+        )}
+      </section>
+
+      {drawer === undefined ? null : (
+        <aside className="pgc-drawer" data-pgc-drawer="" role="dialog" aria-label={t("pg-console.dataDrawerTitle")}>
+          <header className="pgc-drawer-head">
+            <div>
+              <span className="pgc-kicker">{t("pg-console.dataDrawerTitle")}</span>
+              <h4 className="pgc-drawer-title" data-pgc-drawer-column={drawer.meta.name}>
+                {drawer.meta.name}
+              </h4>
+              <span className="pgc-drawer-type" data-pgc-drawer-type={drawer.meta.formatType ?? drawer.meta.typeName}>
+                {drawer.meta.formatType ?? drawer.meta.typeName}
+              </span>
+            </div>
+            <button type="button" className="pgc-button" data-pgc-action="drawer-close" onClick={() => setDrawer(undefined)}>
+              {t("pg-console.dataDrawerClose")}
+            </button>
+          </header>
+          {isTruncationEnvelope(drawer.value) && drawer.full === undefined ? (
+            <div className="pgc-drawer-truncated" data-pgc-drawer-truncated="">
+              <p className="pgc-diagnostic">
+                {drawer.value.$trunc.kind === "text"
+                  ? t("pg-console.dataTruncatedText", { full: drawer.value.$trunc.full })
+                  : t("pg-console.dataTruncatedBytes", { full: drawer.value.$trunc.full })}
+              </p>
+              <button type="button" className="pgc-button" data-pgc-action="load-full" disabled={drawer.loading === true} onClick={() => void loadFull()}>
+                {drawer.loading === true ? t("pg-console.dataLoadingFull") : t("pg-console.dataLoadFull")}
+              </button>
+              {drawer.error === undefined ? null : (
+                <p className="pgc-diagnostic" role="alert" data-pgc-drawer-error="">
+                  {t("pg-console.dataFullError", { message: drawer.error })}
+                </p>
+              )}
+            </div>
+          ) : drawerViewer === undefined ? null : (
+            <div className="pgc-drawer-body" data-pgc-drawer-body={drawerViewer.id}>
+              <drawerViewer.Detail value={drawerValue} column={drawer.meta} t={t} />
+            </div>
+          )}
+        </aside>
+      )}
+    </section>
+  );
+}
+
+/** The empty tree stand-in; a result without catalog facts still renders. */
+const EMPTY_TREE: SchemaTreeWire = {
+  tables: [],
+  columns: [],
+  constraints: [],
+  indexes: [],
+  functions: [],
+  enums: [],
+  sequences: [],
+  triggers: [],
+  types: [],
+};
+
