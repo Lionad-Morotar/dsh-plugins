@@ -73,6 +73,8 @@ interface Harness {
   readonly history: HistoryRecordInput[];
   readonly settled: string[];
   readonly canceled: { count: number };
+  readonly acquires: { count: number };
+  readonly sessions: ReturnType<typeof createSqlSessionRegistry>;
 }
 
 function makeHarness(options: HarnessOptions = {}): Harness {
@@ -81,6 +83,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
   const history: HistoryRecordInput[] = [];
   const settled: string[] = [];
   const canceled = { count: 0 };
+  const acquires = { count: 0 };
   let statementIndex = 0;
   let pending: { resolve: (value: unknown) => void; reject: (error: unknown) => void } | undefined;
   const client: FakeClient = {
@@ -177,7 +180,10 @@ function makeHarness(options: HarnessOptions = {}): Harness {
   };
 
   const pools: PoolRegistry = {
-    acquire: async (_lease: PoolLease) => client,
+    acquire: async (_lease: PoolLease) => {
+      acquires.count += 1;
+      return client;
+    },
     release: async () => undefined,
     cancel: async () => {
       canceled.count += 1;
@@ -218,7 +224,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
       now: () => 1_000,
     },
   });
-  return { service, client, history, settled, canceled };
+  return { service, client, history, settled, canceled, acquires, sessions };
 }
 
 function insert(title: string): WriteIntent {
@@ -280,6 +286,23 @@ describe("write service: one transaction per submission", () => {
     });
     expect(recorded?.sql).toContain("$1::text");
     expect(recorded?.sql).not.toContain("one");
+  });
+
+  it("runs on an explicit sqlSessionId and refuses one owned by another entry", async () => {
+    const harness = makeHarness();
+    const first = successOf((await harness.service.write(request())).body);
+    const acquiresAfterFirst = harness.acquires.count;
+    const second = successOf(
+      (await harness.service.write(request({ sqlSessionId: first.session.sqlSessionId, sessionId: "another-dsh-session" }))).body,
+    );
+    expect(second.session.sqlSessionId).toBe(first.session.sqlSessionId);
+    // The explicit pin is reused; no second connection is taken.
+    expect(harness.acquires.count).toBe(acquiresAfterFirst);
+
+    const other = await harness.sessions.ensure({ entryId: "entry-2", target, readOnly: false }, "session-2");
+    const failure = failureOf((await harness.service.write(request({ sqlSessionId: other.sqlSessionId }))).body);
+    expect(failure.error).toMatchObject({ kind: "gateway", code: "sql-session-not-found" });
+    expect(failure.repository).toBe("unchanged");
   });
 
   it("settles a gateway-owned cursor transaction before BEGIN", async () => {

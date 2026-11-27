@@ -154,11 +154,13 @@ describe("staging model: row edits", () => {
     expect(blocked.previews[0]?.invalidFields).toEqual(["title"]);
   });
 
-  it("treats a deleted row as a DELETE and ignores its edits", () => {
+  it("treats a deleted row as a DELETE and drops its staged edits", () => {
     let state = withCellEdit(staging(), 1, "title", "edited then deleted");
     state = withRowDeleted(state, 1);
     const plan = buildPlanView({ schema: "public", table: "todos", catalog, descriptors, rows, staging: state });
     expect(plan.intents).toEqual([{ op: "delete", schema: "public", table: "todos", key: { id: "u2" } }]);
+    // The staged counter must not claim an edit the batch will never run.
+    expect(stagedCount(state)).toBe(1);
   });
 
   it("orders INSERT → UPDATE → DELETE", () => {

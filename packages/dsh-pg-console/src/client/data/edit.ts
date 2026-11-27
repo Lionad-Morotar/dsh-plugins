@@ -415,10 +415,18 @@ export function withCellEdit(staging: Staging, rowIndex: number, column: string,
   };
 }
 
-/** Stage or unstage one row's deletion. */
+/**
+ * Stage or unstage one row's deletion.
+ *
+ * Deleting a row drops its staged cell edits: a deleted row's edits are never
+ * submitted, and keeping them would make the staged counter claim work that
+ * cannot happen.
+ */
 export function withRowDeleted(staging: Staging, rowIndex: number): Staging {
-  const deleted = staging.deleted.includes(rowIndex)
-    ? staging.deleted.filter(index => index !== rowIndex)
-    : [...staging.deleted, rowIndex];
-  return { ...staging, deleted };
+  if (staging.deleted.includes(rowIndex)) {
+    return { ...staging, deleted: staging.deleted.filter(index => index !== rowIndex) };
+  }
+  const edits = { ...staging.edits };
+  delete edits[rowIndex];
+  return { ...staging, edits, deleted: [...staging.deleted, rowIndex] };
 }
