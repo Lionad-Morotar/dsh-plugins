@@ -87,6 +87,7 @@ import { composeInsertion, fromAbsolutePath } from "./paths.ts";
 import { rankRows } from "./ranking.ts";
 import type { PanelDomSlice, PanelPrimitives, ReactSlice } from "./react.ts";
 import { catalogRows, newestSession, shortcutRows, withConfirmLabel, withShortcutHints, workspaceRowKey, type PanelRow } from "./rows.ts";
+import { rowMenuCopyText } from "./row-menu.ts";
 import { matchesShortcut, usableShortcut } from "./shortcut-key.ts";
 import { loadRows, PANEL_SOURCE, type LoadRequest, type SourceServices } from "./sources.ts";
 import { statusStamp } from "./status.ts";
@@ -1487,10 +1488,18 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
   function treeInto(): void {
     if (!treeActive()) return;
     const snapshot = store.getSnapshot();
-    const row = snapshot.rows[clampHighlight(snapshot.model.highlight, snapshot.rows.length)];
+    enterRow(snapshot.rows[clampHighlight(snapshot.model.highlight, snapshot.rows.length)]);
+  }
+
+  /**
+   * Enter one named directory.
+   *
+   * The menu names its row at the gesture, so this skips both gates the arrow
+   * keeps: the path-mode check and the cursor lookup.
+   */
+  function enterRow(row: PanelRow | undefined): void {
     const next = directoryQuery(row);
-    if (next === undefined) return;
-    applyQuery(next);
+    if (next !== undefined) applyQuery(next);
   }
 
   /**
@@ -1592,7 +1601,17 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
   function revealActive(): void {
     if (!treeActive()) return;
     const snapshot = store.getSnapshot();
-    const row = snapshot.rows[clampHighlight(snapshot.model.highlight, snapshot.rows.length)];
+    revealRow(snapshot.rows[clampHighlight(snapshot.model.highlight, snapshot.rows.length)]);
+  }
+
+  /**
+   * Hand one named row to the file workbench.
+   *
+   * The context menu names its row at the gesture; routing it through the
+   * highlighted one would open whatever the keyboard last pointed at. Both
+   * gates of `revealActive` are therefore the caller's business here.
+   */
+  function revealRow(row: PanelRow | undefined): void {
     // A commit row's accelerated destination is the git workbench, not the
     // file one; the jump is the same one Enter takes, by design.
     if (row?.action.kind === "open-commit") {
@@ -1660,7 +1679,11 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
   function openInSidebar(): void {
     if (!treeActive()) return;
     const snapshot = store.getSnapshot();
-    const row = snapshot.rows[clampHighlight(snapshot.model.highlight, snapshot.rows.length)];
+    openRowInSidebar(snapshot.rows[clampHighlight(snapshot.model.highlight, snapshot.rows.length)]);
+  }
+
+  /** Open one named row in the right column, bypassing the cursor and path-mode gates. */
+  function openRowInSidebar(row: PanelRow | undefined): void {
     if (rejectDisabledPath(row)) return;
     const target = revealTarget(row);
     if (target === undefined) return;
@@ -1675,6 +1698,24 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
       return;
     }
     void placeInSidebar(sessionId, target, sidebar);
+  }
+
+  /**
+   * Write one row's absolute path to the clipboard.
+   *
+   * The menu stays on screen, so a refused clipboard reports into the panel
+   * instead of the composer: the reader is still standing there.
+   */
+  function copyRowPath(row: PanelRow | undefined): void {
+    const text = rowMenuCopyText(row);
+    if (text === undefined) return;
+    void (async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        notice(copy().noticeCopyFailed, "error");
+      }
+    })();
   }
 
   /**
@@ -2153,6 +2194,10 @@ export function createRuntime(deps: PanelRuntimeDeps): PanelRuntime {
     treeInto,
     revealActive,
     openInSidebar,
+    revealRow,
+    openRowInSidebar,
+    enterRow,
+    copyRowPath,
     treeActive,
     crumbLabel,
     shortcutKey,

@@ -44,6 +44,9 @@ describe("insertPanelStyles", () => {
     const css = window.document.querySelector(`style[${STYLE_ATTR}="${STYLE_TAG}"]`)?.textContent ?? "";
     expect(css).toContain("background: var(--dsw-alias-bg-layer-2, #ffffff);");
     expect(css).toContain("background: rgb(from var(--dsw-alias-bg-layer-2, #ffffff) r g b / 1);");
+    // The row menu is a popover too: one opaque card, one opaque menu.
+    expect(css.match(/rgb\(from var\(--dsw-alias-bg-layer-2, #ffffff\) r g b \/ 1\)/g)).toHaveLength(2);
+    expect(css).toContain("[data-dcp-menu]");
     dispose();
   });
 

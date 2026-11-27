@@ -254,6 +254,45 @@ ${ENTRY_MARK_STYLES}
   color: var(--dsw-alias-state-success, #1f883d);
 }
 
+/*
+ * The row menu is a popover, not a card on the page: it must keep the palette's
+ * opaque ground so the conversation behind the dialog never reads through it.
+ * The relative-colour rule is the same one the card uses, and a browser
+ * without the syntax keeps the plain token.
+ */
+[${ROOT_ATTR}] [data-dcp-menu] {
+  position: fixed;
+  z-index: 1;
+  min-width: 180px;
+  max-width: calc(100vw - 16px);
+  padding: 4px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
+  border-radius: var(--dsw-radius-md, 8px);
+  background: var(--dsw-alias-bg-layer-2, #ffffff);
+  background: rgb(from var(--dsw-alias-bg-layer-2, #ffffff) r g b / 1);
+  box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgba(0, 0, 0, 0.16));
+}
+
+[${ROOT_ATTR}] [data-dcp-menu-item] {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+[${ROOT_ATTR}] [data-dcp-menu-item]:hover,
+[${ROOT_ATTR}] [data-dcp-menu-item][data-active="true"] {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.06));
+}
+
 [${ROOT_ATTR}] [data-dcp-status] {
   padding: 8px 10px;
   color: var(--dsw-alias-label-tertiary, #8a8a95);
