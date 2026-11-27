@@ -113,6 +113,68 @@ describe("session defaults", () => {
     expect(h.trace.clientReleases).toBe(1);
   });
 
+  it("discards the pinned connection when its defaults application fails", async () => {
+    const h = harness(
+      { extended: () => ({ rows: [[1]], fields: [] }) },
+      {
+        sessionConfig: CONFIG,
+        failSetting: name => (name === "work_mem" ? Object.assign(new Error("boom"), { code: "22023" }) : undefined),
+      },
+    );
+    await h.service.execute(request());
+    expect(h.trace.clientDestroys).toBe(1);
+    // The session is gone; a retry pins a fresh connection.
+    expect(h.sessions.size()).toBe(0);
+  });
+
+  it("lets a configured statement_timeout win over the gateway's ceiling", async () => {
+    const configured = { version: 1 as const, gucs: { statement_timeout: "5min", lock_timeout: "2min" } };
+    const h = harness({ extended: () => ({ rows: [[1]], fields: [] }) }, { sessionConfig: configured });
+    await h.service.execute(request({ source: "data-read" }));
+    expect(texts(h.sent)).toContainEqual({
+      sql: "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)",
+      values: ["5min", "2min"],
+    });
+  });
+
+  it("still lets a request option override the configured budget", async () => {
+    const configured = { version: 1 as const, gucs: { statement_timeout: "5min", lock_timeout: "2min" } };
+    const h = harness({ extended: () => ({ rows: [[1]], fields: [] }) }, { sessionConfig: configured });
+    await h.service.execute(request({ source: "data-read", options: { statementTimeoutMs: 1500 } }));
+    expect(texts(h.sent)).toContainEqual({
+      sql: "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)",
+      values: ["1500", "2min"],
+    });
+  });
+
+  it("discards a connection whose defaults could not be restored", async () => {
+    const h = harness(
+      { extended: () => ({ rows: [[1]], fields: [] }) },
+      {
+        sessionConfig: CONFIG,
+        // The applied value is 8MB; the restore writes the previous 4MB back.
+        failSetting: (name, value) => (name === "work_mem" && value === "4MB" ? new Error("restore refused") : undefined),
+      },
+    );
+    const answer = (await h.service.execute(request({ source: "data-read" }))).body as ExecuteResponse;
+    expect(answer.ok).toBe(true);
+    expect(h.trace.clientReleases).toBe(1);
+    expect(h.trace.clientDestroys).toBe(1);
+  });
+
+  it("discards a released cursor's connection when its restore fails", async () => {
+    const h = harness(
+      { extended: () => ({ rows: [[1], [2]], fields: [{ name: "n", dataTypeID: 23 }] }) },
+      {
+        sessionConfig: CONFIG,
+        failSetting: (name, value) => (name === "work_mem" && value === "4MB" ? new Error("restore refused") : undefined),
+      },
+    );
+    await h.service.execute(request({ source: "data-read", options: { rowLimit: 1 } }));
+    await h.service.release({ executionId: "exec-1" });
+    expect(h.trace.clientDestroys).toBe(1);
+  });
+
   it("blocks a pinned session fail-closed after its defaults were refused", async () => {
     const h = harness(
       { extended: () => ({ rows: [[1]], fields: [] }) },

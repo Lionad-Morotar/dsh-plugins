@@ -153,6 +153,15 @@ describe.skipIf(!enabled)("session defaults on a real server", () => {
     expect(rowsOf(after)[0]?.[1]).toBe(pid);
   });
 
+  it("keeps the configured statement_timeout instead of the gateway ceiling", async () => {
+    config = { version: 1, gucs: { statement_timeout: "7s", lock_timeout: "3s" } };
+    const answer = (await run("SELECT current_setting('statement_timeout'), current_setting('lock_timeout')")) as ExecuteResponse;
+    expect(answer.ok).toBe(true);
+    // The gateway's own SET LOCAL used to overwrite both with 30s/5s, which
+    // made the two whitelisted inputs dead on the data path.
+    expect(rowsOf(answer)[0]).toEqual(["7s", "3s"]);
+  });
+
   it("fails closed when a default is refused, and leaves the pool usable", async () => {
     config = { version: 1, gucs: { role: "sandbox_limited", work_mem: "not-a-size" } };
     const refused = (await run("SELECT 1")) as ExecuteFailure;

@@ -67,7 +67,11 @@ SQL 会话面板、查询历史、写路径与其余功能页由后续切片补�
     enum 列出允许值；timestamptz 给出 UTC 原文与浏览器本地时间。
   - 超过 `cellByteLimit` 的格子只显示前缀与「已截断，共 N 字符/字节」；抽屉里点「加载完整值」
     经 `POST cell` 取回全值后再按类型渲染，取不到时如实报 `cell-not-retained` 的原因。
-  - 结果超过一页时「加载更多」按 `executionId` 续取；离开表或换表时 `POST release` 收口游标。
+    全值只为首页的行保留（见「截断与 retention」），续取页的截断格不显示该按钮，抽屉写明原因。
+  - 结果超过一页时「加载更多」按 `executionId` 续取，回包按当前 grid 的 `executionId` 守卫：
+    读者在续取途中换表时，旧页的行不会拼进新表。离开表或换表时 `POST release` 收口游标。
+  - 表清单与「结构」面板一样带 `public / 全部 schema` 切换（默认全部用户 schema），
+    条目把 `search_path` 指向非 public schema 时仍能浏览到表。
 - 宿主半完全缺席时仍是 `gateway-unavailable` 降级态：写明探测的端点、失败原因并提供重试。
 - 「结构」面板（视图内第二个标签）：
   - 连接条目选择器 + `scope` 切换（`public` / 全部 schema）+「刷新结构」。
@@ -91,8 +95,11 @@ SQL 会话面板、查询历史、写路径与其余功能页由后续切片补�
   两条路径：普通 GUC 走参数化 `SELECT set_config($1,$2,false)`（`search_path` 的逗号列表原样
   传入），`role` 走 `SET ROLE`；`session_config.search_path` 优先于条目的 `searchPath`。
   无状态读在归还连接前恢复借出时的值（游标未读完时延迟到游标收口），钉住会话在关闭时恢复；
-  任一默认应用失败即 fail-closed 答 `defaults-apply-failed`（带 `context.guc` 与 SQLSTATE），
-  不让读者在错误的 role/search_path 下继续执行。
+  恢复失败的连接直接销毁而不是放回池里。任一默认应用失败即 fail-closed 答
+  `defaults-apply-failed`（带 `context.guc` 与 SQLSTATE），不让读者在错误的 role/search_path
+  下继续执行，钉住会话的那条连接同时被销毁。
+- 每次执行的预算按「请求选项 > `session_config` 的 `statement_timeout`/`lock_timeout` >
+  网关默认（30s/5s）」取一个值再 `SET LOCAL`；配置过的超时不会被网关默认值静默覆盖。
 - 协议选择：无参数 SQL 先走 extended（pg-cursor，`rowLimit` 由 Execute 行数限制，默认 500），
   Parse 报 42601 且会话在 I 态时网关内部消费该错误、`ROLLBACK` 自己开的事务（不是用户的）
   并改走 simple；T/E 态不回落也不自动 rollback，返回 25P02 信封由读者决定；带参数永远 extended。
@@ -136,7 +143,7 @@ SQL 会话面板、查询历史、写路径与其余功能页由后续切片补�
   `execution-not-found`。
 - 本片未实现（后续切片）：SQL 会话面板与 `session-config` 保存端点（S6）、查询历史（S8）、
   数据编辑写路径（S10）、性能与 explain（S12）。fetch 页的 cell 不留在网关，只能从当前页重新
-  读取；数据网格是只读面，就地编辑归 S10。
+  读取——数据网格据此只在首页的截断格上提供「加载完整值」；数据网格是只读面，就地编辑归 S10。
 - S6 前置：关闭单个 SQL 会话前必须先经 `ExecutionService` 收口该会话的游标（`release` 或会话级
   清理），再调 `SqlSessionRegistry.close`。当前 `close` 只做 ROLLBACK 并还池；若连接上仍挂着网关
   自持的游标事务，ROLLBACK 会落在网关事务上并让后续 `fetch` 在已被别的会话取走的连接上执行。

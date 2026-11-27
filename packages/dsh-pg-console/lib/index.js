@@ -1357,6 +1357,7 @@ function createPoolRegistry(options = {}) {
         pools.delete(lease.entryId);
         await record.pool.end().catch(() => void 0);
         record = void 0;
+        typesByEntry.delete(lease.entryId);
       }
       if (record === void 0) {
         record = await create(lease);
@@ -1495,6 +1496,11 @@ function quoteRoleIdent(role) {
 var SessionDefaultsError = class extends Error {
   guc;
   sqlState;
+  /**
+   * Whether the partial application was rolled back. False means the
+   * connection is in an unknown role/schema and must be discarded.
+   */
+  restored;
   constructor(guc, message, sqlState) {
     super(message);
     this.name = "SessionDefaultsError";
@@ -1528,14 +1534,26 @@ async function applySessionDefaults(client, spec) {
   const applied = [];
   let roleApplied = false;
   const restoreApplied = async () => {
+    let restored = true;
     for (const item of [...applied].reverse()) {
-      if (item.previous === void 0 || item.previous === null) {
-        await client.query(`RESET ${item.name}`).catch(() => void 0);
-      } else {
-        await client.query({ text: "SELECT set_config($1, $2, false)", values: [item.name, item.previous] }).catch(() => void 0);
+      try {
+        if (item.previous === void 0 || item.previous === null) {
+          await client.query(`RESET ${item.name}`);
+        } else {
+          await client.query({ text: "SELECT set_config($1, $2, false)", values: [item.name, item.previous] });
+        }
+      } catch {
+        restored = false;
       }
     }
-    if (roleApplied) await client.query("RESET ROLE").catch(() => void 0);
+    if (roleApplied) {
+      try {
+        await client.query("RESET ROLE");
+      } catch {
+        restored = false;
+      }
+    }
+    return restored;
   };
   try {
     for (const setting of spec.settings) {
@@ -1556,14 +1574,16 @@ async function applySessionDefaults(client, spec) {
       }
     }
   } catch (error) {
-    await restoreApplied();
+    const restored = await restoreApplied();
+    if (error instanceof SessionDefaultsError) error.restored = restored;
     throw error;
   }
   return {
     async reset() {
-      await restoreApplied();
+      const restored = await restoreApplied();
       applied.length = 0;
       roleApplied = false;
+      return restored;
     }
   };
 }
@@ -1826,12 +1846,17 @@ function createExecutionService(options) {
     void client.query(cursor);
     return cursor;
   };
-  const budgetsOf = (request) => ({
-    statement: String(request.options?.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS),
-    lock: String(request.options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS)
+  const budgetValue = (request, spec, name2, fromRequest, fallback) => {
+    if (fromRequest !== void 0) return String(fromRequest);
+    const configured = spec?.settings.find((setting) => setting.name === name2)?.value;
+    return configured ?? String(fallback);
+  };
+  const budgetsOf = (request, spec) => ({
+    statement: budgetValue(request, spec, "statement_timeout", request.options?.statementTimeoutMs, DEFAULT_STATEMENT_TIMEOUT_MS),
+    lock: budgetValue(request, spec, "lock_timeout", request.options?.lockTimeoutMs, DEFAULT_LOCK_TIMEOUT_MS)
   });
-  const applyBudgets = async (client, request) => {
-    const budgets = budgetsOf(request);
+  const applyBudgets = async (client, request, spec) => {
+    const budgets = budgetsOf(request, spec);
     await client.query({
       text: "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)",
       values: [budgets.statement, budgets.lock]
@@ -1843,12 +1868,12 @@ function createExecutionService(options) {
     const row = rows[0];
     return Array.isArray(row) && typeof row[0] === "string" ? row[0] : void 0;
   };
-  const applySessionBudgets = async (client, request) => {
+  const applySessionBudgets = async (client, request, spec) => {
     const previous = {
       statement: firstCell(await client.query({ text: "SHOW statement_timeout", rowMode: "array" })),
       lock: firstCell(await client.query({ text: "SHOW lock_timeout", rowMode: "array" }))
     };
-    const budgets = budgetsOf(request);
+    const budgets = budgetsOf(request, spec);
     await client.query({
       text: "SELECT set_config('statement_timeout', $1, false), set_config('lock_timeout', $2, false)",
       values: [budgets.statement, budgets.lock]
@@ -1913,9 +1938,9 @@ function createExecutionService(options) {
   };
   const simpleResults = (record, raw, rowLimit, cellByteLimit) => raw.map((result, index) => toResultSet(result, result.rows ?? [], rowLimit, false, pools.typeNames(record.entryId), sinkFor(record, index, cellByteLimit)));
   const cellLimitOf = (request) => request.options?.cellByteLimit ?? defaultCellByteLimit;
-  const fallbackToSimple = async (client, request, record, rowLimit, notices) => {
+  const fallbackToSimple = async (client, request, record, rowLimit, notices, spec) => {
     notices.push({ severity: "NOTICE", message: "the statement contains multiple commands; re-ran it on the simple protocol" });
-    const restore = await applySessionBudgets(client, request);
+    const restore = await applySessionBudgets(client, request, spec);
     try {
       const simple = await runSimpleQuery(client, request.sql);
       if (simple.ok) return { results: simpleResults(record, simple.results, rowLimit, cellLimitOf(request)), hasMore: false };
@@ -1928,12 +1953,12 @@ function createExecutionService(options) {
       await restore();
     }
   };
-  const runGatewayOwned = async (client, request, rowLimit, record, session, stateless, notices, defaults) => {
+  const runGatewayOwned = async (client, request, rowLimit, record, session, stateless, notices, defaults, spec) => {
     if (session !== void 0) session.gatewayTransaction = true;
     await client.query("BEGIN");
     let cursor;
     try {
-      await applyBudgets(client, request);
+      await applyBudgets(client, request, spec);
       cursor = await openCursor(client, request);
       const page = await nextPage(cursor, rowLimit, record, 0, cellLimitOf(request));
       if (page.hasMore) {
@@ -1964,12 +1989,12 @@ function createExecutionService(options) {
       await client.query("ROLLBACK").catch(() => void 0);
       if (session !== void 0) session.gatewayTransaction = false;
       if (sqlStateOf3(error) === "42601" && request.params === void 0) {
-        return await fallbackToSimple(client, request, record, rowLimit, notices);
+        return await fallbackToSimple(client, request, record, rowLimit, notices, spec);
       }
       throw error;
     }
   };
-  const runIdleStatement = async (client, request, rowLimit, record, notices) => {
+  const runIdleStatement = async (client, request, rowLimit, record, notices, spec) => {
     let cursor;
     try {
       cursor = await openCursor(client, request);
@@ -1979,7 +2004,7 @@ function createExecutionService(options) {
     } catch (error) {
       if (cursor !== void 0) await closeCursor(cursor);
       if (sqlStateOf3(error) === "42601" && request.params === void 0) {
-        return await fallbackToSimple(client, request, record, rowLimit, notices);
+        return await fallbackToSimple(client, request, record, rowLimit, notices, spec);
       }
       throw error;
     }
@@ -2081,8 +2106,8 @@ function createExecutionService(options) {
     await closeCursor(cursor.handle);
     if (cursor.stateless) {
       const settled = await settleTransaction(cursor.client, options2.abort === true ? "ROLLBACK" : "COMMIT");
-      await cursor.defaults?.reset();
-      cursor.client.release(!settled);
+      const restored = await cursor.defaults?.reset().catch(() => false) ?? true;
+      cursor.client.release(!settled || !restored);
     } else if (cursor.ownership === "gateway") {
       await settleTransaction(cursor.client, options2.abort === true ? "ROLLBACK" : "COMMIT");
       if (cursor.session !== void 0) cursor.session.gatewayTransaction = false;
@@ -2197,6 +2222,7 @@ function createExecutionService(options) {
       let client;
       let sqlSession;
       let defaults;
+      let defaultsSpec;
       let defaultsTransferred = false;
       const resolveDefaults = async () => {
         const record2 = deps.sessionConfig === void 0 ? void 0 : await deps.sessionConfig(request.entryId);
@@ -2211,6 +2237,7 @@ function createExecutionService(options) {
         }
         try {
           const spec = await resolveDefaults();
+          defaultsSpec = spec;
           if (spec.settings.length > 0 || spec.role !== void 0) defaults = await applySessionDefaults(client, spec);
         } catch (error) {
           client.release(true);
@@ -2245,6 +2272,7 @@ function createExecutionService(options) {
         if (sqlSession.defaultsState === "pending") {
           try {
             const spec = await resolveDefaults();
+            sqlSession.defaultsSpec = spec;
             sqlSession.defaults = await applySessionDefaults(sqlSession.client, spec);
             sqlSession.defaultsState = "applied";
           } catch (error) {
@@ -2258,9 +2286,11 @@ function createExecutionService(options) {
             } else {
               sqlSession.defaultsFailure = { guc: "session-config", message: error instanceof Error ? error.message : String(error) };
             }
+            sessions.discard(sqlSession.sqlSessionId);
             return { ok: false, body: defaultsFailure(request.entryId, error) };
           }
         }
+        defaultsSpec = sqlSession.defaultsSpec;
         sqlSession.lastUsedAt = now();
         client = sqlSession.client;
       }
@@ -2273,7 +2303,7 @@ function createExecutionService(options) {
         const before = sqlSession === void 0 ? "I" : sessions.transactionStatus(sqlSession);
         const inUserTransaction = sqlSession !== void 0 && before !== "I";
         const control = sqlSession !== void 0 && !inUserTransaction && isTransactionControl(request.sql);
-        const outcome = inUserTransaction ? await runInUserTransaction(client, request, rowLimit, record, sqlSession) : control ? await runIdleStatement(client, request, rowLimit, record, notices) : await runGatewayOwned(client, request, rowLimit, record, sqlSession, request.source === "data-read", notices, defaults);
+        const outcome = inUserTransaction ? await runInUserTransaction(client, request, rowLimit, record, sqlSession) : control ? await runIdleStatement(client, request, rowLimit, record, notices, defaultsSpec) : await runGatewayOwned(client, request, rowLimit, record, sqlSession, request.source === "data-read", notices, defaults, defaultsSpec);
         record.state = "retained";
         record.results = outcome.results;
         record.client = void 0;
@@ -2333,8 +2363,8 @@ function createExecutionService(options) {
         return { ok: false, body: failure };
       } finally {
         stop();
-        if (!defaultsTransferred) await defaults?.reset();
-        if (request.source === "data-read" && !keepClient) client.release();
+        const restored = !defaultsTransferred ? await defaults?.reset().catch(() => false) : true;
+        if (request.source === "data-read" && !keepClient) client.release(restored === false);
       }
     },
     async fetch(request) {
@@ -3198,11 +3228,8 @@ function createSqlSessionRegistry(options) {
       if (status === "T" || status === "E") await record.client.query("ROLLBACK");
     } catch {
     }
-    try {
-      await record.defaults?.reset();
-    } catch {
-    }
-    record.client.release();
+    const restored = await record.defaults?.reset().catch(() => false) ?? true;
+    record.client.release(!restored);
   };
   return {
     async ensure(lease, dshSessionId) {
@@ -3238,6 +3265,12 @@ function createSqlSessionRegistry(options) {
       if (record === void 0) return false;
       await closeRecord(record);
       return true;
+    },
+    discard(sqlSessionId) {
+      const record = byId.get(sqlSessionId);
+      if (record === void 0) return;
+      forget(record);
+      record.client.release(true);
     },
     async closeForEntry(entryId) {
       const records = [...byId.values()].filter((record) => record.entryId === entryId);

@@ -151,6 +151,11 @@ export function quoteRoleIdent(role: string): string {
 export class SessionDefaultsError extends Error {
   readonly guc: string;
   readonly sqlState?: string;
+  /**
+   * Whether the partial application was rolled back. False means the
+   * connection is in an unknown role/schema and must be discarded.
+   */
+  restored?: boolean;
 
   constructor(guc: string, message: string, sqlState?: string) {
     super(message);
@@ -163,10 +168,11 @@ export class SessionDefaultsError extends Error {
 /** The handle on applied defaults; `reset` puts the connection back. */
 export interface AppliedSessionDefaults {
   /**
-   * Restore every applied setting. Best effort: a broken connection cannot
-   * answer, and the caller is about to release or discard it anyway.
+   * Restore every applied setting.
+   * @returns false when at least one restore statement failed; the connection
+   *   is then not in a known state and must be discarded rather than pooled.
    */
-  reset(): Promise<void>;
+  reset(): Promise<boolean>;
 }
 
 /** The client surface this module uses. */
@@ -221,17 +227,28 @@ export async function applySessionDefaults(
   const applied: Array<{ readonly name: string; readonly previous: PreviousValue }> = [];
   let roleApplied = false;
 
-  const restoreApplied = async (): Promise<void> => {
+  const restoreApplied = async (): Promise<boolean> => {
+    let restored = true;
     for (const item of [...applied].reverse()) {
-      if (item.previous === undefined || item.previous === null) {
-        await client.query(`RESET ${item.name}`).catch(() => undefined);
-      } else {
-        await client
-          .query({ text: "SELECT set_config($1, $2, false)", values: [item.name, item.previous] })
-          .catch(() => undefined);
+      try {
+        if (item.previous === undefined || item.previous === null) {
+          await client.query(`RESET ${item.name}`);
+        } else {
+          await client.query({ text: "SELECT set_config($1, $2, false)", values: [item.name, item.previous] });
+        }
+      } catch {
+        // The caller must know the connection is not clean; it discards it.
+        restored = false;
       }
     }
-    if (roleApplied) await client.query("RESET ROLE").catch(() => undefined);
+    if (roleApplied) {
+      try {
+        await client.query("RESET ROLE");
+      } catch {
+        restored = false;
+      }
+    }
+    return restored;
   };
 
   try {
@@ -253,15 +270,17 @@ export async function applySessionDefaults(
       }
     }
   } catch (error) {
-    await restoreApplied();
+    const restored = await restoreApplied();
+    if (error instanceof SessionDefaultsError) error.restored = restored;
     throw error;
   }
 
   return {
     async reset() {
-      await restoreApplied();
+      const restored = await restoreApplied();
       applied.length = 0;
       roleApplied = false;
+      return restored;
     },
   };
 }

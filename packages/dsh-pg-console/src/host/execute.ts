@@ -655,15 +655,43 @@ export function createExecutionService(options: {
     return cursor;
   };
 
-  /** The budgets one execution asks for, with the pinned defaults applied. */
-  const budgetsOf = (request: ExecuteRequest): { statement: string; lock: string } => ({
-    statement: String(request.options?.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS),
-    lock: String(request.options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS),
+  /**
+   * One effective budget value.
+   *
+   * Precedence is request option > the session default the entry configured >
+   * the gateway's own ceiling. The middle term matters: applying the gateway
+   * ceiling unconditionally would silently override a configured
+   * `statement_timeout` on every execution (SET LOCAL wins over the session
+   * value for the transaction, and the cursor's portal lives in it).
+   */
+  const budgetValue = (
+    request: ExecuteRequest,
+    spec: SessionDefaultsSpec | undefined,
+    name: "statement_timeout" | "lock_timeout",
+    fromRequest: number | undefined,
+    fallback: number,
+  ): string => {
+    if (fromRequest !== undefined) return String(fromRequest);
+    const configured = spec?.settings.find(setting => setting.name === name)?.value;
+    return configured ?? String(fallback);
+  };
+
+  /** The budgets one execution asks for, with session and gateway defaults applied. */
+  const budgetsOf = (
+    request: ExecuteRequest,
+    spec: SessionDefaultsSpec | undefined,
+  ): { statement: string; lock: string } => ({
+    statement: budgetValue(request, spec, "statement_timeout", request.options?.statementTimeoutMs, DEFAULT_STATEMENT_TIMEOUT_MS),
+    lock: budgetValue(request, spec, "lock_timeout", request.options?.lockTimeoutMs, DEFAULT_LOCK_TIMEOUT_MS),
   });
 
   /** Apply the per-execution budgets inside a transaction (SET LOCAL's function form). */
-  const applyBudgets = async (client: PoolClientFace, request: ExecuteRequest): Promise<void> => {
-    const budgets = budgetsOf(request);
+  const applyBudgets = async (
+    client: PoolClientFace,
+    request: ExecuteRequest,
+    spec: SessionDefaultsSpec | undefined,
+  ): Promise<void> => {
+    const budgets = budgetsOf(request, spec);
     await client.query({
       text: "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)",
       values: [budgets.statement, budgets.lock],
@@ -688,12 +716,16 @@ export function createExecutionService(options: {
    * previous values are read first so the reader's own `SET statement_timeout`
    * (if any) survives the detour.
    */
-  const applySessionBudgets = async (client: PoolClientFace, request: ExecuteRequest): Promise<() => Promise<void>> => {
+  const applySessionBudgets = async (
+    client: PoolClientFace,
+    request: ExecuteRequest,
+    spec: SessionDefaultsSpec | undefined,
+  ): Promise<() => Promise<void>> => {
     const previous = {
       statement: firstCell(await client.query({ text: "SHOW statement_timeout", rowMode: "array" })),
       lock: firstCell(await client.query({ text: "SHOW lock_timeout", rowMode: "array" })),
     };
-    const budgets = budgetsOf(request);
+    const budgets = budgetsOf(request, spec);
     await client.query({
       text: "SELECT set_config('statement_timeout', $1, false), set_config('lock_timeout', $2, false)",
       values: [budgets.statement, budgets.lock],
@@ -806,9 +838,10 @@ export function createExecutionService(options: {
     record: ExecutionRecord,
     rowLimit: number,
     notices: NoticeWire[],
+    spec: SessionDefaultsSpec | undefined,
   ): Promise<RunOutcome> => {
     notices.push({ severity: "NOTICE", message: "the statement contains multiple commands; re-ran it on the simple protocol" });
-    const restore = await applySessionBudgets(client, request);
+    const restore = await applySessionBudgets(client, request, spec);
     try {
       const simple = await runSimpleQuery(client, request.sql);
       if (simple.ok) return { results: simpleResults(record, simple.results, rowLimit, cellLimitOf(request)), hasMore: false };
@@ -835,12 +868,13 @@ export function createExecutionService(options: {
     stateless: boolean,
     notices: NoticeWire[],
     defaults?: AppliedSessionDefaults,
+    spec?: SessionDefaultsSpec,
   ): Promise<RunOutcome> => {
     if (session !== undefined) session.gatewayTransaction = true;
     await client.query("BEGIN");
     let cursor: CursorFace | undefined;
     try {
-      await applyBudgets(client, request);
+      await applyBudgets(client, request, spec);
       cursor = await openCursor(client, request);
       const page = await nextPage(cursor, rowLimit, record, 0, cellLimitOf(request));
       if (page.hasMore) {
@@ -871,7 +905,7 @@ export function createExecutionService(options: {
       await client.query("ROLLBACK").catch(() => undefined);
       if (session !== undefined) session.gatewayTransaction = false;
       if (sqlStateOf(error) === "42601" && request.params === undefined) {
-        return await fallbackToSimple(client, request, record, rowLimit, notices);
+        return await fallbackToSimple(client, request, record, rowLimit, notices, spec);
       }
       throw error;
     }
@@ -892,6 +926,7 @@ export function createExecutionService(options: {
     rowLimit: number,
     record: ExecutionRecord,
     notices: NoticeWire[],
+    spec: SessionDefaultsSpec | undefined,
   ): Promise<RunOutcome> => {
     let cursor: CursorFace | undefined;
     try {
@@ -904,7 +939,7 @@ export function createExecutionService(options: {
     } catch (error) {
       if (cursor !== undefined) await closeCursor(cursor);
       if (sqlStateOf(error) === "42601" && request.params === undefined) {
-        return await fallbackToSimple(client, request, record, rowLimit, notices);
+        return await fallbackToSimple(client, request, record, rowLimit, notices, spec);
       }
       throw error;
     }
@@ -1047,11 +1082,10 @@ export function createExecutionService(options: {
     if (cursor.stateless) {
       const settled = await settleTransaction(cursor.client, options.abort === true ? "ROLLBACK" : "COMMIT");
       // The connection goes back to the pool, so the roles and GUCs this read
-      // applied must go first; the next checkout belongs to another execution.
-      await cursor.defaults?.reset();
-      // A connection that cannot finish its transaction must not go back to
-      // the pool believing it is clean.
-      cursor.client.release(!settled);
+      // applied must go first; a reset that failed means the connection is not
+      // in a known state and is discarded instead of pooled.
+      const restored = (await cursor.defaults?.reset().catch(() => false)) ?? true;
+      cursor.client.release(!settled || !restored);
     } else if (cursor.ownership === "gateway") {
       await settleTransaction(cursor.client, options.abort === true ? "ROLLBACK" : "COMMIT");
       if (cursor.session !== undefined) cursor.session.gatewayTransaction = false;
@@ -1203,6 +1237,7 @@ export function createExecutionService(options: {
       let client: PoolClientFace;
       let sqlSession: SqlSessionRecord | undefined;
       let defaults: AppliedSessionDefaults | undefined;
+      let defaultsSpec: SessionDefaultsSpec | undefined;
       let defaultsTransferred = false;
 
       /** Resolve one entry's defaults from the entry field and the stored config. */
@@ -1222,6 +1257,7 @@ export function createExecutionService(options: {
         }
         try {
           const spec = await resolveDefaults();
+          defaultsSpec = spec;
           if (spec.settings.length > 0 || spec.role !== undefined) defaults = await applySessionDefaults(client, spec);
         } catch (error) {
           // Discard rather than pool: a connection half-configured with
@@ -1263,6 +1299,7 @@ export function createExecutionService(options: {
           // registry restores the connection when it closes.
           try {
             const spec = await resolveDefaults();
+            sqlSession.defaultsSpec = spec;
             sqlSession.defaults = await applySessionDefaults(sqlSession.client, spec);
             sqlSession.defaultsState = "applied";
           } catch (error) {
@@ -1276,9 +1313,13 @@ export function createExecutionService(options: {
             } else {
               sqlSession.defaultsFailure = { guc: "session-config", message: error instanceof Error ? error.message : String(error) };
             }
+            // The partial application may not have been undone; a connection
+            // in an unknown role/schema is destroyed with the session.
+            sessions.discard(sqlSession.sqlSessionId);
             return { ok: false, body: defaultsFailure(request.entryId, error) };
           }
         }
+        defaultsSpec = sqlSession.defaultsSpec;
         sqlSession.lastUsedAt = now();
         client = sqlSession.client;
       }
@@ -1298,8 +1339,8 @@ export function createExecutionService(options: {
         const outcome = inUserTransaction
           ? await runInUserTransaction(client, request, rowLimit, record, sqlSession as SqlSessionRecord)
           : control
-            ? await runIdleStatement(client, request, rowLimit, record, notices)
-            : await runGatewayOwned(client, request, rowLimit, record, sqlSession, request.source === "data-read", notices, defaults);
+            ? await runIdleStatement(client, request, rowLimit, record, notices, defaultsSpec)
+            : await runGatewayOwned(client, request, rowLimit, record, sqlSession, request.source === "data-read", notices, defaults, defaultsSpec);
         record.state = "retained";
         record.results = outcome.results;
         record.client = undefined;
@@ -1361,9 +1402,9 @@ export function createExecutionService(options: {
         stop();
         // A retained cursor keeps the defaults for its pages; every other
         // stateless path gives the connection back here, so it must give the
-        // settings back first.
-        if (!defaultsTransferred) await defaults?.reset();
-        if (request.source === "data-read" && !keepClient) client.release();
+        // settings back first. A failed restore discards the connection.
+        const restored = !defaultsTransferred ? await defaults?.reset().catch(() => false) : true;
+        if (request.source === "data-read" && !keepClient) client.release(restored === false);
       }
     },
 

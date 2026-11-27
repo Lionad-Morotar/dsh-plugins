@@ -2,12 +2,12 @@
 
 日期：2026-11-27
 切片：S9（锚点 `/Users/lionad/.flow-workflow/devmap/run/261127/gel-ui-pg-port/slices/slice-s9.md`）
-状态：浏览器断言 25 条全部通过（`RESULT ALL PASS`，见 `verify-run.log`）；包内 391 用例、沙箱 22 用例（含 5 条会话默认一致性）通过。
+状态：浏览器断言 25 条全部通过（`RESULT ALL PASS`，见 `verify-run.log`）；包内 401 用例、沙箱 23 用例（含 6 条会话默认一致性）通过。收尾审查的 13 条发现与修复处置记录在 run 产物（`docs/qa/261127-pg-console-data-grid-run-review.md`，按仓库口径不入库）。
 
 ## 环境
 
 - worktree：`/Users/lionad/Github/Lionad-Morotar/dsh-plugins/.claude/worktrees/261127-pg-console-data-grid`，分支 `worktree-261127-pg-console-data-grid`，基 ref `d2cbf7ba`
-- 宿主：`dsh --profile pg-verify-s9 --port 32605`（临时 profile；链接本 worktree 的 `dsh-pg-console` 与 `dsh-workbench-core`；验收后停止，profile 目录保留在 `~/.dsh/profiles/pg-verify-s9`）
+- 宿主：`dsh --profile pg-verify-s9 --port 5434`（临时 profile；链接本 worktree 的 `dsh-pg-console` 与 `dsh-workbench-core`；最终构建验收后停止，profile 目录保留在 `~/.dsh/profiles/pg-verify-s9`）
 - 浏览器：headless Chromium 1255（playwright-core + ms-playwright `chromium-1255`），1440×900
 - 会话：共享存储里的 `Follow Commits`（86links-2027 工作区，绑定到 ai86 只读条目 `8bca9c9b…`）
 - 数据库：ai86 本地 docker `agent-platform-postgres-1`（宿主 15432），凭据经 `.env.local` 的 `DATABASE_URL` 引用；本片全部 SELECT，**未对业务表做任何写**
@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | 1 | 会话顶栏出现「PG 控制台」标签 | PASS |
 | 2 | 控制台进入 ready 态（`data` 子页可达） | PASS |
-| 3 | 数据分块加载出表清单（88 个表/视图，public 口径 86 表 + 2 视图） | PASS |
+| 3 | 数据分块加载出表清单（89 个表/视图，`scope=all` 默认口径） | PASS |
 | 4 | 当前会话绑定到 ai86 只读条目（`8bca9c9b…`） | PASS |
 | 5 | `agents` 渲染 26 列 | PASS |
 | 6 | `agents` 首页有 200 行 | PASS |
@@ -59,20 +59,21 @@
 
 ## 同批的自动化验证
 
-- 包内门：`pnpm --filter dsh-pg-console run build` / `test`（`build --check` + 391 用例）/ `typecheck` 全绿。
+- 包内门：`pnpm --filter dsh-pg-console run build` / `test`（`build --check` + 401 用例）/ `typecheck` 全绿。
 - 新增单测：
   - `data-model.test.ts`（18 例）：类型键控分类（bytea/vector/text[]/jsonb 三 typeof/timestamptz/enum）、摘要与徽章、PG 字面量转义、时间本地化、目录列元数据解析。
-  - `data-render.test.tsx`（12 例）：26 列宽表、JOIN 同名列不丢列、空表 10 列、jsonb 树节点数增减、jsonb 字符串走文本面、截断格取全值、text[] 字面量、vector 1024 维、bytea hex、enum 标签、分页。
-  - `execute-defaults.test.ts`（7 例）：data-read 应用并按会话配置 > 条目 searchPath 的优先级取默认；游标期间保持、release 后复位；钉住会话只应用一次、关闭时复位；`defaults-apply-failed` 带 `context.guc` 与 SQLSTATE 且 fail-closed。
+  - `data-render.test.tsx`（16 例）：26 列宽表、JOIN 同名列不丢列、空表 10 列、jsonb 树节点数增减、jsonb 字符串走文本面、截断格取全值、text[] 字面量、vector 1024 维、bytea hex、enum 标签、分页；另有换表丢弃在途续取页、续取页截断格不提供取全值、数组 100 项分页与超大数组省略字面量四条回归。
+  - `execute-defaults.test.ts`（12 例）：data-read 应用并按会话配置 > 条目 searchPath 的优先级取默认；游标期间保持、release 后复位；钉住会话只应用一次、关闭时复位；`defaults-apply-failed` 带 `context.guc` 与 SQLSTATE 且 fail-closed；配置的 `statement_timeout`/`lock_timeout` 不被网关默认覆盖、请求选项仍可覆盖；恢复失败与钉住应用失败都销毁连接。
   - `execute-retention.test.ts`（3 例）：跨记录总量预算最旧先逐、被逐执行的行仍可读、单执行上限仍生效。
-  - `pool-types.test.ts`（3 例）：按条目学习 `pg_type` 用户类型名、条目间不串、目录读失败保留内建表。
+  - `pool-types.test.ts`（4 例）：按条目学习 `pg_type` 用户类型名、条目间不串、条目改库后重学、目录读失败保留内建表。
   - `execute-cursor.test.ts` 追加 data-read 分页用例；`registry-store.test.ts` 追加 session_config 双 tier 往返。
-- 沙箱档（真实 PostgreSQL 16）：`test:sandbox` 22 用例通过。新增 `session-defaults-sandbox.test.ts` 5 例：
+- 沙箱档（真实 PostgreSQL 16）：`test:sandbox` 23 用例通过。新增 `session-defaults-sandbox.test.ts` 6 例：
   - data-read 与钉住会话读到同一个 `current_user=sandbox_limited` 与同一 `current_schemas`，未限定表名 `seed_items` 经 `public, drizzle` 解析；
   - 钉住会话关闭后连接复位回 `sandbox`，且后续 pin 复用同一 backend pid；
   - data-read 归还连接后同一 backend pid 回到服务器默认身份；
   - 游标未读完时默认保持，release 后复位；
-  - `work_mem` 被拒时 `defaults-apply-failed`，池仍可用。
+  - `work_mem` 被拒时 `defaults-apply-failed`，池仍可用；
+  - `session_config` 配的 `statement_timeout=7s` / `lock_timeout=3s` 在 data-read 的 `current_setting` 里原样生效，不被网关 30s/5s 覆盖。
 
 ## 关键读数
 
@@ -97,7 +98,7 @@ mkdir -p ~/.dsh/profiles/pg-verify-s9/node_modules
 ln -sfn <worktree>/packages/dsh-pg-console ~/.dsh/profiles/pg-verify-s9/node_modules/dsh-pg-console
 ln -sfn <worktree>/packages/dsh-workbench-core ~/.dsh/profiles/pg-verify-s9/node_modules/dsh-workbench-core
 # profile package.json：dependencies 两条 link:<绝对路径>；dsh.profile.bundles 加两个包名
-DSH_HOME=$HOME/.dsh dsh --profile pg-verify-s9 --port 32605 --no-open   # run_in_background
+DSH_HOME=$HOME/.dsh dsh --profile pg-verify-s9 --port 5434 --no-open   # run_in_background
 grep -o 'token=[A-Za-z0-9_-]*' <启动日志> | head -1
 
 # 2) 浏览器断言（脚本在 worktree 的 zRefs/verify/verify-s9.cjs，gitignored）
@@ -109,13 +110,14 @@ node zRefs/verify/verify-s9.cjs '<带 token 的 URL>'
 - 断言 1–25：真浏览器、真宿主、真 ai86 数据库，用户可见 DOM 与几何（列数、scrollWidth/clientWidth、computed position、徽章文案、树节点数、行数）。**强证据**。
 - 截图：同一次运行的旁证，逐张人工核对过（截图与断言读数一致）。
 - 沙箱 5 例会话默认：真 PostgreSQL 的 `SET ROLE` / `search_path` / 池复用行为。**强证据**。
-- 391 条单测：协议、序列化、retention、网格渲染与查看器分类。**强证据**。
+- 401 条单测：协议、序列化、retention、网格渲染与查看器分类。**强证据**。
 
 ## 已知边界与披露
 
 - 浏览器里被截断的 jsonb 格是 `chat_messages` 首页中最大的 83.4 KB payload，不是语料极值 2.4 MB 那一行（2.4 MB 行不在前 200 行内，网格没有排序入口，不通过 API 绕过 UI 去取）。2.4 MB 的 `$trunc` 与 `POST cell` 全值路径由 S5 的 REPL 验收（2,434,398 字节）与本次单测的 2,434,429 字节用例覆盖；网格用的是同一条信封/取全值路径。
 - 网格每页 200 行；未做虚拟滚动与列排序，宽表靠横向滚动 + sticky 首列。排序、就地编辑与写路径分别归后续切片（S10 写路径；排序未在蓝图内）。
+- 全值只为首页的行保留：续取页的截断格不显示「加载完整值」，抽屉写明原因；读者要展开该行时重新读取后到首页打开。表清单默认 `scope=all`，可切回 public。
 - 会话默认的浏览器验收走沙箱测试而不是页面：面板保存 `session_config` 的 UI 属于 S6；本片只保证 data-read 连接应用与复位同一套默认。
 - 验收在宿主共享存储里复用了既有 ai86 只读条目与 `Follow Commits` 会话；没有创建或修改注册表条目，没有发送任何模型消息。
-- 临时 profile `pg-verify-s9` 目录保留在 `~/.dsh/profiles/pg-verify-s9`，宿主进程已停止，端口 32605 已释放。
-- 启动包预算从 84 KiB 抬到 100 KiB（新增数据面板样式随启动包内联，98,389 B）；REPL 分块 48 → 56 KiB（共享 copy 字典变大，51,910 B）；数据分块 22,344 B（上限 32 KiB）。S13 重钉。
+- 临时 profile `pg-verify-s9` 目录保留在 `~/.dsh/profiles/pg-verify-s9`，宿主进程已停止，端口 5434 已释放。
+- 启动包预算从 84 KiB 抬到 100 KiB（新增数据面板样式随启动包内联，最终构建 99,208 B）；REPL 分块 48 → 56 KiB（共享 copy 字典变大，52,519 B）；数据分块 23,696 B（上限 32 KiB）。S13 重钉。

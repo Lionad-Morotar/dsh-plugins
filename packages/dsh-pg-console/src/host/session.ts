@@ -16,7 +16,7 @@
  */
 import type { TransactionStatus } from "../shared.ts";
 import type { PoolClientFace, PoolLease, PoolRegistry } from "./pool.ts";
-import type { AppliedSessionDefaults } from "./session-defaults.ts";
+import type { AppliedSessionDefaults, SessionDefaultsSpec } from "./session-defaults.ts";
 
 /** One pinned conversation. */
 export interface SqlSessionRecord {
@@ -46,6 +46,8 @@ export interface SqlSessionRecord {
   defaultsFailure?: { readonly guc: string; readonly message: string; readonly sqlState?: string };
   /** Restores the connection's own values before it goes back to the pool. */
   defaults?: AppliedSessionDefaults;
+  /** The defaults the session applied, so per-execution budgets can respect them. */
+  defaultsSpec?: SessionDefaultsSpec;
 }
 
 /** The session registry face. */
@@ -58,6 +60,14 @@ export interface SqlSessionRegistry {
   transactionStatus(record: SqlSessionRecord): TransactionStatus;
   /** Close one session, rolling back an open transaction first. */
   close(sqlSessionId: string): Promise<boolean>;
+  /**
+   * Forget one session and destroy its connection without trying to clean it.
+   *
+   * Used when a session's defaults could not be applied and the rollback of a
+   * partial application also failed: the connection is not in a known state,
+   * so pooling it would hand another reader the wrong role or search_path.
+   */
+  discard(sqlSessionId: string): void;
   /** Close every session pinned to one entry; reports how many went. */
   closeForEntry(entryId: string): Promise<number>;
   /** Close every session. */
@@ -118,14 +128,10 @@ export function createSqlSessionRegistry(options: {
       // itself failed the pool will discard it on the next error.
     }
     // Session defaults are session-scoped: a connection returned with another
-    // session's role or search_path would hand them to the next pin.
-    try {
-      await record.defaults?.reset();
-    } catch {
-      // Same posture as the rollback: the pool discards a connection that
-      // cannot be put back into a known state.
-    }
-    record.client.release();
+    // session's role or search_path would hand them to the next pin. A reset
+    // that reports failure means the connection is discarded, not pooled.
+    const restored = (await record.defaults?.reset().catch(() => false)) ?? true;
+    record.client.release(!restored);
   };
 
   return {
@@ -165,6 +171,13 @@ export function createSqlSessionRegistry(options: {
       if (record === undefined) return false;
       await closeRecord(record);
       return true;
+    },
+
+    discard(sqlSessionId) {
+      const record = byId.get(sqlSessionId);
+      if (record === undefined) return;
+      forget(record);
+      record.client.release(true);
     },
 
     async closeForEntry(entryId) {

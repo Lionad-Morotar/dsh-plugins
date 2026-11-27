@@ -466,3 +466,13 @@
   border: 1px solid var(--pgc-border);
   border-radius: 6px;
 }
+
+.pgc-data-scope {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.pgc-data-scope .pgc-button[aria-pressed="true"] {
+  color: var(--pgc-accent);
+  border-color: var(--pgc-accent);
+}

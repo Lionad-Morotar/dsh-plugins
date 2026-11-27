@@ -10,7 +10,9 @@
  * The JSON viewer's tree is the one place a cell can be large enough to hurt:
  * `chat_messages.payload` reaches 2.4 MB. Nodes are collapsed by default below
  * the root, and an array shows 50 entries at a time, so expanding is a choice
- * with a visible cost rather than an accident.
+ * with a visible cost rather than an accident. The flat array and vector faces
+ * paginate the same way, and an array too large for a useful literal prints a
+ * note instead of megabytes of text.
  */
 import { useState, type ComponentType, type ReactNode } from "react";
 
@@ -63,6 +65,13 @@ export function registeredViewerIds(): ViewerId[] {
 
 /** How many array entries the tree shows before "show more". */
 const ARRAY_PAGE = 50;
+
+/** The flat array/vector faces show this many rows at a time. */
+const ARRAY_DETAIL_PAGE = 100;
+const VECTOR_DETAIL_PAGE = 1024;
+
+/** Above this many elements an array's PostgreSQL literal stops being useful. */
+const MAX_LITERAL_ITEMS = 1000;
 
 /** Larger text/detail values stop being worth rendering in full. */
 const MAX_DETAIL_CHARS = 200_000;
@@ -212,16 +221,22 @@ function JsonDetail(props: ViewerCellProps) {
 function VectorDetail({ value, t }: ViewerCellProps) {
   const numbers = Array.isArray(value) ? value.filter((item): item is number => typeof item === "number") : [];
   const summary = vectorSummary(numbers);
+  const [limit, setLimit] = useState(VECTOR_DETAIL_PAGE);
   return (
     <div data-pgc-detail="vector" data-pgc-vector-dims={String(summary.dims)}>
       <p className="pgc-drawer-meta">{t("pg-console.dataVectorDims", { count: summary.dims })}</p>
       <div className="pgc-vector-values">
-        {numbers.map((item, index) => (
+        {numbers.slice(0, limit).map((item, index) => (
           <span key={String(index)} className="pgc-vector-value" data-pgc-vector-index={String(index)}>
             {item}
           </span>
         ))}
       </div>
+      {numbers.length > limit ? (
+        <button type="button" className="pgc-button" data-pgc-action="vector-more" onClick={() => setLimit(current => current + VECTOR_DETAIL_PAGE)}>
+          {t("pg-console.dataShowMore", { count: numbers.length - limit })}
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -229,22 +244,34 @@ function VectorDetail({ value, t }: ViewerCellProps) {
 /** The array face: elements plus the PostgreSQL literal to compare against. */
 function ArrayDetail({ value, column, t }: ViewerCellProps) {
   const values = Array.isArray(value) ? value : [];
+  const [limit, setLimit] = useState(ARRAY_DETAIL_PAGE);
   return (
     <div data-pgc-detail="array" data-pgc-array-items={String(values.length)}>
       <p className="pgc-drawer-meta">
         {column.formatType ?? column.typeName} · {t("pg-console.dataArrayItems", { count: values.length })}
       </p>
       <ul className="pgc-array-values">
-        {values.map((item, index) => (
+        {values.slice(0, limit).map((item, index) => (
           <li key={String(index)} data-pgc-array-index={String(index)}>
             {item === null ? <span className="pgc-json-null">NULL</span> : String(item)}
           </li>
         ))}
       </ul>
+      {values.length > limit ? (
+        <button type="button" className="pgc-button" data-pgc-action="array-more" onClick={() => setLimit(current => current + ARRAY_DETAIL_PAGE)}>
+          {t("pg-console.dataShowMore", { count: values.length - limit })}
+        </button>
+      ) : null}
       <p className="pgc-drawer-meta">{t("pg-console.dataPgLiteral")}</p>
-      <code className="pgc-array-literal" data-pgc-pg-literal="">
-        {pgArrayLiteral(values)}
-      </code>
+      {values.length > MAX_LITERAL_ITEMS ? (
+        <p className="pgc-diagnostic" data-pgc-literal-omitted="">
+          {t("pg-console.dataLiteralOmitted", { count: values.length })}
+        </p>
+      ) : (
+        <code className="pgc-array-literal" data-pgc-pg-literal="">
+          {pgArrayLiteral(values)}
+        </code>
+      )}
     </div>
   );
 }

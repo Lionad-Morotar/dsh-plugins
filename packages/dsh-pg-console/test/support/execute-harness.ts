@@ -109,6 +109,8 @@ export interface PoolTrace {
   poolReleases: number;
   cancels: number;
   clientReleases: number;
+  /** Releases that asked the pool to destroy the connection. */
+  clientDestroys: number;
 }
 
 /**
@@ -237,8 +239,9 @@ export function makeFakeClient(options: {
       }
       return { command: "SELECT", rowCount: 0, fields: [] };
     },
-    release(): void {
+    release(destroy?: boolean): void {
       options.trace.clientReleases += 1;
+      if (destroy === true) options.trace.clientDestroys += 1;
       if (options.held !== undefined) options.held.count = Math.max(0, options.held.count - 1);
     },
     on(): unknown {
@@ -295,7 +298,7 @@ export function harness(
 ): Harness {
   const sent: Sent[] = [];
   const pendingReads: PendingRead[] = [];
-  const trace: PoolTrace = { acquires: 0, poolReleases: 0, cancels: 0, clientReleases: 0 };
+  const trace: PoolTrace = { acquires: 0, poolReleases: 0, cancels: 0, clientReleases: 0, clientDestroys: 0 };
   const held = { count: 0 };
   const client = makeFakeClient({
     script,

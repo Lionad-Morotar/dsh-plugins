@@ -282,6 +282,10 @@ export function createPoolRegistry(options: { readonly loadDriver?: PoolDriverLo
         pools.delete(lease.entryId);
         await record.pool.end().catch(() => undefined);
         record = undefined;
+        // The entry now points at another database (or another role): type
+        // OIDs are database-local, so the names learned from the old one are
+        // wrong here and must be re-read on the next connection.
+        typesByEntry.delete(lease.entryId);
       }
       if (record === undefined) {
         record = await create(lease);

@@ -343,4 +343,103 @@ describe("the cell drawer", () => {
     await flush();
     expect(drawer()).toBeNull();
   });
+
+  it("drops a page that arrives after the reader moved to another table", async () => {
+    let releasePage: (() => void) | undefined;
+    const api: PgConsoleApi = {
+      ...corpusApi(),
+      fetch: async () =>
+        new Promise(resolve => {
+          releasePage = () => resolve({ ok: true, rows: [["stale-page"]], hasMore: false });
+        }),
+    };
+    await act(async () => {
+      root.render(createElement(Data, { api, sessionId: "session-a", t }));
+    });
+    await flush();
+    await openTable("agents");
+    await click("[data-pgc-action='data-more']");
+    await openTable("kb_chunks");
+
+    await act(async () => {
+      releasePage?.();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(container.querySelector("[data-pgc-grid-table='public.kb_chunks']")).not.toBeNull();
+    expect(container.querySelectorAll("[data-pgc-row]")).toHaveLength(tables.kb_chunks?.rows.length ?? 0);
+    expect(container.querySelector("[data-pgc-data-page-error]")).toBeNull();
+  });
+
+  it("paginates a large array face and omits an unusable literal", async () => {
+    const big = Array.from({ length: 150 }, (_, index) => `host-${String(index)}`);
+    const api: PgConsoleApi = {
+      ...corpusApi(),
+      execute: async (request: ExecuteRequest) => ({
+        ok: true,
+        executionId: request.executionId,
+        results: [{ command: "SELECT", rowCount: 1, rows: [[1, big]], columns: embedColumns }],
+        durationMs: 1,
+      }),
+    };
+    await act(async () => {
+      root.render(createElement(Data, { api, sessionId: "session-a", t }));
+    });
+    await flush();
+    await openTable("embed_hosts");
+    await clickCell(0, 1);
+    expect(drawer()?.querySelectorAll("[data-pgc-array-index]")).toHaveLength(100);
+    await click("[data-pgc-action='array-more']");
+    expect(drawer()?.querySelectorAll("[data-pgc-array-index]")).toHaveLength(150);
+    expect(drawer()?.querySelector("[data-pgc-pg-literal]")).toBeTruthy();
+  });
+
+  it("replaces a huge array's literal with a note", async () => {
+    const huge = Array.from({ length: 1001 }, (_, index) => `host-${String(index)}`);
+    const api: PgConsoleApi = {
+      ...corpusApi(),
+      execute: async (request: ExecuteRequest) => ({
+        ok: true,
+        executionId: request.executionId,
+        results: [{ command: "SELECT", rowCount: 1, rows: [[1, huge]], columns: embedColumns }],
+        durationMs: 1,
+      }),
+    };
+    await act(async () => {
+      root.render(createElement(Data, { api, sessionId: "session-a", t }));
+    });
+    await flush();
+    await openTable("embed_hosts");
+    await clickCell(0, 1);
+    expect(drawer()?.querySelector("[data-pgc-pg-literal]")).toBeNull();
+    expect(drawer()?.querySelector("[data-pgc-literal-omitted]")).toBeTruthy();
+  });
+
+  it("offers no full-value button for a truncated cell on a fetched page", async () => {
+    const base = corpusApi();
+    const api: PgConsoleApi = {
+      ...base,
+      execute: async (request: ExecuteRequest) => ({
+        ok: true,
+        executionId: request.executionId,
+        results: [{ command: "SELECT", rowCount: 1, rows: [["first", 1]], columns: joinedColumns }],
+        cursor: { hasMore: true },
+        durationMs: 1,
+      }),
+      fetch: async () => ({ ok: true, rows: [[{ $trunc: { kind: "text", full: 5000 } }, 2]], hasMore: false }),
+    };
+    await act(async () => {
+      root.render(createElement(Data, { api, sessionId: "session-a", t }));
+    });
+    await flush();
+    await openTable("joined");
+    await click("[data-pgc-action='data-more']");
+    expect(container.querySelectorAll("[data-pgc-row]")).toHaveLength(2);
+
+    await clickCell(1, 0);
+    expect(drawer()?.querySelector("[data-pgc-drawer-truncated]")).toBeTruthy();
+    expect(drawer()?.querySelector("[data-pgc-action='load-full']")).toBeNull();
+    expect(drawer()?.querySelector("[data-pgc-drawer-unretained]")).toBeTruthy();
+  });
 });

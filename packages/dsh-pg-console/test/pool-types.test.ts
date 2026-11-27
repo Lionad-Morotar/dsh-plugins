@@ -89,6 +89,25 @@ describe("pool type names", () => {
     expect(pools.typeNames("entry-2").get(9002)).toBe("vector");
   });
 
+  it("relearns the names when the entry starts pointing at another database", async () => {
+    const { driver, catalogReads } = fakeDriver({
+      db_a: [[9002, "vector"]],
+      db_b: [[9002, "status_enum"]],
+    });
+    const pools = createPoolRegistry({ loadDriver: async () => driver });
+    const leaseIn = (database: string): PoolLease => ({
+      entryId: "entry-1",
+      target: { host: "db", port: 5432, user: "u", password: "p", database, ssl: "disable" },
+      readOnly: false,
+    });
+    await pools.acquire(leaseIn("db_a"));
+    expect(pools.typeNames("entry-1").get(9002)).toBe("vector");
+
+    await pools.acquire(leaseIn("db_b"));
+    expect(catalogReads).toEqual(["db_a", "db_b"]);
+    expect(pools.typeNames("entry-1").get(9002)).toBe("status_enum");
+  });
+
   it("keeps the builtin table when the catalogue read fails", async () => {
     const driver: PoolDriverFace = {
       Pool: class {

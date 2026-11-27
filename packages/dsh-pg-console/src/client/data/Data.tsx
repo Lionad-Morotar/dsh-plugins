@@ -22,7 +22,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { ColumnDescriptor, ExecuteResponse, GatewayErrorWire, PgErrorWire, Row, SchemaResponse, SchemaTreeWire, WireEntry } from "../../shared.ts";
+import type { ColumnDescriptor, ExecuteResponse, GatewayErrorWire, PgErrorWire, Row, SchemaResponse, SchemaScope, SchemaTreeWire, WireEntry } from "../../shared.ts";
 import type { PgConsoleApi } from "../api.ts";
 import type { Translate } from "../copy.ts";
 import { executionIdOf } from "../repl/model.ts";
@@ -61,6 +61,12 @@ interface GridState {
   readonly columns: readonly ColumnDescriptor[];
   readonly metas: readonly ColumnMeta[];
   readonly rows: readonly Row[];
+  /**
+   * How many rows the gateway still holds full values for. Only the first page
+   * is retained; a fetch page is read through the portal and dropped, so a
+   * truncated cell past this line has no `cell` endpoint behind it.
+   */
+  readonly retainedRows: number;
   readonly hasMore: boolean;
   readonly truncatedRows: boolean;
   readonly truncatedCells: number;
@@ -100,6 +106,7 @@ export function Data({ api, sessionId, t }: DataProps) {
   const [entryId, setEntryId] = useState<string>();
   const [tree, setTree] = useState<SchemaTreeWire>();
   const [treeError, setTreeError] = useState<string>();
+  const [scope, setScope] = useState<SchemaScope>("all");
   const [filter, setFilter] = useState("");
   const [selected, setSelected] = useState<SelectedTable>();
   const [grid, setGrid] = useState<GridState>();
@@ -138,7 +145,7 @@ export function Data({ api, sessionId, t }: DataProps) {
     setTreeError(undefined);
     setSelected(undefined);
     api
-      .schema({ entryId, domain: "tree", scope: "public" })
+      .schema({ entryId, domain: "tree", scope })
       .then(answer => {
         if (!live) return;
         if (answer.ok === false) {
@@ -155,7 +162,7 @@ export function Data({ api, sessionId, t }: DataProps) {
     return () => {
       live = false;
     };
-  }, [api, entryId, epoch]);
+  }, [api, entryId, epoch, scope]);
 
   useEffect(() => {
     if (entryId === undefined || selected === undefined) return;
@@ -180,7 +187,7 @@ export function Data({ api, sessionId, t }: DataProps) {
       })
       .then(answer => {
         if (sequence.current !== run) {
-          void api.release({ executionId });
+          void api.release({ executionId }).catch(() => undefined);
           return;
         }
         if (!answer.ok) {
@@ -196,6 +203,7 @@ export function Data({ api, sessionId, t }: DataProps) {
             columnMeta(descriptor, tableColumns(tree ?? EMPTY_TREE, selected.schema, selected.name), enumLabelsByName(tree?.enums ?? [])),
           ),
           rows: result?.rows ?? [],
+          retainedRows: result?.rows.length ?? 0,
           hasMore: response.cursor?.hasMore === true,
           truncatedRows: result?.truncated?.rows === true,
           truncatedCells: result?.truncated?.cells ?? 0,
@@ -212,24 +220,30 @@ export function Data({ api, sessionId, t }: DataProps) {
 
     return () => {
       // Leaving the table lets go of the portal; the rows stay on the host
-      // only while somebody can still ask for a cell.
-      void api.release({ executionId });
+      // only while somebody can still ask for a cell. A gateway that is
+      // already gone rejects instead of answering; nothing is left to clean.
+      void api.release({ executionId }).catch(() => undefined);
     };
   }, [api, entryId, selected, sessionId, tree, epoch]);
 
   const loadMore = useCallback(async () => {
     if (grid === undefined || !grid.hasMore || pageLoading) return;
+    const executionId = grid.executionId;
+    const run = sequence.current;
     setPageLoading(true);
     setPageError(undefined);
     try {
-      const answer = await api.fetch({ executionId: grid.executionId });
+      const answer = await api.fetch({ executionId });
+      // The reader may have left this table while the page was in flight; the
+      // rows belong to an execution the current grid no longer is.
+      if (sequence.current !== run) return;
       if (!answer.ok) {
         setPageError(answer.error.message);
-        setGrid(current => (current === undefined ? current : { ...current, hasMore: false }));
+        setGrid(current => (current?.executionId === executionId ? { ...current, hasMore: false } : current));
         return;
       }
       setGrid(current =>
-        current === undefined
+        current?.executionId !== executionId
           ? current
           : {
               ...current,
@@ -239,8 +253,9 @@ export function Data({ api, sessionId, t }: DataProps) {
             },
       );
     } catch (error) {
+      if (sequence.current !== run) return;
       setPageError(messageOf(error));
-      setGrid(current => (current === undefined ? current : { ...current, hasMore: false }));
+      setGrid(current => (current?.executionId === executionId ? { ...current, hasMore: false } : current));
     } finally {
       setPageLoading(false);
     }
@@ -295,6 +310,7 @@ export function Data({ api, sessionId, t }: DataProps) {
     return counts;
   }, [tree]);
 
+  const drawerRetained = grid !== undefined && drawer !== undefined && drawer.row < grid.retainedRows;
   const drawerViewer = drawer === undefined ? undefined : viewerFor(classifyCell(drawer.full ?? drawer.value, drawer.meta));
   const drawerValue = drawer === undefined ? undefined : drawer.full !== undefined ? drawer.full : drawer.value;
 
@@ -327,6 +343,20 @@ export function Data({ api, sessionId, t }: DataProps) {
             ))}
           </select>
         </label>
+        <div className="pgc-data-scope" role="group" aria-label={t("pg-console.schemaScope")} data-pgc-data-scope-group="">
+          {(["public", "all"] as const).map(option => (
+            <button
+              key={option}
+              type="button"
+              className="pgc-button"
+              data-pgc-data-scope={option}
+              aria-pressed={scope === option}
+              onClick={() => setScope(option)}
+            >
+              {option === "public" ? t("pg-console.schemaScopePublic") : t("pg-console.schemaScopeAll")}
+            </button>
+          ))}
+        </div>
         <input
           type="search"
           className="pgc-data-filter"
@@ -507,9 +537,16 @@ export function Data({ api, sessionId, t }: DataProps) {
                   ? t("pg-console.dataTruncatedText", { full: drawer.value.$trunc.full })
                   : t("pg-console.dataTruncatedBytes", { full: drawer.value.$trunc.full })}
               </p>
-              <button type="button" className="pgc-button" data-pgc-action="load-full" disabled={drawer.loading === true} onClick={() => void loadFull()}>
-                {drawer.loading === true ? t("pg-console.dataLoadingFull") : t("pg-console.dataLoadFull")}
-              </button>
+              {drawerRetained ? (
+                <button type="button" className="pgc-button" data-pgc-action="load-full" disabled={drawer.loading === true} onClick={() => void loadFull()}>
+                  {drawer.loading === true ? t("pg-console.dataLoadingFull") : t("pg-console.dataLoadFull")}
+                </button>
+              ) : null}
+              {drawerRetained ? null : (
+                <p className="pgc-diagnostic" data-pgc-drawer-unretained="">
+                  {t("pg-console.dataFullUnavailable")}
+                </p>
+              )}
               {drawer.error === undefined ? null : (
                 <p className="pgc-diagnostic" role="alert" data-pgc-drawer-error="">
                   {t("pg-console.dataFullError", { message: drawer.error })}
