@@ -395,8 +395,14 @@ export function Data({ api, sessionId, t }: DataProps) {
     });
   }, [catalog, grid, selected, staging]);
 
-  /** Reload the page's rows and drop staging: the staged originals are stale. */
-  const reload = useCallback(() => {
+  /**
+   * Reload the current table's rows and drop staging.
+   *
+   * This is the recovery action after a conflict or an unknown outcome: the
+   * staged originals are stale, but the reader must land back on the same table
+   * to resubmit, so it deliberately does not touch the tree or the selection.
+   */
+  const reloadRows = useCallback(() => {
     setStaging(EMPTY_STAGING);
     setReviewOpen(false);
     setWriteError(undefined);
@@ -404,8 +410,14 @@ export function Data({ api, sessionId, t }: DataProps) {
     setDrawer(undefined);
     setDrawerEdit(undefined);
     setGridEpoch(value => value + 1);
-    setEpoch(value => value + 1);
   }, []);
+
+  /** Full reload: re-read the table list and the rows, dropping the selection. */
+  const reload = useCallback(() => {
+    reloadRows();
+    setSelected(undefined);
+    setEpoch(value => value + 1);
+  }, [reloadRows]);
 
   const submitStaged = useCallback(async () => {
     if (entryId === undefined || plan.intents.length === 0 || plan.blocked || submitting) return;
@@ -671,7 +683,7 @@ export function Data({ api, sessionId, t }: DataProps) {
               </span>
             )}
             {writeError.repository === "unknown" ? <span>{t("pg-console.dataWriteUnknown")}</span> : null}
-            <button type="button" className="pgc-button" data-pgc-action="data-reload" onClick={reload}>
+            <button type="button" className="pgc-button" data-pgc-action="data-reload" onClick={reloadRows}>
               {t("pg-console.dataReload")}
             </button>
           </div>
