@@ -84,6 +84,27 @@ export interface GitRunnerOptions {
   readonly maxBytes?: number;
 }
 
+/**
+ * The environment every command runs under.
+ *
+ * Exported so a test can assert the guards are on the spawn call rather than
+ * only described in a comment.
+ *
+ * `GIT_EXTERNAL_DIFF` is the second gate behind `--no-ext-diff`: that flag
+ * covers the commands this package builds, while the environment covers every
+ * command it does not, and a repository whose `diff.external` names a program
+ * would otherwise have that program run. `GIT_PAGER` keeps a pager from
+ * swallowing the output on a host whose stdout looks like a terminal.
+ * `GIT_TERMINAL_PROMPT` makes a network command in a repository without
+ * credentials fail fast instead of waiting for a prompt that has no stdin to
+ * read. All three are behaviour-neutral for the commands this package issues.
+ */
+export const READ_ONLY_ENV: Readonly<Record<string, string>> = {
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_PAGER: "cat",
+  GIT_EXTERNAL_DIFF: "",
+};
+
 function assertArgv(args: readonly string[]): void {
   for (const arg of args) {
     if (typeof arg !== "string" || arg.includes("\0")) {
@@ -126,9 +147,7 @@ export function createGitRunner(options: GitRunnerOptions): GitRunner {
         const handle = options.subprocess.spawn({
           argv,
           cwd: runOptions.cwd ?? options.cwd,
-          // A network command in a repository without credentials must fail
-          // fast instead of waiting for a prompt that has no stdin to read.
-          env: { GIT_TERMINAL_PROMPT: "0" },
+          env: READ_ONLY_ENV,
           stdio: {
             stdin: runOptions.stdinData === undefined ? "ignore" : { data: runOptions.stdinData },
             stdout: { collect: { maxBytes, spill: { maxBytes: spillMaxBytes } } },

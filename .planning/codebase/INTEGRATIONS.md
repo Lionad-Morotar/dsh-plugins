@@ -60,7 +60,7 @@
 
 | 服务组 | 消费包 |
 | --- | --- |
-| `["subprocess", "sessions", "sessionPersistence"]` | `dsh-git-explorer`、`dsh-pr-explorer`、`dsh-review-map`、`dsh-term-dock`、`dsh-testboard` |
+| `["subprocess", "sessions", "sessionPersistence"]` | `dsh-git-explorer`、`dsh-review-map`、`dsh-term-dock`、`dsh-testboard` |
 | `["sessions", "sessionPersistence"]` | `dsh-pg-console`（`storageDomain` 与 `webServer` 都是有界软探测，不算 inject） |
 | 同上 + `credentials` | `dsh-pr-review` |
 | `["fs", "sessions", "sessionPersistence"]` | `dsh-fs-explorer`、`dsh-preview-more` |
@@ -70,8 +70,8 @@
 | `["agents", "subprocess"]` | `dsh-repo-harness` |
 | `[]`（全部软探测） | 其余 22 个发行包，含 `dsh-arch`（`storageDomain` 软探测）、`dsh-better`、`dsh-chat-search`、`dsh-wakeup`（后三者经 `ctx.get("webServer")` 有界轮询，等宿主把 web server 挂上来再注册路由） |
 
-- 客户端半的服务面（各包 `src/client/entry.ts` 的 `inject`）比宿主半宽，按能力分四层：`slots` + `locale`（几乎所有视图包）、`workbench`（`dsh-arch`、`dsh-fs-explorer`、`dsh-git-explorer`、`dsh-pr-explorer`、`dsh-pr-review`、`dsh-review-map`、`dsh-term-dock`、`dsh-fav-explorer`）、`remote`（`dsh-fs-explorer`、`dsh-fs-markdown`、`dsh-git-explorer`、`dsh-fav-explorer`）、具体业务服务（`commandUi` / `sessions` / `workspaces` / `uiWorkspace` 给 `dsh-slash-commands`，`contextMenus` 给 `dsh-workspace-open-local`，`configForms` 给 `dsh-more-config` 与 `dsh-session-timing`，`fsExplorer` 给 `dsh-fs-markdown`，`commandPanel` 给 `dsh-fav-explorer`）
-- 包与包之间的客户端依赖写在 `package.json` 的 `dsh.client.inject` 里（宿主据此排序与门控）：`dsh-workbench-core` 被 8 个包声明为前置（`dsh-arch`、`dsh-fav-explorer`、`dsh-fs-explorer`、`dsh-git-explorer`、`dsh-pr-explorer`、`dsh-pr-review`、`dsh-review-map`、`dsh-term-dock`），`dsh-fs-markdown` 等 `dsh-fs-explorer`，`dsh-fav-explorer` 另等 `dsh-command-panel`；三个包等宿主自己的客户端插件（`dsh-archive-landing` → `@deepseek-ai/dsh-client-ui-workspace`，`dsh-blank-new-chat` → `-ui-conversation`，`dsh-repo-tasks` → `-client-ui-primitives` / `-client-locale` / `-ui-conversation`）。这类前置只是运行期顺序，不必然是 `dependencies` 里的构建期依赖
+- 客户端半的服务面（各包 `src/client/entry.ts` 的 `inject`）比宿主半宽，按能力分四层：`slots` + `locale`（几乎所有视图包）、`workbench`（`dsh-arch`、`dsh-fs-explorer`、`dsh-git-explorer`、`dsh-pr-review`、`dsh-review-map`、`dsh-term-dock`、`dsh-fav-explorer`）、`remote`（`dsh-fs-explorer`、`dsh-fs-markdown`、`dsh-git-explorer`、`dsh-fav-explorer`）、具体业务服务（`commandUi` / `sessions` / `workspaces` / `uiWorkspace` 给 `dsh-slash-commands`，`contextMenus` 给 `dsh-workspace-open-local`，`configForms` 给 `dsh-more-config` 与 `dsh-session-timing`，`fsExplorer` 给 `dsh-fs-markdown`，`commandPanel` 给 `dsh-fav-explorer`）
+- 包与包之间的客户端依赖写在 `package.json` 的 `dsh.client.inject` 里（宿主据此排序与门控）：`dsh-workbench-core` 被 7 个包声明为前置（`dsh-arch`、`dsh-fav-explorer`、`dsh-fs-explorer`、`dsh-git-explorer`、`dsh-pr-review`、`dsh-review-map`、`dsh-term-dock`），`dsh-fs-markdown` 等 `dsh-fs-explorer`，`dsh-fav-explorer` 另等 `dsh-command-panel`；三个包等宿主自己的客户端插件（`dsh-archive-landing` → `@deepseek-ai/dsh-client-ui-workspace`，`dsh-blank-new-chat` → `-ui-conversation`，`dsh-repo-tasks` → `-client-ui-primitives` / `-client-locale` / `-ui-conversation`）。这类前置只是运行期顺序，不必然是 `dependencies` 里的构建期依赖
 - 宿主半注册的 HTTP 路由（全部经 `webServer.register({ kind: "prefix" | "exact" })`，11 个包有路由面）：
 
 | 包 | 前缀 | 子路径（读/写） |
@@ -79,14 +79,16 @@
 | `dsh-arch` | `/arch/api` | `GET views`、`GET model`、`GET state`、`POST state` |
 | `dsh-better` | `/better/api/skill-profile`（prefix）、`/better/api/image-path`（exact）、`/better/api/ime`（exact） | 技能参数与元数据重读、附件图片路径反查、输入法中英轮次（`begin` / `end`，见上方「输入法轮次」） |
 | `dsh-chat-search` | `/chat-search/api` | `GET /search`（一次正则检索，双预算） |
+
 | `dsh-pg-console` | `/pg-console/api` | 31 个端点一个前缀（`handleRequest` 纯函数分派）：`health`、注册表、`schema` 四域、`ddl` 11 kind、`execute` / `fetch` / `cell` / `cancel` / `release`、SQL 会话与 `session-config`、`history`、`write` / `write-catalog`、`perf-stats` / `explain` / `status`；凭据只在宿主侧，读响应只报有无密码 |
-| `dsh-pr-explorer` | `/pr-explorer/api` | `refs`、`compare`、`diff`（全部只读，`base` / `head` 必填） |
 | `dsh-pr-review` | `/pr-review/api` | `credential`、`repo-default`、`pulls`、`pull`、`files`、`diff`、`comments` |
 | `dsh-repo-tasks` | `/repo-tasks/api` | `GET scripts`、`GET roster`、`POST start`、`POST stop`、`GET output` |
 | `dsh-review-map` | `/review-map/api` | `state`、`diff`、`index`（全部只读） |
 | `dsh-term-dock` | `/term-dock/api` | `GET scope`（会话 → 规范化 cwd 与 git 分支） |
 | `dsh-testboard` | `/testboard/api` | `state`、`run`、`history`、`cancel`、`source` |
 | `dsh-wakeup` | `/wakeup/api` | `POST` 投递、`GET /status` 只读探测 |
+
+`x...y` 的对比读（refs / compare / compareDiff）不在这张表里：它们是 `gitExplorer` 这个 Typert 远程服务上的三个只读方法，客户端经连接服务的 `rpc.call` 调用，没有自己的 HTTP 前缀。
 
 - 宿主半注册的会话投影（`sessionProjections.register`，6 个单元、5 个包）：`sessionActivity`（`dsh-session-activity`）、`sessionInterruption`（`dsh-session-interruption`）、`sessionTiming`（`dsh-session-timing`）、`turnClock`（`dsh-turn-clock`）、`sessionCompaction` 与 `skillUsage`（同在 `dsh-better`）
 - 客户端插槽面：实测 33 个具名 slot，按前缀分四族——`conversation.*` 12 个（`view`、`chat.flow`、`chat.turnTail`、`composer.dock`、`hero.frame`、`input.attachments` / `.model` / `.overlay`、`session.header.actions` / `.utilities` / `.views.actions`、`user.text.node`）、`settings.*` 1 个（`section`）、`sidebar.*` 10 个（`collapse`、`expand`、`left.toggle`、`right.pane.tab`、`right.tab.document` 与其 `.actions`、`session.row.hover` / `.leading`、`settings`、`workspaces.session.menu.item`）、`workbench.*` 9 个（`files.toggle`、`git.toggle`、`term.toggle`、`panel.close` / `.next` / `.previous`、`return-to-chat`、`view.digit` / `.last`）；完整清单归 `PAGES.md`

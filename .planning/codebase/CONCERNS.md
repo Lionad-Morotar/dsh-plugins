@@ -80,9 +80,9 @@
 - 影响：低——tsc strict 兜底了大部分问题；多人协作时格式噪音会进 diff
 - 修复路径：若加，优先零配置工具（如 Biome），并与「只改 src 再 build」流程兼容
 
-**~~dsh-pr-explorer 提交预算用例的负载边界~~（已修复，405 次 spawn 改一次 fast-import）：**
+**~~对比取数提交预算用例的负载边界~~（已修复，405 次 spawn 改一次 fast-import；用例随对比模式从已退役的 dsh-pr-explorer 迁入 dsh-git-explorer）：**
 - 原状：`test/host-compare.test.ts` 的「truncates past the commit budget and says so」在默认 5000ms testTimeout 内 spawn 405 次 `git commit-tree`；全量套件持续负载下超时（261116 单进程全量连续两次红），隔离跑与前置包顺序探针绿
-- 现态：`d8bb9fc3`（2026-11-17）把 405 提交的历史改成一次 `git fast-import` 建出来，用例自述理由写在 `packages/dsh-pr-explorer/test/host-compare.test.ts:158` 起的注释里；测试断言的历史形状不变，耗时不再贴着 vitest 的五秒默认
+- 现态：`d8bb9fc3`（2026-11-17）把 405 提交的历史改成一次 `git fast-import` 建出来，用例自述理由写在 `packages/dsh-git-explorer/test/compare-host-compare.test.ts` 起的注释里（用例随对比模式迁入 git-explorer，断言的历史形状不变）；测试断言的历史形状不变，耗时不再贴着 vitest 的五秒默认
 - 残留：无
 
 ## 已知缺陷
@@ -110,8 +110,8 @@
 - 建议：维持常量参数表，不要未来把用户输入拼进 argv；`dsh-plugin.json` 已把权限收敛到 `commands.invoke` + 单一 scope
 
 **新增的宿主侧进程面（工作台族）：**
-- 风险：`dsh-repo-tasks` 按 `/repo-tasks/api/start` 以宿主身份 spawn 工作区 `package.json` 里的脚本（detached 托管、重启 re-adopt pid），`dsh-testboard` 按 `/testboard/api/run` spawn vitest（`packages/dsh-testboard/src/host/run-engine.ts:995`），三个 Git 面板（`dsh-git-explorer` / `dsh-review-map` / `dsh-pr-explorer`）经宿主 `subprocess` 跑 git。执行的是用户仓库里声明的命令，不再是本仓常量表
-- 文件：`packages/dsh-repo-tasks/src/host/routes.ts`（`:266-270` 先在工作区 scripts 表里查，查不到回 `unknown-script`）、`packages/dsh-repo-tasks/src/host/registry.ts`、`packages/dsh-testboard/src/host/routes.ts`、`packages/dsh-pr-explorer/src/host/git.ts`（`READ_ONLY_ENV`）
+- 风险：`dsh-repo-tasks` 按 `/repo-tasks/api/start` 以宿主身份 spawn 工作区 `package.json` 里的脚本（detached 托管、重启 re-adopt pid），`dsh-testboard` 按 `/testboard/api/run` spawn vitest（`packages/dsh-testboard/src/host/run-engine.ts:995`），两个 Git 面板（`dsh-git-explorer` / `dsh-review-map`）经宿主 `subprocess` 跑 git。执行的是用户仓库里声明的命令，不再是本仓常量表
+- 文件：`packages/dsh-repo-tasks/src/host/routes.ts`（`:266-270` 先在工作区 scripts 表里查，查不到回 `unknown-script`）、`packages/dsh-repo-tasks/src/host/registry.ts`、`packages/dsh-testboard/src/host/routes.ts`、`packages/dsh-git-explorer/src/host/git.ts`（`READ_ONLY_ENV`，对比取数并入后整个 runner 都带上了这层环境）
 - 现有缓解：repo-tasks 的命令按 argv 数组下发、不拼 shell，`start` 幂等 409 且 two-press 3 秒确认，停止走 `SIGTERM → 5s → SIGKILL`；testboard 只接受请求里的 `scope` 并把本轮范围拼成临时 vitest projects 配置；三个 Git 面板 argv-only + 子命令白名单，diff 一律带 `--no-ext-diff --no-textconv` 且 `GIT_EXTERNAL_DIFF` 固定为空
 - 建议：把「argv 数组 + 脚本名查表」两条固化成路由层的测试不变量（`routes.test.ts` 已覆盖一部分），新增可执行入口时不要绕开它们
 

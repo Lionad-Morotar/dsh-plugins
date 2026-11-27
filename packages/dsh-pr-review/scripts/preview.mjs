@@ -202,7 +202,6 @@ function pageHtml() {
       <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">对话</span></button>
       <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">文件</span></button>
       <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">Git</span></button>
-      <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">分支对比</span></button>
       <button type="button" role="tab" aria-selected="true" class="tab_replica tabActive_replica"><span class="tabLabel_replica">Gitee PR</span></button>
       <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">架构</span></button>
       <button type="button" role="tab" aria-selected="false" class="tab_replica"><span class="tabLabel_replica">本地评审</span></button>

@@ -28,12 +28,11 @@ dsh-plugins/
     ├── dsh-workbench-core/            # 工作台：workbench 服务、视图 seam、面板台账、键位矩阵
     ├── dsh-fs-explorer/               # 文件视图：懒加载树、面板栈、渲染器注册表、批注
     ├── dsh-fs-markdown/               # 文件视图的 Markdown / 文本编辑器渲染贡献
-    ├── dsh-git-explorer/              # Git 视图：变更、泳道图、提交详情与动作
+    ├── dsh-git-explorer/              # Git 视图：变更、泳道图、提交详情、动作与对比模式
     ├── dsh-term-dock/                 # 终端 dock：宿主 scope 路由 + xterm 懒分块
     ├── dsh-arch/                      # 架构视图：LikeC4 模型与 /arch/api
     ├── dsh-testboard/                 # 测试看板：/testboard/api + vitest 子进程
     ├── dsh-review-map/                # 评审视图：/review-map/api 三条只读路由
-    ├── dsh-pr-explorer/               # PR 对比视图：/pr-explorer/api 三条只读路由
     ├── dsh-pr-review/                 # PR 评审视图：Gitee + /pr-review/api 七条路由
     ├── dsh-pg-console/                # PostgreSQL 控制台：六页、注册表、写路径、钉住会话、六个懒分块
     ├── dsh-better/                    # 原生能力增强：模型选择、附件、Tab、技能面板、浮窗
@@ -91,7 +90,7 @@ dsh-plugins/
 
 **`packages/dsh-term-dock/src/client/`：** 27 个文件，dock 的控制器、面板、分割与懒挂载。`dock-controller.ts` / `dock-state.ts` / `column.ts` / `binding.ts` 是核心，`chunk/terminal.tsx` 装 xterm，`host.ts` 读宿主 scope 路由。
 
-**视图包（`dsh-arch` / `dsh-testboard` / `dsh-review-map` / `dsh-pr-explorer` / `dsh-pr-review`）：** 四段式同名骨架：`src/shared.ts` 声明视图身份、线格式与 focus 拼写，`src/client/view.tsx` 出界面，`src/client/model.ts`（或 `model.ts` + `details.tsx`）出纯判定，`src/host/routes.ts` 出数据面；`entry.ts` 只注册视图与快捷键，`runtime.ts` / `view-memory.ts` 持 per-session 状态。
+**视图包（`dsh-arch` / `dsh-testboard` / `dsh-review-map` / `dsh-pr-review`）：** 四段式同名骨架：`src/shared.ts` 声明视图身份、线格式与 focus 拼写，`src/client/view.tsx` 出界面，`src/client/model.ts`（或 `model.ts` + `details.tsx`）出纯判定，`src/host/routes.ts` 出数据面；`entry.ts` 只注册视图与快捷键，`runtime.ts` / `view-memory.ts` 持 per-session 状态。
 
 **`packages/dsh-pg-console/src/`：** 宿主半按组拆 `host/routes.ts`（`handleRequest` 纯函数分派 31 个端点）、`registry` / `introspect` / `execute` / `session-service` / `history` / `write` / `perf` 七组，`pg.ts` / `pool.ts` / `serialize.ts` / `guard.ts` / `guc.ts` / `storage.ts` 是驱动、池、序列化、只读守卫、GUC 与存储域；客户端 `client/view.tsx` 出六页框架与五个懒分块的加载/失败/重试，`overview/` 是注册表与两份表单，`schema/` 是九类树、DDL 预览与 webcola 关系图（vendor 在 `schema/vendor/webcola/`，来源见 `VENDOR.md`），`data/` 是网格、暂存编辑、六类查看器与抽屉，`repl/` 与 `editor/` 共用 `results.tsx` + `inspector/`（结果卡只有一份），`session/` 是八 GUC 会话条，`history/` 是两页共用的历史面板，`perf/` 是统计宽表与计划 treemap，`styles/` 是唯一 SCSS 源（构建期编译成压缩 CSS 后内联进启动包）。
 
@@ -123,8 +122,8 @@ dsh-plugins/
 - `packages/dsh-fs-markdown/src/client/entry.ts`：两条渲染器贡献（`markdown` / `text-editor`）→ `lib/client.js` + `client.editor*.js`
 - `packages/dsh-git-explorer/src/client/entry.ts`：Git 视图（order 110）→ `lib/client.js`；宿主半 `src/index.ts`
 - `packages/dsh-term-dock/src/client/entry.ts`：终端 dock → `lib/client.js` + `client.terminal.js`；宿主路由 `src/host/routes.ts`
-- `packages/{dsh-arch,dsh-testboard,dsh-review-map,dsh-pr-explorer,dsh-pr-review}/src/index.ts`：五个视图包的宿主入口（`/arch/api`、`/testboard/api`、`/review-map/api`、`/pr-explorer/api`、`/pr-review/api`）→ 各自 `lib/index.js`
-- `packages/{dsh-arch,dsh-testboard,dsh-review-map,dsh-pr-explorer,dsh-pr-review}/src/client/entry.ts`：视图注册 → 各自 `lib/client.js`（order 120 / 130 / 140 / 115 / 116）
+- `packages/{dsh-arch,dsh-testboard,dsh-review-map,dsh-pr-review}/src/index.ts`：四个视图包的宿主入口（`/arch/api`、`/testboard/api`、`/review-map/api`、`/pr-review/api`）→ 各自 `lib/index.js`
+- `packages/{dsh-arch,dsh-testboard,dsh-review-map,dsh-pr-review}/src/client/entry.ts`：视图注册 → 各自 `lib/client.js`（order 120 / 130 / 140 / 116）
 - `packages/dsh-better/src/index.ts` 与 `src/client/entry.ts`：投影、三条 `/better/api` 路由、`set_reasoning_effort` 工具与全部客户端增强
 - `packages/dsh-session-timing/src/index.ts`、`dsh-session-activity/src/index.ts`、`dsh-session-interruption/src/index.ts`、`dsh-turn-clock/src/index.ts`：四个 `sessionProjections` 注册入口
 - `packages/dsh-repo-tasks/src/index.ts` 与 `dsh-wakeup/src/index.ts`：两条宿主侧数据面（`/repo-tasks/api`、`/wakeup/api`）

@@ -177,7 +177,7 @@ export async function collectSnapshot(
   const historyCommands = unborn
     ? null
     : ([
-        options.runner.run(["log", "--all", "--topo-order", "--parents", LOG_FORMAT, `--max-count=${maxCommits}`], {
+        options.runner.run(["log", "--no-show-signature", "--all", "--topo-order", "--parents", LOG_FORMAT, `--max-count=${maxCommits}`], {
           cwd: root,
           signal,
         }),

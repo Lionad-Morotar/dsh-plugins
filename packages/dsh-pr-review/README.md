@@ -2,7 +2,7 @@
 
 会话顶栏的「Gitee PR」标签：把一个 Gitee 仓库的开放 pull request 读成一个评审队列，选中一个 PR 即铺开它的改动文件、整文件 diff 与行评论线程。仓库默认取会话工作区的 Gitee 远端：挂载时按会话记忆优先，否则读工作区 git remote 预填输入框并自动加载列表，无远端时保留手动输入。宿主数据层读 Gitee 的 compare、contents 与 comments 接口，客户端把补丁拼进新侧全文，按语言懒加载着色，评论按新侧行号锚在对应代码行下。PR、文件与拖选的行区间能以引用 chip 插进会话输入框；外部以 `pr:gitee:` focus 到达时本视图加载仓库、选中 PR、打开文件并定位行区间。队列有阅读状态：没读过的开放 PR 与读后又有新活动的 PR 算未读，标签右上角以红色数量徽标透出（盒整体自角点向左下偏 0.5em，数字在盒内上移 1.5px），选中即清除。
 
-与 `dsh-pr-explorer` 的分工：那个读本地 git 的 x...y 区间，这个读远端 Gitee 平台的 PR。两者都是 `conversation.view` 标签，order 116 排在分支对比 115 之后。
+与 Git 面板的分工：那个读本地 git 的 x...y 区间（对比模式在同一个 Git 标签内切换），这个读远端 Gitee 平台的 PR。两者都是 `conversation.view` 标签，order 116 排在 Git 110 与架构 120 之间。
 
 ## 读写口径
 

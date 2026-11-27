@@ -609,9 +609,12 @@ body.dsh-resize-dragging.dsh-resize-y { cursor: row-resize; }
   min-width: 4ch;
   max-width: 40ch;
   padding: 0 5px;
-  border: 1px solid color-mix(in srgb, var(--gx-accent) 35%, transparent);
+  /* One hue per chip, set by the tone table below; the tag rows tint their fill
+     from it too, so the text, the outline and the fill cannot disagree. */
+  --gx-ref-tone: var(--gx-accent);
+  border: 1px solid color-mix(in srgb, var(--gx-ref-tone) 35%, transparent);
   border-radius: 999px;
-  color: var(--gx-accent);
+  color: var(--gx-ref-tone);
   font-family: var(--gx-mono);
   font-size: calc(var(--gx-fs-code) * 0.8636);
   line-height: calc(var(--gx-fs-code) * 1.3636);
@@ -640,7 +643,23 @@ body.dsh-resize-dragging.dsh-resize-y { cursor: row-resize; }
   pointer-events: none;
 }
 .gx-ref:hover .gx-ref-tip { display: block; }
-.gx-ref[data-kind="tag"] { color: var(--gx-modified); border-color: color-mix(in srgb, var(--gx-modified) 35%, transparent); }
+/* Fixed hues per family, so a row carrying main, feat/x and v1.2.3 reads by
+   colour before any of the names is parsed. Both "other" rows fall back to the
+   accent: a name no convention claims gets no hue of its own. */
+.gx-ref[data-tone="trunk"] { --gx-ref-tone: var(--dsw-alias-brand-primary, currentColor); }
+.gx-ref[data-tone="develop"] { --gx-ref-tone: var(--dsw-alias-state-business-primary, currentColor); }
+.gx-ref[data-tone="feature"] { --gx-ref-tone: var(--dsw-alias-state-success-primary, currentColor); }
+.gx-ref[data-tone="fix"] { --gx-ref-tone: var(--dsw-alias-state-error-primary, currentColor); }
+.gx-ref[data-tone="release"] { --gx-ref-tone: var(--dsw-alias-state-warn-primary, currentColor); }
+.gx-ref[data-tone="docs"] { --gx-ref-tone: var(--dsw-alias-label-tertiary, currentColor); }
+.gx-ref[data-tone="chore"] { --gx-ref-tone: color-mix(in oklab, var(--dsw-alias-state-business-primary, currentColor) 55%, var(--dsw-alias-state-success-primary, currentColor)); }
+.gx-ref[data-tone="other"] { --gx-ref-tone: var(--dsw-alias-brand-primary, currentColor); }
+/* Tags stay filled capsules: a version is a claim about the name, and the fill
+   is what separates it from the branches beside it once the hues multiply. */
+.gx-ref[data-tone="tag-release"] { --gx-ref-tone: var(--dsw-alias-state-warn-primary, currentColor); background: color-mix(in srgb, var(--gx-ref-tone) 10%, transparent); }
+.gx-ref[data-tone="tag-package"] { --gx-ref-tone: var(--dsw-alias-state-business-primary, currentColor); background: color-mix(in srgb, var(--gx-ref-tone) 10%, transparent); }
+.gx-ref[data-tone="tag-prerelease"] { --gx-ref-tone: color-mix(in oklab, var(--dsw-alias-state-warn-primary, currentColor) 55%, var(--dsw-alias-state-error-primary, currentColor)); background: color-mix(in srgb, var(--gx-ref-tone) 10%, transparent); }
+.gx-ref[data-tone="tag-other"] { --gx-ref-tone: var(--dsw-alias-label-tertiary, currentColor); background: color-mix(in srgb, var(--gx-ref-tone) 10%, transparent); }
 .gx-author, .gx-time { min-width: 0; color: var(--gx-caption); font-size: calc(var(--gx-fs) * 0.75); }
 .gx-author { overflow: hidden; text-overflow: ellipsis; }
 .gx-time { font-family: var(--gx-mono); font-variant-numeric: tabular-nums; text-align: right; }
@@ -1263,6 +1282,34 @@ body.dsh-resize-dragging.dsh-resize-y { cursor: row-resize; }
 .gx-branch-nomatch { padding: 12px 9px; color: var(--dsw-alias-label-caption, var(--dsw-alias-label-tertiary, inherit)); font-size: calc(var(--gx-fs) * 0.8571); text-align: center; }
 
 
+/* Mode switch: two buttons in the header's meta row, the selected one carrying
+   the same emphasis the history tabs use. */
+.gx-mode { display: flex; gap: 2px; }
+.gx-mode .gx-btn[aria-selected="true"] {
+  color: var(--gx-text);
+  background: var(--dsw-alias-bg-layer-3, color-mix(in srgb, currentColor 8%, transparent));
+  border-color: var(--dsw-alias-border-l3, color-mix(in srgb, currentColor 18%, transparent));
+}
+
+/* The comparison surface owns its own skin, so this container only hands it a
+   definite box: the surface's stylesheet sizes itself to a full-height parent. */
+.gx-compare {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.gx-compare-note {
+  margin: 24px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--gx-text-2);
+  font-size: var(--gx-fs);
+}
+.gx-compare-reason { color: var(--dsw-alias-label-caption, var(--gx-text-3)); font-family: var(--gx-mono); font-size: var(--gx-fs-code); }
+
 @media (max-width: 720px) {
   .gx-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(140px, 34%) minmax(0, 1fr); }
   /* Stacked columns have no horizontal split to resize, so the handle and any
@@ -1273,6 +1320,9 @@ body.dsh-resize-dragging.dsh-resize-y { cursor: row-resize; }
      column rather than a sliver beside it. */
   .gx-body[data-sidebar="collapsed"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .gx-sidebar-rail { flex-direction: row; padding: 2px 6px; }
+  /* Compare mode stacks on this same breakpoint, but its rule lives in the
+     chunk's sheet: that sheet's scoped selectors outrank a bare class rule here
+     regardless of order, so the stacking has to be declared where it can win. */
   /* The author column leaves the row and the header together: dropping it from
      one template only would shift every later label off its cells. */
   .gx-author, .gx-colhead-author { display: none; }

@@ -73,7 +73,7 @@
 
 **文件头覆盖率（2026-11-26 实测，口径：`packages/*/src` 下 708 个 `.ts`/`.tsx`，不含 `.d.ts` 与 `.test.*`，取文件起始注释块的语言）：** 664 份英文头、19 份中文头、25 份无头，覆盖率 96.5%。无头的 25 份集中在后加的纯逻辑包（`dsh-resize` 6、`dsh-repo-tasks` 5、`dsh-fs-address` 4，其余散在 `dsh-command-panel` 3、`dsh-fs-explorer` 2、`dsh-slash-commands` 2 与皮肤包、`dsh-fav-explorer` 各 1），形态多是 34–145 行的纯函数模块与 `export *` 的 barrel（`dsh-fs-address/src/index.ts`、`dsh-resize/src/index.ts`），它们用行内注释代替文件头。
 
-**注释语言（2026-11-26 实测）：** `src/` 的文件头仍以英文为主（664/708），中文头的 19 份是新增部分——`dsh-better` 7 份（技能别名、继续按钮、焦点、链接悬浮、重载、输入法、工作流目录）、`dsh-workbench-core` 3 份（会话标签、分区、数字键）、`dsh-slash-commands` 3 份（顿号折叠、其监听器、归档贡献）、`dsh-testboard` / `dsh-pr-explorer` / `dsh-review-map` / `dsh-turn-clock` / `dsh-session-timing` / `dsh-wakeup` 各 1–2 份。测试侧三档：
+**注释语言（2026-11-26 实测）：** `src/` 的文件头仍以英文为主（664/708），中文头的 19 份是新增部分——`dsh-better` 7 份（技能别名、继续按钮、焦点、链接悬浮、重载、输入法、工作流目录）、`dsh-workbench-core` 3 份（会话标签、分区、数字键）、`dsh-slash-commands` 3 份（顿号折叠、其监听器、归档贡献）、`dsh-testboard` / `dsh-review-map` / `dsh-turn-clock` / `dsh-session-timing` / `dsh-wakeup` 各 1–2 份（这份统计早于 dsh-pr-explorer 退役，它的文件已随对比模式迁入 dsh-git-explorer）。测试侧三档：
 - 中文文件头 10 份：`dsh-better-keybindings` 5、`dsh-better` 4、`dsh-slash-commands` 1
 - 英文文件头 408 份（皮肤包、`dsh-fs-explorer`、`dsh-git-explorer`、`dsh-testboard` 等）
 - 完全不写文件头 165 份（`ascii-rest-scenes` 4/4、`dsh-repo-tasks` 的 13 份同置测试、多数纯算术小用例）

@@ -1,7 +1,97 @@
 // src/index.ts
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync as readFileSync2, statSync as statSync2 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { join as join2 } from "node:path";
+
+// src/ancestry.ts
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { zstdDecompressSync } from "node:zlib";
+var MAX_DEPTH = 12;
+var headers = /* @__PURE__ */ new Map();
+function firstLine(text) {
+  const index = text.indexOf("\n");
+  return index === -1 ? text : text.slice(0, index);
+}
+function parentOfHeader(line) {
+  const trimmed = line.trim();
+  if (trimmed.length === 0) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const value = parsed.parentSession;
+    return typeof value === "string" && value.length > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+function ancestryOf(sessionId, readParent, maxDepth = MAX_DEPTH) {
+  const chain = [sessionId];
+  const seen = new Set(chain);
+  let current = sessionId;
+  for (let depth = 0; depth < maxDepth; depth += 1) {
+    let parent;
+    try {
+      parent = readParent(current);
+    } catch {
+      break;
+    }
+    if (typeof parent !== "string" || parent.length === 0 || seen.has(parent)) break;
+    chain.push(parent);
+    seen.add(parent);
+    current = parent;
+  }
+  return chain;
+}
+var resolved = /* @__PURE__ */ new Map();
+function sessionFile(sessionId, root) {
+  const cached = resolved.get(`${root}|${sessionId}`);
+  if (cached !== void 0) return cached;
+  let entries;
+  try {
+    entries = readdirSync(root);
+  } catch {
+    return null;
+  }
+  for (const slug of entries) {
+    const candidate = join(root, slug, sessionId, "session.v4.jsonl.zstd");
+    try {
+      statSync(candidate);
+    } catch {
+      continue;
+    }
+    resolved.set(`${root}|${sessionId}`, candidate);
+    return candidate;
+  }
+  return null;
+}
+function makeParentReader(options = {}) {
+  const root = options.root ?? join(homedir(), ".dsh", "sessions");
+  return (sessionId) => {
+    const file = sessionFile(sessionId, root);
+    if (file === null) return null;
+    let stat;
+    try {
+      const info = statSync(file);
+      stat = { mtimeMs: info.mtimeMs, size: info.size };
+    } catch {
+      return null;
+    }
+    const cached = headers.get(file);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return cached.parentSession;
+    }
+    let parent = null;
+    try {
+      parent = parentOfHeader(firstLine(zstdDecompressSync(readFileSync(file)).toString("utf8")));
+    } catch {
+      parent = null;
+    }
+    headers.set(file, { ...stat, parentSession: parent });
+    return parent;
+  };
+}
 
 // src/rules.ts
 var SEGMENT_SPLIT = /\s*(?:&&|\|\||[;|\n])\s*/;
@@ -79,7 +169,7 @@ var cache = /* @__PURE__ */ new Map();
 function readJsonCached(path) {
   let mtimeMs;
   try {
-    mtimeMs = statSync(path).mtimeMs;
+    mtimeMs = statSync2(path).mtimeMs;
   } catch {
     return void 0;
   }
@@ -87,7 +177,7 @@ function readJsonCached(path) {
   if (cached !== void 0 && cached.mtimeMs === mtimeMs) return cached.value;
   let value;
   try {
-    value = JSON.parse(readFileSync(path, "utf8"));
+    value = JSON.parse(readFileSync2(path, "utf8"));
   } catch {
     value = void 0;
   }
@@ -96,7 +186,7 @@ function readJsonCached(path) {
 }
 var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var asStringArray = (value) => Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
-function loadPolicy(file, home = homedir()) {
+function loadPolicy(file, home = homedir2()) {
   const raw = readJsonCached(expandHome(file, home));
   if (!isRecord(raw)) return { scopes: [] };
   const fileDefault = typeof raw.defaultAllow === "boolean" ? raw.defaultAllow : true;
@@ -105,14 +195,14 @@ function loadPolicy(file, home = homedir()) {
   for (const entry of entries) {
     if (!isRecord(entry)) continue;
     const id = typeof entry.id === "string" ? entry.id : "";
-    const sessionFile = typeof entry.sessionFile === "string" ? entry.sessionFile : "";
-    if (id === "" || sessionFile === "") continue;
-    const resolved = (readSessionIdPointer(expandHome(sessionFile, home)) ?? "").trim();
-    if (resolved === "") continue;
+    const sessionFile2 = typeof entry.sessionFile === "string" ? entry.sessionFile : "";
+    if (id === "" || sessionFile2 === "") continue;
+    const resolved2 = (readSessionIdPointer(expandHome(sessionFile2, home)) ?? "").trim();
+    if (resolved2 === "") continue;
     const parsed = parseRules(asStringArray(entry.rules));
     scopes.push({
       id,
-      sessionId: resolved,
+      sessionId: resolved2,
       includeDescendants: entry.includeDescendants !== false,
       rules: compileRules({
         defaultAllow: typeof entry.defaultAllow === "boolean" ? entry.defaultAllow : fileDefault,
@@ -126,7 +216,7 @@ function loadPolicy(file, home = homedir()) {
 function readSessionIdPointer(path) {
   let mtimeMs;
   try {
-    mtimeMs = statSync(path).mtimeMs;
+    mtimeMs = statSync2(path).mtimeMs;
   } catch {
     return void 0;
   }
@@ -135,7 +225,7 @@ function readSessionIdPointer(path) {
   if (cached !== void 0 && cached.mtimeMs === mtimeMs) return cached.value;
   let text;
   try {
-    text = readFileSync(path, "utf8").trim();
+    text = readFileSync2(path, "utf8").trim();
   } catch {
     text = void 0;
   }
@@ -149,16 +239,9 @@ function commandOf(args) {
   if (typeof command === "string") return command;
   return "";
 }
-function identityOf(sessionId, rootOf) {
-  const ids = [sessionId];
-  if (rootOf !== void 0) {
-    try {
-      const root = rootOf(sessionId);
-      if (typeof root === "string" && root.length > 0 && root !== sessionId) ids.push(root);
-    } catch {
-    }
-  }
-  return ids.filter((id) => typeof id === "string" && id.length > 0);
+function identityOf(sessionId, readParent) {
+  if (readParent === void 0) return [sessionId];
+  return ancestryOf(sessionId, readParent).filter((id) => typeof id === "string" && id.length > 0);
 }
 function decideCall(policy, args, identities) {
   const command = commandOf(args);
@@ -172,39 +255,36 @@ function decideCall(policy, args, identities) {
   return void 0;
 }
 function apply(ctx, config = {}) {
-  const rulesFile = typeof config.rulesFile === "string" && config.rulesFile.length > 0 ? config.rulesFile : join(homedir(), ".dsh", "bash-guard", "rules.json");
+  const rulesFile = typeof config.rulesFile === "string" && config.rulesFile.length > 0 ? config.rulesFile : join2(homedir2(), ".dsh", "bash-guard", "rules.json");
   const tools = ctx.tools;
   if (tools === void 0 || typeof tools.guard !== "function") return;
-  const subagents = typeof ctx.get === "function" ? ctx.get("subagents") : void 0;
-  const rootOf = subagents !== void 0 && typeof subagents.rootOf === "function" ? (id) => {
-    try {
-      return subagents.rootOf({ id })?.id;
-    } catch {
-      return void 0;
-    }
-  } : void 0;
+  const readParent = makeParentReader();
   tools.guard((execution) => {
     if (execution.name !== TARGET_TOOL) return void 0;
     const sessionId = execution.agent?.id;
     if (typeof sessionId !== "string" || sessionId.length === 0) return void 0;
     const policy = loadPolicy(rulesFile);
     if (policy.scopes.length === 0) return void 0;
-    const identities = identityOf(sessionId, rootOf);
+    const identities = identityOf(sessionId, readParent);
     return decideCall(policy, execution.arguments, identities)?.decision.reason;
   });
 }
 export {
+  ancestryOf,
   apply,
   commandOf,
   compileRules,
   decide,
   decideCall,
   expandHome,
+  firstLine,
   globToRegExp,
   identityOf,
   inject,
   loadPolicy,
+  makeParentReader,
   name,
   normalizeCommand,
+  parentOfHeader,
   parseRules
 };
