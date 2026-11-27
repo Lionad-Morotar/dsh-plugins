@@ -25,6 +25,7 @@ import {
   type WebServerFace,
 } from "../src/host/routes.ts";
 import { createMemoryStore } from "../src/host/storage.ts";
+import { unusedSessionService } from "./support/session-stub.ts";
 
 let root: string;
 
@@ -67,6 +68,7 @@ function createHarness(): Harness {
   }));
   const deps: PgConsoleRouteDeps = {
     registry,
+    session: unusedSessionService(),
     // The A/B suites never call the introspection routes; an explicit stub
     // keeps the dependency honest without dragging a fake driver in.
     introspect: {

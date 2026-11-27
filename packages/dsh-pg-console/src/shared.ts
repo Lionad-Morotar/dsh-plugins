@@ -885,3 +885,125 @@ export interface DdlResponse {
   readonly source: DdlSource;
   readonly object: DdlObjectWire;
 }
+
+/**
+ * The eight session defaults the panel may persist, in application order.
+ *
+ * Built-in rather than enumerated from `pg_settings`: the catalog lacks `role`
+ * entirely and spells `TimeZone` in one particular case, so an introspection
+ * sweep would be both incomplete and version-sensitive. Ticket 09 pinned this
+ * membership; the order is the order the gateway applies them in.
+ */
+export const SESSION_GUC_WHITELIST = [
+  "search_path",
+  "role",
+  "statement_timeout",
+  "lock_timeout",
+  "idle_in_transaction_session_timeout",
+  "default_transaction_isolation",
+  "TimeZone",
+  "work_mem",
+] as const;
+
+/** One whitelisted session-default name. */
+export type SessionGucName = (typeof SESSION_GUC_WHITELIST)[number];
+
+/** A sparse name → value map; an absent name means "server default". */
+export type GucMap = Readonly<Record<string, string>>;
+
+/**
+ * The state one SQL session is in, as `GET sql-session` reports it.
+ *
+ * `active` is an execution on the wire; `idle` is a pinned connection doing
+ * nothing; the transaction states are the server's own ReadyForQuery indicator;
+ * `degraded` is ticket 09's fail-closed state. `closed` is part of the closed
+ * vocabulary but a closed session is absent (the endpoint answers
+ * `sql-session-not-found`), so it is never emitted today.
+ */
+export type SqlSessionState = "idle" | "active" | "in-transaction" | "failed-transaction" | "degraded" | "closed";
+
+/** The GUC a fail-closed session could not apply. */
+export interface FailedGucWire {
+  readonly name: string;
+  /** The SQLSTATE the server answered, when there was one. */
+  readonly sqlState?: string;
+  readonly message: string;
+}
+
+/** `POST sql-session/open`. */
+export interface SqlSessionOpenRequest {
+  readonly entryId: string;
+  readonly sessionId: string;
+}
+
+/** `POST sql-session/open` answer. */
+export interface SqlSessionOpenResponse {
+  readonly ok: true;
+  readonly sqlSessionId: string;
+  readonly gucs: GucMap;
+  readonly transaction: { readonly status: TransactionStatus };
+  readonly backendPid?: number;
+  readonly degraded?: { readonly failedGuc: FailedGucWire };
+}
+
+/** `GET sql-session`. */
+export interface SqlSessionGetResponse {
+  readonly ok: true;
+  readonly entryId: string;
+  readonly state: SqlSessionState;
+  readonly gucs: GucMap;
+  /** True when the values came from the application ledger, not a live read. */
+  readonly gucsStale?: boolean;
+  readonly transaction: { readonly status: TransactionStatus };
+  readonly backendPid?: number;
+  /** Epoch milliseconds of the last use, for the panel's idle line. */
+  readonly idleSince?: number;
+  readonly degraded?: { readonly failedGuc: FailedGucWire };
+}
+
+/** `POST sql-session/close`. */
+export interface SqlSessionCloseRequest {
+  readonly sqlSessionId: string;
+}
+
+/** `POST sql-session/close` answer; idempotent for an unknown id. */
+export interface SqlSessionCloseResponse {
+  readonly ok: true;
+  readonly rolledBack?: boolean;
+}
+
+/** `GET session-config`. */
+export interface SessionConfigResponse {
+  readonly ok: true;
+  readonly gucs: GucMap;
+  readonly storage: StorageTier;
+}
+
+/** `POST session-config/save`; the map replaces the stored one, `{}` clears it. */
+export interface SessionConfigSaveRequest {
+  readonly entryId: string;
+  readonly gucs: GucMap;
+}
+
+/** One live session's outcome when a saved default was applied. */
+export interface AppliedSessionWire {
+  readonly sqlSessionId: string;
+  readonly ok: boolean;
+  readonly failedGuc?: FailedGucWire;
+}
+
+/** `POST session-config/save` answer. */
+export interface SessionConfigSaveResponse {
+  readonly ok: true;
+  readonly storage: StorageTier;
+  readonly applied: readonly AppliedSessionWire[];
+}
+
+/**
+ * How long an idle pinned session keeps its backend connection.
+ *
+ * Ticket 08 pinned ten minutes. The session registry enforces it lazily and
+ * with an unref'd timer, so a console left open does not hold a pool slot
+ * forever.
+ */
+export const DEFAULT_SESSION_IDLE_TTL_MS = 10 * 60_000;

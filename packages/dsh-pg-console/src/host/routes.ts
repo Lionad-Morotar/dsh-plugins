@@ -50,6 +50,7 @@ import type { IntrospectService } from "./introspect.ts";
 import { ROUTE_PREFIX } from "../shared.ts";
 import { EnvError, type ResolvedEnv } from "./env.ts";
 import type { RegistryService } from "./registry.ts";
+import type { SessionService } from "./session-service.ts";
 import type { ProbeOptions as PgProbeOptions } from "./pg.ts";
 
 /** Structural slice of the webServer service. */
@@ -94,6 +95,9 @@ export interface PgConsoleRouteDeps {
   readonly listDatabases: (target: ConnTarget, options: PgProbeOptions) => Promise<{ readonly ok: boolean; readonly body: unknown }>;
   /** Schema introspection and the DDL preview. */
   readonly introspect: IntrospectService;
+
+  /** SQL session and session defaults (E group). */
+  readonly session: SessionService;
 
   /** Run one SQL submission (D group). */
   readonly execute: (
@@ -315,6 +319,27 @@ function executionIdOf(body: unknown): string | undefined {
   return isRecord(body) ? nonEmptyString(body.executionId) : undefined;
 }
 
+/**
+ * Read one session-default map.
+ *
+ * Shape failures are protocol errors (400); a well-formed map with a name
+ * outside the whitelist is a semantic refusal the service answers 200 with
+ * `invalid-guc`, because the reader asked for something the product refuses
+ * rather than sending a broken request.
+ * @param value - the body's `gucs` field.
+ * @returns the map, or a message naming the shape problem.
+ */
+export function readGucMap(value: unknown): Record<string, string> | string {
+  if (value === undefined) return {};
+  if (!isRecord(value)) return "gucs must be an object of string values";
+  const gucs: Record<string, string> = {};
+  for (const [name, entry] of Object.entries(value)) {
+    if (typeof entry !== "string") return `gucs.${name} must be a string`;
+    gucs[name] = entry;
+  }
+  return gucs;
+}
+
 /** Convert an env failure into the gateway envelope. */
 const SCHEMA_DOMAINS: readonly SchemaDomain[] = ["tree", "fk", "completion", "extensions"];
 
@@ -513,6 +538,47 @@ export async function handleRequest(deps: PgConsoleRouteDeps, request: RouteRequ
       const executionId = executionIdOf(request.body);
       if (executionId === undefined) return protocol(400, "executionId is required");
       return { status: 200, body: await deps.release({ executionId }) };
+    }
+
+    if (suffix === "sql-session/open") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on sql-session/open`);
+      if (!isRecord(request.body)) return protocol(400, "body must be an object");
+      const entryId = nonEmptyString(request.body.entryId);
+      const sessionId = nonEmptyString(request.body.sessionId);
+      if (entryId === undefined) return protocol(400, "entryId is required");
+      if (sessionId === undefined) return protocol(400, "sessionId is required");
+      return { status: 200, body: await deps.session.open({ entryId, sessionId }) };
+    }
+
+    if (suffix === "sql-session") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on sql-session`);
+      const sqlSessionId = nonEmptyString(url.searchParams.get("sqlSessionId"));
+      if (sqlSessionId === undefined) return protocol(400, "sqlSessionId query parameter is required");
+      return { status: 200, body: await deps.session.get(sqlSessionId) };
+    }
+
+    if (suffix === "sql-session/close") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on sql-session/close`);
+      const sqlSessionId = isRecord(request.body) ? nonEmptyString(request.body.sqlSessionId) : undefined;
+      if (sqlSessionId === undefined) return protocol(400, "sqlSessionId is required");
+      return { status: 200, body: await deps.session.close(sqlSessionId) };
+    }
+
+    if (suffix === "session-config") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on session-config`);
+      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      if (entryId === undefined) return protocol(400, "entryId query parameter is required");
+      return { status: 200, body: await deps.session.readConfig(entryId) };
+    }
+
+    if (suffix === "session-config/save") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on session-config/save`);
+      if (!isRecord(request.body)) return protocol(400, "body must be an object");
+      const entryId = nonEmptyString(request.body.entryId);
+      if (entryId === undefined) return protocol(400, "entryId is required");
+      const gucs = readGucMap(request.body.gucs);
+      if (typeof gucs === "string") return protocol(400, gucs);
+      return { status: 200, body: await deps.session.saveConfig(entryId, gucs) };
     }
 
     if (suffix === "schema") {

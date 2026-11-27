@@ -14,8 +14,13 @@
  * an absent indicator reads as `I`, which only ever makes the gateway take the
  * *more* conservative path for a statement it is about to refuse anyway.
  */
-import type { TransactionStatus } from "../shared.ts";
+import { DEFAULT_SESSION_IDLE_TTL_MS, type FailedGucWire, type TransactionStatus } from "../shared.ts";
 import type { PoolClientFace, PoolLease, PoolRegistry } from "./pool.ts";
+
+/** Why a session refuses to run the reader's SQL (ticket 09's fail-closed rule). */
+export interface SessionDegraded {
+  readonly failedGuc: FailedGucWire;
+}
 
 /** One pinned conversation. */
 export interface SqlSessionRecord {
@@ -32,16 +37,30 @@ export interface SqlSessionRecord {
    * responses present `I`, and any new execution settles the cursor first.
    */
   gatewayTransaction: boolean;
+  /** An execution is on the wire right now; `GET sql-session` must not queue behind it. */
+  busy: boolean;
+  /** Set when a saved default could not be applied; execution is refused while set. */
+  degraded: SessionDegraded | undefined;
+  /** The defaults this session last applied successfully, for the active-state ledger. */
+  appliedGucs: Readonly<Record<string, string>>;
+  /** The idle-close timer, unref'd so it never holds the host process. */
+  idleTimer?: ReturnType<typeof setTimeout>;
 }
 
 /** The session registry face. */
 export interface SqlSessionRegistry {
   /** Reuse the session for (entry, DSH session), or pin a fresh connection. */
   ensure(lease: PoolLease, dshSessionId: string): Promise<SqlSessionRecord>;
+  /** Find the session for (entry, DSH session) without creating one. */
+  find(entryId: string, dshSessionId: string): SqlSessionRecord | undefined;
+  /** Every live session of one entry (session-default application). */
+  list(entryId: string): readonly SqlSessionRecord[];
   /** Look one up by id; undefined when it was never opened or already closed. */
   byId(sqlSessionId: string): SqlSessionRecord | undefined;
   /** The server's transaction indicator, with the documented fallback. */
   transactionStatus(record: SqlSessionRecord): TransactionStatus;
+  /** Mark a session used now and restart its idle clock. */
+  touch(record: SqlSessionRecord): void;
   /** Close one session, rolling back an open transaction first. */
   close(sqlSessionId: string): Promise<boolean>;
   /** Close every session pinned to one entry; reports how many went. */
@@ -73,27 +92,52 @@ function sessionKey(entryId: string, dshSessionId: string): string {
 
 /**
  * Build the session registry.
- * @param options - the pool registry, an id generator and a clock.
+ * @param options - the pool registry, an id generator, a clock, the idle TTL
+ *   and the pre-close hook that settles a session's cursors first.
  * @returns the registry.
  */
 export function createSqlSessionRegistry(options: {
   readonly pools: PoolRegistry;
   readonly newId?: () => string;
   readonly now?: () => number;
+  /** How long a session may stay idle before its connection goes back. */
+  readonly idleTimeoutMs?: number;
+  /**
+   * Run before the connection is rolled back and returned.
+   *
+   * Ticket 08's addendum: a cursor can hold a gateway-owned transaction on this
+   * connection, and a ROLLBACK issued behind the engine's back would settle
+   * *that* transaction while a later fetch still believed it had a portal. The
+   * execution service therefore gets to close the cursors first.
+   */
+  readonly beforeClose?: (record: SqlSessionRecord) => Promise<void>;
 }): SqlSessionRegistry {
   const { pools } = options;
   const newId = options.newId ?? ((): string => `sql-${Math.random().toString(36).slice(2, 10)}`);
   const now = options.now ?? ((): number => Date.now());
+  const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_SESSION_IDLE_TTL_MS;
   const byKey = new Map<string, SqlSessionRecord>();
   const byId = new Map<string, SqlSessionRecord>();
 
   const forget = (record: SqlSessionRecord): void => {
     byKey.delete(sessionKey(record.entryId, record.dshSessionId));
     byId.delete(record.sqlSessionId);
+    if (record.idleTimer !== undefined) {
+      clearTimeout(record.idleTimer);
+      record.idleTimer = undefined;
+    }
   };
 
   const closeRecord = async (record: SqlSessionRecord): Promise<void> => {
     forget(record);
+    try {
+      // Cursors first: their transactions are the gateway's bookkeeping, and
+      // only the engine knows how to settle them.
+      await options.beforeClose?.(record);
+    } catch {
+      // A failed settle must not keep the connection pinned; the pool discards
+      // a connection whose rollback later fails.
+    }
     const status = readTransactionStatus(record.client);
     try {
       // A session closed mid-transaction must not leave the backend holding
@@ -106,13 +150,44 @@ export function createSqlSessionRegistry(options: {
     record.client.release();
   };
 
+  const scheduleIdleClose = (record: SqlSessionRecord): void => {
+    if (record.idleTimer !== undefined) clearTimeout(record.idleTimer);
+    const elapsed = now() - record.lastUsedAt;
+    const wait = Math.max(0, idleTimeoutMs - elapsed);
+    const timer = setTimeout(() => {
+      // A busy session is not idle even if the last *use* was long ago; it will
+      // reschedule when the execution settles.
+      if (record.busy) {
+        scheduleIdleClose(record);
+        return;
+      }
+      if (now() - record.lastUsedAt < idleTimeoutMs) {
+        scheduleIdleClose(record);
+        return;
+      }
+      void closeRecord(record);
+    }, wait);
+    timer.unref?.();
+    record.idleTimer = timer;
+  };
+
+  const touch = (record: SqlSessionRecord): void => {
+    record.lastUsedAt = now();
+    scheduleIdleClose(record);
+  };
+
   return {
     async ensure(lease, dshSessionId) {
       const key = sessionKey(lease.entryId, dshSessionId);
       const existing = byKey.get(key);
       if (existing !== undefined) {
-        existing.lastUsedAt = now();
-        return existing;
+        if (now() - existing.lastUsedAt < idleTimeoutMs) {
+          touch(existing);
+          return existing;
+        }
+        // The idle timer should have closed it already; a fake clock in a test
+        // may have moved past it without firing timers, so check here too.
+        await closeRecord(existing);
       }
       const client = await pools.acquire(lease);
       const record: SqlSessionRecord = {
@@ -123,10 +198,22 @@ export function createSqlSessionRegistry(options: {
         backendPid: typeof client.processID === "number" ? client.processID : undefined,
         lastUsedAt: now(),
         gatewayTransaction: false,
+        busy: false,
+        degraded: undefined,
+        appliedGucs: {},
       };
       byKey.set(key, record);
       byId.set(record.sqlSessionId, record);
+      scheduleIdleClose(record);
       return record;
+    },
+
+    find(entryId, dshSessionId) {
+      return byKey.get(sessionKey(entryId, dshSessionId));
+    },
+
+    list(entryId) {
+      return [...byId.values()].filter(record => record.entryId === entryId);
     },
 
     byId(sqlSessionId) {
@@ -136,6 +223,8 @@ export function createSqlSessionRegistry(options: {
     transactionStatus(record) {
       return readTransactionStatus(record.client) ?? "I";
     },
+
+    touch,
 
     async close(sqlSessionId) {
       const record = byId.get(sqlSessionId);

@@ -69,6 +69,7 @@ import {
 } from "../shared.ts";
 import type { PoolClientFace, PoolLease, PoolRegistry } from "./pool.ts";
 import { PoolError } from "./pool.ts";
+import { readOnlyGuard } from "./guard.ts";
 import { createTypeNames, serializeCell, truncateCell, typeNameOf, type FieldFace, type TruncationSink } from "./serialize.ts";
 import type { SqlSessionRecord, SqlSessionRegistry } from "./session.ts";
 
@@ -113,6 +114,15 @@ export interface ExecutionDeps {
   readonly entryRecord: (entryId: string) => Promise<{ readonly readOnly: boolean } | undefined>;
   /** Resolve the entry's instance into connection fields. */
   readonly connectionTarget: (entryId: string) => Promise<PoolLease["target"] | DomainErrorResponse>;
+  /**
+   * Pin (or reuse) the session an execution runs on.
+   *
+   * The session service owns the defaults and the fail-closed flag, and the
+   * engine must not bypass it: a bare `sessions.ensure` would run the reader's
+   * SQL on a connection whose saved `role`/`search_path` never took effect.
+   * The default keeps the protocol suites independent of that service.
+   */
+  readonly openSession?: (lease: PoolLease, dshSessionId: string) => Promise<SqlSessionRecord>;
   /** Optional driver loader override for the pools. */
   readonly cursorLoader?: CursorLoader;
   /** Clock and id generator, injectable for tests. */
@@ -151,6 +161,14 @@ export interface ExecutionService {
   release(request: ReleaseRequest): Promise<ReleaseResponse>;
   /** Whether this id is currently registered (running or retained). */
   executionExists(executionId: string): boolean;
+  /**
+   * Settle every cursor held by one SQL session, without closing the session.
+   *
+   * The session registry's pre-close hook calls this before it rolls a session
+   * back, so a cursor's gateway-owned transaction is never settled behind the
+   * engine's back (ticket 08's addendum).
+   */
+  releaseSession(sqlSessionId: string): Promise<void>;
   /** Release everything pinned to one entry (entry/instance delete cascade). */
   releaseEntry(entryId: string): Promise<{ readonly executions: number; readonly sqlSessions: number }>;
   close(): Promise<void>;
@@ -490,6 +508,7 @@ export function createExecutionService(options: {
 }): ExecutionService {
   const { pools, sessions, deps } = options;
   const now = deps.now ?? ((): number => Date.now());
+  const openSession = deps.openSession ?? ((lease: PoolLease, dshSessionId: string) => sessions.ensure(lease, dshSessionId));
   const cursorLoader = deps.cursorLoader ?? loadCursorModule;
   const cursorIdleTtlMs = deps.cursorIdleTtlMs ?? DEFAULT_CURSOR_IDLE_TTL_MS;
   const retentionByteLimit = deps.retentionByteLimit ?? DEFAULT_RETENTION_BYTE_LIMIT;
@@ -1094,6 +1113,16 @@ export function createExecutionService(options: {
       const lease = await leaseFor(request.entryId);
       if ("ok" in lease) return { ok: false, body: lease };
 
+      // The read-only guard runs before any connection is acquired: a refused
+      // statement must never reach the database (ticket 11's narrow guard).
+      // Gateway-generated data reads are not the reader's text and are exempt.
+      if (lease.readOnly && request.source !== "data-read") {
+        const refused = readOnlyGuard(request.sql);
+        if (refused !== undefined) {
+          return { ok: false, body: gatewayError("read-only-guard", refused.message, { form: refused.form }) };
+        }
+      }
+
       const rowLimit = request.options?.rowLimit ?? DEFAULT_ROW_LIMIT;
       const startedAt = now();
       let client: PoolClientFace;
@@ -1117,16 +1146,31 @@ export function createExecutionService(options: {
           };
         }
         try {
-          sqlSession = explicit ?? (await acquireWithRecovery(lease.entryId, () => sessions.ensure(lease, request.sessionId)));
+          sqlSession = explicit ?? (await acquireWithRecovery(lease.entryId, () => openSession(lease, request.sessionId)));
         } catch (error) {
           if (error instanceof PoolError) return { ok: false, body: gatewayError(error.code, error.message) };
           return { ok: false, body: toDomainError(error) };
         }
+        // Fail-closed: a session whose saved defaults did not apply must not run
+        // the reader's SQL under the wrong role or budget (ticket 09).
+        if (sqlSession.degraded !== undefined) {
+          const failed = sqlSession.degraded.failedGuc;
+          return {
+            ok: false,
+            body: gatewayError(
+              "sql-session-degraded",
+              `SQL session ${sqlSession.sqlSessionId} is blocked: the saved default ${failed.name} could not be applied (${failed.message}). ` +
+                "Fix or clear that default in the session panel, then reopen the session.",
+              { failedGuc: failed.name, ...(failed.sqlState === undefined ? {} : { sqlState: failed.sqlState }) },
+            ),
+          };
+        }
         // The reader moved on: a portal from a previous execution cannot keep
         // the session inside the gateway's own transaction.
         await closeCursorsForSession(sqlSession.sqlSessionId);
-        sqlSession.lastUsedAt = now();
+        sessions.touch(sqlSession);
         client = sqlSession.client;
+        sqlSession.busy = true;
       }
 
       // The route refuses a duplicate id with a protocol error; a direct caller
@@ -1204,6 +1248,10 @@ export function createExecutionService(options: {
         return { ok: false, body: failure };
       } finally {
         stop();
+        if (sqlSession !== undefined) {
+          sqlSession.busy = false;
+          sessions.touch(sqlSession);
+        }
         if (request.source === "data-read" && !keepClient) client.release();
       }
     },
@@ -1305,6 +1353,10 @@ export function createExecutionService(options: {
       }
       await forget(record, { keepResults: false });
       return { ok: true };
+    },
+
+    async releaseSession(sqlSessionId) {
+      await closeCursorsForSession(sqlSessionId);
     },
 
     async releaseEntry(entryId) {
