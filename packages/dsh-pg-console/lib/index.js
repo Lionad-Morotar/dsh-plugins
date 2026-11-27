@@ -3561,8 +3561,16 @@ function createSessionService(deps) {
     return void 0;
   };
   const resetRemoved = async (record, defaults) => {
-    for (const name2 of SESSION_GUC_WHITELIST) {
-      if (record.appliedGucs[name2] === void 0 || defaults[name2] !== void 0) continue;
+    const owned = SESSION_GUC_WHITELIST.filter((name2) => record.appliedGucs[name2] !== void 0 && defaults[name2] === void 0);
+    if (owned.length === 0) return void 0;
+    let current;
+    try {
+      current = await readEffectiveGucs(record.client);
+    } catch {
+      return void 0;
+    }
+    for (const name2 of owned) {
+      if (current[name2] !== record.appliedGucs[name2]) continue;
       try {
         if (name2 === "role") {
           await record.client.query("RESET ROLE");

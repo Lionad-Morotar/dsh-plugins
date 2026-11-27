@@ -131,15 +131,26 @@ export function createSessionService(deps: SessionServiceDeps): SessionService {
    * A save replaces the whole map, so a name that disappeared (the reader
    * cleared that row) must stop affecting the live session; leaving it would
    * make the panel say "cleared" while the connection still runs with it. Only
-   * names in `appliedGucs` are touched: a reader's own console `SET` is runtime
-   * state the panel must never silently undo. Timeouts return to the connection
-   * baseline rather than the server default, because the baseline is the host's
-   * guardrail (ticket 08); `role` gets its own statement since it is not a
-   * run-time parameter.
+   * a name that is both in `appliedGucs` and still holding the value this
+   * gateway wrote is undone: once the reader has `SET` it themselves, the value
+   * is their runtime state and the panel must not silently undo it. Timeouts
+   * return to the connection baseline rather than the server default, because
+   * the baseline is the host's guardrail (ticket 08); `role` gets its own
+   * statement since it is not a run-time parameter.
    */
   const resetRemoved = async (record: SqlSessionRecord, defaults: GucMap): Promise<FailedGucWire | undefined> => {
-    for (const name of SESSION_GUC_WHITELIST) {
-      if (record.appliedGucs[name] === undefined || defaults[name] !== undefined) continue;
+    const owned = SESSION_GUC_WHITELIST.filter(name => record.appliedGucs[name] !== undefined && defaults[name] === undefined);
+    if (owned.length === 0) return undefined;
+    // The live values are the only way to tell "still the panel's" from "the
+    // reader changed it"; without them nothing is undone rather than guessing.
+    let current: Record<string, string>;
+    try {
+      current = await readEffectiveGucs(record.client);
+    } catch {
+      return undefined;
+    }
+    for (const name of owned) {
+      if (current[name] !== record.appliedGucs[name]) continue;
       try {
         if (name === "role") {
           await record.client.query("RESET ROLE");
