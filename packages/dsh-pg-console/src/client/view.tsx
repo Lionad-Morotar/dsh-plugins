@@ -1,27 +1,32 @@
 /**
  * The "PG Console" conversation view.
  *
- * The first slice renders the frame, not the console: a header that names the
- * surface, an explicit gateway state, and the row renderer proving itself on a
- * sample result. The gateway probe is the contract with the host half, and its
- * three outcomes are all first-class:
+ * The frame is the same one the skeleton slice shipped, with one addition: once
+ * the gateway answers, the body is the connection registry. The gateway probe
+ * stays the contract with the host half, and its three outcomes are still all
+ * first-class:
  *
- * - `ready` — the host half answered; the following slices put the tabs here.
- * - `unavailable` — no gateway (the honest first frame, since this slice ships
- *   no host routes). The panel names the endpoint and the failure and offers a
- *   retry, instead of an empty console that looks broken.
+ * - `ready` — the host half answered; the registry overview loads from it.
+ * - `unavailable` — no gateway. The panel names the endpoint and the failure and
+ *   offers a retry, instead of an empty console that looks broken.
  * - `probing` — the probe is in flight.
  *
- * The probe is injected so tests and the standalone preview can drive each
- * state without a host process.
+ * The probe and the API face are injected so tests and the standalone preview
+ * can drive each state without a host process.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { HEALTH_PATH, type GatewayState, type GatewayUnavailable } from "../shared.ts";
+import { createPgConsoleApi, type PgConsoleApi } from "./api.ts";
 import { bindCopy, type Translate } from "./copy.ts";
-import { demoResult } from "./fixtures.ts";
 import { probeGateway, type ProbeResult } from "./gateway.ts";
-import { Inspector } from "./inspector/render.tsx";
+import { Overview } from "./overview/Overview.tsx";
+
+/** Props the conversation view slot passes to the component. */
+export interface PgConsoleViewProps {
+  /** The bound DSH session; used for the workspace/session binding. */
+  readonly sessionId?: string;
+}
 
 /** What the view needs from its owner. */
 export interface PgConsoleViewOptions {
@@ -29,6 +34,8 @@ export interface PgConsoleViewOptions {
   getLocale: () => string;
   /** Probe override; defaults to the real HTTP probe. */
   probe?: () => Promise<ProbeResult>;
+  /** API override; defaults to the real same-origin fetch face. */
+  api?: PgConsoleApi;
 }
 
 /**
@@ -77,17 +84,17 @@ export function GatewayUnavailablePanel({ state, t, onRetry }: GatewayUnavailabl
 
 /**
  * Build the conversation view component.
- * @param options - locale reader and probe.
+ * @param options - locale reader, probe and API.
  * @returns the React component the slot mounts.
  */
 export function createPgConsoleView(options: PgConsoleViewOptions) {
   const probe = options.probe ?? ((): Promise<ProbeResult> => probeGateway());
+  const api = options.api ?? createPgConsoleApi();
 
-  return function PgConsoleView() {
+  return function PgConsoleView(props: PgConsoleViewProps) {
     const t = bindCopy(options.getLocale());
     const [state, setState] = useState<GatewayState>({ status: "probing" });
     const [attempt, setAttempt] = useState(0);
-    const root = useMemo(() => demoResult(), []);
 
     useEffect(() => {
       let live = true;
@@ -102,6 +109,7 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
     }, [attempt]);
 
     const retry = useCallback(() => setAttempt(count => count + 1), []);
+    const sessionId = props.sessionId;
 
     return (
       <div className="pgc-root" data-pgc-root="" data-pgc-state={state.status}>
@@ -124,24 +132,8 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
               {t("pg-console.probing")}
             </p>
           ) : null}
-          {state.status === "unavailable" ? (
-            <GatewayUnavailablePanel state={state} t={t} onRetry={retry} />
-          ) : null}
-          {state.status === "ready" ? (
-            <section className="pgc-panel" data-pgc-panel="gateway-ready">
-              <span className="pgc-kicker">{t("pg-console.ready")}</span>
-              <p className="pgc-panel-body">{state.version}</p>
-            </section>
-          ) : null}
-          {state.status === "probing" ? null : (
-            <section className="pgc-demo" aria-labelledby="pgc-demo-title">
-              <h2 className="pgc-demo-title" id="pgc-demo-title">
-                {t("pg-console.demoTitle")}
-              </h2>
-              <p className="pgc-demo-hint">{t("pg-console.demoHint")}</p>
-              <Inspector root={root} initialExpandDepth={2} t={t} />
-            </section>
-          )}
+          {state.status === "unavailable" ? <GatewayUnavailablePanel state={state} t={t} onRetry={retry} /> : null}
+          {state.status === "ready" ? <Overview api={api} sessionId={sessionId} t={t} /> : null}
         </div>
       </div>
     );

@@ -11,6 +11,18 @@
  * tests both consume it, and a fixture that drifts from the preview would make
  * the screenshot evidence a lie.
  */
+import type {
+  BindingResolveResponse,
+  DatabasesResponse,
+  DomainErrorResponse,
+  EntryDeleteResponse,
+  EnvCandidatesResponse,
+  InstanceDeleteResponse,
+  InstanceSaveResponse,
+  ProbeResponse,
+  RegistryResponse,
+} from "../shared.ts";
+import type { PgConsoleApi } from "./api.ts";
 import { buildResult, type ContainerItem, type ResultColumn } from "./inspector/items.ts";
 
 export const DEMO_COLUMNS: readonly ResultColumn[] = [
@@ -37,4 +49,79 @@ export const DEMO_ROWS: readonly (readonly unknown[])[] = [
  */
 export function demoResult(): ContainerItem {
   return buildResult(DEMO_COLUMNS, DEMO_ROWS);
+}
+
+/** A registry with one instance, two entries and a workspace binding. */
+export function demoRegistry(): RegistryResponse {
+  return {
+    ok: true,
+    storage: "domain",
+    instances: [
+      {
+        id: "inst-demo",
+        label: "本地开发库",
+        host: "127.0.0.1",
+        port: 15432,
+        user: "appuser",
+        ssl: "prefer",
+        credential: { kind: "env", file: "/Users/example/project/.env.local", key: "DATABASE_URL", hasPassword: true },
+      },
+    ],
+    entries: [
+      { id: "entry-app", instanceId: "inst-demo", database: "appdb", readOnly: true, label: "主库" },
+      { id: "entry-obs", instanceId: "inst-demo", database: "agent_obs", readOnly: true },
+    ],
+    bindings: [{ workspacePath: "/Users/example/project", entryId: "entry-app" }],
+  };
+}
+
+/**
+ * An in-memory stand-in for the host gateway, used by the standalone preview.
+ *
+ * It exists so the overview can be looked at without a DSH profile; the states
+ * it can reach are the happy path and the masked-candidate path. Error states
+ * are exercised by the component tests, which can make any call fail.
+ * @returns the API face.
+ */
+export function createDemoApi(): PgConsoleApi {
+  const registry = demoRegistry();
+  const binding: BindingResolveResponse = {
+    ok: true,
+    entryId: "entry-app",
+    source: "workspace",
+    workspacePath: "/Users/example/project",
+  };
+  return {
+    registry: async () => registry,
+    saveInstance: async (): Promise<InstanceSaveResponse | DomainErrorResponse> => ({
+      ok: true,
+      instance: demoRegistry().instances[0] as InstanceSaveResponse["instance"],
+    }),
+    deleteInstance: async (): Promise<InstanceDeleteResponse | DomainErrorResponse> => ({
+      ok: true,
+      cascaded: { entries: 2, history: 0, sessionConfig: 0 },
+    }),
+    saveEntry: async () => ({ ok: false, error: { kind: "gateway", code: "entry-not-found", message: "demo" } }),
+    deleteEntry: async (): Promise<EntryDeleteResponse | DomainErrorResponse> => ({
+      ok: true,
+      cascaded: { history: 0, sessionConfig: 0 },
+      released: { executions: 0, sqlSessions: 0 },
+    }),
+    resolveBinding: async () => binding,
+    setBinding: async () => ({ ok: true, workspacePath: "/Users/example/project", entryId: "entry-app" }),
+    setOverride: async (_sessionId, entryId) => ({ ok: true, entryId }),
+    envCandidates: async (): Promise<EnvCandidatesResponse | DomainErrorResponse> => ({
+      ok: true,
+      candidates: [
+        { key: "DATABASE_URL", host: "127.0.0.1", port: 15432, database: "appdb", user: "appuser", hasPassword: true },
+        { key: "REMOTE_URL", host: "db.example.com", port: 5432, database: "appdb", user: "appuser", hasPassword: true },
+      ],
+    }),
+    probe: async (): Promise<ProbeResponse | DomainErrorResponse> => ({ ok: true, serverVersion: "16.14 (demo)" }),
+    databases: async (): Promise<DatabasesResponse | DomainErrorResponse> => ({
+      ok: true,
+      maintenanceDb: "postgres",
+      databases: ["agent_obs", "appdb", "goose_probe", "postgres"].map(name => ({ name })),
+    }),
+  };
 }

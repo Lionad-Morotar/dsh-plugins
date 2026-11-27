@@ -1,0 +1,444 @@
+/**
+ * The `/pg-console/api` routes.
+ *
+ * Dispatch is a pure function over (deps, request) so every status code, every
+ * envelope and every cascade count is testable without a live server; the
+ * registration below is a thin adapter that only reads the body and writes JSON.
+ * That split is the same one `dsh-testboard` uses, and it exists because the
+ * wire contract is the product here: a regression in an error shape is a
+ * regression the reader sees.
+ *
+ * Status semantics (ticket 11):
+ * - 200 with `{ok:true,...}` or `{ok:false,error:{kind:"pg"|"gateway",...}}` —
+ *   a database or gateway answer, including rejections. The client decides by
+ *   the envelope, not by the status.
+ * - 400/404/405/413 with `{error:{kind:"protocol",message}}` — the request
+ *   itself was wrong. The client decides by the status.
+ */
+import type { IncomingMessage, ServerResponse } from "node:http";
+
+import type {
+  BindingOverrideRequest,
+  BindingSetRequest,
+  DomainErrorResponse,
+  EntrySaveRequest,
+  EnvCandidateWire,
+  EnvCandidatesRequest,
+  IdRequest,
+  InstanceSaveRequest,
+  ProtocolErrorResponse,
+  SslMode,
+} from "../shared.ts";
+import { ROUTE_PREFIX } from "../shared.ts";
+import { EnvError, type ResolvedEnv } from "./env.ts";
+import type { RegistryService } from "./registry.ts";
+import type { ProbeOptions as PgProbeOptions } from "./pg.ts";
+
+/** Structural slice of the webServer service. */
+export interface WebServerFace {
+  register(route: {
+    readonly kind: "exact" | "prefix";
+    readonly path: string;
+    readonly handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
+  }): () => void;
+}
+
+/** One request, as the pure handler sees it. */
+export interface RouteRequest {
+  readonly method: string;
+  readonly url: string;
+  readonly body?: unknown;
+}
+
+/** One response, as the pure handler produces it. */
+export interface RouteResponse {
+  readonly status: number;
+  readonly body: unknown;
+}
+
+/** Cap for one request body; the largest body this surface accepts is an instance. */
+export const MAX_BODY_BYTES = 1024 * 1024;
+
+/** What the routes need from the host-half assembly. */
+export interface PgConsoleRouteDeps {
+  readonly registry: RegistryService;
+  /** Read an env file into masked candidates. */
+  readonly envCandidates: (file: string) => Promise<readonly EnvCandidateWire[]>;
+  /** Resolve one env reference to connection fields. */
+  readonly resolveEnv: (file: string, key: string) => Promise<ResolvedEnv>;
+  /** One-shot server probe. */
+  readonly probe: (
+    target: ConnTarget,
+    database: string | undefined,
+    options: PgProbeOptions,
+  ) => Promise<{ readonly ok: boolean; readonly body: unknown }>;
+  /** Non-template database listing. */
+  readonly listDatabases: (target: ConnTarget, options: PgProbeOptions) => Promise<{ readonly ok: boolean; readonly body: unknown }>;
+  /** The package version reported by `GET health`. */
+  readonly version: string;
+}
+
+/** The fields a connection dials with (re-exported for the deps signature). */
+export interface ConnTarget {
+  readonly host: string;
+  readonly port: number;
+  readonly user: string;
+  readonly password: string;
+  readonly database: string;
+  readonly ssl: SslMode;
+}
+
+function protocol(status: number, message: string): RouteResponse {
+  return { status, body: { error: { kind: "protocol", message } } satisfies ProtocolErrorResponse };
+}
+
+function domain(body: DomainErrorResponse): RouteResponse {
+  return { status: 200, body };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+
+function optionalString(value: unknown): string | undefined | null {
+  if (value === undefined || value === null) return undefined;
+  return typeof value === "string" ? value : null;
+}
+
+function portOf(value: unknown): number | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 65535) return null;
+  return value;
+}
+
+function sslOf(value: unknown): SslMode | undefined | null {
+  if (value === undefined) return undefined;
+  return value === "disable" || value === "prefer" || value === "require" ? value : null;
+}
+
+type CredentialInput =
+  | { readonly kind: "inline"; readonly password: string }
+  | { readonly kind: "env"; readonly file: string; readonly key?: string };
+
+function credentialOf(value: unknown): CredentialInput | undefined | null {
+  if (value === undefined || value === null) return undefined;
+  if (!isRecord(value)) return null;
+  if (value.kind === "inline") {
+    if (typeof value.password !== "string") return null;
+    return { kind: "inline", password: value.password };
+  }
+  if (value.kind === "env") {
+    const file = nonEmptyString(value.file);
+    if (file === undefined || !file.startsWith("/")) return null;
+    const key = optionalString(value.key);
+    if (key === null) return null;
+    return { kind: "env", file, ...(key === undefined || key === "" ? {} : { key }) };
+  }
+  return null;
+}
+
+/** Parse one instance-save body, or explain what was wrong with it. */
+export function readInstanceSave(body: unknown): InstanceSaveRequest | string {
+  if (!isRecord(body)) return "body must be an object";
+  const id = optionalString(body.id);
+  if (id === null) return "id must be a string";
+  const label = nonEmptyString(body.label);
+  if (label === undefined) return "label is required";
+  const host = nonEmptyString(body.host);
+  if (host === undefined) return "host is required";
+  const user = nonEmptyString(body.user);
+  if (user === undefined) return "user is required";
+  const port = portOf(body.port);
+  if (port === null) return "port must be an integer between 1 and 65535";
+  const ssl = sslOf(body.ssl);
+  if (ssl === null) return "ssl must be disable, prefer or require";
+  const credential = credentialOf(body.credential);
+  if (credential === null) return "credential must be {kind:'inline',password} or {kind:'env',file,key?}";
+  return {
+    ...(id === undefined || id === "" ? {} : { id }),
+    label,
+    host,
+    ...(port === undefined ? {} : { port }),
+    user,
+    ...(credential === undefined ? {} : { credential }),
+    ...(ssl === undefined ? {} : { ssl }),
+  };
+}
+
+/** Parse one entry-save body. */
+export function readEntrySave(body: unknown): EntrySaveRequest | string {
+  if (!isRecord(body)) return "body must be an object";
+  const id = optionalString(body.id);
+  if (id === null) return "id must be a string";
+  const instanceId = nonEmptyString(body.instanceId);
+  if (instanceId === undefined) return "instanceId is required";
+  const database = nonEmptyString(body.database);
+  if (database === undefined) return "database is required";
+  const label = optionalString(body.label);
+  if (label === null) return "label must be a string";
+  const searchPath = optionalString(body.searchPath);
+  if (searchPath === null) return "searchPath must be a string";
+  const readOnly = body.readOnly;
+  if (readOnly !== undefined && typeof readOnly !== "boolean") return "readOnly must be a boolean";
+  return {
+    ...(id === undefined || id === "" ? {} : { id }),
+    instanceId,
+    database,
+    ...(label === undefined || label === "" ? {} : { label }),
+    ...(readOnly === undefined ? {} : { readOnly }),
+    ...(searchPath === undefined || searchPath === "" ? {} : { searchPath }),
+  };
+}
+
+/** Read the `sessionId` query parameter. */
+function sessionIdOf(url: URL): string | undefined {
+  return nonEmptyString(url.searchParams.get("sessionId"));
+}
+
+/** Convert an env failure into the gateway envelope. */
+function envFailure(error: EnvError): DomainErrorResponse {
+  return { ok: false, error: { kind: "gateway", code: error.code, message: error.message, context: error.context } };
+}
+
+/**
+ * Answer one request against the gateway's dependencies.
+ * @param deps - the host-half assembly.
+ * @param request - method, url and the already-parsed body.
+ * @returns the status and body to send.
+ */
+export async function handleRequest(deps: PgConsoleRouteDeps, request: RouteRequest): Promise<RouteResponse> {
+  const url = new URL(request.url, "http://pg-console.local");
+  const suffix = url.pathname.slice(ROUTE_PREFIX.length).replace(/^\/+/u, "").replace(/\/+$/u, "");
+  const method = request.method.toUpperCase();
+
+  try {
+    if (suffix === "health") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on health`);
+      return { status: 200, body: { ok: true, version: deps.version } };
+    }
+
+    if (suffix === "registry") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on registry`);
+      return { status: 200, body: await deps.registry.read() };
+    }
+
+    if (suffix === "instance/save") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on instance/save`);
+      const input = readInstanceSave(request.body);
+      if (typeof input === "string") return protocol(400, input);
+      if (input.id === undefined && input.credential === undefined) return protocol(400, "a new instance needs a credential");
+      return { status: 200, body: await deps.registry.saveInstance(input) };
+    }
+
+    if (suffix === "instance/delete") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on instance/delete`);
+      const id = isRecord(request.body) ? nonEmptyString(request.body.id) : undefined;
+      if (id === undefined) return protocol(400, "id is required");
+      const body: IdRequest = { id };
+      return { status: 200, body: await deps.registry.deleteInstance(body.id) };
+    }
+
+    if (suffix === "entry/save") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on entry/save`);
+      const input = readEntrySave(request.body);
+      if (typeof input === "string") return protocol(400, input);
+      return { status: 200, body: await deps.registry.saveEntry(input) };
+    }
+
+    if (suffix === "entry/delete") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on entry/delete`);
+      const id = isRecord(request.body) ? nonEmptyString(request.body.id) : undefined;
+      if (id === undefined) return protocol(400, "id is required");
+      return { status: 200, body: await deps.registry.deleteEntry(id) };
+    }
+
+    if (suffix === "binding/resolve") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on binding/resolve`);
+      const sessionId = sessionIdOf(url);
+      if (sessionId === undefined) return protocol(400, "sessionId query parameter is required");
+      return { status: 200, body: await deps.registry.resolveBinding(sessionId) };
+    }
+
+    if (suffix === "binding/set") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on binding/set`);
+      const body = request.body;
+      if (!isRecord(body)) return protocol(400, "body must be an object");
+      const sessionId = nonEmptyString(body.sessionId);
+      const entryId = nonEmptyString(body.entryId);
+      if (sessionId === undefined) return protocol(400, "sessionId is required");
+      if (entryId === undefined) return protocol(400, "entryId is required");
+      const input: BindingSetRequest = { sessionId, entryId };
+      const answer = await deps.registry.setBinding(input.sessionId, input.entryId);
+      if ("protocol" in answer) return protocol(400, answer.protocol);
+      return { status: 200, body: answer };
+    }
+
+    if (suffix === "binding/override") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on binding/override`);
+      const body = request.body;
+      if (!isRecord(body)) return protocol(400, "body must be an object");
+      const sessionId = nonEmptyString(body.sessionId);
+      if (sessionId === undefined) return protocol(400, "sessionId is required");
+      if (body.entryId !== null && nonEmptyString(body.entryId) === undefined) {
+        return protocol(400, "entryId must be a string or null");
+      }
+      const input: BindingOverrideRequest = { sessionId, entryId: body.entryId === null ? null : nonEmptyString(body.entryId) ?? null };
+      return { status: 200, body: await deps.registry.setOverride(input.sessionId, input.entryId) };
+    }
+
+    if (suffix === "env/candidates") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on env/candidates`);
+      const body = request.body;
+      const file = isRecord(body) ? nonEmptyString(body.file) : undefined;
+      if (file === undefined) return protocol(400, "file is required");
+      const input: EnvCandidatesRequest = { file };
+      try {
+        return { status: 200, body: { ok: true, candidates: await deps.envCandidates(input.file) } };
+      } catch (error) {
+        if (error instanceof EnvError) return domain(envFailure(error));
+        throw error;
+      }
+    }
+
+    if (suffix === "probe") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on probe`);
+      return await handleProbe(deps, request.body);
+    }
+
+    if (suffix === "databases") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on databases`);
+      const instanceId = nonEmptyString(url.searchParams.get("instanceId"));
+      if (instanceId === undefined) return protocol(400, "instanceId query parameter is required");
+      const instance = await deps.registry.instanceRecord(instanceId);
+      if (instance === undefined) {
+        return domain({ ok: false, error: { kind: "gateway", code: "instance-not-found", message: `no instance ${instanceId}` } });
+      }
+      const target = await deps.registry.connectionTarget(instance);
+      if ("ok" in target) return domain(target);
+      return { status: 200, body: (await deps.listDatabases(target, {})).body };
+    }
+
+    return protocol(404, `no pg-console route for ${method} ${url.pathname}`);
+  } catch (error) {
+    // A dependency that threw is a host bug, not a client error; answering 500
+    // keeps it out of the unhandled path while naming the failure.
+    return protocol(500, error instanceof Error ? error.message : String(error));
+  }
+}
+
+/** Resolve an unsaved instance shape into the fields a probe dials with. */
+async function inlineTarget(
+  deps: PgConsoleRouteDeps,
+  instance: Record<string, unknown>,
+  database: string | undefined,
+): Promise<ConnTarget | DomainErrorResponse> {
+  const host = nonEmptyString(instance.host);
+  const user = nonEmptyString(instance.user);
+  if (host === undefined || user === undefined) return { ok: false, error: { kind: "gateway", code: "connect-failed", message: "host and user are required" } };
+  const port = portOf(instance.port);
+  const ssl = sslOf(instance.ssl) ?? "prefer";
+  const credential = credentialOf(instance.credential);
+  if (credential === undefined || credential === null) {
+    return { ok: false, error: { kind: "gateway", code: "connect-failed", message: "credential is required" } };
+  }
+  if (credential.kind === "inline") {
+    return { host, port: port ?? 5432, user, password: credential.password, database: database ?? "", ssl };
+  }
+  try {
+    const resolved = await deps.resolveEnv(credential.file, credential.key ?? "DATABASE_URL");
+    return { host, port: port ?? 5432, user, password: resolved.password, database: database ?? resolved.database, ssl };
+  } catch (error) {
+    if (error instanceof EnvError) return envFailure(error);
+    throw error;
+  }
+}
+
+/** `POST probe`, in both the saved-instance and unsaved-instance forms. */
+async function handleProbe(deps: PgConsoleRouteDeps, body: unknown): Promise<RouteResponse> {
+  if (!isRecord(body)) return protocol(400, "body must be an object");
+  const database = optionalString(body.database);
+  if (database === null) return protocol(400, "database must be a string");
+  const timeout = isRecord(body.options) ? body.options.connectTimeoutMs : undefined;
+  if (timeout !== undefined && (typeof timeout !== "number" || timeout <= 0)) {
+    return protocol(400, "options.connectTimeoutMs must be a positive number");
+  }
+  const options: PgProbeOptions = timeout === undefined ? {} : { connectTimeoutMs: timeout };
+
+  const instanceId = nonEmptyString(body.instanceId);
+  if (instanceId !== undefined) {
+    const record = await deps.registry.instanceRecord(instanceId);
+    if (record === undefined) {
+      return domain({ ok: false, error: { kind: "gateway", code: "instance-not-found", message: `no instance ${instanceId}` } });
+    }
+    const target = await deps.registry.connectionTarget(record, database === "" ? undefined : database);
+    if ("ok" in target) return domain(target);
+    const answer = await deps.probe(target, database === "" ? undefined : database, options);
+    return { status: 200, body: answer.body };
+  }
+
+  if (!isRecord(body.instance)) return protocol(400, "instanceId or instance is required");
+  const target = await inlineTarget(deps, body.instance, database === "" ? undefined : database);
+  if ("ok" in target) return domain(target);
+  const answer = await deps.probe(target, database === "" ? undefined : database, options);
+  return { status: 200, body: answer.body };
+}
+
+/**
+ * Register `/pg-console/api` on one web server.
+ * @param webServer - the server to mount on.
+ * @param deps - the host-half assembly.
+ * @returns the disposer that unregisters the prefix.
+ */
+export function registerPgConsoleRoutes(webServer: WebServerFace, deps: PgConsoleRouteDeps): () => void {
+  return webServer.register({
+    kind: "prefix",
+    path: ROUTE_PREFIX,
+    handler: async (req, res) => {
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        // Too large is a size refusal (413); anything else is malformed JSON,
+        // which is the client's request being wrong (400).
+        sendJson(res, message.includes("too large") ? 413 : 400, { error: { kind: "protocol", message } });
+        return;
+      }
+      const response = await handleRequest(deps, { method: req.method ?? "GET", url: req.url ?? "/", body });
+      sendJson(res, response.status, response.body);
+    },
+  });
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(text),
+    "cache-control": "no-store",
+  });
+  res.end(text);
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  if (req.method !== "POST") return undefined;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
+    size += buffer.byteLength;
+    if (size > MAX_BODY_BYTES) throw new Error("request body too large");
+    chunks.push(buffer);
+  }
+  if (chunks.length === 0) return {};
+  const text = Buffer.concat(chunks).toString("utf8");
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new Error("request body is not JSON");
+  }
+}

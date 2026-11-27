@@ -46,6 +46,10 @@
     "check:lib": "node scripts/build.mjs --check",
     "typecheck": "tsc -p tsconfig.json"
   },
+  "dependencies": {
+    "pg": "^8.23.1",
+    "zod": "^4.4.3"
+  },
   "devDependencies": {
     "esbuild": "^0.28.2",
     "sass": "^1.108.2",
