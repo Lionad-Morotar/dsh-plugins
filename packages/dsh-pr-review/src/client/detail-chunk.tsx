@@ -21,10 +21,13 @@ import {
   useRef,
   useState,
   type ComponentType,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactElement,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 
 import type { TokenSpan } from "dsh-text-highlight/contract.ts";
 
@@ -42,6 +45,7 @@ import {
   prChipLabel,
   prReferenceText,
   pullAuthor,
+  pullWebUrl,
   stateWord,
   type CommentIndex,
   type CommentThread,
@@ -415,6 +419,8 @@ export function insertReference(deps: PrInsertionDeps, payload: PrReferencePaylo
 export interface MetaHeaderStrings {
   readonly draft: string;
   readonly quotePull: string;
+  readonly openInBrowser: string;
+  readonly openBlocked: string;
   readonly assigneesLabel: string;
   readonly testersLabel: string;
   readonly mergeableConflict: string;
@@ -459,10 +465,14 @@ export function MetaHeader({
   pull,
   strings,
   onQuote,
+  openUrl,
+  onNotice,
 }: {
   readonly pull: MetaHeaderPull;
   readonly strings: MetaHeaderStrings;
   readonly onQuote: () => void;
+  readonly openUrl?: string;
+  readonly onNotice: (text: string | undefined) => void;
 }): ReactElement {
   const labels = pull.labels ?? [];
   const testers = pull.testers ?? [];
@@ -507,6 +517,23 @@ export function MetaHeader({
         {pull.mergeable === false ? (
           <span data-rm="merge-conflict" data-testid="merge-conflict">{strings.mergeableConflict}</span>
         ) : null}
+        <button
+          type="button"
+          data-rm="open"
+          data-testid="open-pull"
+          disabled={openUrl === undefined}
+          onClick={() => {
+            let opened: Window | null = null;
+            try {
+              opened = window.open(openUrl ?? "", "_blank", "noopener,noreferrer");
+            } catch {
+              opened = null;
+            }
+            onNotice(opened === null ? strings.openBlocked : undefined);
+          }}
+        >
+          {strings.openInBrowser}
+        </button>
         <button type="button" data-rm="quote" data-testid="quote-pull" onClick={onQuote}>
           {strings.quotePull}
         </button>
@@ -641,6 +668,237 @@ export function writeQuote(deps: QuoteDeps, target: PrFocusTarget): void {
   if (result !== "failed") facade?.focus?.();
   else facade?.notify?.("error", deps.failedText);
 }
+
+/** The labels one row menu paints; the view's full string table satisfies this. */
+export interface RowMenuLabels {
+  readonly openInBrowser: string;
+  readonly copyPullLink: string;
+  readonly copyPath: string;
+  readonly quoteToInput: string;
+  readonly copyFailed: string;
+  readonly openBlocked: string;
+}
+
+/**
+ * One row menu: the pull queue and the file list share this card.
+ *
+ * It rides in the detail chunk rather than startup: the card, the clipboard
+ * write and the quote writer are only reachable after a row exists, and a
+ * reader who never opens the panel should not parse them. The card is
+ * portalled to the body so the view's scroll containers cannot clip it, which
+ * also means the `--rm-*` vocabulary does not reach it; the host semantic
+ * tokens it reads resolve on `body`, and layer-2 is restated at alpha 1
+ * because a skin may publish that token translucent and a menu must not show
+ * the rows behind it.
+ */
+export function RowMenu({
+  x,
+  y,
+  kind,
+  owner,
+  repo,
+  number,
+  path,
+  trigger,
+  labels,
+  quoteDeps,
+  onClose,
+  onNotice,
+}: {
+  readonly x: number;
+  readonly y: number;
+  readonly kind: "pull" | "file";
+  readonly owner: string;
+  readonly repo: string;
+  readonly number: number;
+  readonly path?: string;
+  readonly trigger: HTMLElement;
+  readonly labels: RowMenuLabels;
+  readonly quoteDeps: QuoteDeps;
+  readonly onClose: () => void;
+  readonly onNotice: (text: string | undefined) => void;
+}): ReactElement {
+  const card = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState({ left: x, top: y });
+  const [hovered, setHovered] = useState<string | undefined>(undefined);
+  // The callbacks belong to the render that opened the card; the document
+  // listeners are installed once, so they read the latest through refs.
+  const close = useRef(onClose);
+  close.current = onClose;
+  const returnTo = useRef(trigger);
+  returnTo.current = trigger;
+
+  // jsdom has no layout, so both measurements read zero and the clamp keeps
+  // the pointer coordinates. Only a real viewport moves the card inside.
+  useLayoutEffect(() => {
+    const element = card.current;
+    if (element === null) return;
+    const margin = 8;
+    const width = element.offsetWidth;
+    const height = element.offsetHeight;
+    setPosition({
+      left: Math.min(Math.max(x, margin), Math.max(margin, window.innerWidth - width - margin)),
+      top: Math.min(Math.max(y, margin), Math.max(margin, window.innerHeight - height - margin)),
+    });
+  }, [x, y]);
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent): void => {
+      if (event.target instanceof Node && card.current?.contains(event.target) === true) return;
+      close.current();
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close.current();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    card.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown, true);
+      const target = returnTo.current;
+      if (target.isConnected) target.focus({ preventScroll: true });
+    };
+  }, []);
+
+  /** Arrow keys walk the rows; a row is a button, so Enter is native. */
+  const move = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    const nodes = Array.from(card.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+    if (nodes.length === 0) return;
+    const at = nodes.indexOf(document.activeElement as HTMLElement);
+    let next: number | undefined;
+    if (event.key === "ArrowDown") next = at < 0 ? 0 : (at + 1) % nodes.length;
+    else if (event.key === "ArrowUp") next = at <= 0 ? nodes.length - 1 : at - 1;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = nodes.length - 1;
+    if (next === undefined) return;
+    event.preventDefault();
+    event.stopPropagation();
+    nodes[next]?.focus({ preventScroll: true });
+  };
+
+  /** Close first, act on the next task: the menu is gone before any dialog. */
+  const choose = (run: () => void): void => {
+    close.current();
+    setTimeout(run, 0);
+  };
+
+  /** A null window cannot be told from noopener, so the line says "may be". */
+  const open = (): void => {
+    let opened: Window | null = null;
+    try {
+      opened = window.open(pullWebUrl(owner, repo, number), "_blank", "noopener,noreferrer");
+    } catch {
+      opened = null;
+    }
+    onNotice(opened === null ? labels.openBlocked : undefined);
+  };
+
+  /** Copy one string; a refusal is a stated line, not silence. */
+  const copy = (text: string): void => {
+    const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+    if (clipboard?.writeText === undefined) {
+      onNotice(labels.copyFailed);
+      return;
+    }
+    void clipboard.writeText(text).then(
+      () => onNotice(undefined),
+      () => onNotice(labels.copyFailed),
+    );
+  };
+
+  const quote = (): void => {
+    if (kind === "pull") {
+      writeQuote(quoteDeps, { owner, repo, number });
+      return;
+    }
+    if (path !== undefined) writeQuote(quoteDeps, { owner, repo, number, path });
+  };
+
+  const items: readonly { readonly id: string; readonly label: string; readonly run: () => void }[] =
+    kind === "pull"
+      ? [
+          { id: "open", label: labels.openInBrowser, run: open },
+          { id: "copy-link", label: labels.copyPullLink, run: () => copy(pullWebUrl(owner, repo, number)) },
+          { id: "quote", label: labels.quoteToInput, run: quote },
+        ]
+      : [
+          {
+            id: "copy-path",
+            label: labels.copyPath,
+            run: () => {
+              if (path !== undefined) copy(path);
+            },
+          },
+          { id: "quote", label: labels.quoteToInput, run: quote },
+        ];
+
+  return createPortal(
+    <div
+      ref={card}
+      role="menu"
+      data-testid="pr-context-menu"
+      style={{ ...MENU_CARD, ...position }}
+      onKeyDown={move}
+      onContextMenu={event => event.preventDefault()}
+    >
+      {items.map(item => (
+        <button
+          key={item.id}
+          type="button"
+          role="menuitem"
+          data-testid="pr-context-menu-item"
+          data-action={item.id}
+          style={hovered === item.id ? MENU_HOVER : MENU_ITEM}
+          onMouseEnter={() => setHovered(item.id)}
+          onMouseLeave={() => setHovered(current => (current === item.id ? undefined : current))}
+          onClick={() => choose(item.run)}
+        >
+          {item.label}
+        </button>
+      ))}
+    </div>,
+    document.body,
+  );
+}
+
+const MENU_CARD: CSSProperties = {
+  position: "fixed",
+  zIndex: 60,
+  minWidth: 184,
+  maxWidth: "min(320px, calc(100vw - 16px))",
+  padding: 4,
+  border: "1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.35))",
+  borderRadius: 8,
+  background: "rgb(from var(--dsw-alias-bg-layer-2, Canvas) r g b / 1)",
+  color: "var(--dsw-alias-label-primary, inherit)",
+  boxShadow: "0 10px 28px rgba(0, 0, 0, 0.22)",
+  fontFamily: "var(--dsh-font-sans, ui-sans-serif, system-ui, sans-serif)",
+  fontSize: "var(--dsh-content-font-size, 14px)",
+  lineHeight: 1.45,
+};
+
+const MENU_ITEM: CSSProperties = {
+  display: "block",
+  width: "100%",
+  minHeight: 28,
+  padding: "0 10px",
+  border: 0,
+  borderRadius: 5,
+  background: "transparent",
+  color: "inherit",
+  font: "inherit",
+  textAlign: "left",
+  cursor: "pointer",
+};
+
+const MENU_HOVER: CSSProperties = {
+  ...MENU_ITEM,
+  background: "var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.12))",
+};
 
 /**
  * The focus intake: parse a buffered arrival and hand the target to the view.

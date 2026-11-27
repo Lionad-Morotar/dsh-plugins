@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
-"use strict";var i=Object.defineProperty;var s=Object.getOwnPropertyDescriptor;var n=Object.getOwnPropertyNames;var l=Object.prototype.hasOwnProperty;var p=(e,a)=>{for(var r in a)i(e,r,{get:a[r],enumerable:!0})},c=(e,a,r,o)=>{if(a&&typeof a=="object"||typeof a=="function")for(let t of n(a))!l.call(e,t)&&t!==r&&i(e,t,{get:()=>a[t],enumerable:!(o=s(a,t))||o.enumerable});return e};var m=e=>c(i({},"__esModule",{value:!0}),e);var f={};p(f,{VIEW_STYLE_ATTRIBUTE:()=>d,ensureViewStyles:()=>w,renderer:()=>h});module.exports=m(f);var h="view-styles",d="data-dsh-pr-review-view",v=`/* Header: identity, the credential badge, the repository input, the actions. */
+"use strict";var i=Object.defineProperty;var s=Object.getOwnPropertyDescriptor;var n=Object.getOwnPropertyNames;var l=Object.prototype.hasOwnProperty;var p=(e,a)=>{for(var r in a)i(e,r,{get:a[r],enumerable:!0})},m=(e,a,r,o)=>{if(a&&typeof a=="object"||typeof a=="function")for(let t of n(a))!l.call(e,t)&&t!==r&&i(e,t,{get:()=>a[t],enumerable:!(o=s(a,t))||o.enumerable});return e};var c=e=>m(i({},"__esModule",{value:!0}),e);var f={};p(f,{VIEW_STYLE_ATTRIBUTE:()=>d,ensureViewStyles:()=>w,renderer:()=>h});module.exports=c(f);var h="view-styles",d="data-dsh-pr-review-view",v=`/* Header: identity, the credential badge, the repository input, the actions. */
 [data-testid="pr-review"] [data-rm="header"] {
   flex: none;
   display: flex;
@@ -91,6 +91,20 @@ window.__ModuleLoader__.load({
   cursor: default;
 }
 
+/* A refused copy or a possibly blocked tab: a stated line under the header,
+   never a silent gesture. */
+[data-testid="pr-review"] [data-rm="notice"] {
+  flex: none;
+  margin: 8px 2px 0;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--rm-warn) 40%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--rm-warn) 8%, transparent);
+  color: var(--rm-warn);
+  font-family: var(--rm-mono);
+  font-size: var(--rm-code);
+}
+
 /* The one-line reading above the split: how many, and whether it is the whole. */
 [data-testid="pr-review"] [data-rm="summary"] {
   flex: none;
@@ -105,6 +119,14 @@ window.__ModuleLoader__.load({
 
 [data-testid="pr-review"] [data-rm="truncated"] {
   color: var(--rm-warn);
+}
+
+/* Identity chips and the summary readouts are one word each; a narrow review
+   pane ellipsizes the elastic tracks instead of folding a label onto two lines. */
+[data-testid="pr-review"] [data-rm="summary"] > span,
+[data-testid="pr-review"] [data-rm="meta"] > span,
+[data-testid="pr-review"] [data-rm="label"] {
+  white-space: nowrap;
 }
 
 /* The split: the queue on the left, the review surface on the right, and the

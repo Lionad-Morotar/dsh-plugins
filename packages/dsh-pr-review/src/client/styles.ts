@@ -29,15 +29,35 @@ const STYLE_ATTRIBUTE = "data-dsh-pr-review";
  * unread count before the view is ever mounted. Everything else moved to
  * `styles-chunk.ts` (`client.styles.js`), fetched on first view mount.
  */
+/*
+ * CSS comments inside the template literal are payload: the startup bundle
+ * ships the string verbatim, so the explanations live here where the minifier
+ * drops them.
+ *
+ * The root rule: the host only gives the conversation view a definite height
+ * when the panel declares itself a composer overlay (see the attribute in
+ * view.tsx). Without flex: 1 1 auto plus align-self: stretch the panel sits at
+ * its content height inside a column flex parent, and height: 100% then
+ * resolves against an auto parent.
+ *
+ * The badge on the host tab strip is positioned by the injector, painted here.
+ * It lives outside the view root, so its rule is not scoped under it. The
+ * transform straddles the tab's top-right corner (50%, -50%) and then applies
+ * the reader's offset: one em left and down, em riding the badge's own
+ * font-size. The injector keeps only position/top/right inline, so this paint
+ * is never overridden by an inline transform. The count inside is a block so
+ * the lift moves only the number, 1.5px above the box's vertical center while
+ * the box keeps its geometry.
+ *
+ * The body rules apply while a shared resize drag is live: no text selection
+ * under a moving pointer, and a stable cursor wherever it travels. They ride
+ * the startup sheet because the gesture must keep its discipline even when the
+ * lazy view sheet never lands; the handle's own paint is the chunk's.
+ */
 const STYLESHEET = `[data-testid="pr-review"] {
   position: relative;
   display: flex;
   flex-direction: column;
-  /* The host only gives the conversation view a definite height when the panel
-     declares itself a composer overlay (see the attribute in view.tsx). Without
-     \`flex: 1 1 auto\` plus \`align-self: stretch\` the panel sits at its content
-     height inside a column flex parent, and \`height: 100%\` then resolves
-     against an auto parent. */
   flex: 1 1 auto;
   align-self: stretch;
   height: 100%;
@@ -59,12 +79,6 @@ const STYLESHEET = `[data-testid="pr-review"] {
   --rm-del: var(--dsw-alias-state-error-primary, #cf222e);
 }
 
-/* The unread badge on the host tab strip: positioned by the injector, painted
-   here. It lives outside the view root, so its rule is not scoped under it.
-   The transform straddles the tab's top-right corner (50%, -50%) and then
-   applies the reader's offset: one em left and down, em riding the badge's
-   own font-size. The injector keeps only position/top/right inline, so this
-   paint is never overridden by an inline transform. */
 [data-testid="pr-unread-badge"] {
   display: inline-flex;
   align-items: center;
@@ -85,18 +99,11 @@ const STYLESHEET = `[data-testid="pr-review"] {
   transform: translate(calc(50% - 1em), calc(-50% + 1em));
 }
 
-/* The count inside the badge: a block so the lift moves only the number,
-   1.5px above the box's vertical center while the box keeps its geometry. */
 [data-testid="pr-unread-badge-num"] {
   display: block;
   transform: translateY(-1.5px);
 }
 
-/* Applied to the document body while a shared resize drag is live: no text
-   selection under a moving pointer, and a stable cursor wherever it travels.
-   These ride the startup sheet because the gesture must keep its discipline
-   even when the lazy view sheet never lands; the handle's own paint is the
-   chunk's. */
 body.dsh-resize-dragging {
   user-select: none;
 }
@@ -106,14 +113,6 @@ body.dsh-resize-dragging.dsh-resize-x {
 body.dsh-resize-dragging.dsh-resize-y {
   cursor: row-resize;
 }
-/* Identity chips and the summary readouts are one word each; a narrow review
-   pane ellipsizes the elastic tracks instead of folding a label onto two lines. */
-[data-testid="pr-review"] [data-rm="summary"] > span,
-[data-testid="pr-review"] [data-rm="meta"] > span,
-[data-testid="pr-review"] [data-rm="label"] {
-  white-space: nowrap;
-}
-
 `;
 
 /**
