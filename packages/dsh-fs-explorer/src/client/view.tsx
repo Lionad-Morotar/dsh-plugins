@@ -2480,12 +2480,11 @@ export function createFsExplorerView({
           if (link === undefined) return;
           // Called in the click's own tick: a deferred open would lose the
           // gesture and the popup blocker would refuse a call the reader did
-          // make. A null window is that refusal, and the only case worth a
-          // sentence; a real window is its own visible result. A sandboxed
-          // frame throws instead of answering null, which is the same refusal.
+          // make. Only a throw is that refusal; a noopener tab answers null
+          // even when it opens, so null carries no signal.
           let refused = false;
           try {
-            refused = window.open(link.url, "_blank", "noopener,noreferrer") === null;
+            window.open(link.url, "_blank", "noopener,noreferrer");
           } catch {
             refused = true;
           }

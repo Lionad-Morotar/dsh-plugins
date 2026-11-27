@@ -329,8 +329,24 @@ describe("open remote dispatch", () => {
     expect(host.querySelector('[data-testid="fx-notice"]')).toBeNull();
   });
 
-  it("announces the blocked window when the browser refuses to open one", async () => {
-    window.open = (() => null) as typeof window.open;
+  it("stays silent when the browser answers null, as Chrome does for a noopener tab", async () => {
+    window.open = ((url?: string | URL, target?: string, features?: string): Window | null => {
+      opened.push({ url: String(url), target, features });
+      return null;
+    }) as typeof window.open;
+    await mount();
+    await rightClick();
+    await chooseOpenOrigin();
+
+    // The tab was opened; Chrome just has no window handle to give back.
+    expect(opened).toHaveLength(1);
+    expect(host.querySelector('[data-testid="fx-notice"]')).toBeNull();
+  });
+
+  it("announces the blocked window when window.open throws", async () => {
+    window.open = (() => {
+      throw new Error("blocked");
+    }) as typeof window.open;
     await mount();
     await rightClick();
     await chooseOpenOrigin();
