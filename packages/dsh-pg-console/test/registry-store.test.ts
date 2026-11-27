@@ -171,6 +171,21 @@ describe("the entry cascade", () => {
     expect((await reread.loadEntries()).map(entry => entry.id)).toEqual(["entry-2"]);
   });
 
+  it("round-trips session defaults through the file and domain tiers", async () => {
+    const record = { version: 1 as const, gucs: { search_path: "public, drizzle", role: "sandbox_limited" } };
+    const file = await openFileStore(join(root, "registry.json"));
+    await seed(file);
+    await file.putSessionConfig("entry-1", record);
+    expect(await file.loadSessionConfig("entry-1")).toEqual(record);
+    expect(await file.loadSessionConfig("entry-2")).toBeUndefined();
+
+    const { domain, tables } = createFakeStorageDomain();
+    const opened = await openRegistryStore({ storageDomain: domain });
+    await opened.store.putSessionConfig("entry-1", record);
+    expect(await opened.store.loadSessionConfig("entry-1")).toEqual(record);
+    expect(tables.get("session_config")?.get("entry-1")).toEqual(record);
+  });
+
   it("sweeps orphan records for entries that no longer exist", async () => {
     const store = await openFileStore(join(root, "registry.json"));
     await seed(store);

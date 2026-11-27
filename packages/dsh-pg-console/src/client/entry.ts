@@ -16,6 +16,7 @@
  */
 import { LOCALE_NAMESPACE, PACKAGE_NAME, VIEW_ID, VIEW_ORDER, VIEW_SLOT } from "../shared.ts";
 import { EN, ZH } from "./copy.ts";
+import { loadDataChunk } from "./data/loader.ts";
 import { loadEditorChunk } from "./editor/loader.ts";
 import { bootLoader, type LoaderRequire } from "./lazy.ts";
 import { loadPerfChunk } from "./perf/loader.ts";
@@ -93,6 +94,7 @@ export function apply(ctx: PgConsoleClientContext): () => void {
     loadRepl: loadReplChunk,
     loadEditor: loadEditorChunk,
     loadPerf: loadPerfChunk,
+    loadData: loadDataChunk,
   });
 
   // `inject` is a deferred registration: the factory runs when the slot itself

@@ -63,6 +63,14 @@ export interface SqlSessionRegistry {
   touch(record: SqlSessionRecord): void;
   /** Close one session, rolling back an open transaction first. */
   close(sqlSessionId: string): Promise<boolean>;
+  /**
+   * Forget one session and destroy its connection without trying to clean it.
+   *
+   * Used when a session's defaults could not be applied and the rollback of a
+   * partial application also failed: the connection is not in a known state,
+   * so pooling it would hand another reader the wrong role or search_path.
+   */
+  discard(sqlSessionId: string): void;
   /** Close every session pinned to one entry; reports how many went. */
   closeForEntry(entryId: string): Promise<number>;
   /** Close every session. */
@@ -149,6 +157,9 @@ export function createSqlSessionRegistry(options: {
       // The connection is going back to the pool either way; if the rollback
       // itself failed the pool will discard it on the next error.
     }
+    // Session-default state (role, search_path, budgets) is cleared by the
+    // pool's own per-acquire reset before the next pin, which is also where a
+    // failed reset would destroy the connection instead of handing it out.
     record.client.release();
   };
 
@@ -243,6 +254,13 @@ export function createSqlSessionRegistry(options: {
       if (record === undefined) return false;
       await closeRecord(record);
       return true;
+    },
+
+    discard(sqlSessionId) {
+      const record = byId.get(sqlSessionId);
+      if (record === undefined) return;
+      forget(record);
+      record.client.release(true);
     },
 
     async closeForEntry(entryId) {

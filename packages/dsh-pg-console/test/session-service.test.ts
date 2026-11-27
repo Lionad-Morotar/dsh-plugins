@@ -306,6 +306,22 @@ describe("saving defaults", () => {
     expect(status.ok && status.gucs.work_mem).toBe("4MB");
   });
 
+  it("leaves a reader's own SET alone when the matching default is removed", async () => {
+    const h = harness();
+    await h.service.open({ entryId: entry.id, sessionId: "chat-1" });
+    await h.service.saveConfig(entry.id, { work_mem: "16MB" });
+    const client = h.clients[0];
+    if (client === undefined) throw new Error("no client");
+
+    // The reader runs `SET work_mem = '32MB'` in the console after the panel
+    // applied its own value; that is runtime state, not the panel's to undo.
+    client.values.work_mem = "32MB";
+
+    await h.service.saveConfig(entry.id, {});
+    expect(client.values.work_mem).toBe("32MB");
+    expect(client.sent.map(query => query.sql)).not.toContain("RESET work_mem");
+  });
+
   it("returns a cleared timeout to the connection baseline rather than the server default", async () => {
     const h = harness();
     await h.service.open({ entryId: entry.id, sessionId: "chat-1" });

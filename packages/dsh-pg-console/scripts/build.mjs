@@ -59,9 +59,15 @@ const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-
  * the ceiling moved to 96 KiB. The performance panel added its tab, its copy
  * and its stylesheet (every panel's CSS is inlined into the boot bundle), so
  * the temporary ceiling is 112 KiB. The final ceiling is re-pinned in the
+ * creeps in. The session bar and the data tab both added their copy dictionary
+ * entries to every boot (the dictionary is shared by all panels, and splitting
+ * it per chunk would make the translator locale-dependent in a way the host
+ * does not model), and the data tab's stylesheet rides this bundle because
+ * every panel's styles do (the chunk carries code, not a second style
+ * injector). The ceiling covers both; the final value is re-pinned in the
  * wrap-up slice, when every tab's weight is known.
  */
-const CLIENT_MAX_BYTES = 112 * 1024;
+const CLIENT_MAX_BYTES = 120 * 1024;
 
 /**
  * The REPL chunk's name and budget.
@@ -73,12 +79,14 @@ const CLIENT_MAX_BYTES = 112 * 1024;
  */
 const REPL_CHUNK = "client.repl.js";
 /**
- * 64 KiB: the panel now carries cursor continuation, cancel, the ROLLBACK
+ * 64 KiB: the panel carries cursor continuation, cancel, the ROLLBACK
  * affordance, the partial-results block and the SQL session bar (eight GUC
- * rows and their copy). The wrap-up slice re-pins every ceiling against the
- * full tab set; until then this is the measured value plus a small margin.
+ * rows and their copy), and it imports the shared copy dictionary, which grew
+ * when the data tab added its keys even though the data panel itself stays in
+ * its own chunk. The wrap-up slice re-pins every ceiling against the full tab
+ * set; until then this is the measured value plus a small margin.
  */
-const REPL_MAX_BYTES = 64 * 1024;
+const REPL_MAX_BYTES = 72 * 1024;
 
 /** The literal the REPL chunk must carry, and the boot bundle must not. */
 const REPL_MARKER = "data-pgc-sql";
@@ -113,6 +121,20 @@ const PERF_MAX_BYTES = 96 * 1024;
 
 /** The literal the perf chunk must carry, and the boot bundle must not. */
 const PERF_MARKER = "data-pgc-perf";
+
+/**
+ * The data chunk's name and budget.
+ * The grid, the drawer and six viewers are only needed after the data tab is
+ * opened. The ceiling is measured from the shipped artifact with headroom for
+ * a point release; the wrap-up slice re-pins every ceiling against the full
+ * tab set.
+ */
+const DATA_CHUNK = "client.data.js";
+/** 32 KiB: the measured artifact is ~22 KB; the margin covers a viewer tweak, not a new engine. */
+const DATA_MAX_BYTES = 32 * 1024;
+/** The literals the data chunk must carry, and the boot bundle must not. */
+const DATA_MARKER = "data-pgc-grid";
+const DATA_VIEWER_MARKER = "data-pgc-pg-literal";
 
 /**
  * Literals that must survive bundling.
@@ -232,6 +254,9 @@ function assertClientHalf(clientText) {
   if (clientText.includes(PERF_MARKER)) {
     throw new Error("lib/client.js contains the performance panel; that work belongs in its lazy chunk");
   }
+  if (clientText.includes(DATA_MARKER)) {
+    throw new Error("lib/client.js contains the data panel; that work belongs in its lazy chunk");
+  }
 }
 
 /**
@@ -249,6 +274,21 @@ function assertReplChunk(chunkText) {
   const bytes = Buffer.byteLength(chunkText);
   if (bytes > REPL_MAX_BYTES) {
     throw new Error(`lib/${REPL_CHUNK} is ${bytes}B (> ${REPL_MAX_BYTES}B); the REPL chunk blew its budget`);
+  }
+}
+
+/**
+ * Assert the data chunk is the grid plus its viewer registry, and fits its budget.
+ * @param chunkText - built chunk, wrapper included.
+ * @throws when a marker is missing or the chunk is over budget.
+ */
+function assertDataChunk(chunkText) {
+  if (!chunkText.includes(DATA_MARKER) || !chunkText.includes(DATA_VIEWER_MARKER)) {
+    throw new Error(`lib/${DATA_CHUNK} lost the grid or its viewer registry; the fetched chunk would not be the data panel`);
+  }
+  const bytes = Buffer.byteLength(chunkText);
+  if (bytes > DATA_MAX_BYTES) {
+    throw new Error(`lib/${DATA_CHUNK} is ${bytes}B (> ${DATA_MAX_BYTES}B); the data chunk blew its budget`);
   }
 }
 
@@ -362,7 +402,15 @@ async function main(checkOnly) {
   await emit(PERF_CHUNK, perfText);
   assertPerfChunk(perfText);
 
-  const written = ["index.js", "client.js", REPL_CHUNK, EDITOR_CHUNK, PERF_CHUNK];
+  const data = await bundle(join(packageRoot, "src", "client", "data", "chunk.ts"), "cjs", {
+    external: CLIENT_EXTERNALS,
+    minify: true,
+  });
+  const dataText = wrap(manifest.name, data, { chunk: DATA_CHUNK });
+  await emit(DATA_CHUNK, dataText);
+  assertDataChunk(dataText);
+
+  const written = ["index.js", "client.js", REPL_CHUNK, EDITOR_CHUNK, PERF_CHUNK, DATA_CHUNK];
 
   if (checkOnly) {
     const stale = [];

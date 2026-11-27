@@ -82,6 +82,18 @@ export const PERF_CHUNK = "client.perf.js";
 export const PERF_CHUNK_MARKER = "data-pgc-perf";
 
 /**
+ * The data grid's lazy chunk.
+ * The grid, the cell drawer and the type viewers are needed only after the
+ * reader opens the data tab, and the viewer registry is the largest part of
+ * that weight; they ride a chunk for the same reason the REPL and the editor
+ * do. The name must match the artifact `scripts/build.mjs` writes and the
+ * `chunk` field in the ModuleLoader wrapper.
+ */
+export const DATA_CHUNK = "client.data.js";
+/** A literal only the data chunk carries; the build asserts the two bundles stay apart. */
+export const DATA_CHUNK_MARKER = "data-pgc-grid";
+
+/**
  * Why the gateway could not be reached.
  *
  * The three cases are kept apart because they send the reader to different
@@ -665,6 +677,19 @@ export const DEFAULT_CELL_BYTE_LIMIT = 64 * 1024;
  * a page of smaller ones (ticket 08).
  */
 export const DEFAULT_RETENTION_BYTE_LIMIT = 8 * 1024 * 1024;
+
+/**
+ * How many bytes of truncated-cell full values every retained execution may
+ * keep *together*.
+ *
+ * The per-execution budget alone bounds nothing: 32 retained executions at
+ * 8 MiB each is a 256 MiB worst case in the host process, and the data grid
+ * makes long-lived retained executions ordinary. 64 MiB keeps the reference
+ * corpus' 2.4 MB jsonb cells and their neighbours while the oldest executions
+ * lose their full values first — their rows stay readable, only `POST cell`
+ * answers `cell-not-retained`.
+ */
+export const DEFAULT_TOTAL_RETENTION_BYTE_LIMIT = 64 * 1024 * 1024;
 
 /** How long an idle server-side cursor holds its transaction before the gateway closes it. */
 export const DEFAULT_CURSOR_IDLE_TTL_MS = 60_000;

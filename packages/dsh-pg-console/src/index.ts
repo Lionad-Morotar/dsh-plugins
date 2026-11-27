@@ -178,6 +178,10 @@ export function apply(ctx: Context): void {
             const entry = await registry.entryRecord(entryId);
             return entry === undefined ? undefined : { readOnly: entry.readOnly };
           },
+          // The same service that configures pinned sessions hands the data
+          // path the same map, so the grid and the REPL see one role and one
+          // search_path (ticket 11 rev3).
+          sessionDefaults: sessionService,
           connectionTarget: async entryId => {
             const entry = await registry.entryRecord(entryId);
             if (entry === undefined) {
@@ -203,7 +207,7 @@ export function apply(ctx: Context): void {
         registry,
         pools,
         sessions: sqlSessions,
-        sessionDefaults: entryId => sessionService.defaults(entryId),
+        sessionDefaults: entryId => sessionService.resolve(entryId),
         workspaceOf: sessionId => sessionWorkspace(sessionId, sessions, persistence),
         history,
       });

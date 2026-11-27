@@ -1139,6 +1139,7 @@ var DEFAULT_LOCK_TIMEOUT_MS = 5e3;
 var RETAINED_EXECUTIONS = 32;
 var DEFAULT_CELL_BYTE_LIMIT = 64 * 1024;
 var DEFAULT_RETENTION_BYTE_LIMIT = 8 * 1024 * 1024;
+var DEFAULT_TOTAL_RETENTION_BYTE_LIMIT = 64 * 1024 * 1024;
 var DEFAULT_CURSOR_IDLE_TTL_MS = 6e4;
 var RETAINED_RELEASED_IDS = 64;
 var TRUNC_HEAD_CHARS = 2e3;
@@ -1310,6 +1311,7 @@ function poolFingerprint(target, readOnly) {
 }
 function createPoolRegistry(options = {}) {
   const pools = /* @__PURE__ */ new Map();
+  const typesByEntry = /* @__PURE__ */ new Map();
   let driverPromise;
   let loadedDriver;
   const driver = async () => {
@@ -1364,6 +1366,21 @@ function createPoolRegistry(options = {}) {
     if (lease.readOnly) statements.push("SET default_transaction_read_only = on");
     await client.query(statements.join("; "));
   };
+  const learnTypeNames = async (client, entryId) => {
+    if (typesByEntry.has(entryId)) return;
+    try {
+      const answer = await client.query({ text: "SELECT oid, typname FROM pg_type", rowMode: "array" });
+      const names = /* @__PURE__ */ new Map();
+      for (const row of answer.rows ?? []) {
+        const oid = Number(row[0]);
+        const name2 = row[1];
+        if (Number.isFinite(oid) && typeof name2 === "string" && name2 !== "") names.set(oid, name2);
+      }
+      typesByEntry.set(entryId, names);
+    } catch {
+      typesByEntry.set(entryId, /* @__PURE__ */ new Map());
+    }
+  };
   return {
     async acquire(lease) {
       const fingerprint2 = poolFingerprint(lease.target, lease.readOnly);
@@ -1373,6 +1390,7 @@ function createPoolRegistry(options = {}) {
         pools.delete(lease.entryId);
         await record.pool.end().catch(() => void 0);
         record = void 0;
+        typesByEntry.delete(lease.entryId);
       }
       if (record === void 0) {
         record = await create(lease);
@@ -1387,6 +1405,7 @@ function createPoolRegistry(options = {}) {
       }
       try {
         await prepareConnection(client, lease);
+        await learnTypeNames(client, lease.entryId);
       } catch (error) {
         client.release(true);
         throw error;
@@ -1430,6 +1449,7 @@ function createPoolRegistry(options = {}) {
       const record = pools.get(entryId);
       if (record === void 0) return;
       pools.delete(entryId);
+      typesByEntry.delete(entryId);
       await record.pool.end().catch(() => void 0);
     },
     stats(entryId) {
@@ -1442,12 +1462,18 @@ function createPoolRegistry(options = {}) {
         waiting: record.pool.waitingCount ?? 0
       };
     },
-    typeNames() {
-      return createTypeNames(loadedDriver?.types?.builtins);
+    typeNames(entryId) {
+      const names = new Map(createTypeNames(loadedDriver?.types?.builtins));
+      const learned = entryId === void 0 ? void 0 : typesByEntry.get(entryId);
+      if (learned !== void 0) {
+        for (const [oid, name2] of learned) names.set(oid, name2);
+      }
+      return names;
     },
     async closeAll() {
       const records = [...pools.values()];
       pools.clear();
+      typesByEntry.clear();
       await Promise.all(records.map((record) => record.pool.end().catch(() => void 0)));
     }
   };
@@ -1779,10 +1805,12 @@ function createExecutionService(options) {
   const cursorLoader = deps.cursorLoader ?? loadCursorModule;
   const cursorIdleTtlMs = deps.cursorIdleTtlMs ?? DEFAULT_CURSOR_IDLE_TTL_MS;
   const retentionByteLimit = deps.retentionByteLimit ?? DEFAULT_RETENTION_BYTE_LIMIT;
+  const totalRetentionByteLimit = deps.totalRetentionByteLimit ?? DEFAULT_TOTAL_RETENTION_BYTE_LIMIT;
   const defaultCellByteLimit = deps.cellByteLimit ?? DEFAULT_CELL_BYTE_LIMIT;
   const executions = /* @__PURE__ */ new Map();
   const releasedIds = /* @__PURE__ */ new Set();
   const cursorIdsBySession = /* @__PURE__ */ new Map();
+  let totalRetainedBytes = 0;
   const rememberReleased = (executionId) => {
     releasedIds.add(executionId);
     while (releasedIds.size > RETAINED_RELEASED_IDS) {
@@ -1798,21 +1826,41 @@ function createExecutionService(options) {
     if ("ok" in target) return target;
     return { entryId, target, readOnly: entry.readOnly };
   };
+  const defaultsFailure = (entryId, failed, message) => gatewayError("defaults-apply-failed", failed?.message ?? message ?? "the saved session defaults could not be applied", {
+    entryId,
+    guc: failed?.name ?? "session-config",
+    ...failed?.sqlState === void 0 ? {} : { sqlState: failed.sqlState }
+  });
+  const clearRetained = (record) => {
+    totalRetainedBytes = Math.max(0, totalRetainedBytes - record.retainedBytes);
+    record.retainedBytes = 0;
+    record.fullCells.clear();
+  };
+  const evictRetainedValues = (current, needed) => {
+    const candidates = [...executions.values()].filter((record) => record !== current && record.state !== "running" && record.retainedBytes > 0).sort((left, right) => left.createdAt - right.createdAt);
+    for (const record of candidates) {
+      if (totalRetainedBytes + needed <= totalRetentionByteLimit) return;
+      clearRetained(record);
+    }
+  };
   const sinkFor = (record, resultIndex, cellByteLimit, retainValues = true) => ({
     cellByteLimit,
     truncatedCells: 0,
     retain: (row, column, value, retainBytes) => {
       if (!retainValues) return;
       if (record.retainedBytes + retainBytes > retentionByteLimit) return;
+      if (totalRetainedBytes + retainBytes > totalRetentionByteLimit) evictRetainedValues(record, retainBytes);
+      if (totalRetainedBytes + retainBytes > totalRetentionByteLimit) return;
       record.fullCells.set(`${String(resultIndex)}:${String(row)}:${String(column)}`, value);
       record.retainedBytes += retainBytes;
+      totalRetainedBytes += retainBytes;
     }
   });
   const nextPage = async (cursor, rowLimit, record, resultIndex, cellByteLimit, retainValues = true) => {
     const page = await readPage(cursor, rowLimit);
     const hasMore = cursor.state !== "done";
     const sink = sinkFor(record, resultIndex, cellByteLimit, retainValues);
-    const set = toResultSet(page.result, page.rows, rowLimit, hasMore, pools.typeNames(), sink);
+    const set = toResultSet(page.result, page.rows, rowLimit, hasMore, pools.typeNames(record.entryId), sink);
     return { set, hasMore, truncatedCells: sink.truncatedCells };
   };
   const openCursor = async (client, request) => {
@@ -1907,7 +1955,7 @@ function createExecutionService(options) {
       return { ok: false, results: [], partial, error };
     }
   };
-  const simpleResults = (record, raw, rowLimit, cellByteLimit) => raw.map((result, index) => toResultSet(result, result.rows ?? [], rowLimit, false, pools.typeNames(), sinkFor(record, index, cellByteLimit)));
+  const simpleResults = (record, raw, rowLimit, cellByteLimit) => raw.map((result, index) => toResultSet(result, result.rows ?? [], rowLimit, false, pools.typeNames(record.entryId), sinkFor(record, index, cellByteLimit)));
   const cellLimitOf = (request) => request.options?.cellByteLimit ?? defaultCellByteLimit;
   const fallbackToSimple = async (client, request, record, rowLimit, notices) => {
     notices.push({ severity: "NOTICE", message: "the statement contains multiple commands; re-ran it on the simple protocol" });
@@ -2084,8 +2132,7 @@ function createExecutionService(options) {
     await cursor.restoreBudgets?.();
     if (options2.keepResults !== true) {
       record.results = [];
-      record.fullCells.clear();
-      record.retainedBytes = 0;
+      clearRetained(record);
     }
   };
   const disposeCursor = async (record, options2) => {
@@ -2128,6 +2175,10 @@ function createExecutionService(options) {
   };
   const forget = async (record, options2) => {
     await disposeCursor(record, options2);
+    if (options2.keepResults !== true) {
+      record.results = [];
+      clearRetained(record);
+    }
     if (record.state === "running") record.releaseRequested = true;
     record.state = "released";
     executions.delete(record.executionId);
@@ -2198,6 +2249,19 @@ function createExecutionService(options) {
         } catch (error) {
           if (error instanceof PoolError) return { ok: false, body: gatewayError(error.code, error.message) };
           return { ok: false, body: toDomainError(error) };
+        }
+        try {
+          const defaults = await deps.sessionDefaults?.resolve(request.entryId);
+          if (defaults !== void 0 && Object.keys(defaults).length > 0) {
+            const outcome = await deps.sessionDefaults?.apply(client, defaults);
+            if (outcome?.failedGuc !== void 0) {
+              client.release(true);
+              return { ok: false, body: defaultsFailure(request.entryId, outcome.failedGuc) };
+            }
+          }
+        } catch (error) {
+          client.release(true);
+          return { ok: false, body: defaultsFailure(request.entryId, void 0, error instanceof Error ? error.message : String(error)) };
         }
       } else {
         const explicit = request.sqlSessionId === void 0 ? void 0 : sessions.byId(request.sqlSessionId);
@@ -2490,6 +2554,13 @@ function createHistoryRecorder(deps) {
 }
 
 // src/host/guc.ts
+function resolveDefaults(entrySearchPath, record) {
+  const gucs = { ...record?.gucs ?? {} };
+  if (gucs["search_path"] === void 0 && entrySearchPath !== void 0 && entrySearchPath.trim() !== "") {
+    gucs["search_path"] = entrySearchPath;
+  }
+  return gucs;
+}
 function isSessionGucName(name2) {
   return SESSION_GUC_WHITELIST.includes(name2);
 }
@@ -4080,6 +4151,12 @@ function createSqlSessionRegistry(options) {
       await closeRecord(record);
       return true;
     },
+    discard(sqlSessionId) {
+      const record = byId.get(sqlSessionId);
+      if (record === void 0) return;
+      forget(record);
+      record.client.release(true);
+    },
     async closeForEntry(entryId) {
       const records = [...byId.values()].filter((record) => record.entryId === entryId);
       await Promise.all(records.map((record) => closeRecord(record)));
@@ -4130,22 +4207,23 @@ function createSessionService(deps) {
     if ("ok" in target) return target;
     return { entryId, target, readOnly: entry.readOnly };
   };
-  const defaultsFor = async (entry) => {
-    const record = await store.loadSessionConfig(entry.id);
-    const gucs = { ...record?.gucs ?? {} };
-    if (gucs.search_path === void 0 && entry.searchPath !== void 0) {
-      gucs.search_path = entry.searchPath;
-    }
-    return gucs;
-  };
+  const defaultsFor = async (entry) => resolveDefaults(entry.searchPath, await store.loadSessionConfig(entry.id));
   const baselineOf = (name2) => {
     if (name2 === "statement_timeout") return String(DEFAULT_STATEMENT_TIMEOUT_MS);
     if (name2 === "lock_timeout") return String(DEFAULT_LOCK_TIMEOUT_MS);
     return void 0;
   };
   const resetRemoved = async (record, defaults) => {
-    for (const name2 of SESSION_GUC_WHITELIST) {
-      if (record.appliedGucs[name2] === void 0 || defaults[name2] !== void 0) continue;
+    const owned = SESSION_GUC_WHITELIST.filter((name2) => record.appliedGucs[name2] !== void 0 && defaults[name2] === void 0);
+    if (owned.length === 0) return void 0;
+    let current;
+    try {
+      current = await readEffectiveGucs(record.client);
+    } catch {
+      return void 0;
+    }
+    for (const name2 of owned) {
+      if (current[name2] !== record.appliedGucs[name2]) continue;
       try {
         if (name2 === "role") {
           await record.client.query("RESET ROLE");
@@ -4198,9 +4276,12 @@ function createSessionService(deps) {
   };
   return {
     openFor,
-    async defaults(entryId) {
+    async resolve(entryId) {
       const entry = await registry.entryRecord(entryId);
-      return entry === void 0 ? {} : defaultsFor(entry);
+      return entry === void 0 ? {} : await defaultsFor(entry);
+    },
+    apply(client, defaults) {
+      return applySessionDefaults(client, defaults);
     },
     async open(request) {
       const lease = await leaseOf(request.entryId);
@@ -4812,6 +4893,10 @@ function apply(ctx) {
             const entry = await registry.entryRecord(entryId);
             return entry === void 0 ? void 0 : { readOnly: entry.readOnly };
           },
+          // The same service that configures pinned sessions hands the data
+          // path the same map, so the grid and the REPL see one role and one
+          // search_path (ticket 11 rev3).
+          sessionDefaults: sessionService,
           connectionTarget: async (entryId) => {
             const entry = await registry.entryRecord(entryId);
             if (entry === void 0) {
@@ -4836,7 +4921,7 @@ function apply(ctx) {
         registry,
         pools,
         sessions: sqlSessions,
-        sessionDefaults: (entryId) => sessionService.defaults(entryId),
+        sessionDefaults: (entryId) => sessionService.resolve(entryId),
         workspaceOf: (sessionId) => sessionWorkspace(sessionId, sessions, persistence),
         history
       });

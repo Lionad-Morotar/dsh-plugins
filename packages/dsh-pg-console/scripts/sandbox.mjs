@@ -79,11 +79,18 @@ create sequence sandbox_seq as bigint start with 5 increment by 2;
 create type sandbox_mood as enum ('calm', 'busy');
 create type sandbox_pair as (x integer, y integer);
 
--- The session-default suite needs a second schema for the two search_path
--- values and a role that the login role is a member of (the sandbox user is
--- the cluster superuser, so pg_has_role answers true for any existing role).
-create schema drizzle;
+-- The session-default suites need a second schema for the two search_path
+-- values and roles that the login role is a member of (the sandbox user is the
+-- cluster superuser, so pg_has_role answers true for any existing role).
+-- seed_items is the unqualified table a configured search_path resolves;
+-- sandbox_limited is the restricted identity the SET ROLE leg uses.
+create schema if not exists drizzle;
 create table drizzle.marker (id integer primary key);
+create table drizzle.seed_items (
+  id integer primary key,
+  label text not null
+);
+insert into drizzle.seed_items (id, label) values (1, 'alpha'), (2, 'beta');
 create role sandbox_role;
 
 -- The performance suite needs real statistics and a login that cannot read
@@ -118,6 +125,9 @@ select count(*) from perf_fixture;
 select count(*) from perf_fixture where flag;
 select count(*) from perf_fixture where flag;
 select count(*) from perf_fixture where flag;
+create role sandbox_limited nologin;
+grant usage on schema public, drizzle to sandbox_limited;
+grant select on all tables in schema public, drizzle to sandbox_limited;
 `;
 
 function docker(args, options = {}) {

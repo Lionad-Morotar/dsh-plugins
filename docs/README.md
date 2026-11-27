@@ -49,6 +49,7 @@
 | [evidence/261127/pg-console-s5-evidence/README.md](./evidence/261127/pg-console-s5-evidence/README.md) | PG 控制台多语句 / 游标 / 取消 / 大 cell：500 行分页续取、2.4 MB cell 截断、CancelRequest、T/E 态 25P02 与回滚、失败前部分结果 |
 | [evidence/261127/pg-console-s6-evidence/README.md](./evidence/261127/pg-console-s6-evidence/README.md) | PG 控制台 SQL 会话与配置面板：8 项白名单默认、set_config/SET ROLE 两个 search_path 值、fail-closed、六形守卫、I/T/E 状态与连接池卫生 |
 | [evidence/261127/pg-console-s12-evidence/README.md](./evidence/261127/pg-console-s12-evidence/README.md) | PG 控制台性能与执行计划：pg_stat_statements 宽表与服务端排序、treemap 节点与面积按时间/成本缩放、悬停乘循环数、受限角色 text-restricted、ANALYZE 回滚与 GUC 拷贝 |
+| [evidence/261127/pg-console-s9-evidence/README.md](./evidence/261127/pg-console-s9-evidence/README.md) | PG 控制台数据网格：26 列宽表 sticky 横滚、空态 10 列、vector(1024)/bytea/text[]/enum/jsonb 查看器抽屉、截断 cell 取全值、data-read 分页；沙箱会话默认一致性 |
 
 ### 评审与思考
 

@@ -38,14 +38,14 @@ import {
   DEFAULT_STATEMENT_TIMEOUT_MS,
   SESSION_GUC_WHITELIST,
 } from "../shared.ts";
-import { applySessionDefaults, readEffectiveGucs, validateGucs } from "./guc.ts";
+import { applySessionDefaults, readEffectiveGucs, resolveDefaults, validateGucs, type SessionDefaultsSeam } from "./guc.ts";
 import { PoolError, type PoolClientFace, type PoolLease, type PoolRegistry } from "./pool.ts";
 import type { RegistryService } from "./registry.ts";
 import type { SqlSessionRecord, SqlSessionRegistry } from "./session.ts";
 import type { EntryRecord, RegistryStore } from "./storage.ts";
 
 /** The five endpoints plus the engine's session opener. */
-export interface SessionService {
+export interface SessionService extends SessionDefaultsSeam {
   /**
    * Reuse or pin the session for (entry, DSH session), applying the saved
    * defaults when the session is new. Returns the record; the caller checks
@@ -57,14 +57,6 @@ export interface SessionService {
   close(sqlSessionId: string): Promise<SqlSessionCloseResponse>;
   readConfig(entryId: string): Promise<SessionConfigResponse | DomainErrorResponse>;
   saveConfig(entryId: string, gucs: GucMap): Promise<SessionConfigSaveResponse | DomainErrorResponse>;
-  /**
-   * The sparse defaults that apply to one entry right now.
-   *
-   * Read-only and side-effect free: the explain envelope copies these onto its
-   * dedicated connection when there is no live session to read effective values
-   * from. An unknown entry answers `{}` rather than throwing.
-   */
-  defaults(entryId: string): Promise<GucMap>;
 }
 
 /** What the service needs from the host half. */
@@ -124,14 +116,7 @@ export function createSessionService(deps: SessionServiceDeps): SessionService {
   };
 
   /** The sparse defaults that apply to one entry right now. */
-  const defaultsFor = async (entry: EntryRecord): Promise<GucMap> => {
-    const record = await store.loadSessionConfig(entry.id);
-    const gucs: Record<string, string> = { ...(record?.gucs ?? {}) };
-    if (gucs.search_path === undefined && entry.searchPath !== undefined) {
-      gucs.search_path = entry.searchPath;
-    }
-    return gucs;
-  };
+  const defaultsFor = async (entry: EntryRecord): Promise<GucMap> => resolveDefaults(entry.searchPath, await store.loadSessionConfig(entry.id));
 
   /** The connection baseline a cleared timeout default returns to. */
   const baselineOf = (name: string): string | undefined => {
@@ -146,15 +131,26 @@ export function createSessionService(deps: SessionServiceDeps): SessionService {
    * A save replaces the whole map, so a name that disappeared (the reader
    * cleared that row) must stop affecting the live session; leaving it would
    * make the panel say "cleared" while the connection still runs with it. Only
-   * names in `appliedGucs` are touched: a reader's own console `SET` is runtime
-   * state the panel must never silently undo. Timeouts return to the connection
-   * baseline rather than the server default, because the baseline is the host's
-   * guardrail (ticket 08); `role` gets its own statement since it is not a
-   * run-time parameter.
+   * a name that is both in `appliedGucs` and still holding the value this
+   * gateway wrote is undone: once the reader has `SET` it themselves, the value
+   * is their runtime state and the panel must not silently undo it. Timeouts
+   * return to the connection baseline rather than the server default, because
+   * the baseline is the host's guardrail (ticket 08); `role` gets its own
+   * statement since it is not a run-time parameter.
    */
   const resetRemoved = async (record: SqlSessionRecord, defaults: GucMap): Promise<FailedGucWire | undefined> => {
-    for (const name of SESSION_GUC_WHITELIST) {
-      if (record.appliedGucs[name] === undefined || defaults[name] !== undefined) continue;
+    const owned = SESSION_GUC_WHITELIST.filter(name => record.appliedGucs[name] !== undefined && defaults[name] === undefined);
+    if (owned.length === 0) return undefined;
+    // The live values are the only way to tell "still the panel's" from "the
+    // reader changed it"; without them nothing is undone rather than guessing.
+    let current: Record<string, string>;
+    try {
+      current = await readEffectiveGucs(record.client);
+    } catch {
+      return undefined;
+    }
+    for (const name of owned) {
+      if (current[name] !== record.appliedGucs[name]) continue;
       try {
         if (name === "role") {
           await record.client.query("RESET ROLE");
@@ -228,9 +224,13 @@ export function createSessionService(deps: SessionServiceDeps): SessionService {
   return {
     openFor,
 
-    async defaults(entryId) {
+    async resolve(entryId) {
       const entry = await registry.entryRecord(entryId);
-      return entry === undefined ? {} : defaultsFor(entry);
+      return entry === undefined ? {} : await defaultsFor(entry);
+    },
+
+    apply(client, defaults) {
+      return applySessionDefaults(client, defaults);
     },
 
     async open(request) {

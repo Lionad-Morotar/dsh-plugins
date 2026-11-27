@@ -116,6 +116,18 @@ describe("the committed build products", () => {
     expect(chunk).toContain('chunk: "client.repl.js"');
   });
 
+  it("ships the data grid as its own lazy chunk with its viewer registry", () => {
+    // The grid and six viewers are only needed after a click. The marker proves
+    // the panel stayed out of the boot bundle; the PG literal marker proves the
+    // registry came along with the chunk rather than being dropped.
+    const entry = product("lib/client.js");
+    const chunk = product("lib/client.data.js");
+    expect(entry).not.toContain("data-pgc-grid");
+    expect(chunk).toContain("data-pgc-grid");
+    expect(chunk).toContain("data-pgc-pg-literal");
+    expect(chunk).toContain('chunk: "client.data.js"');
+  });
+
   it("ships the editor as its own lazy chunk with CodeMirror inside it", () => {
     // The editor is the heaviest dependency in the package; putting it on the
     // boot path would cost every reader who never opens the tab. The marker

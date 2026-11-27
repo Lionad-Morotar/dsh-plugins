@@ -22,6 +22,48 @@
 import { SESSION_GUC_WHITELIST, type FailedGucWire, type GucMap, type SessionGucName } from "../shared.ts";
 import type { PoolClientFace } from "./pool.ts";
 
+/**
+ * What the execution engine needs from the session service on stateless reads.
+ *
+ * The service is the only owner of the stored defaults, and this seam is how a
+ * data-grid read asks for them without importing the service (or a second
+ * resolution rule). Both calls are the ones the pinned path uses.
+ */
+export interface SessionDefaultsSeam {
+  /**
+   * The sparse defaults in effect for one entry right now.
+   * @param entryId - the connection entry.
+   * @returns name → value; empty when the entry configures none.
+   */
+  resolve(entryId: string): Promise<GucMap>;
+  /**
+   * Apply one map to a pooled connection.
+   * @param client - the connection the read will run on.
+   * @param defaults - the map from {@link SessionDefaultsSeam.resolve}.
+   * @returns what was applied, and the setting that refused when one did.
+   */
+  apply(client: PoolClientFace, defaults: GucMap): Promise<GucApplyOutcome>;
+}
+
+/**
+ * The sparse defaults one entry's stored record and field add up to.
+ *
+ * Ticket 09's precedence: the panel-managed `search_path` wins over the
+ * entry's own `searchPath` field, which predates the panel. A name the record
+ * does not carry is simply absent, so the server default (or the connection
+ * baseline the pool installs) governs it.
+ * @param entrySearchPath - the entry's own `searchPath` field, when it has one.
+ * @param record - the stored session config, when one exists.
+ * @returns the effective map.
+ */
+export function resolveDefaults(entrySearchPath: string | undefined, record: { readonly gucs: Readonly<Record<string, string>> } | undefined): GucMap {
+  const gucs: Record<string, string> = { ...(record?.gucs ?? {}) };
+  if (gucs["search_path"] === undefined && entrySearchPath !== undefined && entrySearchPath.trim() !== "") {
+    gucs["search_path"] = entrySearchPath;
+  }
+  return gucs;
+}
+
 /** The catalog facts one GUC's validation needs. */
 export interface GucSetting {
   readonly name: string;
