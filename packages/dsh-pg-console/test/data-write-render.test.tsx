@@ -304,6 +304,34 @@ describe("write affordances: staging", () => {
     expect(button("data-submit").disabled).toBe(true);
   });
 
+  it("blocks a draft that references another draft and hides its SQL preview", async () => {
+    // A self-referencing FK is the simplest corpus for the cross-staged rule:
+    // the second draft's FK column carries the first draft's identity value.
+    const selfRef: WriteCatalogResponse["catalog"] = {
+      ...catalog,
+      foreignKeys: [{ name: "todos_parent_fk", columns: ["title"], refSchema: "public", refTable: "todos", refColumns: ["id"] }],
+    };
+    await mount({ table: selfRef });
+    await click("data-edit-toggle");
+    await click("data-add-row");
+    setControl("[data-pgc-draft-field='id']", "99999999-9999-9999-9999-999999999999");
+    setControl("[data-pgc-draft-field='title']", "parent");
+    await click("data-draft-save");
+    await click("data-add-row");
+    setControl("[data-pgc-draft-field='title']", "99999999-9999-9999-9999-999999999999");
+    setControl("[data-pgc-draft-field='qty']", "1");
+    await click("data-draft-save");
+    await click("data-review");
+
+    const crossStaged = container.querySelector("[data-pgc-problem]");
+    expect(crossStaged?.textContent).toContain("跨暂存行");
+    expect(container.querySelector("[data-pgc-submit-blocked]")).not.toBeNull();
+    expect(button("data-submit").disabled).toBe(true);
+    // The blocked intent shows the reason instead of a statement preview.
+    const blocked = container.querySelector("[data-pgc-intent-blocked]");
+    expect(blocked?.querySelector("[data-pgc-intent-sql]")).toBeNull();
+  });
+
   it("fills the required field and enables submit", async () => {
     await mount();
     await click("data-edit-toggle");

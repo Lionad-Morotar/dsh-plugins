@@ -844,6 +844,13 @@ function collectNotices(client: PoolClientFace): { readonly notices: NoticeWire[
   };
 }
 
+/** Read one server setting's current value off a client (array rows). */
+async function showSetting(client: PoolClientFace, name: string): Promise<string | undefined> {
+  const result = (await client.query({ text: `SHOW ${name}`, rowMode: "array" })) as { readonly rows?: readonly unknown[] };
+  const row = result.rows?.[0];
+  return Array.isArray(row) && typeof row[0] === "string" ? row[0] : undefined;
+}
+
 /** Bounded COMMIT/ROLLBACK, the way a dead socket needs. */
 async function settle(client: PoolClientFace, sql: "COMMIT" | "ROLLBACK"): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1002,6 +1009,26 @@ export function createWriteService(options: WriteServiceOptions): WriteService {
         }
         return { ok: false, body: failureOf(error, { repository: "unchanged", executionId: request.executionId }) };
       }
+      // The pin can predate a readOnly flip on the entry. The GUC is the layer
+      // that makes the database refuse the write, and it was applied when the
+      // connection was checked out; a pin from the writable pool would carry
+      // `off`. Re-pin through the readOnly pool before doing anything else, so
+      // an entry edited to read-only cannot be written through an old session.
+      if (lease.readOnly) {
+        const pinned = await showSetting(session.client, "default_transaction_read_only").catch(() => undefined);
+        if (pinned !== "on") {
+          try {
+            await sessions.close(session.sqlSessionId);
+            session = await deps.openSession(lease, request.sessionId);
+          } catch (error) {
+            if (error instanceof PoolError) {
+              return { ok: false, body: failureOf(gatewayError(error.code, error.message), { repository: "unchanged", executionId: request.executionId }) };
+            }
+            return { ok: false, body: failureOf(error, { repository: "unchanged", executionId: request.executionId }) };
+          }
+        }
+      }
+
       if (session.degraded !== undefined) {
         const failed = session.degraded.failedGuc;
         return {
@@ -1047,6 +1074,8 @@ export function createWriteService(options: WriteServiceOptions): WriteService {
       let statementCount = 0;
       let batchSql = "";
       let historyId: string | undefined;
+      /** A session whose connection died is forgotten, not touched again. */
+      let sessionDiscarded = false;
       const record: RunningWrite = { executionId: request.executionId, lease, client, cancelRequested: false };
       running.set(request.executionId, record);
 
@@ -1143,6 +1172,13 @@ export function createWriteService(options: WriteServiceOptions): WriteService {
           failedIndex = error instanceof WriteConflictError ? error.intentIndex : current?.intentIndex;
           const sqlState = sqlStateOf(error);
           rollbackConfirmed = connectionLost(sqlState) ? false : await settle(client, "ROLLBACK");
+          if (!rollbackConfirmed) {
+            // The connection's transaction state is unknown: keeping it pinned
+            // would hand the next write a dead socket. Forget the session and
+            // destroy its client; the answer still says repository unknown.
+            sessions.discard(session.sqlSessionId);
+            sessionDiscarded = true;
+          }
         } finally {
           session.gatewayTransaction = false;
         }
@@ -1227,10 +1263,12 @@ export function createWriteService(options: WriteServiceOptions): WriteService {
         };
       } finally {
         stop();
-        session.busy = false;
-        sessions.touch(session);
         running.delete(request.executionId);
         rememberSettled(request.executionId);
+        session.busy = false;
+        // A discarded session was forgotten by the registry; touching it would
+        // schedule an idle timer on a record nothing can reach again.
+        if (!sessionDiscarded) sessions.touch(session);
       }
     },
 

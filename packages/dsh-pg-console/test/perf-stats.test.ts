@@ -104,7 +104,9 @@ describe("GET perf-stats", () => {
     const { service, client } = serviceFor(() => ({ rows: [ROW] }));
     await service.perfStats({ entryId: "entry-1", sort: "rows", order: "asc", limit: 25 });
     const statsQuery = client.queries.find(query => query.text.includes("from pg_stat_statements"));
-    expect(statsQuery?.text).toContain("order by rows asc nulls last");
+    // The text cast in the select list must not capture the sort: `rows` is
+    // bigint, and a lexicographic sort would put 14 before 2.
+    expect(statsQuery?.text).toContain("order by pg_stat_statements.rows asc nulls last");
     expect(statsQuery?.values).toEqual([25]);
   });
 

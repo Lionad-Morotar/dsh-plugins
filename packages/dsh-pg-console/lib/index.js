@@ -2749,8 +2749,8 @@ function collectNotices2(client) {
 var PERF_ORDER_BY = {
   total_exec_time: "total_exec_time",
   mean_exec_time: "mean_exec_time",
-  calls: "calls",
-  rows: "rows"
+  calls: "pg_stat_statements.calls",
+  rows: "pg_stat_statements.rows"
 };
 function isPerfSortColumn(value) {
   return PERF_SORT_COLUMNS.includes(value);
@@ -3970,6 +3970,11 @@ function collectNotices3(client) {
     }
   };
 }
+async function showSetting(client, name2) {
+  const result = await client.query({ text: `SHOW ${name2}`, rowMode: "array" });
+  const row = result.rows?.[0];
+  return Array.isArray(row) && typeof row[0] === "string" ? row[0] : void 0;
+}
 async function settle(client, sql) {
   let timer;
   const deadline = new Promise((resolve) => {
@@ -4092,6 +4097,20 @@ function createWriteService(options) {
         }
         return { ok: false, body: failureOf(error, { repository: "unchanged", executionId: request.executionId }) };
       }
+      if (lease.readOnly) {
+        const pinned = await showSetting(session.client, "default_transaction_read_only").catch(() => void 0);
+        if (pinned !== "on") {
+          try {
+            await sessions.close(session.sqlSessionId);
+            session = await deps.openSession(lease, request.sessionId);
+          } catch (error) {
+            if (error instanceof PoolError) {
+              return { ok: false, body: failureOf(gatewayError2(error.code, error.message), { repository: "unchanged", executionId: request.executionId }) };
+            }
+            return { ok: false, body: failureOf(error, { repository: "unchanged", executionId: request.executionId }) };
+          }
+        }
+      }
       if (session.degraded !== void 0) {
         const failed = session.degraded.failedGuc;
         return {
@@ -4132,6 +4151,7 @@ function createWriteService(options) {
       let statementCount = 0;
       let batchSql = "";
       let historyId;
+      let sessionDiscarded = false;
       const record = { executionId: request.executionId, lease, client, cancelRequested: false };
       running.set(request.executionId, record);
       try {
@@ -4214,6 +4234,10 @@ function createWriteService(options) {
           failedIndex = error instanceof WriteConflictError ? error.intentIndex : current?.intentIndex;
           const sqlState2 = sqlStateOf5(error);
           rollbackConfirmed = connectionLost(sqlState2) ? false : await settle(client, "ROLLBACK");
+          if (!rollbackConfirmed) {
+            sessions.discard(session.sqlSessionId);
+            sessionDiscarded = true;
+          }
         } finally {
           session.gatewayTransaction = false;
         }
@@ -4290,10 +4314,10 @@ function createWriteService(options) {
         };
       } finally {
         stop();
-        session.busy = false;
-        sessions.touch(session);
         running.delete(request.executionId);
         rememberSettled(request.executionId);
+        session.busy = false;
+        if (!sessionDiscarded) sessions.touch(session);
       }
     },
     async cancel(request) {

@@ -60,6 +60,8 @@ interface HarnessOptions {
   readonly onQuery?: (text: string, values: readonly unknown[] | undefined) => void;
   /** Make BEGIN fail, the way an already-open transaction would. */
   readonly failBegin?: boolean;
+  /** What `SHOW default_transaction_read_only` answers on the pinned client. */
+  readonly pinnedReadOnly?: "on" | "off";
 }
 
 interface FakeClient extends PoolClientFace {
@@ -103,6 +105,11 @@ function makeHarness(options: HarnessOptions = {}): Harness {
         return { command: text, rowCount: null, rows: [] };
       }
       if (text.startsWith("SELECT set_config(")) return { command: "SELECT", rowCount: 1, rows: [[]] };
+      if (text.startsWith("SHOW ")) {
+        const name = text.slice(5).trim();
+        const value = name === "default_transaction_read_only" ? (options.pinnedReadOnly ?? "on") : "5s";
+        return { command: "SHOW", rowCount: 1, rows: [[value]] };
+      }
       if (text.startsWith("select c.oid::text as oid")) {
         const [schema, table] = [String(values?.[0]), String(values?.[1])];
         const facts = tables[`${schema}.${table}`];
@@ -193,7 +200,8 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     typeNames: () => new Map(),
     closeAll: async () => undefined,
   };
-  const sessions = createSqlSessionRegistry({ pools, newId: () => "sql-1" });
+  let sessionSequence = 0;
+  const sessions = createSqlSessionRegistry({ pools, newId: () => `sql-${String((sessionSequence += 1))}` });
   const recorder: HistoryRecorderFace = {
     read: async () => [],
     record: async input => {
@@ -371,6 +379,9 @@ describe("write service: failures", () => {
     expect(failure.error).toMatchObject({ kind: "pg", sqlState: "08006" });
     expect(failure.repository).toBe("unknown");
     expect(harness.client.sent.some(entry => entry.text === "ROLLBACK")).toBe(false);
+    // The dead pin is forgotten, not handed to the next write.
+    expect(harness.sessions.size()).toBe(0);
+    expect(harness.sessions.byId("sql-1")).toBeUndefined();
   });
 
   it("maps a read-only transaction refusal (25006) through the pg envelope", async () => {
@@ -381,6 +392,21 @@ describe("write service: failures", () => {
     const failure = failureOf((await harness.service.write(request())).body);
     expect(failure.error).toMatchObject({ kind: "pg", sqlState: "25006" });
     expect(failure.repository).toBe("unchanged");
+    // The pin already had the GUC on; no re-pin was needed.
+    expect(harness.acquires.count).toBe(1);
+  });
+
+  it("re-pins through the read-only pool when the pin predates the readOnly flag", async () => {
+    const harness = makeHarness({
+      readOnly: true,
+      pinnedReadOnly: "off",
+      statements: () => Object.assign(new Error("cannot execute INSERT in a read-only transaction"), { code: "25006" }),
+    });
+    const failure = failureOf((await harness.service.write(request())).body);
+    expect(failure.error).toMatchObject({ kind: "pg", sqlState: "25006" });
+    // One acquire for the stale pin, one for the read-only re-pin.
+    expect(harness.acquires.count).toBe(2);
+    expect(failure.session?.sqlSessionId).toBe("sql-2");
   });
 
   it("refuses an invalid batch before BEGIN and still records the audit entry", async () => {
