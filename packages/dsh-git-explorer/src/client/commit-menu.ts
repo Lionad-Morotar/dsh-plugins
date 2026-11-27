@@ -111,16 +111,25 @@ export interface CommitMenuTarget {
  */
 export type CommitMenuGroup = "create" | "checkout" | "replay" | "integrate" | "reset" | "ref" | "copy";
 
-/** One row of the menu, before a renderer sees it. */
-export interface CommitMenuEntry {
+/**
+ * One row of a row menu, before a renderer sees it.
+ *
+ * The renderer is shared by the commit, ref and file rows, so the group is a
+ * plain string here: each builder owns its own section vocabulary and only the
+ * renderer treats the value as opaque.
+ */
+export interface MenuEntry<Group extends string = string> {
   readonly id: string;
   /** Already translated; the menu paints what it is given. */
   readonly label: string;
-  readonly group: CommitMenuGroup;
+  readonly group: Group;
   readonly disabled?: boolean;
   /** Why the row cannot run; only meaningful when disabled. */
   readonly reason?: string;
 }
+
+/** One row of the history row's menu, with its section vocabulary pinned. */
+export type CommitMenuEntry = MenuEntry<CommitMenuGroup>;
 
 /** What the caller knows about the host when the menu is built. */
 export interface CommitMenuOptions {

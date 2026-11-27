@@ -46,6 +46,7 @@ import {
 } from "react";
 
 import { pageRowCount } from "../cursor.ts";
+import { fileMenuKey, type FileMenuAnchor } from "../file-menu.ts";
 import { ensureStyles } from "./styles.ts";
 import type { CompareRuntime } from "./runtime.ts";
 import type { CompareTab, CompareViewMemory } from "./view-memory.ts";
@@ -129,6 +130,14 @@ export interface CompareSurfaceProps {
   readonly onOpenInGit: (hash: string) => void;
   /** Open one path in the file panel; absent when the host publishes no workbench. */
   readonly onOpenInFiles?: (path: string) => void;
+  /**
+   * Open the file row's context menu.
+   *
+   * The panel owns the menu, the clipboard and the composer. The surface only
+   * reports which row the gesture named, so the file menu stays one
+   * implementation across the workspace and comparison rows.
+   */
+  readonly onFileMenu?: (path: string, anchor: FileMenuAnchor, trigger: HTMLElement) => void;
   /** Leave compare mode. */
   readonly onExit: () => void;
 }
@@ -399,6 +408,8 @@ interface FileRowProps {
   readonly onKey: (event: KeyboardEvent<HTMLElement>, path: string) => void;
   /** Absent when the host publishes no workbench to switch to. */
   readonly onOpenInFiles?: (path: string) => void;
+  /** Open the row's context menu; absent when the panel draws none. */
+  readonly onMenu?: (path: string, anchor: FileMenuAnchor, trigger: HTMLElement) => void;
 }
 
 /**
@@ -407,7 +418,7 @@ interface FileRowProps {
  * @param props - the file, its strings, its selection and the handlers.
  * @returns the row.
  */
-function FileRow({ file, strings, selected, onSelect, onKey, onOpenInFiles }: FileRowProps): ReactElement {
+function FileRow({ file, strings, selected, onSelect, onKey, onOpenInFiles, onMenu }: FileRowProps): ReactElement {
   const parts = splitPath(file.path);
   const churn = churnOf(file);
   const note = noteText(churn.note, strings);
@@ -429,7 +440,24 @@ function FileRow({ file, strings, selected, onSelect, onKey, onOpenInFiles }: Fi
       title={label}
       aria-label={label}
       onClick={() => onSelect(file.path)}
-      onKeyDown={event => onKey(event, file.path)}
+      onContextMenu={event => {
+        if (onMenu === undefined) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onMenu(file.path, { x: event.clientX, y: event.clientY }, event.currentTarget);
+      }}
+      onKeyDown={event => {
+        // The list's keymap owns Enter, Space and the arrows; the menu gesture
+        // is not part of it, so the row claims it before the list sees it.
+        if (onMenu !== undefined && fileMenuKey(event)) {
+          event.preventDefault();
+          event.stopPropagation();
+          const rect = event.currentTarget.getBoundingClientRect();
+          onMenu(file.path, { x: rect.left, y: rect.bottom }, event.currentTarget);
+          return;
+        }
+        onKey(event, file.path);
+      }}
     >
       <span className="gx-badge" data-rm="mark" data-status={file.status} title={statusWord(file.status, strings)}>
         {statusMark(file.status)}
@@ -891,7 +919,7 @@ function FileDetail({
 export function createCompareSurface(options: CompareSurfaceOptions = {}): (props: CompareSurfaceProps) => ReactElement {
   (options.installStyles ?? ensureStyles)();
   return function CompareSurface(props: CompareSurfaceProps): ReactElement {
-    const { runtime, strings, memory, onOpenInFiles, onOpenInGit, onExit } = props;
+    const { runtime, strings, memory, onOpenInFiles, onOpenInGit, onExit, onFileMenu } = props;
     // An empty id is how the panel spells "no session", and the branches below
     // are written against the absence rather than the empty string.
     const sessionId = props.sessionId === "" ? undefined : props.sessionId;
@@ -1688,6 +1716,7 @@ export function createCompareSurface(options: CompareSurfaceOptions = {}): (prop
                               onSelect={path => select("files", path)}
                               onKey={onKey}
                               {...(onOpenInFiles === undefined ? {} : { onOpenInFiles: openInFiles })}
+                              {...(onFileMenu === undefined ? {} : { onMenu: onFileMenu })}
                             />
                           ))}
                     </div>

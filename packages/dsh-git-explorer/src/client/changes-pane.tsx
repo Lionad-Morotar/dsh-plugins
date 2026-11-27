@@ -5,6 +5,7 @@ import { basename, statusLetter, type ChangeEntry, type ChangeGroup } from "./mo
 import { cursorActionOf, pageRowCount, stepCursor } from "./cursor.ts";
 import { filterChangeGroups } from "./filter.ts";
 import type { Translate } from "./copy.ts";
+import { fileMenuKey, type FileMenuAnchor, type FileMenuTarget } from "./file-menu.ts";
 import type { ChangesMemory } from "./view-memory.ts";
 
 /** Line counts for one path, absent for untracked files. */
@@ -19,6 +20,14 @@ export interface ChangesPaneProps {
   readonly stats: ReadonlyMap<string, ChangeStatFace>;
   readonly t: Translate;
   readonly onOpen: (path: string, line?: number) => void;
+  /**
+   * Open the row's context menu.
+   *
+   * The gesture names one row and nothing else: it must not move the cursor or
+   * change the selection, because the menu is about what to do with that path,
+   * not about navigating to it.
+   */
+  readonly onFileMenu?: (target: FileMenuTarget, anchor: FileMenuAnchor, trigger: HTMLElement) => void;
   /** Whether entering the view still owes the pane one focus claim. */
   readonly claimFocus: boolean;
   /** Called once the claim is spent, so a reload cannot replay it. */
@@ -134,7 +143,17 @@ function Stat({ stat }: { readonly stat: ChangeStatFace | undefined }) {
  * @param props - grouped changes, line stats, copy, the jump callback and the focus claim.
  * @returns the pane element.
  */
-export function ChangesPane({ groups, stats, t, onOpen, claimFocus, onFocusClaimed, memory, actions }: ChangesPaneProps) {
+export function ChangesPane({
+  groups,
+  stats,
+  t,
+  onOpen,
+  onFileMenu,
+  claimFocus,
+  onFocusClaimed,
+  memory,
+  actions,
+}: ChangesPaneProps) {
   const pane = useRef<HTMLElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState(() => memory?.query ?? "");
@@ -246,6 +265,23 @@ export function ChangesPane({ groups, stats, t, onOpen, claimFocus, onFocusClaim
 
   const handleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+      // Arrow navigation parks focus on the scroll container, so the menu
+      // gesture has to be answered here as well as on the row buttons. The
+      // cursor row is the one a keyboard reader means; a group header has no
+      // file behind it and opens nothing.
+      if (onFileMenu !== undefined && fileMenuKey(event)) {
+        const current = cursor < 0 ? undefined : rows[cursor];
+        const element = scroller.current?.querySelector<HTMLElement>('.gx-file[data-cursor="true"]');
+        if (current?.kind !== "file" || element === null || element === undefined) return;
+        event.preventDefault();
+        const rect = element.getBoundingClientRect();
+        onFileMenu(
+          { path: current.file.path, isDirectory: current.file.isDirectory, surface: "workspace" },
+          { x: rect.left, y: rect.bottom },
+          element,
+        );
+        return;
+      }
       const action = cursorActionOf({
         key: event.key,
         composing: event.nativeEvent.isComposing,
@@ -277,7 +313,7 @@ export function ChangesPane({ groups, stats, t, onOpen, claimFocus, onFocusClaim
       );
       if (next !== undefined) moveCursor(next);
     },
-    [cursor, moveCursor, onOpen, rows],
+    [cursor, moveCursor, onFileMenu, onOpen, rows],
   );
 
   return (
@@ -356,6 +392,31 @@ export function ChangesPane({ groups, stats, t, onOpen, claimFocus, onFocusClaim
                   rememberCursor(rowKey(row));
                   scroller.current?.focus({ preventScroll: true });
                   if (!row.file.isDirectory) onOpen(row.file.path, 1);
+                }}
+                onContextMenu={event => {
+                  if (onFileMenu === undefined) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onFileMenu(
+                    { path: row.file.path, isDirectory: row.file.isDirectory, surface: "workspace" },
+                    { x: event.clientX, y: event.clientY },
+                    event.currentTarget,
+                  );
+                }}
+                onKeyDown={event => {
+                  // The scroll container owns the row cursor and does not map
+                  // F10 or ContextMenu, so claiming them here cannot shadow a
+                  // navigation key. A key another handler already took, or an
+                  // IME composition, stays with its owner.
+                  if (onFileMenu === undefined || !fileMenuKey(event)) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  onFileMenu(
+                    { path: row.file.path, isDirectory: row.file.isDirectory, surface: "workspace" },
+                    { x: rect.left, y: rect.bottom },
+                    event.currentTarget,
+                  );
                 }}
               >
                 <span className="gx-badge" data-status={row.file.status}>
