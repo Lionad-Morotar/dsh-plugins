@@ -111,6 +111,20 @@ export function indexComments(comments: readonly PrComment[]): CommentIndex {
 }
 
 /**
+ * Whether the browser refused the open. A noopener tab answers with no window
+ * handle even when it really opens, so null is not a failure signal; only a
+ * throw is.
+ */
+function openBlocked(url: string): boolean {
+  try {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * One line's text with its token spans painted in.
  *
  * The text stays one selectable whole: spans are children of the row's text
@@ -523,13 +537,7 @@ export function MetaHeader({
           data-testid="open-pull"
           disabled={openUrl === undefined}
           onClick={() => {
-            let opened: Window | null = null;
-            try {
-              opened = window.open(openUrl ?? "", "_blank", "noopener,noreferrer");
-            } catch {
-              opened = null;
-            }
-            onNotice(opened === null ? strings.openBlocked : undefined);
+            onNotice(openBlocked(openUrl ?? "") ? strings.openBlocked : undefined);
           }}
         >
           {strings.openInBrowser}
@@ -786,15 +794,9 @@ export function RowMenu({
     setTimeout(run, 0);
   };
 
-  /** A null window cannot be told from noopener, so the line says "may be". */
+  /** Open the pull's web page; the helper owns the blocked-answer judgement. */
   const open = (): void => {
-    let opened: Window | null = null;
-    try {
-      opened = window.open(pullWebUrl(owner, repo, number), "_blank", "noopener,noreferrer");
-    } catch {
-      opened = null;
-    }
-    onNotice(opened === null ? labels.openBlocked : undefined);
+    onNotice(openBlocked(pullWebUrl(owner, repo, number)) ? labels.openBlocked : undefined);
   };
 
   /** Copy one string; a refusal is a stated line, not silence. */

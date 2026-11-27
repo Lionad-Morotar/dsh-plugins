@@ -531,6 +531,33 @@ describe("the pull header's open action", () => {
 
     expect(openSpy).toHaveBeenCalledWith("https://gitee.com/acme/widget/pulls/51", "_blank", "noopener,noreferrer");
   });
+
+  it("stays silent when the header's open answers null, as a noopener tab does", async () => {
+    openSpy.mockReturnValue(null);
+    await mount();
+    await select(51);
+
+    await act(async () => {
+      button("open-pull").click();
+    });
+
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(notice()).toBeNull();
+  });
+
+  it("says so when the header's open throws", async () => {
+    openSpy.mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    await mount();
+    await select(51);
+
+    await act(async () => {
+      button("open-pull").click();
+    });
+
+    expect(notice()?.textContent).toContain("可能被浏览器拦截");
+  });
 });
 
 describe("stated failures", () => {
@@ -544,8 +571,21 @@ describe("stated failures", () => {
     expect(notice()?.textContent).toContain("复制失败");
   });
 
-  it("says so when the browser opens no window", async () => {
+  it("stays silent when the menu's open answers null, as a noopener tab does", async () => {
     openSpy.mockReturnValue(null);
+    await mount();
+    await rightClick(rows()[0] as HTMLElement);
+
+    await choose("在浏览器中打开");
+
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(notice()).toBeNull();
+  });
+
+  it("says so when the menu's open throws", async () => {
+    openSpy.mockImplementation(() => {
+      throw new Error("blocked");
+    });
     await mount();
     await rightClick(rows()[0] as HTMLElement);
 
