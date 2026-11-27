@@ -47,22 +47,26 @@ trigger 的 table 可选、`ambiguous-object` 候选与 `undefined-object`）；
   `undefined-object`。该组断言由页面上下文调用产品 API 完成（树行自带 oid，UI 不产生歧义分支）。
 - 指纹：ai86 public 的指纹为 `28159c31653821ed143683cc283de538`（与调研探针逐字节一致）；
   沙箱 `CREATE TABLE` 前后 `5848e88c…` → 新值，页面刷新后树中出现新表。
-- 契约测试：`test/introspect-service.test.ts` 30 用例覆盖四域形状（tree 用键集断言九数组）、
+- 契约测试：`test/introspect-service.test.ts` 31 用例覆盖四域形状（tree 用键集断言九数组）、
   scope 过滤、指纹短路与 scope 匹配、DDL 11 kind、身份歧义与 `ddl-unavailable`；
   `test/routes-c.test.ts` 13 用例覆盖 C 组协议边界（含空 `args=` 保留）；
   `test/schema-model.test.ts` 7 用例覆盖树分组与每类节点的身份；
-  `test/schema-render.test.tsx` 10 用例覆盖渲染、作用域缓存、同 entry 重选不清树、歧义候选与扩展门控。
-- 沙箱档：`test/sandbox/introspect-sandbox.test.ts` 8 用例（真实 PG 16 容器）覆盖物化视图 /
-  procedure / trigger / 同名约束与触发器 / 函数重载 / 聚合 / `CREATE TABLE` 指纹刷新 / 扩展清单。
+  `test/schema-render.test.tsx` 11 用例覆盖渲染、作用域缓存、同 entry 重选不清树、歧义候选与扩展门控。
+- 沙箱档：`test/sandbox/introspect-sandbox.test.ts` 9 用例（真实 PG 16 容器）覆盖物化视图 /
+  procedure / trigger / 同名约束与触发器 / 函数重载 / 聚合 / `CREATE TABLE` 与 `CREATE TRIGGER`
+  的指纹刷新 / 扩展清单。
+- 收尾代码审查修复（提交 `733c794e`）：目录指纹补 `pg_trigger` 分支，`CREATE TRIGGER` 不再被判
+  unchanged。ai86 用户触发器为 0，故本页 public 指纹 `28159c31…` 与截图读数不变；沙箱档新增了
+  真实触发器变更的刷新用例。
 
 ## 复现
 
 ```sh
 # 1. 包内门
 env -u NODE_OPTIONS pnpm --filter dsh-pg-console run build
-env -u NODE_OPTIONS pnpm --filter dsh-pg-console run test       # build --check + 208 用例
+env -u NODE_OPTIONS pnpm --filter dsh-pg-console run test       # build --check + 209 用例
 env -u NODE_OPTIONS pnpm --filter dsh-pg-console run typecheck
-env -u NODE_OPTIONS pnpm --filter dsh-pg-console run test:sandbox  # 一次性容器 + 8 用例
+env -u NODE_OPTIONS pnpm --filter dsh-pg-console run test:sandbox  # 一次性容器 + 9 用例
 
 # 2. 临时 profile（不触碰 daily profile）
 dsh --profile pg-verify-s3 --from-default-profile web --help
@@ -84,7 +88,7 @@ env -u NODE_OPTIONS node temp/verify-s3.mjs '<带 token 的 URL>'
 
 ## 证据等级
 
-- **测过**：47 条浏览器断言（PASS 全量，见 `verify-run.log`）；包内 208 条单测；沙箱档 8 条
+- **测过**：47 条浏览器断言（PASS 全量，见 `verify-run.log`）；包内 209 条单测；沙箱档 9 条
   （真实 PG 容器）；`build --check` 与 `typecheck`；ai86 计数用只读 `SELECT` 复测。
 - **推断**：万表级库的指纹成本（线性外推，票 11 已登记 assumption）；非本机宿主对
   `pg_get_function_identity_arguments` 命名参数的显示（本机实测：命名参数会带上参数名）。
