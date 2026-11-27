@@ -54,6 +54,8 @@ type PageState =
   | { readonly status: "loading" }
   | {
       readonly status: "ready";
+      /** Which connection entry the rows belong to; rendering checks it. */
+      readonly entryId: string;
       readonly items: readonly HistoryItem[];
       readonly total: number;
       readonly hasMore: boolean;
@@ -104,7 +106,15 @@ export function History({ api, entryId, t, onLoad, slot, refreshKey = 0, focus }
   // result. With a target the walk follows `before` until the entry appears or
   // the history ends, bounded so a stale id cannot issue unbounded requests.
   useEffect(() => {
-    if (!open || entryId === null) return;
+    if (!open || entryId === null) {
+      // A closed panel and an unbound session both mean "nothing to show". The
+      // rows are dropped rather than left in state: they belong to one
+      // connection entry, and keeping them would let a rebind (or a cleared
+      // binding) display another database's statements long enough to load one.
+      setPage({ status: "idle" });
+      setFocusId(undefined);
+      return;
+    }
     let live = true;
     const target = focus?.id;
     setPage({ status: "loading" });
@@ -136,7 +146,7 @@ export function History({ api, entryId, t, onLoad, slot, refreshKey = 0, focus }
           if (before === undefined) break;
         }
         if (!live) return;
-        setPage({ status: "ready", items, total, hasMore, storage });
+        setPage({ status: "ready", entryId, items, total, hasMore, storage });
         setFocusId(target !== undefined && items.some(item => item.id === target) ? target : undefined);
       } catch (error) {
         if (live) setPage({ status: "error", message: error instanceof Error ? error.message : String(error) });
@@ -163,9 +173,16 @@ export function History({ api, entryId, t, onLoad, slot, refreshKey = 0, focus }
     return () => clearTimeout(timer);
   }, [confirming]);
 
+  // Only the current entry's page is renderable. A page that arrived for a
+  // previous binding (or a page still in state after the binding was cleared)
+  // is stale data: showing it would let a click load another database's SQL.
+  const view = page.status === "ready" && page.entryId === entryId ? page : undefined;
+  const total = view?.total ?? 0;
+  const storage = view?.storage;
+
   const loadMore = useCallback(async () => {
-    if (page.status !== "ready" || !page.hasMore || busy || entryId === null) return;
-    const cursor = page.items.at(-1)?.id;
+    if (view === undefined || !view.hasMore || busy || entryId === null) return;
+    const cursor = view.items.at(-1)?.id;
     if (cursor === undefined) return;
     setBusy(true);
     setActionError(undefined);
@@ -176,7 +193,7 @@ export function History({ api, entryId, t, onLoad, slot, refreshKey = 0, focus }
         return;
       }
       setPage(current =>
-        current.status === "ready"
+        current.status === "ready" && current.entryId === entryId
           ? { ...current, items: [...current.items, ...answer.items], total: answer.total, hasMore: answer.hasMore, storage: answer.storage }
           : current,
       );
@@ -185,7 +202,7 @@ export function History({ api, entryId, t, onLoad, slot, refreshKey = 0, focus }
     } finally {
       setBusy(false);
     }
-  }, [api, busy, entryId, fail, page]);
+  }, [api, busy, entryId, fail, view]);
 
   const remove = useCallback(
     async (id: string) => {
@@ -198,7 +215,7 @@ export function History({ api, entryId, t, onLoad, slot, refreshKey = 0, focus }
           return;
         }
         setPage(current =>
-          current.status === "ready"
+          current.status === "ready" && current.entryId === entryId
             ? { ...current, items: current.items.filter(item => item.id !== id), total: Math.max(0, current.total - 1) }
             : current,
         );
@@ -225,24 +242,21 @@ export function History({ api, entryId, t, onLoad, slot, refreshKey = 0, focus }
         setActionError(answer.error.message);
         return;
       }
-      setPage({ status: "ready", items: [], total: 0, hasMore: false, storage: page.status === "ready" ? page.storage : "domain" });
+      setPage({ status: "ready", entryId, items: [], total: 0, hasMore: false, storage: view?.storage ?? "domain" });
       setFocusId(undefined);
     } catch (error) {
       fail(error);
     } finally {
       setBusy(false);
     }
-  }, [api, confirming, entryId, fail, page]);
-
-  const total = page.status === "ready" ? page.total : 0;
-  const storage = page.status === "ready" ? page.storage : undefined;
+  }, [api, confirming, entryId, fail, view]);
 
   return (
     <section className="pgc-history" data-pgc-history="" data-pgc-history-slot={slot} data-pgc-history-open={open ? "true" : "false"}>
       <header className="pgc-history-head">
         <button type="button" className="pgc-button" data-pgc-action="toggle-history" aria-expanded={open} onClick={toggle}>
           {t("pg-console.historyToggle")}
-          {page.status === "ready" ? ` (${String(total)})` : ""}
+          {view === undefined ? "" : ` (${String(total)})`}
         </button>
         {open && storage !== undefined ? (
           <span className="pgc-history-storage" data-pgc-history-storage={storage}>
@@ -275,14 +289,14 @@ export function History({ api, entryId, t, onLoad, slot, refreshKey = 0, focus }
               {t("pg-console.historyLoadFailed", { message: page.message })}
             </p>
           ) : null}
-          {entryId !== null && page.status === "ready" && page.items.length === 0 ? (
+          {entryId !== null && view !== undefined && view.items.length === 0 ? (
             <p className="pgc-empty" data-pgc-history-empty="">
               {t("pg-console.historyEmpty")}
             </p>
           ) : null}
-          {page.status === "ready" && page.items.length > 0 ? (
+          {view !== undefined && view.items.length > 0 ? (
             <ul className="pgc-history-list" data-pgc-history-list="">
-              {page.items.map(item => {
+              {view.items.map(item => {
                 const focused = item.id === focusId;
                 return (
                   <li
@@ -368,7 +382,7 @@ export function History({ api, entryId, t, onLoad, slot, refreshKey = 0, focus }
               })}
             </ul>
           ) : null}
-          {page.status === "ready" && page.hasMore ? (
+          {view !== undefined && view.hasMore ? (
             <button type="button" className="pgc-button" data-pgc-action="history-more" disabled={busy} onClick={() => void loadMore()}>
               {busy ? t("pg-console.historyLoadingMore") : t("pg-console.historyMore")}
             </button>

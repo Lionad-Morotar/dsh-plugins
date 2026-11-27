@@ -377,6 +377,37 @@ describe("history panel", () => {
     expect(fake.queries[1]).toMatchObject({ before: "h-8" });
   });
 
+  it("clears the list when the session's binding disappears", async () => {
+    // Rows belong to one connection entry. If the chat session loses its
+    // binding, the previous entry's statements must not stay on screen where a
+    // click could load another database's SQL into this session.
+    const fake = state({ pages: [page([item({ id: "h-a" })])] });
+    await mount({ state: fake });
+    await open();
+    expect(rows()).toHaveLength(1);
+
+    await act(async () => {
+      root.render(
+        createElement(History, {
+          api: fakeApi(fake),
+          entryId: null,
+          t,
+          slot: "repl",
+          onLoad: () => undefined,
+        }),
+      );
+    });
+    await settle();
+    expect(rows()).toHaveLength(0);
+    expect(container.querySelector("[data-pgc-history-no-entry]")).not.toBeNull();
+  });
+
+  it("shows zero statements for a batch that failed before its first result", async () => {
+    await mount({ state: state({ pages: [page([item({ id: "h-zero", status: "error", statementCount: 0 })])] }) });
+    await open();
+    expect(rowOf("h-zero").querySelector("[data-pgc-history-statements]")?.textContent).toBe("0 条语句");
+  });
+
   it("says history is stored per entry when the session has none", async () => {
     const fake = state();
     await mount({ state: fake, entryId: null });

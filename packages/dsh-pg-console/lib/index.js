@@ -235,10 +235,11 @@ function createHistoryService(options) {
       ...settlement.parameterized === true ? { parameterized: true } : {},
       ...workspace === void 0 ? {} : { workspace },
       ...sql === void 0 ? {} : { sqlTruncated: { originalBytes: sql.originalBytes } },
-      // Single-statement submissions omit the count entirely: the read side
-      // understands absence as 1, and a stored `1` would be a second spelling
-      // of the same fact.
-      ...settlement.statementCount === void 0 || settlement.statementCount < 2 ? {} : { statementCount: settlement.statementCount }
+      // The writer decides whether the count is known: a single statement
+      // passes nothing (absence reads as one), while a batch that failed
+      // before its first result passes zero — that zero is the honest answer
+      // and must survive to the panel.
+      ...settlement.statementCount === void 0 ? {} : { statementCount: settlement.statementCount }
     };
   };
   return {
@@ -246,11 +247,14 @@ function createHistoryService(options) {
       try {
         const workspace = await options.resolveWorkspace?.(settlement.dshSessionId).catch(() => void 0);
         const item = itemOf(settlement, workspace);
+        let stored = false;
         await serialise(settlement.entryId, async () => {
+          if (!await options.entryExists(settlement.entryId)) return;
           const record = await store.loadHistory(settlement.entryId) ?? { version: 1, items: [] };
           await store.putHistory(settlement.entryId, enforceBudgets({ version: 1, items: [item, ...record.items] }));
+          stored = true;
         });
-        return item.id;
+        return stored ? item.id : void 0;
       } catch {
         return void 0;
       }
@@ -1723,6 +1727,10 @@ function readOnlyGuard(sql) {
 }
 
 // src/host/execute.ts
+var MULTI_STATEMENT = "multiStatement";
+function wasMultiStatement(error) {
+  return typeof error === "object" && error !== null && error[MULTI_STATEMENT] === true;
+}
 var CURSOR_CLOSE_TIMEOUT_MS = 250;
 var TRANSACTION_CONTROL = /^(?:begin|start\s+transaction|commit|end|rollback|abort|savepoint|release)\b/iu;
 function stripLeadingComments(sql) {
@@ -2040,11 +2048,14 @@ function createExecutionService(options) {
     const restore = await applySessionBudgets(client, request);
     try {
       const simple = await runSimpleQuery(client, request.sql);
-      if (simple.ok) return { results: simpleResults(record, simple.results, rowLimit, cellLimitOf(request)), hasMore: false };
+      if (simple.ok) {
+        return { results: simpleResults(record, simple.results, rowLimit, cellLimitOf(request)), hasMore: false, multiStatement: true };
+      }
       return {
         results: simpleResults(record, simple.partial, rowLimit, cellLimitOf(request)),
         hasMore: false,
-        failure: simple.error
+        failure: simple.error,
+        multiStatement: true
       };
     } finally {
       await restore();
@@ -2136,7 +2147,8 @@ function createExecutionService(options) {
       if (sqlStateOf2(error) === "42601" && request.params === void 0) {
         throw Object.assign(new Error("current transaction is aborted, commands ignored until end of transaction block"), {
           code: "25P02",
-          severity: "ERROR"
+          severity: "ERROR",
+          [MULTI_STATEMENT]: true
         });
       }
       throw error;
@@ -2313,7 +2325,10 @@ function createExecutionService(options) {
         status: outcome.status,
         startedAt,
         durationMs: outcome.durationMs,
-        ...outcome.results.length >= 2 ? { statementCount: outcome.results.length } : {},
+        // A batch carries the number of statements that produced a result,
+        // zero included: a batch that failed on its first command ran none,
+        // and omission would read as a single statement.
+        ...outcome.multiStatement === true ? { statementCount: outcome.results.length } : {},
         ...rowCounts.length === 0 ? {} : { rowCount: rowCounts.reduce((sum, count) => sum + count, 0) },
         ...outcome.results.some((result) => result.truncated !== void 0) ? { resultTruncated: true } : {},
         ...(request.params?.length ?? 0) > 0 ? { parameterized: true } : {},
@@ -2404,7 +2419,8 @@ function createExecutionService(options) {
             status: envelope.error.kind === "pg" && envelope.error.canceled === true ? "canceled" : "error",
             error: envelope.error,
             results: outcome.results,
-            durationMs
+            durationMs,
+            ...outcome.multiStatement === true ? { multiStatement: true } : {}
           });
           const failure = {
             ok: false,
@@ -2420,7 +2436,12 @@ function createExecutionService(options) {
           else await evictIfNeeded();
           return { ok: false, body: failure };
         }
-        const historyId = await settleHistory(request, startedAt, { status: "ok", results: outcome.results, durationMs });
+        const historyId = await settleHistory(request, startedAt, {
+          status: "ok",
+          results: outcome.results,
+          durationMs,
+          ...outcome.multiStatement === true ? { multiStatement: true } : {}
+        });
         const body = {
           ok: true,
           executionId: request.executionId,
@@ -2450,7 +2471,8 @@ function createExecutionService(options) {
           status: envelope.error.kind === "pg" && envelope.error.canceled === true ? "canceled" : "error",
           error: envelope.error,
           results: [],
-          durationMs
+          durationMs,
+          ...wasMultiStatement(error) ? { multiStatement: true } : {}
         });
         const failure = {
           ok: false,

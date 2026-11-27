@@ -230,8 +230,25 @@ interface RunOutcome {
   readonly hasMore: boolean;
   /** Set when the simple fallback stopped mid-batch; results stay populated. */
   readonly failure?: unknown;
+  /**
+   * The submission was known to contain more than one command.
+   *
+   * Only the Parse refusal (42601) establishes this. It matters for history: a
+   * batch that failed before answering anything ran zero statements, and "zero"
+   * is a different fact from "a single statement" (which the panel reads as
+   * one). Without the flag the record could not tell them apart.
+   */
+  readonly multiStatement?: boolean;
   /** The portal to retain when `hasMore` is true. */
   readonly cursor?: Omit<CursorRecord, "lastReadAt" | "timer">;
+}
+
+/** The property that carries {@link RunOutcome.multiStatement} through a throw. */
+const MULTI_STATEMENT = "multiStatement";
+
+/** Whether a thrown failure came from a submission already known to be a batch. */
+function wasMultiStatement(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as Record<string, unknown>)[MULTI_STATEMENT] === true;
 }
 
 /** How long the cursor close may block before the engine gives up on it. */
@@ -751,11 +768,14 @@ export function createExecutionService(options: {
     const restore = await applySessionBudgets(client, request);
     try {
       const simple = await runSimpleQuery(client, request.sql);
-      if (simple.ok) return { results: simpleResults(record, simple.results, rowLimit, cellLimitOf(request)), hasMore: false };
+      if (simple.ok) {
+        return { results: simpleResults(record, simple.results, rowLimit, cellLimitOf(request)), hasMore: false, multiStatement: true };
+      }
       return {
         results: simpleResults(record, simple.partial, rowLimit, cellLimitOf(request)),
         hasMore: false,
         failure: simple.error,
+        multiStatement: true,
       };
     } finally {
       await restore();
@@ -890,10 +910,12 @@ export function createExecutionService(options: {
       if (sqlStateOf(error) === "42601" && request.params === undefined) {
         // The Parse failure moved the user's transaction to E. Answering 25P02
         // (the state the server is now in) is the honest report; the reader
-        // decides whether to ROLLBACK.
+        // decides whether to ROLLBACK. The marker keeps the batch fact for
+        // history: nothing in this submission executed.
         throw Object.assign(new Error("current transaction is aborted, commands ignored until end of transaction block"), {
           code: "25P02",
           severity: "ERROR",
+          [MULTI_STATEMENT]: true,
         });
       }
       throw error;
@@ -1138,6 +1160,8 @@ export function createExecutionService(options: {
       readonly error?: DomainErrorResponse["error"];
       readonly results: readonly ResultSet[];
       readonly durationMs: number;
+      /** The submission was known to hold several commands (see {@link RunOutcome}). */
+      readonly multiStatement?: boolean;
     },
   ): Promise<string | undefined> => {
     if (deps.history === undefined) return undefined;
@@ -1152,7 +1176,10 @@ export function createExecutionService(options: {
         status: outcome.status,
         startedAt,
         durationMs: outcome.durationMs,
-        ...(outcome.results.length >= 2 ? { statementCount: outcome.results.length } : {}),
+        // A batch carries the number of statements that produced a result,
+        // zero included: a batch that failed on its first command ran none,
+        // and omission would read as a single statement.
+        ...(outcome.multiStatement === true ? { statementCount: outcome.results.length } : {}),
         ...(rowCounts.length === 0 ? {} : { rowCount: rowCounts.reduce((sum, count) => sum + count, 0) }),
         ...(outcome.results.some(result => result.truncated !== undefined) ? { resultTruncated: true } : {}),
         ...((request.params?.length ?? 0) > 0 ? { parameterized: true } : {}),
@@ -1271,6 +1298,7 @@ export function createExecutionService(options: {
             error: envelope.error,
             results: outcome.results,
             durationMs,
+            ...(outcome.multiStatement === true ? { multiStatement: true } : {}),
           });
           const failure: ExecuteFailure = {
             ok: false,
@@ -1286,7 +1314,12 @@ export function createExecutionService(options: {
           else await evictIfNeeded();
           return { ok: false, body: failure };
         }
-        const historyId = await settleHistory(request, startedAt, { status: "ok", results: outcome.results, durationMs });
+        const historyId = await settleHistory(request, startedAt, {
+          status: "ok",
+          results: outcome.results,
+          durationMs,
+          ...(outcome.multiStatement === true ? { multiStatement: true } : {}),
+        });
         const body: ExecuteResponse = {
           ok: true,
           executionId: request.executionId,
@@ -1317,6 +1350,7 @@ export function createExecutionService(options: {
           error: envelope.error,
           results: [],
           durationMs,
+          ...(wasMultiStatement(error) ? { multiStatement: true } : {}),
         });
         const failure: ExecuteFailure = {
           ok: false,

@@ -95,14 +95,21 @@ describe("history recording", () => {
     expect(record?.items.map(item => item.source)).toEqual(["perf", "data-write", "data-read", "editor", "repl"]);
   });
 
-  it("records statementCount only when the submission produced several results", async () => {
+  it("stores the statement count the writer knows, and omits it when the writer does not", async () => {
     const { service, store } = await makeService();
-    await service.record(settlement({ sql: "SELECT 1", statementCount: 1 }));
+    // The writer decides what "known" means: a single statement passes nothing.
+    await service.record(settlement({ sql: "SELECT 1" }));
     await service.record(settlement({ sql: "SELECT 1; SELECT 2", statementCount: 2 }));
+    // A batch that failed on its first statement really executed zero of them.
+    await service.record(settlement({ sql: "SELECT * FROM gone; SELECT 2", status: "error", statementCount: 0 }));
+    // A batch that failed on its second one produced exactly one result.
+    await service.record(settlement({ sql: "SELECT 1; SELECT * FROM gone", status: "error", statementCount: 1 }));
+
     const items = (await store.loadHistory("entry-1"))?.items ?? [];
-    // A single statement's count is absent, not 1: the read side understands absence.
-    expect(items[1]?.statementCount).toBeUndefined();
-    expect(items[0]?.statementCount).toBe(2);
+    expect(items[3]?.statementCount).toBeUndefined();
+    expect(items[2]?.statementCount).toBe(2);
+    expect(items[1]?.statementCount).toBe(0);
+    expect(items[0]?.statementCount).toBe(1);
   });
 });
 
@@ -281,6 +288,17 @@ describe("persistence edges", () => {
     const next = await service.read({ entryId: "entry-1" });
     if (!("items" in next)) throw new Error("expected a page");
     expect(next.items.map(item => item.sql)).toEqual(["SELECT after"]);
+  });
+
+  it("does not resurrect a deleted entry's record", async () => {
+    // A settlement can land after the entry's cascade finished; the cascade
+    // deleted the record, and writing now would leave an orphan until the next
+    // domain-open sweep. The check runs inside the entry's write queue, after
+    // any earlier settlement, so a delete that completed first wins.
+    const { service, store } = await makeService({ entries: [] });
+    const id = await service.record(settlement());
+    expect(id).toBeUndefined();
+    expect(await store.loadHistory("entry-1")).toBeUndefined();
   });
 
   it("never fails the caller when the store write throws", async () => {

@@ -187,12 +187,11 @@ export function createHistoryService(options: {
       ...(settlement.parameterized === true ? { parameterized: true } : {}),
       ...(workspace === undefined ? {} : { workspace }),
       ...(sql === undefined ? {} : { sqlTruncated: { originalBytes: sql.originalBytes } }),
-      // Single-statement submissions omit the count entirely: the read side
-      // understands absence as 1, and a stored `1` would be a second spelling
-      // of the same fact.
-      ...(settlement.statementCount === undefined || settlement.statementCount < 2
-        ? {}
-        : { statementCount: settlement.statementCount }),
+      // The writer decides whether the count is known: a single statement
+      // passes nothing (absence reads as one), while a batch that failed
+      // before its first result passes zero — that zero is the honest answer
+      // and must survive to the panel.
+      ...(settlement.statementCount === undefined ? {} : { statementCount: settlement.statementCount }),
     };
   };
 
@@ -201,11 +200,19 @@ export function createHistoryService(options: {
       try {
         const workspace = await options.resolveWorkspace?.(settlement.dshSessionId).catch(() => undefined);
         const item = itemOf(settlement, workspace);
+        let stored = false;
         await serialise(settlement.entryId, async () => {
+          // A settlement can land after the entry's cascade already finished.
+          // The check runs inside the entry's queue, so a delete that completed
+          // first wins instead of being undone by a record that no one can read
+          // (the domain-open sweep remains the backstop for the narrow race
+          // where the delete lands between this check and the write).
+          if (!(await options.entryExists(settlement.entryId))) return;
           const record = (await store.loadHistory(settlement.entryId)) ?? { version: 1, items: [] };
           await store.putHistory(settlement.entryId, enforceBudgets({ version: 1, items: [item, ...record.items] }));
+          stored = true;
         });
-        return item.id;
+        return stored ? item.id : undefined;
       } catch {
         // A history write that cannot land is a missing recall, not a failed
         // execution: the answer is "no id" and the panel simply has no link.

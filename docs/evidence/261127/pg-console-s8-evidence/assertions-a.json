@@ -15,7 +15,7 @@
   "id": "history-first-row",
   "text": "REPL 执行后历史出现一条 repl 记录",
   "pass": true,
-  "evidence": "{\"id\":\"13e60a18-0a9b-4633-992d-f3ba6e36ff86\",\"source\":\"repl\",\"status\":\"ok\",\"focus\":\"false\",\"sql\":\"select 1 as one\",\"statements\":\"1 条语句\",\"rows\":\"1 行\",\"parameterized\":false,\"truncated\":null,\"audit\":\"\",\"hasLoad\":true}"
+  "evidence": "{\"id\":\"7ccfa470-69a5-4cc0-9f90-d9346e77defa\",\"source\":\"repl\",\"status\":\"ok\",\"focus\":\"false\",\"sql\":\"select 1 as one\",\"statements\":\"1 条语句\",\"rows\":\"1 行\",\"parameterized\":false,\"truncated\":null,\"audit\":\"\",\"hasLoad\":true}"
  },
  {
   "id": "history-first-source",

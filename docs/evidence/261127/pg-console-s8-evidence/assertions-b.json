@@ -27,7 +27,7 @@
   "id": "write-row-present",
   "text": "写入审计条目出现在历史中",
   "pass": true,
-  "evidence": "[\"perf\",\"data-write\",\"editor\",\"repl\",\"repl\"]"
+  "evidence": "[\"perf\",\"data-write\",\"editor\",\"repl\",\"repl\",\"editor\",\"repl\",\"repl\"]"
  },
  {
   "id": "write-row-no-load",

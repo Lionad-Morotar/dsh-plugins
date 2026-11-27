@@ -93,6 +93,43 @@ describe("history settlement", () => {
     });
   });
 
+  it("records zero statements when a batch fails before its first result", async () => {
+    // The Parse refusal is what tells the gateway the submission was more than
+    // one statement; the simple retry then failed immediately, so the honest
+    // count is zero, not "absent" (which the panel reads as one).
+    const history: HistorySettlement[] = [];
+    const failing = {
+      extended: () => Object.assign(new Error("cannot insert multiple commands into a prepared statement"), { code: "42601" }),
+      simple: () => Object.assign(new Error('relation "gone" does not exist'), { code: "42P01" }),
+      partial: () => [],
+    };
+    const test = harness(failing, { history });
+    const answer = await test.service.execute(request({ sql: "SELECT * FROM gone; SELECT 2" }));
+    expect(answer.ok).toBe(false);
+    if (answer.ok) return;
+    expect((answer.body as ExecuteFailure).historyId).toBe("h-1");
+    expect(history[0]).toMatchObject({ status: "error", sqlState: "42P01", statementCount: 0 });
+    expect(history[0]?.rowCount).toBeUndefined();
+  });
+
+  it("records zero statements for a multi-statement attempt refused inside a user transaction", async () => {
+    const history: HistorySettlement[] = [];
+    const scripted = {
+      extended: (sql: string) =>
+        sql === "BEGIN"
+          ? { rows: [], fields: [] }
+          : Object.assign(new Error("cannot insert multiple commands into a prepared statement"), { code: "42601" }),
+    };
+    const test = harness(scripted, { history });
+    const opened = await test.service.execute(request({ sql: "BEGIN" }));
+    expect(opened.ok).toBe(true);
+    const answer = await test.service.execute(request({ executionId: "exec-2", sql: "SELECT 1; SELECT 2" }));
+    expect(answer.ok).toBe(false);
+    if (answer.ok) return;
+    expect((answer.body as ExecuteFailure).error).toMatchObject({ kind: "pg", sqlState: "25P02" });
+    expect(history.at(-1)).toMatchObject({ status: "error", sqlState: "25P02", statementCount: 0 });
+  });
+
   it("records a reader cancel as canceled, and a timeout as an error", async () => {
     const canceled: HistorySettlement[] = [];
     const first = harness({ extended: () => "pending" }, { history: canceled });
