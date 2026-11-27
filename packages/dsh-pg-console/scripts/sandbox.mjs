@@ -132,15 +132,24 @@ function cleanup() {
   }
 }
 
-/** Wait until the server answers, or fail with the last container log lines. */
+/**
+ * Wait until the server answers, or fail with the last container log lines.
+ *
+ * Two consecutive answers are required: the image's entrypoint runs a temporary
+ * server while it initialises the cluster and stops it again, so a single
+ * success can land in that window and the next `psql` meets "the database system
+ * is shutting down".
+ */
 function waitReady(deadlineMs = 60_000) {
   const startedAt = Date.now();
+  let streak = 0;
   while (Date.now() - startedAt < deadlineMs) {
     const probe = spawnSync("docker", ["exec", container, "pg_isready", "-U", "sandbox", "-d", "sandbox"], {
       encoding: "utf8",
     });
-    if (probe.status === 0) return;
-    spawnSync("sleep", ["1"]);
+    streak = probe.status === 0 ? streak + 1 : 0;
+    if (streak >= 2) return;
+    spawnSync("sleep", ["2"]);
   }
   const logs = (() => {
     try {
