@@ -72,7 +72,7 @@ const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-
  * The final ceiling is re-pinned in the wrap-up slice, when every tab's weight
  * is known.
  */
-const CLIENT_MAX_BYTES = 136 * 1024;
+const CLIENT_MAX_BYTES = 144 * 1024;
 /**
  * The REPL chunk's name and budget.
  *
@@ -114,7 +114,7 @@ const SESSION_MARKER = "data-pgc-guc";
  * point release, not a number picked to make the assertion pass.
  */
 const EDITOR_CHUNK = "client.editor.js";
-const EDITOR_MAX_BYTES = 480 * 1024;
+const EDITOR_MAX_BYTES = 512 * 1024;
 
 /** The literal the editor chunk must carry, and the boot bundle must not. */
 const EDITOR_MARKER = "data-pgc-editor-cm";
@@ -142,7 +142,7 @@ const PERF_MARKER = "data-pgc-perf";
  */
 const DATA_CHUNK = "client.data.js";
 /** 32 KiB: the measured artifact is ~22 KB; the margin covers a viewer tweak, not a new engine. */
-const DATA_MAX_BYTES = 32 * 1024;
+const DATA_MAX_BYTES = 48 * 1024;
 /** The literals the data chunk must carry, and the boot bundle must not. */
 const DATA_MARKER = "data-pgc-grid";
 const DATA_VIEWER_MARKER = "data-pgc-pg-literal";

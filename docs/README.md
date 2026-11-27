@@ -52,6 +52,7 @@
 | [evidence/261127/pg-console-s9-evidence/README.md](./evidence/261127/pg-console-s9-evidence/README.md) | PG 控制台数据网格：26 列宽表 sticky 横滚、空态 10 列、vector(1024)/bytea/text[]/enum/jsonb 查看器抽屉、截断 cell 取全值、data-read 分页；沙箱会话默认一致性 |
 | [evidence/261127/pg-console-s8-evidence/README.md](./evidence/261127/pg-console-s8-evidence/README.md) | PG 控制台查询历史与持久化：结算写入与预算淘汰、50/页 keyset 分页、加载只填不跑、写批审计只读与参数条目不可加载、跨重启持久化 |
 | [evidence/261127/pg-console-s11-evidence/README.md](./evidence/261127/pg-console-s11-evidence/README.md) | PG 控制台 schema 关系图：86/87 节点与 51 条 FK、webcola 懒分块与引擎标记、minimap 视口、table: focus 跳数据网格 |
+| [evidence/261127/pg-console-s10-evidence/README.md](./evidence/261127/pg-console-s10-evidence/README.md) | PG 控制台写路径：暂存→审阅→一事务提交、原值守卫冲突、缺必填与跨暂存 FK 预校验、无行标识/只读条目无编辑入口；沙箱 11 例含 42501 与六形只读绕过 |
 
 ### 评审与思考
 

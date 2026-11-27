@@ -15,6 +15,7 @@ import type { RegistryService } from "../src/host/registry.ts";
 import type { SessionService } from "../src/host/session-service.ts";
 import { unusedPerfService } from "./support/perf-stub.ts";
 import { unusedHistoryService } from "./support/history-stub.ts";
+import { unusedWriteService } from "./support/write-stub.ts";
 
 function deps(session: Partial<SessionService>): PgConsoleRouteDeps {
   return {
@@ -50,6 +51,7 @@ function deps(session: Partial<SessionService>): PgConsoleRouteDeps {
     cancel: async () => ({ ok: true, accepted: false }),
     release: async () => ({ ok: true }),
     executionExists: () => false,
+    write: unusedWriteService(),
     version: "0.1.0",
   };
 }

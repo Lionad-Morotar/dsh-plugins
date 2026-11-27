@@ -90,6 +90,8 @@ function fakeApi(state: FakeState): PgConsoleApi {
     history: unused,
     deleteHistory: unused,
     clearHistory: unused,
+    writeCatalog: unused,
+    write: unused,
   };
 }
 

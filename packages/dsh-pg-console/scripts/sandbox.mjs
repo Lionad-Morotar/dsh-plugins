@@ -117,6 +117,60 @@ grant usage on schema perf_schema to sandbox_limited;
 grant select on perf_schema.perf_fixture to sandbox_limited;
 grant select on pg_stat_statements to sandbox_limited;
 
+-- Write-path corpus (ticket 10 / 08 S10): every row-identity shape the gateway
+-- resolves, the column families the serializer casts, non-deferrable foreign
+-- keys, and a view. The restricted role gets SELECT only (42501 corpus).
+create table write_composite (
+  id uuid not null,
+  tenant text not null,
+  qty integer not null default 0,
+  note text,
+  mood sandbox_mood,
+  tags text[],
+  meta jsonb,
+  embedding vector(4),
+  blob bytea,
+  seen_at timestamptz,
+  primary key (id, tenant)
+);
+create table write_alt (
+  code text not null,
+  label text,
+  constraint write_alt_code unique (code)
+);
+create table write_bare (note text);
+create table write_partial (code text, flag boolean);
+create unique index write_partial_code on write_partial (code) where flag;
+create table write_nullable (code text unique, note text);
+create table write_identity (
+  id bigint generated always as identity primary key,
+  note text
+);
+create table write_generated (
+  id integer primary key,
+  parts integer not null,
+  total integer generated always as (parts * 2) stored
+);
+create table write_defaults (
+  id uuid primary key default gen_random_uuid(),
+  created_at timestamptz not null default now(),
+  note text not null default 'seed'
+);
+create table write_parent (id integer primary key, label text not null);
+create table write_child (
+  id integer primary key,
+  parent_id integer references write_parent(id),
+  note text
+);
+create view write_view as select id, label from write_parent;
+
+insert into write_composite (id, tenant, qty, note, mood, tags, meta, embedding, blob, seen_at)
+values ('11111111-1111-1111-1111-111111111111', 'acme', 1, 'seed', 'calm',
+        '{a,b}', '{"n":1}', '[1,2,3,4]', '\\x00ff', '2026-01-01T00:00:00Z');
+insert into write_alt (code, label) values ('alt-1', 'one');
+insert into write_parent (id, label) values (1, 'parent');
+insert into write_child (id, parent_id, note) values (10, 1, 'child');
+
 -- Reset after the setup work so the statistics the suite reads are the fixture
 -- queries, then run them a few times each to make calls > 1 observable.
 select pg_stat_statements_reset();
@@ -125,7 +179,6 @@ select count(*) from perf_fixture;
 select count(*) from perf_fixture where flag;
 select count(*) from perf_fixture where flag;
 select count(*) from perf_fixture where flag;
-create role sandbox_limited nologin;
 grant usage on schema public, drizzle to sandbox_limited;
 grant select on all tables in schema public, drizzle to sandbox_limited;
 `;

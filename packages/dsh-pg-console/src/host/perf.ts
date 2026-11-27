@@ -164,12 +164,19 @@ function collectNotices(client: PoolClientFace): { notices: NoticeWire[]; stop: 
   };
 }
 
-/** The SQL columns the four sort keys map to; the mapping is the whitelist. */
+/**
+ * The SQL columns the four sort keys map to; the mapping is the whitelist.
+ *
+ * `calls` and `rows` are cast to text in the select list (bigint on the wire),
+ * and an unqualified ORDER BY name resolves to that output column first, so
+ * `order by calls` would sort lexicographically ("14" before "2"). The table
+ * qualifier pins the sort to the numeric input column.
+ */
 const PERF_ORDER_BY: Record<PerfSortColumn, string> = {
   total_exec_time: "total_exec_time",
   mean_exec_time: "mean_exec_time",
-  calls: "calls",
-  rows: "rows",
+  calls: "pg_stat_statements.calls",
+  rows: "pg_stat_statements.rows",
 };
 
 /** Whether a string is one of the accepted sort columns. */

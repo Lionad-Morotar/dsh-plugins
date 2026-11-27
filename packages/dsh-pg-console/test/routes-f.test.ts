@@ -15,11 +15,19 @@ import type { HistoryService } from "../src/host/history.ts";
 import type { SessionService } from "../src/host/session-service.ts";
 
 const notUsed = { ok: false as const, error: { kind: "gateway" as const, code: "driver-unavailable" as const, message: "not used" } };
+const unusedWrite = {
+  write: async () => ({ ok: false, body: { ...notUsed, repository: "unknown" as const } }),
+  catalog: async () => notUsed,
+  cancel: async () => ({ ok: true as const, accepted: false }),
+  executionExists: () => false,
+  close: async () => undefined,
+};
 
 function deps(history: Partial<HistoryService>): PgConsoleRouteDeps {
   return {
     registry: {} as unknown as RegistryService,
     introspect: { schema: async () => notUsed, ddl: async () => notUsed },
+    write: unusedWrite,
     perf: {
       perfStats: async () => notUsed,
       explain: async () => notUsed,

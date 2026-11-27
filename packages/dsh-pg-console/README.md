@@ -3,22 +3,14 @@
 DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台」标签页，浏览结构、
 跑只读查询、看结果。
 
-当前是第十二片（性能与执行计划）：在连接注册表、结构树、REPL 执行链、查询编辑器与 SQL 会话
-面板之上，补上回答「为什么慢」的两面。一是 `pg_stat_statements` 宽表，按总耗时、平均耗时、
-调用次数或行数排序（排序由服务端做），bigint 计数保持十进制字符串并右对齐，扩展未安装、
-模块未预加载、当前角色读不到他人查询文本三种情况各有说明。二是 `EXPLAIN` 计划：表单可带
-`ANALYZE` 与八个选项，计划树按 squarified treemap 画出，面积在时间与成本两种权重间切换，
-悬停给出 `Actual Total Time × Actual Loops` 与自身耗时；原始计划 JSON 折叠可查。查询历史、
-数据网格与其余功能页由后续切片补上。
-当前覆盖到数据网格与 SQL 会话两片：在标签页、网关探活、连接注册表、结构树、执行链
-（游标/取消/大 cell）与查询编辑器之上，加了「数据」页与会话默认。「数据」页按表浏览行、
-宽表横向滚动、单元格抽屉按类型渲染（text / hex / json / vector / array / time 六个查看器）；
-REPL 编辑器上方多出会话条，八项白名单 GUC 可显式保存（`set_config` / `SET ROLE` 应用，
-列表 GUC 保留逗号语义），控制台 `SET` 只影响运行态，应用失败即阻断执行（fail-closed），
-只读条目在取连接前拒绝改读写模式的六形与 `RESET ALL`。网格的读走 `source=data-read` 的
-无状态连接，与钉住的 REPL 会话经同一个应用函数获得同一份会话默认，所以两条路径看到同一个
-schema 视角与同一套权限。网格与查看器是懒分块（`client.data.js`），启动包不为它们付费。
-查询历史、写路径与其余功能页由后续切片补上。
+当前是第十三片（数据编辑写路径）：在概览、结构、数据网格、REPL、编辑器与性能六页之上，把
+数据页从只读面扩成可写面。编辑先暂存（单元格修改、新增行、删除行），审阅面板逐条列出将执行
+的语句与问题，提交时整批进入一个显式事务：行定位主键优先（含复合键）、合格唯一键回退、无
+行标识的表禁写；UPDATE 用原值守卫，`rowCount=0` 判冲突；DELETE 只用行标识；INSERT 省略带默认
+的列并用 `RETURNING` 取回主键。客户端发的是封闭联合写意图，SQL 与参数化由宿主生成，任何值都
+不会拼进 SQL 文本。readOnly 是事故护栏不是安全边界：条目标记关掉编辑入口，连接上的
+`default_transaction_read_only=on` 让写入撞 25006，SQL 会话面另有六形与 `RESET ALL` 的窄守卫；
+它会话内 `SET` 就能关掉，真正的边界是数据库角色。查询历史与其余页面由后续切片补上。
 
 ## 现在能看到什么
 
@@ -27,6 +19,9 @@ schema 视角与同一套权限。网格与查看器是懒分块（`client.data.
   本身是懒分块（`client.repl.js` / `client.editor.js` / `client.data.js` / `client.perf.js`），
   结构面板里的关系图也单独成块（`client.schema.js`，webcola 随块走），第一次用到才取，
   启动包不为它们付费。
+- 标签页内分「概览 / 结构 / 数据 / REPL / 编辑器 / 性能」六页。数据、REPL、编辑器与性能面板
+  本身是懒分块（`client.data.js` / `client.repl.js` / `client.editor.js` / `client.perf.js`），
+  第一次点开才取，启动包不为它们付费。
 - REPL 的编辑器上方是 SQL 会话条：状态与后端进程、八项白名单默认值（只列白名单，没有
   改只读模式的行）、当前运行态、保存/清除/打开/刷新/关闭。执行过一次查询后会话条自动接上
   那条钉住的连接并显示事务态；降级会话会指名是哪个默认没应用上。
@@ -189,8 +184,7 @@ schema 视角与同一套权限。网格与查看器是懒分块（`client.data.
   出来的两个同名列各取各的；`result` 加性指向多语句的第 N 个结果集（默认 0）。执行记录保留
   最近 32 条（更早的按最旧先逐，带游标的会先收口），`POST cell` 对超出范围的位置答
   `execution-not-found`。
-- 未实现（后续切片）：查询历史（S8）、数据编辑写路径（S10）、性能与 explain（S12）。
-  数据网格是只读面，就地编辑归 S10。fetch 页的 cell 不留在网关，只能从当前页重新读取；
+- 未实现（后续切片）：查询历史（S8）。fetch 页的 cell 不留在网关，只能从当前页重新读取；
   数据网格据此只在首页的截断格上提供「加载完整值」。
 - 连接卫生：每次从池里取到连接先 `RESET ROLE`、`RESET ALL`，再写入两个默认预算
   （`statement_timeout` 30s、`lock_timeout` 5s），只读条目再加
@@ -330,6 +324,30 @@ CodeMirror 只进编辑器分块，webcola 只进结构关系图分块（vendor 
 `--dsw-alias-*` 提供随主题变化的表面与文字色，本包五个语义色在
 `body[data-ds-dark-theme]` 下另有一套取值。
 
+## 数据编辑写路径（第十三片）
+
+- 网格的编辑入口只在「条目可写 + 表可写」时出现：条目 readOnly、或表没有可用行标识（主键优先，
+  回退非偏、无表达式、非延迟、全列 NOT NULL 的唯一键）时不提供入口并写明原因；identity-ALWAYS
+  与 STORED 生成列没有编辑器。
+- 暂存是运行态 UI 状态：单元格修改、新增行草稿与删除行都不落库；删除抑制同行编辑，同一行多个
+  cell 修改聚合成一条 UPDATE。审阅面板把暂存翻译成意图并逐条预览语句（只含 `$n` 占位）：缺必填
+  字段、值格式不正确、同批新增行互相引用 FK 都在这里标出，提交按钮随之禁用，任何 SQL 都不会发出。
+- `POST write` 接收封闭联合意图（insert/update/delete + schema/table + 行标识 + 类型化值），宿主
+  按目录重验并生成参数化 SQL，在钉住的 SQL 会话上跑一个显式事务（BEGIN → 逐语句 → COMMIT/
+  ROLLBACK）。UPDATE 的 WHERE 除行标识外对每个被编辑列加 `IS NOT DISTINCT FROM 原值`，
+  `rowCount=0` 整批回滚并答 `write-conflict`；DELETE 只用行标识；INSERT 省略带默认的列并用
+  `RETURNING` 取回行标识。失败响应带 `failedIndex`（请求 intents 下标）与 `repository`（回滚确认
+  `unchanged`，连接中断 `unknown`），已执行语句的结果照常返回。
+- 写历史由网关结算：`source=data-write`、`parameterized=true`、`sql` 是生成的 `$n` 批文本（不含
+  值），`statementCount` 是逐意图成功执行数（失败句及后续不计）。`$n` 占位没有参数值，加载/重跑
+  必然失败，因此这类条目审计只读（共享判据 `isHistoryLoadable`）。
+- readOnly 不等于不可绕过：它只是事故护栏。三层是条目 flag（关掉编辑入口）、连接上的
+  `default_transaction_read_only = on`（写入撞 25006）与 SQL 会话面的窄守卫（拒绝六形与
+  `RESET ALL`）；GUC 是 `context=user`，读者在 REPL 里 `SET` 就能关掉，真正的边界是数据库角色。
+  验收用受限角色验证 42501，并用六形 + `RESET ALL` 各接一条写入验证网关拒绝且目标库零触碰。
+- `GET write-catalog` 给审阅面板读同一份目录事实：列（类型、cast、NOT NULL、默认、identity/
+  generated）、行标识与 FK；它只是只读元数据，写校验仍由 `POST write` 重做一遍。
+
 ## 契约
 
 端点前缀 `/pg-console/api`，分派是 `handleRequest(deps, request)` 纯函数（可脱离 HTTP 测），
@@ -361,6 +379,8 @@ CodeMirror 只进编辑器分块，webcola 只进结构关系图分块（vendor 
 | `GET history` | `?entryId=&limit=&before=` → `{ok,items,total,hasMore,storage}`；默认 50/页、最新在前，`before` 是上一页最旧一条的 id |
 | `POST history/delete` | `{entryId,id}` → `{ok}`；id 不在该条目里答 `history-not-found` |
 | `POST history/clear` | `{entryId}` → `{ok,deleted}`；确认对话框是客户端职责 |
+| `GET write-catalog` | `?entryId=&schema=&table=` → 列、行标识、FK、relkind；不可写时带 `reason` |
+| `POST write` | `{entryId,sessionId,executionId,sqlSessionId?,intents,options?}`；成功带逐语句结果与 `historyId`，失败带 `failedIndex` 与 `repository` |
 
 另有客户端探活用的 `GET health`。
 

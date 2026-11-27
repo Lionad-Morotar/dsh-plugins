@@ -59,6 +59,10 @@ import {
   type SqlSessionGetResponse,
   type SqlSessionOpenRequest,
   type SqlSessionOpenResponse,
+  type WriteCatalogResponse,
+  type WriteFailure,
+  type WriteRequest,
+  type WriteResponse,
 } from "../shared.ts";
 
 /** A protocol failure: the request never reached the contract. */
@@ -136,6 +140,9 @@ export interface PgConsoleApi {
   history(query: HistoryApiQuery): Promise<HistoryResponse | DomainErrorResponse>;
   deleteHistory(entryId: string, id: string): Promise<HistoryDeleteResponse | DomainErrorResponse>;
   clearHistory(entryId: string): Promise<HistoryClearResponse | DomainErrorResponse>;
+  /** The row identity, columns and foreign keys one table's write path needs. */
+  writeCatalog(query: { readonly entryId: string; readonly schema: string; readonly table: string }): Promise<WriteCatalogResponse | DomainErrorResponse>;
+  write(request: WriteRequest): Promise<WriteResponse | WriteFailure>;
 }
 
 /** What a call needs from its environment. */
@@ -244,5 +251,10 @@ export function createPgConsoleApi(options: ApiOptions = {}): PgConsoleApi {
     },
     deleteHistory: (entryId, id) => call<HistoryDeleteResponse | DomainErrorResponse>("history/delete", { method: "POST", body: { entryId, id } }),
     clearHistory: entryId => call<HistoryClearResponse | DomainErrorResponse>("history/clear", { method: "POST", body: { entryId } }),
+    writeCatalog: query => {
+      const params = new URLSearchParams({ entryId: query.entryId, schema: query.schema, table: query.table });
+      return call<WriteCatalogResponse | DomainErrorResponse>(`write-catalog?${params.toString()}`);
+    },
+    write: request => call<WriteResponse | WriteFailure>("write", { method: "POST", body: request }),
   };
 }

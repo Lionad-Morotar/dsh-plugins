@@ -231,6 +231,8 @@ export function createDemoApi(): PgConsoleApi {
     saveSessionConfig: async () => ({ ok: true, storage: "memory", applied: [] }),
     perfStats: async () => ({ ok: true, rows: [], total: 0 }),
     explain: async () => ({ ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "the preview has no gateway" } }),
+    writeCatalog: async () => ({ ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "the preview has no gateway" } }),
+    write: async () => ({ ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "the preview has no gateway" }, repository: "unchanged" }),
     openSqlSession: async () => ({
       ok: true,
       sqlSessionId: "sql-demo",

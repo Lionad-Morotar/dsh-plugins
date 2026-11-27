@@ -100,6 +100,8 @@ function fakeApi(state: FakeState): PgConsoleApi {
     },
     perfStats: unused,
     explain: unused,
+    writeCatalog: unused,
+    write: unused,
     clearHistory: async entryId => {
       state.clears.push(entryId);
       return state.clearAnswer ?? { ok: true, deleted: 0 };
