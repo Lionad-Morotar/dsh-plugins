@@ -24,6 +24,7 @@ import { realpath } from "node:fs/promises";
 import type { Context } from "@deepseek-ai/cordis";
 
 import { readEnvCandidates, resolveEnvReference } from "./host/env.ts";
+import { createHistoryService } from "./host/history.ts";
 import { createIntrospectService } from "./host/introspect.ts";
 import { createExecutionService } from "./host/execute.ts";
 import { listDatabases, probeConnection } from "./host/pg.ts";
@@ -168,10 +169,20 @@ export function apply(ctx: Context): void {
         store: opened.store,
       });
 
+      // History lives beside the registry for the same reason: both are domain
+      // data the host owns. The entry check reuses the registry so a record can
+      // never outlive its entry through this path (the cascade covers deletes).
+      const history = createHistoryService({
+        store: opened.store,
+        entryExists: async entryId => (await registry.entryRecord(entryId)) !== undefined,
+        resolveWorkspace: sessionId => sessionWorkspace(sessionId, sessions, persistence),
+      });
+
       execution = createExecutionService({
         pools,
         sessions: sqlSessions,
         deps: {
+          history,
           entryRecord: async entryId => {
             const entry = await registry.entryRecord(entryId);
             return entry === undefined ? undefined : { readOnly: entry.readOnly };
@@ -200,6 +211,7 @@ export function apply(ctx: Context): void {
         registry,
         introspect: createIntrospectService({ registry }),
         session: sessionService,
+        history,
         envCandidates: readEnvCandidates,
         resolveEnv: resolveEnvReference,
         probe: (target, database, options) => probeConnection(target, database, options),

@@ -13,6 +13,7 @@ import type { SessionConfigSaveRequest } from "../src/shared.ts";
 import { handleRequest, readGucMap, type PgConsoleRouteDeps } from "../src/host/routes.ts";
 import type { RegistryService } from "../src/host/registry.ts";
 import type { SessionService } from "../src/host/session-service.ts";
+import { unusedHistoryService } from "./support/history-stub.ts";
 
 function deps(session: Partial<SessionService>): PgConsoleRouteDeps {
   return {
@@ -32,6 +33,7 @@ function deps(session: Partial<SessionService>): PgConsoleRouteDeps {
       saveConfig: async () => ({ ok: false, error: { kind: "gateway", code: "entry-not-found", message: "not used" } }),
       ...session,
     },
+    history: unusedHistoryService(),
     envCandidates: async () => [],
     resolveEnv: async () => {
       throw new Error("not used");

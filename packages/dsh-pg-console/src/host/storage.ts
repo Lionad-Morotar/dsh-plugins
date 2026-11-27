@@ -113,6 +113,44 @@ export const sessionConfigSchema = z.object({
 /** One entry's persisted defaults. */
 export type SessionConfigRecord = z.infer<typeof sessionConfigSchema>;
 
+/**
+ * One settled submission as the domain stores it.
+ *
+ * Strict on write and on the host's open-time parse (a malformed record is
+ * quarantined rather than crashing the first read); every field the panel
+ * renders is required-or-optional exactly as ticket 09 §3 spells it.
+ */
+export const historyItemSchema = z.object({
+  id: z.string(),
+  startedAt: z.number(),
+  durationMs: z.number(),
+  sql: z.string(),
+  source: z.enum(["repl", "editor", "data-read", "data-write", "perf"]),
+  status: z.enum(["ok", "error", "canceled"]),
+  sqlState: z.string().optional(),
+  errorMessage: z.string().optional(),
+  rowCount: z.number().optional(),
+  resultTruncated: z.boolean().optional(),
+  parameterized: z.boolean().optional(),
+  workspace: z.string().optional(),
+  sqlTruncated: z.object({ originalBytes: z.number() }).optional(),
+  statementCount: z.number().optional(),
+});
+
+/**
+ * One entry's history record: newest first, bounded by count and bytes.
+ *
+ * The record itself (not the individual item) carries the version so a shape
+ * migration has one place to look, mirroring `session_config`.
+ */
+export const historySchema = z.object({
+  version: z.literal(1),
+  items: z.array(historyItemSchema),
+});
+
+/** One entry's persisted history. */
+export type HistoryRecord = z.infer<typeof historySchema>;
+
 /** Both directions assignable, so each schema and its record type cannot drift apart silently. */
 type MirrorOf<T, U> = [T] extends [U] ? ([U] extends [T] ? unknown : never) : never;
 const _instanceMirrors: MirrorOf<z.infer<typeof instanceSchema>, InstanceRecord> = undefined;
@@ -123,12 +161,13 @@ void _entryMirrors;
 /**
  * Domain declaration handed to `storageDomain.open()`.
  *
- * `session_config` now carries its real schema: the session slice owns that
- * record's shape, and the host re-parses every stored record at open, so a
- * strict schema is what turns a malformed record into a quarantined one instead
- * of a crash on the first read (see the storage-domain table contract).
- * `history` stays tolerant until its slice lands; a schema now would quarantine
- * records the history writer legitimately wrote later.
+ * Both records now carry their real schemas: the session slice owns
+ * `session_config`, this one owns `history`, and the host re-parses every
+ * stored record at open, so a strict schema is what turns a malformed record
+ * into a quarantined one (`invalidRecords: "backup-and-skip"`) instead of a
+ * crash on the first read (see the storage-domain table contract). The
+ * fallback tiers keep reading tolerantly, because a hand-edited file can still
+ * meet the looser path.
  */
 export const PG_CONSOLE_DOMAIN_SPEC = {
   name: PG_CONSOLE_DOMAIN_NAME,
@@ -138,7 +177,7 @@ export const PG_CONSOLE_DOMAIN_SPEC = {
     [INSTANCE_TABLE]: { valueSchema: instanceSchema },
     [ENTRY_TABLE]: { valueSchema: entrySchema },
     [BINDING_TABLE]: { valueSchema: bindingSchema },
-    [HISTORY_TABLE]: { valueSchema: z.unknown() },
+    [HISTORY_TABLE]: { valueSchema: historySchema },
     [SESSION_CONFIG_TABLE]: { valueSchema: sessionConfigSchema },
   },
 } as const;
@@ -171,6 +210,9 @@ export interface RegistryStore {
   deleteEntry(id: string): Promise<void>;
   putBinding(workspacePath: string, entryId: string): Promise<void>;
   deleteBinding(workspacePath: string): Promise<void>;
+  /** One entry's history record; undefined when it has none (or the record is bad). */
+  loadHistory(entryId: string): Promise<HistoryRecord | undefined>;
+  putHistory(entryId: string, record: HistoryRecord): Promise<void>;
   /** How many history records one entry holds (0 when there is no record). */
   countHistory(entryId: string): Promise<number>;
   deleteHistory(entryId: string): Promise<void>;
@@ -226,6 +268,21 @@ function sessionConfigCount(record: unknown): number {
 export function parseSessionConfigRecord(value: unknown): SessionConfigRecord | undefined {
   if (value === undefined || value === null) return undefined;
   const parsed = sessionConfigSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * Read one stored history record the tolerant way.
+ *
+ * Same rule as the session defaults: a record this build cannot parse reads as
+ * "no history", which is recoverable (the next settlement writes a fresh one)
+ * whereas throwing would take the entry's whole panel down.
+ * @param value - whatever the tier returned.
+ * @returns the parsed record, or undefined.
+ */
+export function parseHistoryRecord(value: unknown): HistoryRecord | undefined {
+  if (value === undefined || value === null) return undefined;
+  const parsed = historySchema.safeParse(value);
   return parsed.success ? parsed.data : undefined;
 }
 
@@ -315,6 +372,14 @@ function createDocumentStore(
     async deleteBinding(workspacePath) {
       await mutate(document => {
         delete document.bindings[workspacePath];
+      });
+    },
+    async loadHistory(entryId) {
+      return parseHistoryRecord((await load()).history[entryId]);
+    },
+    async putHistory(entryId, record) {
+      await mutate(document => {
+        document.history[entryId] = record;
       });
     },
     async countHistory(entryId) {
@@ -519,6 +584,14 @@ export async function openDomainStore(storageDomain: StorageDomainFace): Promise
       await enqueue(async () => {
         bindings.delete(workspacePath);
         await bindingTable.delete(workspacePath);
+      });
+    },
+    async loadHistory(entryId) {
+      return parseHistoryRecord(historyTable.get(entryId));
+    },
+    async putHistory(entryId, record) {
+      await enqueue(async () => {
+        await historyTable.put(entryId, record);
       });
     },
     async countHistory(entryId) {

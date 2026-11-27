@@ -65,6 +65,7 @@ import {
   RETAINED_EXECUTIONS,
   RETAINED_RELEASED_IDS,
 } from "../shared.ts";
+import type { HistorySink } from "./history.ts";
 import type { PoolClientFace, PoolLease, PoolRegistry } from "./pool.ts";
 import { PoolError } from "./pool.ts";
 import { readOnlyGuard } from "./guard.ts";
@@ -121,6 +122,14 @@ export interface ExecutionDeps {
    * The default keeps the protocol suites independent of that service.
    */
   readonly openSession?: (lease: PoolLease, dshSessionId: string) => Promise<SqlSessionRecord>;
+  /**
+   * Where settled executions are recorded (ticket 09 §7).
+   *
+   * The gateway is the recorder because only it knows duration, SQLSTATE,
+   * rowCount and truncation at settlement time. Absent means "no history",
+   * which is what a host without the service degrades to.
+   */
+  readonly history?: HistorySink | undefined;
   /** Optional driver loader override for the pools. */
   readonly cursorLoader?: CursorLoader;
   /** Clock and id generator, injectable for tests. */
@@ -1108,6 +1117,55 @@ export function createExecutionService(options: {
     return envelope;
   };
 
+  /**
+   * Record one settlement, best effort.
+   *
+   * Only executions that reached a terminal state are recorded: a request
+   * refused before it ran (read-only guard, degraded session, missing entry)
+   * has no duration, no SQLSTATE and no row count — the facts this record is
+   * made of — so it leaves no history entry.
+   *
+   * The facts are derived from what the client will see: the result sets that
+   * were returned, the server's own error fields, and the parameterised flag
+   * (an empty parameter array still leaves the text runnable on its own).
+   * @returns the stored item id, or undefined when nothing was stored.
+   */
+  const settleHistory = async (
+    request: ExecuteRequest,
+    startedAt: number,
+    outcome: {
+      readonly status: "ok" | "error" | "canceled";
+      readonly error?: DomainErrorResponse["error"];
+      readonly results: readonly ResultSet[];
+      readonly durationMs: number;
+    },
+  ): Promise<string | undefined> => {
+    if (deps.history === undefined) return undefined;
+    const rowCounts = outcome.results.map(result => result.rowCount).filter((count): count is number => typeof count === "number");
+    const sqlState = outcome.error?.kind === "pg" ? outcome.error.sqlState : undefined;
+    try {
+      return await deps.history.record({
+        entryId: request.entryId,
+        dshSessionId: request.sessionId,
+        sql: request.sql,
+        source: request.source,
+        status: outcome.status,
+        startedAt,
+        durationMs: outcome.durationMs,
+        ...(outcome.results.length >= 2 ? { statementCount: outcome.results.length } : {}),
+        ...(rowCounts.length === 0 ? {} : { rowCount: rowCounts.reduce((sum, count) => sum + count, 0) }),
+        ...(outcome.results.some(result => result.truncated !== undefined) ? { resultTruncated: true } : {}),
+        ...((request.params?.length ?? 0) > 0 ? { parameterized: true } : {}),
+        ...(sqlState === undefined ? {} : { sqlState }),
+        ...(outcome.error === undefined ? {} : { errorMessage: outcome.error.message }),
+      });
+    } catch {
+      // The writer is expected to swallow its own failures; this guard covers a
+      // direct caller that does not. Losing recall never fails an execution.
+      return undefined;
+    }
+  };
+
   return {
     executionExists(executionId) {
       const record = executions.get(executionId);
@@ -1207,10 +1265,18 @@ export function createExecutionService(options: {
         }
         const durationMs = Math.max(0, now() - startedAt);
         if (outcome.failure !== undefined) {
+          const envelope = markCanceled(outcome.failure, record);
+          const historyId = await settleHistory(request, startedAt, {
+            status: envelope.error.kind === "pg" && envelope.error.canceled === true ? "canceled" : "error",
+            error: envelope.error,
+            results: outcome.results,
+            durationMs,
+          });
           const failure: ExecuteFailure = {
             ok: false,
-            error: markCanceled(outcome.failure, record).error,
+            error: envelope.error,
             executionId: request.executionId,
+            ...(historyId === undefined ? {} : { historyId }),
             ...(outcome.results.length === 0 ? {} : { results: outcome.results }),
             ...(sqlSession === undefined ? {} : { session: sessionWire(sqlSession) }),
             ...(notices.length === 0 ? {} : { notices }),
@@ -1220,6 +1286,7 @@ export function createExecutionService(options: {
           else await evictIfNeeded();
           return { ok: false, body: failure };
         }
+        const historyId = await settleHistory(request, startedAt, { status: "ok", results: outcome.results, durationMs });
         const body: ExecuteResponse = {
           ok: true,
           executionId: request.executionId,
@@ -1228,6 +1295,7 @@ export function createExecutionService(options: {
           ...(sqlSession === undefined ? {} : { session: sessionWire(sqlSession) }),
           ...(notices.length === 0 ? {} : { notices }),
           durationMs,
+          ...(historyId === undefined ? {} : { historyId }),
         };
         if (record.releaseRequested) await forget(record, { keepResults: false });
         else await evictIfNeeded();
@@ -1244,10 +1312,17 @@ export function createExecutionService(options: {
           return { ok: false, body: gatewayError(error.code, error.message) };
         }
         const envelope = sqlStateOf(error) === "57014" ? markCanceled(error, record) : toDomainError(error);
+        const historyId = await settleHistory(request, startedAt, {
+          status: envelope.error.kind === "pg" && envelope.error.canceled === true ? "canceled" : "error",
+          error: envelope.error,
+          results: [],
+          durationMs,
+        });
         const failure: ExecuteFailure = {
           ok: false,
           error: envelope.error,
           executionId: request.executionId,
+          ...(historyId === undefined ? {} : { historyId }),
           ...(sqlSession === undefined ? {} : { session: sessionWire(sqlSession) }),
           ...(notices.length === 0 ? {} : { notices }),
           durationMs,

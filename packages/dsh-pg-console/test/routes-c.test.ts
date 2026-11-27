@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { DdlQuery, SchemaQuery } from "../src/host/introspect.ts";
 import { handleRequest, type PgConsoleRouteDeps, type RouteRequest } from "../src/host/routes.ts";
 import type { RegistryService } from "../src/host/registry.ts";
+import { unusedHistoryService } from "./support/history-stub.ts";
 import { unusedSessionService } from "./support/session-stub.ts";
 
 interface Harness {
@@ -37,6 +38,7 @@ function createHarness(): Harness {
   const deps: PgConsoleRouteDeps = {
     registry: {} as unknown as RegistryService,
     session: unusedSessionService(),
+    history: unusedHistoryService(),
     introspect: { schema, ddl },
     execute: async () => ({ ok: false, body: { ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } } }),
     cell: async () => ({ ok: false, body: { ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } } }),
