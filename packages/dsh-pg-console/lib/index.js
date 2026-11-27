@@ -141,23 +141,241 @@ async function resolveEnvReference(file, key) {
   return parsed;
 }
 
-// src/host/pg.ts
-var cachedDriver = null;
-async function loadPgModule() {
-  if (cachedDriver !== null) return cachedDriver ?? void 0;
-  try {
-    const specifier = "pg";
-    const module = await import(specifier);
-    cachedDriver = module.default ?? module;
-  } catch {
-    cachedDriver = void 0;
-  }
-  return cachedDriver ?? void 0;
+// src/shared.ts
+var PACKAGE_NAME = "dsh-pg-console";
+var ROUTE_PREFIX = "/pg-console/api";
+var HOST_VERSION = "0.1.0";
+var HEALTH_PATH = `${ROUTE_PREFIX}/health`;
+var DEFAULT_ROW_LIMIT = 500;
+var DEFAULT_STATEMENT_TIMEOUT_MS = 3e4;
+var DEFAULT_LOCK_TIMEOUT_MS = 5e3;
+var RETAINED_EXECUTIONS = 32;
+
+// src/host/serialize.ts
+var TIMESTAMPTZ_OID = 1184;
+var TIMESTAMP_OID = 1114;
+var BYTEA_OID = 17;
+var RAW_TEXT_OIDS = /* @__PURE__ */ new Set([TIMESTAMPTZ_OID, TIMESTAMP_OID, BYTEA_OID]);
+function createTypeParserTable(source) {
+  return {
+    getTypeParser(oid, format) {
+      if ((format === void 0 || format === "text") && RAW_TEXT_OIDS.has(oid)) {
+        return (value) => value;
+      }
+      return source.getTypeParser(oid, format);
+    }
+  };
 }
-function sslOption(mode) {
-  if (mode === "disable") return false;
-  if (mode === "require") return { rejectUnauthorized: false };
-  return void 0;
+function timestamptzToIsoUtc(text) {
+  const match = /^(\d{4,})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(\.\d+)?([+-])(\d{2})(?::?(\d{2}))?(?::?(\d{2}))?$/u.exec(
+    text.trim()
+  );
+  if (match === null) return text;
+  const [, year, month, day, hour, minute, second, fraction, sign, offsetHour, offsetMinute, offsetSecond] = match;
+  const offsetMs = (Number(offsetHour ?? "0") * 3600 + Number(offsetMinute ?? "0") * 60 + Number(offsetSecond ?? "0")) * 1e3 * (sign === "-" ? -1 : 1);
+  const utcMs = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second)) - offsetMs;
+  const iso = new Date(utcMs).toISOString();
+  if (fraction === void 0) return iso;
+  const digits = fraction.slice(1);
+  const filled = digits.length >= 3 ? digits.slice(0, 6) : digits.padEnd(3, "0");
+  return iso.replace(/\.\d{3}Z$/u, `.${filled}Z`);
+}
+function parseVectorText(text) {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return text;
+  const body = trimmed.slice(1, -1).trim();
+  if (body === "") return [];
+  const parts = body.split(",");
+  const numbers = [];
+  for (const part of parts) {
+    const value = Number(part.trim());
+    if (!Number.isFinite(value)) return text;
+    numbers.push(value);
+  }
+  return numbers;
+}
+function bareTypeName(typeName) {
+  return typeName.toLowerCase().replace(/^[a-z_]+\./u, "").replace(/\(.*\)$/u, "").trim();
+}
+function serializeCell(value, typeName) {
+  if (typeof value !== "string") return value;
+  const base = bareTypeName(typeName);
+  if (base === "timestamptz") return timestamptzToIsoUtc(value);
+  if (base === "vector" || base === "halfvec" || base === "sparsevec") return parseVectorText(value);
+  return value;
+}
+var FALLBACK_TYPE_NAMES = [
+  [16, "bool"],
+  [17, "bytea"],
+  [18, "char"],
+  [19, "name"],
+  [20, "int8"],
+  [21, "int2"],
+  [23, "int4"],
+  [25, "text"],
+  [26, "oid"],
+  [114, "json"],
+  [700, "float4"],
+  [701, "float8"],
+  [1043, "varchar"],
+  [1082, "date"],
+  [1083, "time"],
+  [1114, "timestamp"],
+  [1184, "timestamptz"],
+  [1186, "interval"],
+  [1266, "timetz"],
+  [1700, "numeric"],
+  [2950, "uuid"],
+  [3802, "jsonb"]
+];
+function createTypeNames(builtins) {
+  const names = new Map(FALLBACK_TYPE_NAMES);
+  if (builtins === void 0) return names;
+  for (const [name2, oid] of Object.entries(builtins)) {
+    if (typeof oid === "number") names.set(oid, name2.toLowerCase());
+  }
+  return names;
+}
+function typeNameOf(field, names) {
+  const fromTable = names.get(field.dataTypeID);
+  if (fromTable !== void 0) return fromTable;
+  const fromDriver = field.type?.name;
+  return typeof fromDriver === "string" && fromDriver !== "" ? fromDriver : `oid:${String(field.dataTypeID)}`;
+}
+
+// src/host/pool.ts
+var POOL_MAX = 4;
+var POOL_IDLE_MS = 3e4;
+var POOL_CONNECT_TIMEOUT_MS = 5e3;
+var PoolError = class extends Error {
+  code;
+  context;
+  constructor(code, message, context) {
+    super(message);
+    this.name = "PoolError";
+    this.code = code;
+    if (context !== void 0) this.context = context;
+  }
+};
+function poolFingerprint(target, readOnly) {
+  return [target.host, String(target.port), target.user, target.database, target.ssl, readOnly ? "ro" : "rw"].join("\0");
+}
+function createPoolRegistry(options = {}) {
+  const pools = /* @__PURE__ */ new Map();
+  let driverPromise;
+  let loadedDriver;
+  const driver = async () => {
+    const answer = options.loadDriver !== void 0 ? await options.loadDriver() : await (async () => {
+      driverPromise ??= (async () => {
+        try {
+          const specifier = "pg";
+          const module = await import(specifier);
+          return module.default ?? module;
+        } catch {
+          return void 0;
+        }
+      })();
+      return await driverPromise;
+    })();
+    if (answer !== void 0) loadedDriver = answer;
+    return answer;
+  };
+  const create = async (lease) => {
+    const loaded = await driver();
+    if (loaded === void 0 || typeof loaded.Pool !== "function") {
+      throw new PoolError("driver-unavailable", "the pg driver could not be loaded on the host");
+    }
+    const types = loaded.types === void 0 ? void 0 : createTypeParserTable(loaded.types);
+    const pool = new loaded.Pool({
+      host: lease.target.host,
+      port: lease.target.port,
+      user: lease.target.user,
+      password: lease.target.password,
+      database: lease.target.database,
+      ...lease.target.ssl === "disable" ? { ssl: false } : {},
+      ...lease.target.ssl === "require" ? { ssl: { rejectUnauthorized: false } } : {},
+      max: POOL_MAX,
+      idleTimeoutMillis: POOL_IDLE_MS,
+      connectionTimeoutMillis: POOL_CONNECT_TIMEOUT_MS,
+      application_name: "dsh-pg-console",
+      ...types === void 0 ? {} : { types }
+    });
+    pool.on("error", () => void 0);
+    return { fingerprint: poolFingerprint(lease.target, lease.readOnly), pool };
+  };
+  const applyGuard = async (client, lease) => {
+    if (!lease.readOnly) return;
+    await client.query("SET default_transaction_read_only = on");
+  };
+  return {
+    async acquire(lease) {
+      const fingerprint = poolFingerprint(lease.target, lease.readOnly);
+      const existing = pools.get(lease.entryId);
+      let record = existing;
+      if (record !== void 0 && record.fingerprint !== fingerprint) {
+        pools.delete(lease.entryId);
+        await record.pool.end().catch(() => void 0);
+        record = void 0;
+      }
+      if (record === void 0) {
+        record = await create(lease);
+        pools.set(lease.entryId, record);
+      }
+      let client;
+      try {
+        client = await record.pool.connect();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new PoolError("pool-exhausted", message, { entryId: lease.entryId });
+      }
+      try {
+        await applyGuard(client, lease);
+      } catch (error) {
+        client.release(true);
+        throw error;
+      }
+      return client;
+    },
+    async release(entryId) {
+      const record = pools.get(entryId);
+      if (record === void 0) return;
+      pools.delete(entryId);
+      await record.pool.end().catch(() => void 0);
+    },
+    stats(entryId) {
+      const record = pools.get(entryId);
+      if (record === void 0) return { max: POOL_MAX, total: 0, idle: 0, waiting: 0 };
+      return {
+        max: POOL_MAX,
+        total: record.pool.totalCount ?? 0,
+        idle: record.pool.idleCount ?? 0,
+        waiting: record.pool.waitingCount ?? 0
+      };
+    },
+    typeNames() {
+      return createTypeNames(loadedDriver?.types?.builtins);
+    },
+    async closeAll() {
+      const records = [...pools.values()];
+      pools.clear();
+      await Promise.all(records.map((record) => record.pool.end().catch(() => void 0)));
+    }
+  };
+}
+
+// src/host/execute.ts
+var CURSOR_CLOSE_TIMEOUT_MS = 250;
+var cachedCursor = null;
+async function loadCursorModule() {
+  if (cachedCursor !== null) return cachedCursor ?? void 0;
+  try {
+    const specifier = "pg-cursor";
+    const module = await import(specifier);
+    cachedCursor = module.default ?? module;
+  } catch {
+    cachedCursor = void 0;
+  }
+  return cachedCursor ?? void 0;
 }
 function sqlStateOf(error) {
   if (typeof error !== "object" || error === null) return void 0;
@@ -169,9 +387,8 @@ function stringField(error, field) {
   const value = error[field];
   return typeof value === "string" && value !== "" ? value : void 0;
 }
-function toPgFailure(error) {
+function toDomainError(error) {
   const message = error instanceof Error ? error.message : String(error);
-  const retryWithTls = /SSL required|no encryption/iu.test(message);
   const sqlState = sqlStateOf(error);
   if (sqlState !== void 0) {
     const wire = {
@@ -194,9 +411,305 @@ function toPgFailure(error) {
       line: stringField(error, "line"),
       routine: stringField(error, "routine")
     };
+    return { ok: false, error: wire };
+  }
+  return { ok: false, error: { kind: "gateway", code: "driver-unavailable", message } };
+}
+function gatewayError(code, message, context) {
+  return { ok: false, error: { kind: "gateway", code, message, ...context === void 0 ? {} : { context } } };
+}
+function readPage(cursor, rows) {
+  return new Promise((resolve, reject) => {
+    cursor.read(rows, (error, pageRows, result) => {
+      if (error !== null && error !== void 0) {
+        reject(error);
+        return;
+      }
+      resolve({ rows: pageRows ?? [], result: result ?? {} });
+    });
+  });
+}
+function closeCursor(cursor) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, CURSOR_CLOSE_TIMEOUT_MS);
+    try {
+      const answer = cursor.close(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+      if (answer instanceof Promise) void answer.catch(() => void 0);
+    } catch {
+      clearTimeout(timer);
+      resolve();
+    }
+  });
+}
+function toResultSet(result, rows, rowLimit, forceTruncated, names = createTypeNames()) {
+  const fields = result.fields ?? [];
+  const columns = fields.map((field) => {
+    const descriptor = {
+      name: field.name,
+      oid: field.dataTypeID,
+      typeName: typeNameOf(field, names),
+      ...typeof field.tableID === "number" && field.tableID !== 0 ? { tableOid: field.tableID } : {},
+      ...typeof field.columnID === "number" && field.columnID !== 0 ? { columnAttnum: field.columnID } : {}
+    };
+    return descriptor;
+  });
+  const page = rows.slice(0, rowLimit);
+  const truncated = forceTruncated || rows.length > page.length;
+  const wireRows = page.map((row) => {
+    const values = Array.isArray(row) ? row : [row];
+    return values.map((value, index) => serializeCell(value, columns[index]?.typeName ?? ""));
+  });
+  return {
+    command: typeof result.command === "string" ? result.command : "",
+    rowCount: typeof result.rowCount === "number" ? result.rowCount : null,
+    rows: wireRows,
+    columns,
+    ...truncated ? { truncated: { rows: true, cells: 0 } } : {}
+  };
+}
+function collectNotices(client) {
+  const notices = [];
+  const listener = (notice) => {
+    if (typeof notice !== "object" || notice === null) return;
+    const severity = stringField(notice, "severity") ?? "NOTICE";
+    const message = stringField(notice, "message") ?? "";
+    const code = stringField(notice, "code");
+    notices.push({ severity, message, ...code === void 0 ? {} : { code } });
+  };
+  client.on?.("notice", listener);
+  return { notices, stop: () => client.removeListener?.("notice", listener) };
+}
+function createExecutionService(options) {
+  const { pools, sessions, deps } = options;
+  const now = deps.now ?? (() => Date.now());
+  const cursorLoader = deps.cursorLoader ?? loadCursorModule;
+  const retained = /* @__PURE__ */ new Map();
+  const retain = (record) => {
+    retained.set(record.executionId, record);
+    while (retained.size > RETAINED_EXECUTIONS) {
+      const oldest = retained.keys().next().value;
+      if (oldest === void 0) break;
+      retained.delete(oldest);
+    }
+  };
+  const leaseFor = async (entryId) => {
+    const entry = await deps.entryRecord(entryId);
+    if (entry === void 0) return gatewayError("entry-not-found", `no entry ${entryId}`);
+    const target = await deps.connectionTarget(entryId);
+    if ("ok" in target) return target;
+    return { entryId, target, readOnly: entry.readOnly };
+  };
+  const runExtended = async (client, sql, params, rowLimit) => {
+    const Cursor = await cursorLoader();
+    if (Cursor === void 0) throw new PoolError("driver-unavailable", "pg-cursor could not be loaded on the host");
+    const cursor = new Cursor(sql, [...params], { rowMode: "array" });
+    void client.query(cursor);
+    const page = await readPage(cursor, rowLimit);
+    const hasMore = cursor.state !== "done";
+    await closeCursor(cursor);
+    return { result: page.result, rows: page.rows, hasMore };
+  };
+  const runSimple = async (client, sql, rowLimit) => {
+    const raw = await client.query({ text: sql, rowMode: "array" });
+    const results = Array.isArray(raw) ? raw : [raw];
+    return results.map((result) => toResultSet(result, result.rows ?? [], rowLimit, false, pools.typeNames()));
+  };
+  const applyBudgets = async (client, request) => {
+    const statementTimeout = request.options?.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS;
+    const lockTimeout = request.options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
+    await client.query({
+      text: "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)",
+      values: [String(statementTimeout), String(lockTimeout)]
+    });
+  };
+  const runOwned = async (client, request, rowLimit, notices) => {
+    await client.query("BEGIN");
+    try {
+      await applyBudgets(client, request);
+      const single = await runExtendedSingle(client, request, rowLimit);
+      await client.query("COMMIT");
+      return { results: [single.result], hasMore: single.hasMore };
+    } catch (error) {
+      const sqlState = sqlStateOf(error);
+      await client.query("ROLLBACK").catch(() => void 0);
+      if (sqlState === "42601" && request.params === void 0) {
+        notices.push({
+          severity: "NOTICE",
+          message: "the statement contains multiple commands; re-ran it on the simple protocol"
+        });
+        return { results: await runSimple(client, request.sql, rowLimit), hasMore: false };
+      }
+      throw error;
+    }
+  };
+  const runExtendedSingle = async (client, request, rowLimit) => {
+    const page = await runExtended(client, request.sql, request.params ?? [], rowLimit);
+    return { result: toResultSet(page.result, page.rows, rowLimit, page.hasMore, pools.typeNames()), hasMore: page.hasMore };
+  };
+  const runInUserTransaction = async (client, request, rowLimit) => {
+    try {
+      const single = await runExtendedSingle(client, request, rowLimit);
+      return { results: [single.result], hasMore: single.hasMore };
+    } catch (error) {
+      if (sqlStateOf(error) === "42601" && request.params === void 0) {
+        throw Object.assign(new Error("current transaction is aborted, commands ignored until end of transaction block"), {
+          code: "25P02",
+          severity: "ERROR"
+        });
+      }
+      throw error;
+    }
+  };
+  return {
+    async execute(request) {
+      const lease = await leaseFor(request.entryId);
+      if ("ok" in lease) return { ok: false, body: lease };
+      const rowLimit = request.options?.rowLimit ?? DEFAULT_ROW_LIMIT;
+      const startedAt = now();
+      let client;
+      let sqlSession;
+      let statelessStatus = "I";
+      if (request.source === "data-read") {
+        try {
+          client = await pools.acquire(lease);
+        } catch (error) {
+          if (error instanceof PoolError) return { ok: false, body: gatewayError(error.code, error.message) };
+          return { ok: false, body: toDomainError(error) };
+        }
+      } else {
+        const explicit = request.sqlSessionId === void 0 ? void 0 : sessions.byId(request.sqlSessionId);
+        if (request.sqlSessionId !== void 0 && (explicit === void 0 || explicit.entryId !== request.entryId)) {
+          return {
+            ok: false,
+            body: gatewayError("sql-session-not-found", `no SQL session ${request.sqlSessionId} on entry ${request.entryId}`)
+          };
+        }
+        try {
+          sqlSession = explicit ?? await sessions.ensure(lease, request.sessionId);
+        } catch (error) {
+          if (error instanceof PoolError) return { ok: false, body: gatewayError(error.code, error.message) };
+          return { ok: false, body: toDomainError(error) };
+        }
+        sqlSession.lastUsedAt = now();
+        client = sqlSession.client;
+      }
+      const { notices, stop } = collectNotices(client);
+      try {
+        const before = sqlSession === void 0 ? statelessStatus : sessions.transactionStatus(sqlSession);
+        const inUserTransaction = sqlSession !== void 0 && before !== "I";
+        const outcome = inUserTransaction ? await runInUserTransaction(client, request, rowLimit) : await runOwned(client, request, rowLimit, notices);
+        const durationMs = Math.max(0, now() - startedAt);
+        statelessStatus = "I";
+        const after = sqlSession === void 0 ? statelessStatus : sessions.transactionStatus(sqlSession);
+        retain({ executionId: request.executionId, entryId: request.entryId, results: outcome.results, createdAt: now() });
+        const body = {
+          ok: true,
+          executionId: request.executionId,
+          results: outcome.results,
+          ...outcome.hasMore ? { cursor: { hasMore: true } } : {},
+          ...sqlSession === void 0 ? {} : { session: { sqlSessionId: sqlSession.sqlSessionId, transaction: { status: after } } },
+          ...notices.length === 0 ? {} : { notices },
+          durationMs
+        };
+        return { ok: true, body };
+      } catch (error) {
+        if (error instanceof PoolError) return { ok: false, body: gatewayError(error.code, error.message) };
+        return { ok: false, body: toDomainError(error) };
+      } finally {
+        stop();
+        if (request.source === "data-read") client.release();
+      }
+    },
+    async cell(request) {
+      const record = retained.get(request.executionId);
+      if (record === void 0) return { ok: false, body: gatewayError("execution-not-found", `no execution ${request.executionId}`) };
+      const row = record.results[0]?.rows[request.row];
+      if (row === void 0) return { ok: false, body: gatewayError("execution-not-found", `row ${String(request.row)} is not retained`) };
+      if (request.column < 0 || request.column >= row.length) {
+        return { ok: false, body: gatewayError("execution-not-found", `column ${String(request.column)} is not in the row`) };
+      }
+      const body = { ok: true, value: row[request.column] };
+      return { ok: true, body };
+    },
+    async releaseEntry(entryId) {
+      const sqlSessions = await sessions.closeForEntry(entryId);
+      let executions = 0;
+      for (const [executionId, record] of retained) {
+        if (record.entryId === entryId) {
+          retained.delete(executionId);
+          executions += 1;
+        }
+      }
+      await pools.release(entryId);
+      return { executions, sqlSessions };
+    },
+    async close() {
+      await sessions.closeAll();
+      retained.clear();
+      await pools.closeAll();
+    }
+  };
+}
+
+// src/host/pg.ts
+var cachedDriver = null;
+async function loadPgModule() {
+  if (cachedDriver !== null) return cachedDriver ?? void 0;
+  try {
+    const specifier = "pg";
+    const module = await import(specifier);
+    cachedDriver = module.default ?? module;
+  } catch {
+    cachedDriver = void 0;
+  }
+  return cachedDriver ?? void 0;
+}
+function sslOption(mode) {
+  if (mode === "disable") return false;
+  if (mode === "require") return { rejectUnauthorized: false };
+  return void 0;
+}
+function sqlStateOf2(error) {
+  if (typeof error !== "object" || error === null) return void 0;
+  const code = error.code;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/u.test(code) ? code : void 0;
+}
+function stringField2(error, field) {
+  if (typeof error !== "object" || error === null) return void 0;
+  const value = error[field];
+  return typeof value === "string" && value !== "" ? value : void 0;
+}
+function toPgFailure(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  const retryWithTls = /SSL required|no encryption/iu.test(message);
+  const sqlState = sqlStateOf2(error);
+  if (sqlState !== void 0) {
+    const wire = {
+      kind: "pg",
+      message,
+      sqlState,
+      severity: stringField2(error, "severity"),
+      detail: stringField2(error, "detail"),
+      hint: stringField2(error, "hint"),
+      position: stringField2(error, "position"),
+      internalPosition: stringField2(error, "internalPosition"),
+      internalQuery: stringField2(error, "internalQuery"),
+      where: stringField2(error, "where"),
+      schema: stringField2(error, "schema"),
+      table: stringField2(error, "table"),
+      column: stringField2(error, "column"),
+      dataType: stringField2(error, "dataType"),
+      constraint: stringField2(error, "constraint"),
+      file: stringField2(error, "file"),
+      line: stringField2(error, "line"),
+      routine: stringField2(error, "routine")
+    };
     return { ok: false, error: wire, retryWithTls };
   }
-  const code = stringField(error, "code");
+  const code = stringField2(error, "code");
   const context = {};
   if (code !== void 0) context.code = code;
   return {
@@ -514,6 +1027,10 @@ function createRegistryService(options) {
       await prepare();
       return await findInstance(id);
     },
+    async entryRecord(id) {
+      await prepare();
+      return await findEntry(id);
+    },
     async connectionTarget(instance, database) {
       if (instance.credential.kind === "inline") {
         return {
@@ -546,12 +1063,6 @@ function createRegistryService(options) {
   };
   return service;
 }
-
-// src/shared.ts
-var PACKAGE_NAME = "dsh-pg-console";
-var ROUTE_PREFIX = "/pg-console/api";
-var HOST_VERSION = "0.1.0";
-var HEALTH_PATH = `${ROUTE_PREFIX}/health`;
 
 // src/host/routes.ts
 var MAX_BODY_BYTES = 1024 * 1024;
@@ -647,6 +1158,71 @@ function readEntrySave(body) {
 }
 function sessionIdOf(url) {
   return nonEmptyString(url.searchParams.get("sessionId"));
+}
+var EXECUTION_SOURCES = ["repl", "editor", "data-read"];
+function positiveIntOf(value) {
+  if (value === void 0) return void 0;
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) return null;
+  return value;
+}
+function optionsOf(value) {
+  if (value === void 0 || value === null) return void 0;
+  if (!isRecord(value)) return null;
+  const rowLimit = positiveIntOf(value.rowLimit);
+  if (rowLimit === null) return null;
+  const cellByteLimit = positiveIntOf(value.cellByteLimit);
+  if (cellByteLimit === null) return null;
+  const statementTimeoutMs = positiveIntOf(value.statementTimeoutMs);
+  if (statementTimeoutMs === null) return null;
+  const lockTimeoutMs = positiveIntOf(value.lockTimeoutMs);
+  if (lockTimeoutMs === null) return null;
+  return {
+    ...rowLimit === void 0 ? {} : { rowLimit },
+    ...cellByteLimit === void 0 ? {} : { cellByteLimit },
+    ...statementTimeoutMs === void 0 ? {} : { statementTimeoutMs },
+    ...lockTimeoutMs === void 0 ? {} : { lockTimeoutMs }
+  };
+}
+function readExecute(body) {
+  if (!isRecord(body)) return "body must be an object";
+  const entryId = nonEmptyString(body.entryId);
+  if (entryId === void 0) return "entryId is required";
+  const sessionId = nonEmptyString(body.sessionId);
+  if (sessionId === void 0) return "sessionId is required";
+  const executionId = nonEmptyString(body.executionId);
+  if (executionId === void 0) return "executionId is required";
+  const sql = nonEmptyString(body.sql);
+  if (sql === void 0) return "sql is required";
+  const source = body.source;
+  if (typeof source !== "string" || !EXECUTION_SOURCES.includes(source)) {
+    return "source must be repl, editor or data-read";
+  }
+  const params = body.params;
+  if (params !== void 0 && !Array.isArray(params)) return "params must be an array";
+  const sqlSessionId = optionalString(body.sqlSessionId);
+  if (sqlSessionId === null) return "sqlSessionId must be a string";
+  const options = optionsOf(body.options);
+  if (options === null) return "options must carry positive integers";
+  return {
+    entryId,
+    sessionId,
+    executionId,
+    sql,
+    source,
+    ...params === void 0 ? {} : { params },
+    ...sqlSessionId === void 0 || sqlSessionId === "" ? {} : { sqlSessionId },
+    ...options === void 0 ? {} : { options }
+  };
+}
+function readCell(body) {
+  if (!isRecord(body)) return "body must be an object";
+  const executionId = nonEmptyString(body.executionId);
+  if (executionId === void 0) return "executionId is required";
+  const row = body.row;
+  const column = body.column;
+  if (typeof row !== "number" || !Number.isInteger(row) || row < 0) return "row must be a non-negative integer";
+  if (typeof column !== "number" || !Number.isInteger(column) || column < 0) return "column must be a non-negative integer";
+  return { executionId, row, column };
 }
 function envFailure(error) {
   return { ok: false, error: { kind: "gateway", code: error.code, message: error.message, context: error.context } };
@@ -750,6 +1326,20 @@ async function handleRequest(deps, request) {
       if ("ok" in target) return domain(target);
       return { status: 200, body: (await deps.listDatabases(target, {})).body };
     }
+    if (suffix === "execute") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on execute`);
+      const input = readExecute(request.body);
+      if (typeof input === "string") return protocol(400, input);
+      const answer = await deps.execute(input);
+      return { status: 200, body: answer.body };
+    }
+    if (suffix === "cell") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on cell`);
+      const input = readCell(request.body);
+      if (typeof input === "string") return protocol(400, input);
+      const answer = await deps.cell(input);
+      return { status: 200, body: answer.body };
+    }
     return protocol(404, `no pg-console route for ${method} ${url.pathname}`);
   } catch (error) {
     return protocol(500, error instanceof Error ? error.message : String(error));
@@ -846,6 +1436,81 @@ async function readJsonBody(req) {
   } catch {
     throw new Error("request body is not JSON");
   }
+}
+
+// src/host/session.ts
+function readTransactionStatus(client) {
+  const value = client._txStatus;
+  return value === "I" || value === "T" || value === "E" ? value : null;
+}
+function sessionKey(entryId, dshSessionId) {
+  return `${entryId}\0${dshSessionId}`;
+}
+function createSqlSessionRegistry(options) {
+  const { pools } = options;
+  const newId = options.newId ?? (() => `sql-${Math.random().toString(36).slice(2, 10)}`);
+  const now = options.now ?? (() => Date.now());
+  const byKey = /* @__PURE__ */ new Map();
+  const byId = /* @__PURE__ */ new Map();
+  const forget = (record) => {
+    byKey.delete(sessionKey(record.entryId, record.dshSessionId));
+    byId.delete(record.sqlSessionId);
+  };
+  const closeRecord = async (record) => {
+    forget(record);
+    const status = readTransactionStatus(record.client);
+    try {
+      if (status === "T" || status === "E") await record.client.query("ROLLBACK");
+    } catch {
+    }
+    record.client.release();
+  };
+  return {
+    async ensure(lease, dshSessionId) {
+      const key = sessionKey(lease.entryId, dshSessionId);
+      const existing = byKey.get(key);
+      if (existing !== void 0) {
+        existing.lastUsedAt = now();
+        return existing;
+      }
+      const client = await pools.acquire(lease);
+      const record = {
+        sqlSessionId: newId(),
+        entryId: lease.entryId,
+        dshSessionId,
+        client,
+        backendPid: typeof client.processID === "number" ? client.processID : void 0,
+        lastUsedAt: now()
+      };
+      byKey.set(key, record);
+      byId.set(record.sqlSessionId, record);
+      return record;
+    },
+    byId(sqlSessionId) {
+      return byId.get(sqlSessionId);
+    },
+    transactionStatus(record) {
+      return readTransactionStatus(record.client) ?? "I";
+    },
+    async close(sqlSessionId) {
+      const record = byId.get(sqlSessionId);
+      if (record === void 0) return false;
+      await closeRecord(record);
+      return true;
+    },
+    async closeForEntry(entryId) {
+      const records = [...byId.values()].filter((record) => record.entryId === entryId);
+      await Promise.all(records.map((record) => closeRecord(record)));
+      return records.length;
+    },
+    async closeAll() {
+      const records = [...byId.values()];
+      await Promise.all(records.map((record) => closeRecord(record)));
+    },
+    size() {
+      return byId.size;
+    }
+  };
 }
 
 // src/host/storage.ts
@@ -1249,14 +1914,41 @@ function apply(ctx) {
     const storageDomain = readService(host, "storageDomain");
     void (async () => {
       const opened = await openRegistryStore({ storageDomain });
+      const pools = createPoolRegistry();
+      const sqlSessions = createSqlSessionRegistry({ pools });
+      let execution;
       const registry = createRegistryService({
         store: opened.store,
         hooks: {
           resolveWorkspace: (sessionId) => sessionWorkspace(sessionId, sessions, persistence),
-          // Pools and SQL sessions arrive with the execution slice; until then
-          // an entry owns nothing that could be released, and the count is the
-          // honest zero rather than a promise.
-          releaseEntry: () => ({ executions: 0, sqlSessions: 0 })
+          // Deleting an entry must also let go of anything pinned to it: the
+          // SQL session holds a connection, and retained rows belong to
+          // executions that pointed at the entry.
+          releaseEntry: (entryId) => execution === void 0 ? { executions: 0, sqlSessions: 0 } : execution.releaseEntry(entryId)
+        }
+      });
+      execution = createExecutionService({
+        pools,
+        sessions: sqlSessions,
+        deps: {
+          entryRecord: async (entryId) => {
+            const entry = await registry.entryRecord(entryId);
+            return entry === void 0 ? void 0 : { readOnly: entry.readOnly };
+          },
+          connectionTarget: async (entryId) => {
+            const entry = await registry.entryRecord(entryId);
+            if (entry === void 0) {
+              return { ok: false, error: { kind: "gateway", code: "entry-not-found", message: `no entry ${entryId}` } };
+            }
+            const instance = await registry.instanceRecord(entry.instanceId);
+            if (instance === void 0) {
+              return {
+                ok: false,
+                error: { kind: "gateway", code: "instance-not-found", message: `no instance ${entry.instanceId}` }
+              };
+            }
+            return await registry.connectionTarget(instance, entry.database);
+          }
         }
       });
       const deps = {
@@ -1265,12 +1957,15 @@ function apply(ctx) {
         resolveEnv: resolveEnvReference,
         probe: (target, database, options) => probeConnection(target, database, options),
         listDatabases: (target, options) => listDatabases(target, options),
+        execute: (request) => execution.execute(request),
+        cell: (request) => execution.cell(request),
         version: HOST_VERSION
       };
       const unregister = registerPgConsoleRoutes(webServer, deps);
-      host.effect?.(() => () => {
+      host.effect?.(() => async () => {
         unregister();
-        void registry.close();
+        await execution?.close();
+        await registry.close();
       });
     })();
   });

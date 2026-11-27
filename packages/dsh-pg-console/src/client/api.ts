@@ -15,12 +15,16 @@ import {
   type BindingOverrideResponse,
   type BindingResolveResponse,
   type BindingSetResponse,
+  type CellRequest,
+  type CellResponse,
   type DatabasesResponse,
   type DomainErrorResponse,
   type EntryDeleteResponse,
   type EntrySaveRequest,
   type EntrySaveResponse,
   type EnvCandidatesResponse,
+  type ExecuteRequest,
+  type ExecuteResponse,
   type InstanceDeleteResponse,
   type InstanceSaveRequest,
   type InstanceSaveResponse,
@@ -53,6 +57,8 @@ export interface PgConsoleApi {
   envCandidates(file: string): Promise<EnvCandidatesResponse | DomainErrorResponse>;
   probe(request: ProbeRequest): Promise<ProbeResponse | DomainErrorResponse>;
   databases(instanceId: string): Promise<DatabasesResponse | DomainErrorResponse>;
+  execute(request: ExecuteRequest): Promise<ExecuteResponse | DomainErrorResponse>;
+  cell(request: CellRequest): Promise<CellResponse | DomainErrorResponse>;
 }
 
 /** What a call needs from its environment. */
@@ -120,5 +126,7 @@ export function createPgConsoleApi(options: ApiOptions = {}): PgConsoleApi {
     envCandidates: file => call<EnvCandidatesResponse | DomainErrorResponse>("env/candidates", { method: "POST", body: { file } }),
     probe: request => call<ProbeResponse | DomainErrorResponse>("probe", { method: "POST", body: request }),
     databases: instanceId => call<DatabasesResponse | DomainErrorResponse>(`databases?instanceId=${encodeURIComponent(instanceId)}`),
+    execute: request => call<ExecuteResponse | DomainErrorResponse>("execute", { method: "POST", body: request }),
+    cell: request => call<CellResponse | DomainErrorResponse>("cell", { method: "POST", body: request }),
   };
 }

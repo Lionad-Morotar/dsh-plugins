@@ -123,5 +123,27 @@ export function createDemoApi(): PgConsoleApi {
       maintenanceDb: "postgres",
       databases: ["agent_obs", "appdb", "goose_probe", "postgres"].map(name => ({ name })),
     }),
+    execute: async request => ({
+      ok: true,
+      executionId: request.executionId,
+      results: [
+        {
+          command: "SELECT",
+          rowCount: 2,
+          rows: [
+            [42, "3.14", "demo"],
+            [null, "0", "second row"],
+          ],
+          columns: [
+            { name: "id", oid: 23, typeName: "int4" },
+            { name: "ratio", oid: 1700, typeName: "numeric" },
+            { name: "label", oid: 25, typeName: "text" },
+          ],
+        },
+      ],
+      session: { sqlSessionId: "sql-demo", transaction: { status: "I" } },
+      durationMs: 3,
+    }),
+    cell: async () => ({ ok: true, value: null }),
   };
 }

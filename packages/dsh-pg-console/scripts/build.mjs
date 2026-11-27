@@ -56,6 +56,20 @@ const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-
 const CLIENT_MAX_BYTES = 56 * 1024;
 
 /**
+ * The REPL chunk's name and budget.
+ *
+ * The name must match `REPL_CHUNK` in `src/shared.ts` and the `chunk` field in
+ * the wrapper; the manifest test asserts the artifact and the constant agree.
+ * The REPL is not on the boot path — it is fetched on the first click that opens
+ * the tab — so it gets its own, larger ceiling instead of eating the boot budget.
+ */
+const REPL_CHUNK = "client.repl.js";
+const REPL_MAX_BYTES = 40 * 1024;
+
+/** The literal the REPL chunk must carry, and the boot bundle must not. */
+const REPL_MARKER = "data-pgc-sql";
+
+/**
  * Literals that must survive bundling.
  *
  * The slot name and the view id are the two halves of the registration the host
@@ -67,11 +81,12 @@ const CLIENT_MAX_BYTES = 56 * 1024;
 const REQUIRED_LITERALS = ["conversation.view", "pg-console", "data-ds-dark-theme", "data-pgc-overview", "--pgc-", "__ModuleLoader__"];
 
 /**
- * The ModuleLoader wrapper for the client half.
+ * The ModuleLoader wrapper for one client artifact.
  *
- * `window.__ModuleLoader__.load` accepts only `{id, factory}` and the id must
- * equal the package name, because the loader keys its module table on it. The
- * factory must return the plugin object `{name, inject, apply}`.
+ * `window.__ModuleLoader__.load` takes `{id, factory}` plus an optional `chunk`
+ * file name; the id stays the package name because the loader keys a chunk as
+ * `<id>/<chunk>`. Only the entry adds the `boot` hand-over, which runs after the
+ * module body and is the one moment the factory's `require` is reachable.
  *
  * The bundle text is inserted verbatim and deliberately NOT re-indented: the
  * minified code may contain multi-line template literals, and padding every
@@ -79,15 +94,18 @@ const REQUIRED_LITERALS = ["conversation.view", "pg-console", "data-ds-dark-them
  * default export as `module.exports.default`, hence the unwrap.
  * @param id - module-table id, the package name.
  * @param code - bundled CJS text.
+ * @param options - `boot` adds the require hand-over, `chunk` marks a lazy chunk.
  * @returns the script text the browser evaluates.
  */
-function wrap(id, code) {
+function wrap(id, code, { boot = false, chunk } = {}) {
+  const handover = boot ? "\nmodule.exports.boot?.(require);" : "";
+  const chunkField = chunk === undefined ? "" : `  chunk: ${JSON.stringify(chunk)},\n`;
   return `window.__ModuleLoader__.load({
   id: ${JSON.stringify(id)},
-  factory: (require) => {
+${chunkField}  factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
-${code}
+${code}${handover}
     return module.exports.default ?? module.exports;
   }
 });
@@ -154,6 +172,27 @@ function assertClientHalf(clientText) {
   if (bytes > CLIENT_MAX_BYTES) {
     throw new Error(`lib/client.js is ${bytes}B (> ${CLIENT_MAX_BYTES}B); the startup bundle blew its budget`);
   }
+  // The REPL is a chunk precisely so the boot bundle does not carry it; a stray
+  // static import would put it back on every page load and only show up as a
+  // budget overrun much later.
+  if (clientText.includes(REPL_MARKER)) {
+    throw new Error("lib/client.js contains the REPL panel; that work belongs in its lazy chunk");
+  }
+}
+
+/**
+ * Assert the REPL chunk is the panel and fits its own budget.
+ * @param chunkText - built chunk, wrapper included.
+ * @throws when the marker is missing or the chunk is over budget.
+ */
+function assertReplChunk(chunkText) {
+  if (!chunkText.includes(REPL_MARKER)) {
+    throw new Error(`lib/${REPL_CHUNK} lost ${REPL_MARKER}; the fetched chunk would not be the REPL`);
+  }
+  const bytes = Buffer.byteLength(chunkText);
+  if (bytes > REPL_MAX_BYTES) {
+    throw new Error(`lib/${REPL_CHUNK} is ${bytes}B (> ${REPL_MAX_BYTES}B); the REPL chunk blew its budget`);
+  }
 }
 
 /**
@@ -203,11 +242,19 @@ async function main(checkOnly) {
     external: CLIENT_EXTERNALS,
     minify: true,
   });
-  const clientText = wrap(manifest.name, client);
+  const clientText = wrap(manifest.name, client, { boot: true });
   await emit("client.js", clientText);
   assertClientHalf(clientText);
 
-  const written = ["index.js", "client.js"];
+  const repl = await bundle(join(packageRoot, "src", "client", "repl", "chunk.ts"), "cjs", {
+    external: CLIENT_EXTERNALS,
+    minify: true,
+  });
+  const replText = wrap(manifest.name, repl, { chunk: REPL_CHUNK });
+  await emit(REPL_CHUNK, replText);
+  assertReplChunk(replText);
+
+  const written = ["index.js", "client.js", REPL_CHUNK];
 
   if (checkOnly) {
     const stale = [];

@@ -105,6 +105,17 @@ describe("the committed build products", () => {
     expect(bundle).toContain("--pgc-bg");
   });
 
+  it("ships the REPL as a lazy chunk and keeps it out of the boot bundle", () => {
+    // A chunk fetched under the wrong name renders nothing at all; the marker
+    // is what makes the fetched file provably the panel.
+    const entry = product("lib/client.js");
+    const chunk = product("lib/client.repl.js");
+    expect(entry).toContain("module.exports.boot?.(require)");
+    expect(entry).not.toContain("data-pgc-sql");
+    expect(chunk).toContain("data-pgc-sql");
+    expect(chunk).toContain('chunk: "client.repl.js"');
+  });
+
   it("exports a host half the Loader can mount", async () => {
     const module = (await import(pathToFileURL(join(packageRoot, "lib/index.js")).href)) as {
       name?: unknown;

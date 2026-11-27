@@ -43,6 +43,7 @@
 | [qa/261112/mermaid-markdown-preview-evidence/README.md](./qa/261112/mermaid-markdown-preview-evidence/README.md) | Mermaid Markdown 预览证据 |
 | [evidence/261127/pg-console-s1-evidence/README.md](./evidence/261127/pg-console-s1-evidence/README.md) | PG 控制台首帧：tab 注册、网关降级态、行渲染器与亮暗 token 桥 |
 | [evidence/261127/pg-console-s2-evidence/README.md](./evidence/261127/pg-console-s2-evidence/README.md) | PG 控制台连接注册表：env 导入、探针与 9 库、绑定、级联与三种错误态 |
+| [evidence/261127/pg-console-s4-evidence/README.md](./evidence/261127/pg-console-s4-evidence/README.md) | PG 控制台执行引擎与 REPL：扁平行、精度与时区、42601 位置标记、JOIN 同名列、多语句回退与只读护栏 |
 
 ### 评审与思考
 

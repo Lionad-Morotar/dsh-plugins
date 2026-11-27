@@ -152,6 +152,9 @@ function createFakeApi(initial: RegistryResponse): FakeApi {
     envCandidates: async () => fake.candidatesAnswer,
     probe: async () => fake.probeAnswer,
     databases: async () => fake.databasesAnswer,
+    // The overview never executes anything; the D group has its own suites.
+    execute: async request => ({ ok: true, executionId: request.executionId, results: [], durationMs: 0 }),
+    cell: async () => ({ ok: true, value: null }),
   };
   fake.api = api;
   return fake;

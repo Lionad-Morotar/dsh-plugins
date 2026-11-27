@@ -43,6 +43,19 @@ export const HOST_VERSION = "0.1.0";
 export const HEALTH_PATH = `${ROUTE_PREFIX}/health`;
 
 /**
+ * The REPL's lazy chunk.
+ *
+ * The console tab registers on every conversation boot, so the panel a reader
+ * only reaches by opening the REPL tab is fetched on that click instead. The
+ * name must match the artifact `scripts/build.mjs` writes and the `chunk` field
+ * in the ModuleLoader wrapper; the manifest test asserts both sides agree.
+ */
+export const REPL_CHUNK = "client.repl.js";
+
+/** A literal only the REPL panel carries; the build asserts the chunk has it and the boot bundle does not. */
+export const REPL_CHUNK_MARKER = "data-pgc-sql";
+
+/**
  * Why the gateway could not be reached.
  *
  * The three cases are kept apart because they send the reader to different
@@ -230,18 +243,39 @@ export interface BindingOverrideResponse {
 /**
  * Gateway business rejections, as a closed list.
  *
- * The first block is the slice's own; `connect-failed` is an additive code this
- * slice introduces because a refused socket is neither a PG error (no SQLSTATE)
- * nor a missing driver, and reporting it as either would lie about which of the
- * three happened.
+ * The list is ticket 11's full enumeration plus `connect-failed`, which this
+ * package adds because a refused socket is neither a PG error (no SQLSTATE) nor
+ * a missing driver, and reporting it as either would lie about which of the
+ * three happened. A slice implements the codes it can produce; the type carries
+ * the whole contract so a later slice extends behaviour without reshaping the
+ * envelope.
  */
 export type GatewayCode =
   | "entry-not-found"
   | "instance-not-found"
+  | "session-not-found"
+  | "sql-session-not-found"
+  | "sql-session-degraded"
+  | "execution-not-found"
+  | "cursor-released"
+  | "cell-not-retained"
+  | "driver-unavailable"
+  | "pool-exhausted"
+  | "defaults-apply-failed"
+  | "invalid-guc"
+  | "invalid-explain-options"
   | "env-parse-failed"
   | "env-file-not-found"
   | "maintenance-db-unavailable"
-  | "driver-unavailable"
+  | "ddl-unavailable"
+  | "ambiguous-object"
+  | "undefined-object"
+  | "read-only-guard"
+  | "history-not-found"
+  | "write-conflict"
+  | "write-forbidden"
+  | "invalid-write-intent"
+  | "write-requires-idle-session"
   | "connect-failed";
 
 /**
@@ -378,3 +412,125 @@ export interface ConnectionTarget {
   readonly database: string;
   readonly ssl: SslMode;
 }
+
+/**
+ * One result column, as ticket 11 pins it.
+ *
+ * `typeName` is the PostgreSQL display name (`numeric(12,2)`, `vector(1024)`),
+ * which is what the renderer classifies on. `tableOid`/`columnAttnum` are the
+ * FieldDef identity a write path or a DDL jump needs; they are absent for
+ * computed columns, which is why they are optional rather than zero.
+ */
+export interface ColumnDescriptor {
+  readonly name: string;
+  readonly oid: number;
+  readonly typeName: string;
+  readonly tableOid?: number;
+  readonly columnAttnum?: number;
+}
+
+/**
+ * One row, as a positional array.
+ *
+ * Positional, not keyed by column name: a JOIN can select two columns called
+ * `id`, and an object would keep only the last one. The column descriptor at
+ * the same index says what the value is.
+ */
+export type Row = readonly unknown[];
+
+/** A cell too long for the inline representation; the full value stays on the host. */
+export interface CellTruncation {
+  readonly kind: "text" | "bytes";
+  readonly full: number;
+  readonly head: string;
+}
+
+/**
+ * One statement's result.
+ *
+ * `command` is the server's command tag (`SELECT 3`), and `rowCount` is null for
+ * statements that return no row set (an `INSERT` without `RETURNING`).
+ */
+export interface ResultSet {
+  readonly command: string;
+  readonly rowCount: number | null;
+  readonly rows: readonly Row[];
+  readonly columns: readonly ColumnDescriptor[];
+  readonly truncated?: { readonly rows: boolean; readonly cells: number };
+}
+
+/** Where an execution came from; drives pooling (repl/editor pin, data-read does not). */
+export type ExecutionSource = "repl" | "editor" | "data-read";
+
+/** The server's own transaction indicator, as reported after each statement. */
+export type TransactionStatus = "I" | "T" | "E";
+
+/** Per-execution budgets; all optional, the host's defaults apply. */
+export interface ExecuteOptions {
+  readonly rowLimit?: number;
+  readonly cellByteLimit?: number;
+  readonly statementTimeoutMs?: number;
+  readonly lockTimeoutMs?: number;
+}
+
+/** `POST execute`. */
+export interface ExecuteRequest {
+  readonly entryId: string;
+  readonly sessionId: string;
+  readonly executionId: string;
+  readonly sql: string;
+  readonly params?: readonly unknown[];
+  readonly source: ExecutionSource;
+  readonly sqlSessionId?: string;
+  readonly options?: ExecuteOptions;
+}
+
+/** The SQL session an execution ran on. */
+export interface SqlSessionWire {
+  readonly sqlSessionId: string;
+  readonly transaction: { readonly status: TransactionStatus };
+}
+
+/** A server notice or warning collected during one execution. */
+export interface NoticeWire {
+  readonly severity: string;
+  readonly message: string;
+  readonly code?: string;
+}
+
+/** `POST execute` response. */
+export interface ExecuteResponse {
+  readonly ok: true;
+  readonly executionId: string;
+  readonly results: readonly ResultSet[];
+  readonly cursor?: { readonly hasMore: boolean };
+  readonly session?: SqlSessionWire;
+  readonly notices?: readonly NoticeWire[];
+  readonly durationMs: number;
+  readonly historyId?: string;
+}
+
+/** `POST cell`. */
+export interface CellRequest {
+  readonly executionId: string;
+  readonly row: number;
+  readonly column: number;
+}
+
+/** `POST cell` response: the full value at one position of one retained execution. */
+export interface CellResponse {
+  readonly ok: true;
+  readonly value: unknown;
+}
+
+/** How many rows one page returns when the caller names no budget. */
+export const DEFAULT_ROW_LIMIT = 500;
+
+/** How long one execution may hold the host's request before the server times it out. */
+export const DEFAULT_STATEMENT_TIMEOUT_MS = 30_000;
+
+/** How long a statement may wait on a lock (ticket 08's pinned default). */
+export const DEFAULT_LOCK_TIMEOUT_MS = 5_000;
+
+/** How many executions keep their rows on the host for `POST cell`. */
+export const RETAINED_EXECUTIONS = 32;

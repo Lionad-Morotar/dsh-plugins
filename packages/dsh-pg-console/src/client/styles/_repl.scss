@@ -1,0 +1,206 @@
+// The console's surface bar and the REPL panel.
+//
+// Two shapes are load-bearing here:
+//
+// - The tab bar is a real `role=tablist` row of buttons, because the browser
+//   acceptance drives it by role and name; a row of divs would leave the panel
+//   unreachable for a screen reader and for the test.
+// - The editor is a plain textarea with a monospace stack. The query editor
+//   arrives with its own CodeMirror chunk in a later slice; the REPL must not
+//   pull an editor into the startup bundle, and a textarea is honest about
+//   being one.
+
+@use "tokens";
+
+.pgc-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--pgc-border);
+  margin-bottom: 16px;
+}
+
+.pgc-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--pgc-muted);
+  font: inherit;
+  font-size: 13px;
+  padding: 5px 12px;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--pgc-row-hover);
+    color: var(--pgc-text);
+  }
+}
+
+.pgc-tab-active {
+  background: var(--pgc-surface);
+  border-color: var(--pgc-border);
+  color: var(--pgc-text);
+  font-weight: 600;
+}
+
+.pgc-repl {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pgc-repl-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.pgc-binding {
+  flex: none;
+  font-size: 12px;
+  color: var(--pgc-muted);
+  border: 1px solid var(--pgc-border);
+  border-radius: 999px;
+  padding: 3px 10px;
+  max-width: 40ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pgc-repl-editor {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.pgc-repl-input {
+  flex: 1;
+  min-height: 96px;
+  resize: vertical;
+  border: 1px solid var(--pgc-border);
+  border-radius: 8px;
+  background: var(--pgc-surface);
+  color: var(--pgc-text);
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 10px 12px;
+
+  &:focus {
+    outline: 2px solid var(--pgc-accent);
+    outline-offset: -1px;
+  }
+}
+
+.pgc-repl-run {
+  align-self: flex-end;
+  min-width: 84px;
+}
+
+.pgc-results {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pgc-result-meta {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--pgc-muted);
+}
+
+.pgc-transaction {
+  border: 1px solid var(--pgc-border);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+.pgc-result {
+  border: 1px solid var(--pgc-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.pgc-result-head {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 8px 12px;
+  background: var(--pgc-surface);
+  border-bottom: 1px solid var(--pgc-border);
+  font-size: 12px;
+  color: var(--pgc-muted);
+}
+
+.pgc-result-command {
+  font-weight: 600;
+  color: var(--pgc-text);
+}
+
+.pgc-result-truncated {
+  color: var(--pgc-orange);
+}
+
+.pgc-multi {
+  font-size: 12px;
+  color: var(--pgc-muted);
+}
+
+.pgc-error {
+  border: 1px solid var(--pgc-red);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--pgc-diagnostic-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pgc-error-head {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.pgc-error-title {
+  font-weight: 600;
+  color: var(--pgc-red);
+}
+
+.pgc-error-code {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--pgc-muted);
+}
+
+.pgc-error-position {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--pgc-bg);
+  border: 1px solid var(--pgc-border);
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-x: auto;
+  white-space: pre;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pgc-error-position-word {
+  color: var(--pgc-muted);
+  font-family: inherit;
+}
+
+.pgc-error-actions {
+  display: flex;
+  gap: 8px;
+}

@@ -1,0 +1,266 @@
+/**
+ * Connection pools, one per connection entry.
+ *
+ * Ticket 03 pinned the lifecycle: a bounded `pg.Pool` per entry, idle timeout,
+ * a stateless acquire/return path for reads and a pinned client for SQL
+ * sessions (the session registry owns the pinning, this module only hands out
+ * connections). A pool is kept alive between executions because a REPL run and
+ * the next one are the same conversation with the same server.
+ *
+ * Two host-safety rules live here:
+ *
+ * - The driver and the cursor module are imported lazily. A host installed
+ *   without them answers `driver-unavailable` instead of failing to load the
+ *   plugin, which is the same posture the probe established.
+ * - Every pool gets an `error` listener before its first connection. An idle
+ *   client whose backend dies emits `error` on the pool, and an unhandled one
+ *   would take the host process down over a dropped database connection.
+ *
+ * `readOnly` is applied on connect as `default_transaction_read_only = on`.
+ * It is an accident guard, not a security boundary (the GUC is `context=user`,
+ * so any session can turn it back off); ticket 11 puts the statement guard on
+ * the SQL-session face and the real boundary in a read-only role.
+ */
+import type { ConnectionTarget } from "../shared.ts";
+import { createTypeNames, createTypeParserTable, type BuiltinTypes, type TypeParserFace } from "./serialize.ts";
+
+/** One connection as this module uses it. */
+export interface PoolClientFace {
+  /** Runs a string (simple protocol), a config object, or a query object such as a cursor. */
+  query(config: unknown): Promise<unknown>;
+  release(destroy?: boolean): void;
+  readonly processID?: number;
+  on?(event: string, listener: (value: never) => void): unknown;
+  removeListener?(event: string, listener: (value: never) => void): unknown;
+}
+
+/** The pool surface the rest of the host half needs. */
+export interface PoolFace {
+  connect(): Promise<PoolClientFace>;
+  end(): Promise<void>;
+  readonly totalCount?: number;
+  readonly idleCount?: number;
+  readonly waitingCount?: number;
+  on(event: "error", listener: (error: Error) => void): unknown;
+}
+
+/** The driver facts pools need; the probe's narrower face stays as it is. */
+export interface PoolDriverFace {
+  readonly Pool: new (config: Readonly<Record<string, unknown>>) => PoolFace;
+  readonly types?: {
+    getTypeParser(oid: number, format?: string): (value: unknown) => unknown;
+    /** `pg-types`' builtin table (UPPER name → OID), used to name result columns. */
+    readonly builtins?: BuiltinTypes;
+  };
+}
+
+/** Loader seam for the driver, injectable so tests never need a server. */
+export type PoolDriverLoader = () => Promise<PoolDriverFace | undefined>;
+
+/** How many connections one entry may hold at once. */
+export const POOL_MAX = 4;
+
+/** How long an unused connection is kept before the pool closes it. */
+export const POOL_IDLE_MS = 30_000;
+
+/** How long acquiring a connection may take before the caller is told the pool is dry. */
+export const POOL_CONNECT_TIMEOUT_MS = 5_000;
+
+/** One entry's pool plus the target it was built for. */
+interface PoolRecord {
+  readonly fingerprint: string;
+  readonly pool: PoolFace;
+}
+
+/** What a caller must know about an entry to get a connection. */
+export interface PoolLease {
+  readonly entryId: string;
+  readonly target: ConnectionTarget;
+  readonly readOnly: boolean;
+}
+
+/** Counters the status endpoint (and tests) read. */
+export interface PoolStats {
+  readonly max: number;
+  readonly total: number;
+  readonly idle: number;
+  readonly waiting: number;
+}
+
+/** The pool registry face. */
+export interface PoolRegistry {
+  /** Get a connection for one entry, creating (or rebuilding) its pool as needed. */
+  acquire(lease: PoolLease): Promise<PoolClientFace>;
+  /** Close one entry's pool and everything idle in it. */
+  release(entryId: string): Promise<void>;
+  /** Read one entry's counters without creating a pool. */
+  stats(entryId: string): PoolStats;
+  /**
+   * The OID → type-name table, from the driver when it has been loaded.
+   *
+   * Synchronous on purpose: it is read while serialising a result that the
+   * driver just produced, so the driver is necessarily loaded by then; before
+   * that it answers the fallback table.
+   */
+  typeNames(): ReadonlyMap<number, string>;
+  /** Close every pool. */
+  closeAll(): Promise<void>;
+}
+
+/** A gateway-level refusal the route layer turns into an envelope. */
+export class PoolError extends Error {
+  readonly code: "driver-unavailable" | "pool-exhausted";
+  readonly context?: Readonly<Record<string, string>>;
+
+  constructor(code: PoolError["code"], message: string, context?: Record<string, string>) {
+    super(message);
+    this.name = "PoolError";
+    this.code = code;
+    if (context !== undefined) this.context = context;
+  }
+}
+
+/**
+ * Identify the connection a pool was built for.
+ *
+ * The credential is deliberately not part of the fingerprint: an env-referenced
+ * password can rotate inside the same pool, and tearing the pool down on every
+ * rotation would drop pinned sessions for no gain. Everything that changes
+ * *which* server or database is dialled is included.
+ * @param target - the resolved connection fields.
+ * @param readOnly - the entry's guard flag, which is applied on connect.
+ * @returns the fingerprint string.
+ */
+export function poolFingerprint(target: ConnectionTarget, readOnly: boolean): string {
+  return [target.host, String(target.port), target.user, target.database, target.ssl, readOnly ? "ro" : "rw"].join("\u0000");
+}
+
+/**
+ * Build the pool registry.
+ * @param options - driver loader and clock, both injectable.
+ * @returns the registry.
+ */
+export function createPoolRegistry(options: { readonly loadDriver?: PoolDriverLoader } = {}): PoolRegistry {
+  const pools = new Map<string, PoolRecord>();
+  let driverPromise: Promise<PoolDriverFace | undefined> | undefined;
+  let loadedDriver: PoolDriverFace | undefined;
+
+  const driver = async (): Promise<PoolDriverFace | undefined> => {
+    const answer = options.loadDriver !== undefined ? await options.loadDriver() : await (async () => {
+      driverPromise ??= (async () => {
+        try {
+          const specifier = "pg";
+          const module = (await import(specifier)) as unknown as PoolDriverFace & { readonly default?: PoolDriverFace };
+          return module.default ?? module;
+        } catch {
+          return undefined;
+        }
+      })();
+      return await driverPromise;
+    })();
+    if (answer !== undefined) loadedDriver = answer;
+    return answer;
+  };
+
+  const create = async (lease: PoolLease): Promise<PoolRecord> => {
+    const loaded = await driver();
+    if (loaded === undefined || typeof loaded.Pool !== "function") {
+      throw new PoolError("driver-unavailable", "the pg driver could not be loaded on the host");
+    }
+    const types: TypeParserFace | undefined =
+      loaded.types === undefined ? undefined : createTypeParserTable(loaded.types);
+    const pool = new loaded.Pool({
+      host: lease.target.host,
+      port: lease.target.port,
+      user: lease.target.user,
+      password: lease.target.password,
+      database: lease.target.database,
+      ...(lease.target.ssl === "disable" ? { ssl: false } : {}),
+      ...(lease.target.ssl === "require" ? { ssl: { rejectUnauthorized: false } } : {}),
+      max: POOL_MAX,
+      idleTimeoutMillis: POOL_IDLE_MS,
+      connectionTimeoutMillis: POOL_CONNECT_TIMEOUT_MS,
+      application_name: "dsh-pg-console",
+      ...(types === undefined ? {} : { types }),
+    });
+    // A backend dying under an idle connection emits here; without a listener
+    // the host process would exit. The pool discards the dead client itself.
+    pool.on("error", () => undefined);
+    return { fingerprint: poolFingerprint(lease.target, lease.readOnly), pool };
+  };
+
+  /**
+   * Apply the read-only guard on a freshly acquired connection.
+   *
+   * Done per acquire rather than in `onConnect` because the pool's connect hook
+   * fires outside this package's error handling, and a failure there would
+   * surface as a bare pool error. A connection that fails to take the guard is
+   * destroyed rather than returned, so a writable connection can never be
+   * handed out under a read-only entry.
+   * @param client - the freshly acquired connection.
+   * @param lease - the entry it was acquired for.
+   */
+  const applyGuard = async (client: PoolClientFace, lease: PoolLease): Promise<void> => {
+    if (!lease.readOnly) return;
+    await client.query("SET default_transaction_read_only = on");
+  };
+
+  return {
+    async acquire(lease) {
+      const fingerprint = poolFingerprint(lease.target, lease.readOnly);
+      const existing = pools.get(lease.entryId);
+      let record = existing;
+      if (record !== undefined && record.fingerprint !== fingerprint) {
+        pools.delete(lease.entryId);
+        await record.pool.end().catch(() => undefined);
+        record = undefined;
+      }
+      if (record === undefined) {
+        record = await create(lease);
+        pools.set(lease.entryId, record);
+      }
+      let client: PoolClientFace;
+      try {
+        client = await record.pool.connect();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new PoolError("pool-exhausted", message, { entryId: lease.entryId });
+      }
+      try {
+        await applyGuard(client, lease);
+      } catch (error) {
+        client.release(true);
+        throw error;
+      }
+      return client;
+    },
+
+    async release(entryId) {
+      const record = pools.get(entryId);
+      if (record === undefined) return;
+      pools.delete(entryId);
+      await record.pool.end().catch(() => undefined);
+    },
+
+    stats(entryId) {
+      const record = pools.get(entryId);
+      if (record === undefined) return { max: POOL_MAX, total: 0, idle: 0, waiting: 0 };
+      return {
+        max: POOL_MAX,
+        total: record.pool.totalCount ?? 0,
+        idle: record.pool.idleCount ?? 0,
+        waiting: record.pool.waitingCount ?? 0,
+      };
+    },
+
+    typeNames() {
+      return createTypeNames(loadedDriver?.types?.builtins);
+    },
+
+    async closeAll() {
+      const records = [...pools.values()];
+      pools.clear();
+      await Promise.all(records.map(record => record.pool.end().catch(() => undefined)));
+    },
+  };
+}
