@@ -788,10 +788,17 @@ export function RowMenu({
     nodes[next]?.focus({ preventScroll: true });
   };
 
-  /** Close first, act on the next task: the menu is gone before any dialog. */
+  /**
+   * Run the action while the click is still being dispatched: browsers grant
+   * user activation (popups, clipboard) only inside that task, so deferring
+   * the work to a timer makes the menu's own actions look programmatic.
+   */
   const choose = (run: () => void): void => {
-    close.current();
-    setTimeout(run, 0);
+    try {
+      run();
+    } finally {
+      close.current();
+    }
   };
 
   /** Open the pull's web page; the helper owns the blocked-answer judgement. */

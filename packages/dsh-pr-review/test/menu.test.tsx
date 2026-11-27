@@ -287,15 +287,12 @@ async function press(element: EventTarget, init: KeyboardEventInit) {
   });
 }
 
-/** Click one menu row and let the deferred action run. */
+/** Click one menu row; its action runs in the click's own task. */
 async function choose(label: string) {
   const item = menuItems().find(element => element.textContent === label);
   if (item === undefined) throw new Error(`menu item ${label} missing`);
   await act(async () => {
     item.click();
-  });
-  await act(async () => {
-    await new Promise(resolve => setTimeout(resolve, 0));
   });
 }
 
@@ -341,6 +338,23 @@ describe("the pull row's context menu", () => {
     expect(openSpy).toHaveBeenCalledWith("https://gitee.com/acme/widget/pulls/51", "_blank", "noopener,noreferrer");
   });
 
+  it("opens the browser inside the click's own task, with no timer in between", async () => {
+    await mount();
+    const target = rows().find(row => row.getAttribute("data-number") === "51");
+    if (target === undefined) throw new Error("row #51 missing");
+    await rightClick(target);
+    const item = menuItems().find(element => element.textContent === "在浏览器中打开");
+    if (item === undefined) throw new Error("open item missing");
+
+    act(() => {
+      item.click();
+    });
+
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(openSpy).toHaveBeenCalledWith("https://gitee.com/acme/widget/pulls/51", "_blank", "noopener,noreferrer");
+    expect(menu()).toBeNull();
+  });
+
   it("copies the right-clicked pull's link while the selection stays put", async () => {
     await mount();
     await select(42);
@@ -384,19 +398,25 @@ describe("the pull row's context menu", () => {
     expect(JSON.parse(writes[0]?.ref ?? "{}")).toEqual({ owner: "acme", repo: "widget", number: 51 });
   });
 
-  it("closes the menu before running the action", async () => {
-    const seenOnOpen: (Element | null)[] = [];
-    openSpy.mockImplementation(() => {
-      seenOnOpen.push(document.querySelector('[data-testid="pr-context-menu"]'));
-      return { closed: false } as Window;
-    });
+  it("writes the clipboard inside the click's own task, with no timer in between", async () => {
     await mount();
-    await rightClick(rows()[0] as HTMLElement);
+    const target = rows().find(row => row.getAttribute("data-number") === "51");
+    if (target === undefined) throw new Error("row #51 missing");
+    await rightClick(target);
+    const item = menuItems().find(element => element.textContent === "复制 PR 链接");
+    if (item === undefined) throw new Error("copy item missing");
 
-    await choose("在浏览器中打开");
+    act(() => {
+      item.click();
+    });
 
-    expect(seenOnOpen).toEqual([null]);
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledWith("https://gitee.com/acme/widget/pulls/51");
     expect(menu()).toBeNull();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
   });
 });
 
