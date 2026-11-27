@@ -4154,10 +4154,11 @@ function createWriteService(options) {
             statementCount: 0,
             errorMessage: problem.message
           });
+          const forbidden = problem.reason === "no-row-identity" || problem.reason === "relkind" || problem.reason === "generated-column";
           return {
             ok: false,
             body: failureOf(
-              gatewayError2("invalid-write-intent", problem.message, {
+              gatewayError2(forbidden ? "write-forbidden" : "invalid-write-intent", problem.message, {
                 reason: problem.reason,
                 ...problem.intentIndex === void 0 ? {} : { intentIndex: String(problem.intentIndex) },
                 ...problem.columns === void 0 ? {} : { columns: problem.columns.join(",") }

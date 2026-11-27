@@ -1073,10 +1073,15 @@ export function createWriteService(options: WriteServiceOptions): WriteService {
             statementCount: 0,
             errorMessage: problem.message,
           });
+          // Table-level refusals are `write-forbidden` (the grid should never
+          // have offered the affordance); malformed intents are
+          // `invalid-write-intent`. Both are pre-transaction answers.
+          const forbidden =
+            problem.reason === "no-row-identity" || problem.reason === "relkind" || problem.reason === "generated-column";
           return {
             ok: false,
             body: failureOf(
-              gatewayError("invalid-write-intent", problem.message, {
+              gatewayError(forbidden ? "write-forbidden" : "invalid-write-intent", problem.message, {
                 reason: problem.reason,
                 ...(problem.intentIndex === undefined ? {} : { intentIndex: String(problem.intentIndex) }),
                 ...(problem.columns === undefined ? {} : { columns: problem.columns.join(",") }),

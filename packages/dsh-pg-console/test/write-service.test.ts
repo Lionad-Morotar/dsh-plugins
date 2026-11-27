@@ -391,6 +391,17 @@ describe("write service: failures", () => {
     expect(harness.history[0]?.status).toBe("canceled");
   });
 
+  it("answers write-forbidden for a table without a row identity", async () => {
+    const harness = makeHarness({
+      tables: { "public.bare": { columns: [{ name: "note", attnum: 1 }], key: null } },
+    });
+    const failure = failureOf(
+      (await harness.service.write(request({ intents: [{ op: "insert", schema: "public", table: "bare", values: { note: "x" } }] }))).body,
+    );
+    expect(failure.error).toMatchObject({ kind: "gateway", code: "write-forbidden", context: { reason: "no-row-identity" } });
+    expect(harness.client.sent.some(entry => entry.text === "BEGIN")).toBe(false);
+  });
+
   it("refuses an unknown table before any connection work", async () => {
     const harness = makeHarness();
     const failure = failureOf(
