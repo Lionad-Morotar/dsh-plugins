@@ -133,6 +133,73 @@ describe("POST explain", () => {
     expect(history.items[0]?.workspace).toBe("/workspace/project");
   });
 
+  it("never turns the live session's inactive role into SET ROLE on the copy", async () => {
+    // `current_setting('role')` answers "none" until something switches role.
+    // Copying that literally would make the dedicated connection run
+    // `SET ROLE "none"`, which PostgreSQL refuses before the plan starts.
+    const sessionClient = fakeClient(query => {
+      if (query.text.includes("current_setting")) {
+        return { rows: [["sandbox_schema", "none", "30000", "5000", "0", "read committed", "UTC", "4MB"]] };
+      }
+      return { rows: [] };
+    });
+    const dedicated = fakeClient(query => (query.text.startsWith("EXPLAIN") ? { rows: [[PLAN]] } : { rows: [] }));
+    const session = fakeSession(sessionClient.client);
+    const service = createPerfService({
+      registry: fakeRegistry(),
+      pools: fakePools({ clients: [dedicated.client] }),
+      sessions: session.registry,
+      sessionDefaults: async () => ({}),
+      history: fakeHistory(),
+    });
+
+    const answer = (await service.explain(request({ analyze: true, sessionId: "session-1" }))) as ExplainResponse;
+    expect(answer.ok).toBe(true);
+    expect(dedicated.queries.some(query => query.text.startsWith("SET ROLE"))).toBe(false);
+    expect(dedicated.queries.some(query => query.text === "SELECT set_config($1, $2, false)" && query.values?.[0] === "search_path")).toBe(
+      true,
+    );
+  });
+
+  it("refuses a second request that arrives while the same id is reserved", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const sessionClient = fakeClient(query => {
+      if (query.text.startsWith("EXPLAIN")) {
+        return (async () => {
+          await gate;
+          return { rows: [[PLAN]] };
+        })() as unknown as Promise<never>;
+      }
+      return { rows: [] };
+    });
+    const session = fakeSession(sessionClient.client);
+    const service = createPerfService({
+      registry: fakeRegistry(),
+      pools: fakePools({ clients: [fakeClient(() => ({ rows: [] })).client] }),
+      sessions: session.registry,
+      sessionDefaults: async () => ({}),
+      history: fakeHistory(),
+    });
+
+    // The first call reserves the id before its first await; the second must be
+    // refused without touching a connection.
+    const first = service.explain(request({ sessionId: "session-1" }));
+    const second = (await service.explain(request({ sessionId: "session-1" }))) as ExplainFailure;
+    expect(second.ok).toBe(false);
+    expect(second.error).toMatchObject({ kind: "gateway", code: "duplicate-execution-id" });
+
+    release?.();
+    const answer = (await first) as ExplainResponse;
+    expect(answer.ok).toBe(true);
+    // The reservation is released with the request: the id is usable again.
+    expect(service.executionExists("ex-1")).toBe(false);
+    const third = (await service.explain(request({ sessionId: "session-1" }))) as ExplainResponse;
+    expect(third.ok).toBe(true);
+  });
+
   it("runs plain EXPLAIN on the reader's pinned connection without a transaction", async () => {
     const sessionClient = fakeClient(query => (query.text.startsWith("EXPLAIN") ? { rows: [[PLAN]] } : { rows: [] }));
     const session = fakeSession(sessionClient.client);

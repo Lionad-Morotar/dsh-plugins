@@ -46,6 +46,7 @@ type BindingState =
 
 /** One statistics read. */
 type StatsState =
+  | { readonly status: "idle" }
   | { readonly status: "loading" }
   | { readonly status: "ready"; readonly answer: PerfStatsResponse }
   | { readonly status: "error"; readonly message: string };
@@ -132,7 +133,9 @@ export function Perf({ api, sessionId, t }: PerfProps) {
   useEffect(() => {
     let live = true;
     if (entryId === null) {
-      setStats({ status: "loading" });
+      // No binding is not a load in flight; saying "loading" would leave the
+      // panel spinning forever.
+      setStats({ status: "idle" });
       return () => {
         live = false;
       };
@@ -183,11 +186,35 @@ export function Perf({ api, sessionId, t }: PerfProps) {
     });
   }, []);
 
+  /**
+   * Switch ANALYZE and drop the options the new state conflicts with.
+   *
+   * A disabled checkbox that stays checked would still travel in the request
+   * and the gateway would refuse the whole run; the reader would see an error
+   * about an option the UI presented as unavailable.
+   */
+  const setAnalyzeMode = useCallback((next: boolean) => {
+    setAnalyze(next);
+    setOptions(current => {
+      const kept = new Set(current);
+      if (next) kept.delete("generic_plan");
+      else {
+        kept.delete("wal");
+        kept.delete("timing");
+      }
+      return kept;
+    });
+  }, []);
+
   const runExplain = useCallback(async () => {
     if (entryId === null || sql.trim() === "" || explain.status === "running") return;
     const active: Record<string, boolean> = {};
     for (const name of EXPLAIN_OPTION_NAMES) {
       if (!options.has(name)) continue;
+      // Defensive: a selection that conflicts with the current ANALYZE state
+      // never reaches the gateway, even if a disabled checkbox was left checked.
+      if (analyze && name === "generic_plan") continue;
+      if (!analyze && (name === "wal" || name === "timing")) continue;
       active[name] = true;
     }
     const request: ExplainRequest = {
@@ -278,7 +305,11 @@ export function Perf({ api, sessionId, t }: PerfProps) {
         </div>
       )}
 
-      {stats.status === "loading" ? (
+      {stats.status === "idle" ? (
+        <p className="pgc-empty" data-pgc-perf-idle="">
+          {t("pg-console.perfNoBinding")}
+        </p>
+      ) : stats.status === "loading" ? (
         <p className="pgc-probing" role="status">
           {t("pg-console.perfLoading")}
         </p>
@@ -348,7 +379,7 @@ export function Perf({ api, sessionId, t }: PerfProps) {
               type="checkbox"
               data-pgc-perf-analyze=""
               checked={analyze}
-              onChange={event => setAnalyze(event.target.checked)}
+              onChange={event => setAnalyzeMode(event.target.checked)}
             />
             {t("pg-console.perfAnalyze")}
           </label>

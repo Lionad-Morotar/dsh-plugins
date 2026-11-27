@@ -2712,10 +2712,19 @@ function validateExplainOptions(analyze, options) {
   }
   return void 0;
 }
+function copyableEffectiveGucs(gucs) {
+  const copy = {};
+  for (const [name2, value] of Object.entries(gucs)) {
+    if (name2 === "role" && value === "none") continue;
+    copy[name2] = value;
+  }
+  return copy;
+}
 function createPerfService(deps) {
   const { registry, pools, sessions, history } = deps;
   const now = deps.now ?? (() => Date.now());
   const running = /* @__PURE__ */ new Map();
+  const reserved = /* @__PURE__ */ new Set();
   const leaseOf = async (entryId) => {
     const entry = await registry.entryRecord(entryId);
     if (entry === void 0) return refuse2("entry-not-found", `no entry ${entryId}`);
@@ -2862,120 +2871,130 @@ limit $1`;
       }
     },
     async explain(request) {
-      const analyze = request.analyze === true;
-      const options = request.options ?? {};
-      const invalid = validateExplainOptions(analyze, options);
-      if (invalid !== void 0) return refuse2("invalid-explain-options", invalid);
-      const lease = await leaseOf(request.entryId);
-      if ("ok" in lease) return lease;
-      const degraded = pinnedSession(request.entryId, request.sessionId)?.degraded;
-      if (degraded !== void 0) {
-        return refuse2(
-          "sql-session-degraded",
-          `SQL session is blocked: the saved default ${degraded.failedGuc.name} could not be applied (${degraded.failedGuc.message})`,
-          { failedGuc: degraded.failedGuc.name, ...degraded.failedGuc.sqlState === void 0 ? {} : { sqlState: degraded.failedGuc.sqlState } }
-        );
+      if (running.has(request.executionId) || reserved.has(request.executionId)) {
+        return refuse2("duplicate-execution-id", `execution ${request.executionId} is already running`);
       }
-      const envelope = explainEnvelope(request.sql, analyze, options);
-      const parameterized = request.params !== void 0 && request.params.length > 0;
-      const startedAt = now();
-      const attemptOn = async (client2) => {
-        const record = { executionId: request.executionId, lease, client: client2, cancelRequested: false };
-        running.set(request.executionId, record);
-        const queryStarted = now();
-        let sessionTransaction = false;
-        try {
-          if (analyze) {
-            const pinned2 = pinnedSession(request.entryId, request.sessionId);
-            const gucs = pinned2 === void 0 ? await deps.sessionDefaults(request.entryId) : await readEffectiveGucs(pinned2.client);
-            const outcome2 = await applySessionDefaults(client2, gucs);
-            if (outcome2.failedGuc !== void 0) {
-              const failure = refuse2(
-                "defaults-apply-failed",
-                `the saved default ${outcome2.failedGuc.name} could not be applied (${outcome2.failedGuc.message})`,
-                { failedGuc: outcome2.failedGuc.name, ...outcome2.failedGuc.sqlState === void 0 ? {} : { sqlState: outcome2.failedGuc.sqlState } }
-              );
-              const historyId2 = await recordHistory({
+      reserved.add(request.executionId);
+      try {
+        return await (async () => {
+          const analyze = request.analyze === true;
+          const options = request.options ?? {};
+          const invalid = validateExplainOptions(analyze, options);
+          if (invalid !== void 0) return refuse2("invalid-explain-options", invalid);
+          const lease = await leaseOf(request.entryId);
+          if ("ok" in lease) return lease;
+          const degraded = pinnedSession(request.entryId, request.sessionId)?.degraded;
+          if (degraded !== void 0) {
+            return refuse2(
+              "sql-session-degraded",
+              `SQL session is blocked: the saved default ${degraded.failedGuc.name} could not be applied (${degraded.failedGuc.message})`,
+              { failedGuc: degraded.failedGuc.name, ...degraded.failedGuc.sqlState === void 0 ? {} : { sqlState: degraded.failedGuc.sqlState } }
+            );
+          }
+          const envelope = explainEnvelope(request.sql, analyze, options);
+          const parameterized = request.params !== void 0 && request.params.length > 0;
+          const startedAt = now();
+          const attemptOn = async (client2) => {
+            const record = { executionId: request.executionId, lease, client: client2, cancelRequested: false };
+            running.set(request.executionId, record);
+            const queryStarted = now();
+            let sessionTransaction = false;
+            try {
+              if (analyze) {
+                const pinned2 = pinnedSession(request.entryId, request.sessionId);
+                const gucs = pinned2 === void 0 ? await deps.sessionDefaults(request.entryId) : copyableEffectiveGucs(await readEffectiveGucs(pinned2.client));
+                const outcome2 = await applySessionDefaults(client2, gucs);
+                if (outcome2.failedGuc !== void 0) {
+                  const failure = refuse2(
+                    "defaults-apply-failed",
+                    `the saved default ${outcome2.failedGuc.name} could not be applied (${outcome2.failedGuc.message})`,
+                    { failedGuc: outcome2.failedGuc.name, ...outcome2.failedGuc.sqlState === void 0 ? {} : { sqlState: outcome2.failedGuc.sqlState } }
+                  );
+                  const historyId2 = await recordHistory({
+                    entryId: request.entryId,
+                    startedAt,
+                    durationMs: Math.max(0, now() - queryStarted),
+                    sql: envelope,
+                    status: "error",
+                    error: failure.error,
+                    parameterized,
+                    ...request.sessionId === void 0 ? {} : { sessionId: request.sessionId }
+                  });
+                  return { ...failure, executionId: request.executionId, durationMs: Math.max(0, now() - queryStarted), historyId: historyId2 };
+                }
+                await client2.query("BEGIN");
+                sessionTransaction = true;
+              }
+              const outcome = await runExplain(client2, envelope, request.params);
+              const durationMs = Math.max(0, now() - queryStarted);
+              outcome.notices.stop();
+              const historyId = await recordHistory({
                 entryId: request.entryId,
                 startedAt,
-                durationMs: Math.max(0, now() - queryStarted),
+                durationMs,
                 sql: envelope,
-                status: "error",
-                error: failure.error,
+                status: record.cancelRequested ? "canceled" : "ok",
                 parameterized,
                 ...request.sessionId === void 0 ? {} : { sessionId: request.sessionId }
               });
-              return { ...failure, executionId: request.executionId, durationMs: Math.max(0, now() - queryStarted), historyId: historyId2 };
+              return {
+                ok: true,
+                executionId: request.executionId,
+                plan: outcome.plan,
+                analyzed: analyze,
+                durationMs,
+                ...outcome.notices.notices.length === 0 ? {} : { notices: outcome.notices.notices },
+                historyId
+              };
+            } catch (error) {
+              const durationMs = Math.max(0, now() - queryStarted);
+              const failure = toDomainError(error);
+              const errorWire = record.cancelRequested && failure.error.kind === "pg" && failure.error.sqlState === "57014" ? { ...failure.error, canceled: true } : failure.error;
+              const historyId = await recordHistory({
+                entryId: request.entryId,
+                startedAt,
+                durationMs,
+                sql: envelope,
+                status: record.cancelRequested ? "canceled" : "error",
+                error: errorWire,
+                parameterized,
+                ...request.sessionId === void 0 ? {} : { sessionId: request.sessionId }
+              });
+              return {
+                ok: false,
+                error: errorWire,
+                executionId: request.executionId,
+                durationMs,
+                historyId
+              };
+            } finally {
+              if (sessionTransaction) {
+                await client2.query("ROLLBACK").catch(() => void 0);
+              }
+              if (running.get(request.executionId) === record) running.delete(request.executionId);
             }
-            await client2.query("BEGIN");
-            sessionTransaction = true;
-          }
-          const outcome = await runExplain(client2, envelope, request.params);
-          const durationMs = Math.max(0, now() - queryStarted);
-          outcome.notices.stop();
-          const historyId = await recordHistory({
-            entryId: request.entryId,
-            startedAt,
-            durationMs,
-            sql: envelope,
-            status: record.cancelRequested ? "canceled" : "ok",
-            parameterized,
-            ...request.sessionId === void 0 ? {} : { sessionId: request.sessionId }
-          });
-          return {
-            ok: true,
-            executionId: request.executionId,
-            plan: outcome.plan,
-            analyzed: analyze,
-            durationMs,
-            ...outcome.notices.notices.length === 0 ? {} : { notices: outcome.notices.notices },
-            historyId
           };
-        } catch (error) {
-          const durationMs = Math.max(0, now() - queryStarted);
-          const failure = toDomainError(error);
-          const errorWire = record.cancelRequested && failure.error.kind === "pg" && failure.error.sqlState === "57014" ? { ...failure.error, canceled: true } : failure.error;
-          const historyId = await recordHistory({
-            entryId: request.entryId,
-            startedAt,
-            durationMs,
-            sql: envelope,
-            status: record.cancelRequested ? "canceled" : "error",
-            error: errorWire,
-            parameterized,
-            ...request.sessionId === void 0 ? {} : { sessionId: request.sessionId }
-          });
-          return {
-            ok: false,
-            error: errorWire,
-            executionId: request.executionId,
-            durationMs,
-            historyId
-          };
-        } finally {
-          if (sessionTransaction) {
-            await client2.query("ROLLBACK").catch(() => void 0);
+          if (analyze) {
+            const client2 = await acquire(lease);
+            if ("ok" in client2) return client2;
+            try {
+              return await attemptOn(client2);
+            } finally {
+              client2.release();
+            }
           }
-          running.delete(request.executionId);
-        }
-      };
-      if (analyze) {
-        const client2 = await acquire(lease);
-        if ("ok" in client2) return client2;
-        try {
-          return await attemptOn(client2);
-        } finally {
-          client2.release();
-        }
-      }
-      const pinned = pinnedSession(request.entryId, request.sessionId);
-      if (pinned !== void 0) return attemptOn(pinned.client);
-      const client = await acquire(lease);
-      if ("ok" in client) return client;
-      try {
-        return await attemptOn(client);
+          const pinned = pinnedSession(request.entryId, request.sessionId);
+          if (pinned !== void 0) return attemptOn(pinned.client);
+          const client = await acquire(lease);
+          if ("ok" in client) return client;
+          try {
+            return await attemptOn(client);
+          } finally {
+            client.release();
+          }
+        })();
       } finally {
-        client.release();
+        reserved.delete(request.executionId);
       }
     },
     async cancel(executionId) {

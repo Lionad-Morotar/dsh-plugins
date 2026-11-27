@@ -135,8 +135,22 @@ export function weightOf(node: PlanNode, mode: PerfMode): number {
  * @returns the children's rectangles as fractions of the parent, plus the remainder.
  */
 export function layoutPlanNode(node: PlanNode, mode: PerfMode, ratio: number): PlanLayoutItem[] {
+  const safeRatio = Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
   const parentWeight = weightOf(node, mode);
-  if (parentWeight <= 0) return [];
+  if (parentWeight <= 0) {
+    // A plan can carry zero time (for example `LIMIT 0`). Areas cannot be
+    // proportional to zero, but the children still exist: lay them out evenly
+    // so the treemap's node set keeps matching the plan tree.
+    if (node.subPlans.length === 0) return [];
+    const share = 1 / (node.subPlans.length + 1);
+    const even: { item: PlanNode | null; area: number }[] = node.subPlans.map(child => ({ item: child, area: share }));
+    even.push({ item: null, area: share });
+    return computeLayout(safeRatio, even).map((entry, index) => ({
+      node: entry.item,
+      area: even[index]?.area ?? 0,
+      rect: entry,
+    }));
+  }
   const entries: { item: PlanNode | null; area: number }[] = [];
   let used = 0;
   for (const child of node.subPlans) {
@@ -145,7 +159,6 @@ export function layoutPlanNode(node: PlanNode, mode: PerfMode, ratio: number): P
     entries.push({ item: child, area });
   }
   entries.push({ item: null, area: Math.max(0, 1 - used) });
-  const safeRatio = Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
   // `computeLayout` normalises areas per group internally, so the `area` it
   // hands back is not the input fraction. The input order is preserved, which
   // is what lets the caller keep the fraction it asked for.

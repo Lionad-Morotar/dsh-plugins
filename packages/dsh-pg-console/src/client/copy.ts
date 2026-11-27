@@ -284,6 +284,8 @@ export const ZH = {
   "pg-console.perfPlanLoops": "循环次数",
   "pg-console.perfPlanTimeTotal": "实际总时间 × 循环",
   "pg-console.perfPlanSelf": "自身耗时",
+  "pg-console.perfNoBinding": "当前会话还没有绑定连接条目，先在概览里选择或新建一个。",
+  "pg-console.perfChunkFailed": "性能分块没有加载成功",
 } as const;
 
 export const EN = {
@@ -555,6 +557,8 @@ export const EN = {
   "pg-console.perfPlanLoops": "Loops",
   "pg-console.perfPlanTimeTotal": "Actual total time × loops",
   "pg-console.perfPlanSelf": "Self time",
+  "pg-console.perfNoBinding": "This session has no bound connection entry; pick or create one in Overview first.",
+  "pg-console.perfChunkFailed": "The performance chunk did not load",
 } as const;
 
 /** Every key the panel may ask for. */

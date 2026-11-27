@@ -78,7 +78,25 @@ describe("GET status", () => {
       "tupUpdated",
       "tupDeleted",
     ]);
+    for (const field of [
+      "xactCommit",
+      "xactRollback",
+      "blksRead",
+      "blksHit",
+      "tupReturned",
+      "tupFetched",
+      "tupInserted",
+      "tupUpdated",
+      "tupDeleted",
+    ]) {
+      expect(typeof counters[field], field).toBe("string");
+    }
     expect(counters.xactCommit).toBe("100");
+    expect(typeof answer.server?.version).toBe("string");
+    expect(typeof answer.server?.versionNum).toBe("string");
+    expect(typeof answer.server?.database.sizeBytes).toBe("string");
+    expect(typeof answer.server?.capabilities.statStatements.installed).toBe("boolean");
+    expect(typeof answer.server?.capabilities.statStatements.readableText).toBe("boolean");
     expect(answer.server?.database.sizeBytes).toBe("12345678");
     expect(answer.pool).toEqual({ max: 4, total: 2, idle: 1, waiting: 0, pinnedSessions: 1 });
   });

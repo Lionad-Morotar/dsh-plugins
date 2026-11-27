@@ -43,6 +43,23 @@ const PLAN = [
   },
 ];
 
+// A plan with real costs but zero measured time: `LIMIT 0` style. The time
+// weights are all zero, and every node still has to reach the DOM.
+const PLAN_ZERO = [
+  {
+    Plan: {
+      "Node Type": "Aggregate",
+      "Total Cost": 60,
+      "Actual Total Time": 0,
+      "Actual Loops": 1,
+      Plans: [
+        { "Node Type": "Seq Scan", "Total Cost": 30, "Actual Total Time": 0, "Actual Loops": 1 },
+        { "Node Type": "Seq Scan", "Total Cost": 25, "Actual Total Time": 0, "Actual Loops": 1 },
+      ],
+    },
+  },
+];
+
 const ROWS: PerfStatsResponse = {
   ok: true,
   total: 2,
@@ -90,6 +107,8 @@ const ROWS: PerfStatsResponse = {
 
 interface FakeState {
   readonly stats: PerfStatsResponse;
+  /** Override the resolved binding; `null` is the unbound session. */
+  readonly bindingEntryId?: string | null;
   explainAnswer: ExplainResponse | ExplainFailure;
   readonly statsCalls: { sort?: PerfSortColumn; order?: PerfSortOrder }[];
   readonly explainCalls: ExplainRequest[];
@@ -105,7 +124,12 @@ function fakeApi(state: FakeState): PgConsoleApi {
     deleteInstance: unused,
     saveEntry: unused,
     deleteEntry: unused,
-    resolveBinding: async () => ({ ok: true, entryId: "entry-1", source: "workspace", workspacePath: "/work" }),
+    resolveBinding: async () => ({
+      ok: true,
+      entryId: state.bindingEntryId === undefined ? "entry-1" : state.bindingEntryId,
+      source: "workspace",
+      workspacePath: "/work",
+    }),
     setBinding: unused,
     setOverride: unused,
     envCandidates: unused,
@@ -289,6 +313,65 @@ describe("the performance panel", () => {
     expect(container.querySelector("[data-pgc-explain-sqlstate]")?.getAttribute("data-pgc-explain-sqlstate")).toBe("42P01");
     expect(container.querySelector("[data-pgc-perf-history]")?.getAttribute("data-pgc-perf-history")).toBe("hist-9");
     expect(container.querySelector("[data-pgc-plan-node]")).toBeNull();
+  });
+
+  it("renders every plan node even when the time weight is zero", async () => {
+    const state: FakeState = {
+      stats: ROWS,
+      explainAnswer: { ok: true, executionId: "x", plan: PLAN_ZERO, analyzed: true, durationMs: 2, historyId: "h1" },
+      statsCalls: [],
+      explainCalls: [],
+    };
+    await mount(state);
+    await click("[data-pgc-perf-explain-run]");
+    const nodes = [...container.querySelectorAll("[data-pgc-plan-node]")];
+    expect(nodes.map(node => node.getAttribute("data-pgc-plan-name"))).toEqual(["Aggregate", "Seq Scan", "Seq Scan"]);
+    // An even split keeps each box visible and non-zero rather than collapsing
+    // the children into the parent's own remainder.
+    for (const node of nodes) expect(Number(node.getAttribute("data-pgc-plan-area"))).toBeGreaterThan(0);
+    expect(Number(nodes[0]?.getAttribute("data-pgc-plan-area"))).toBe(1);
+  });
+
+  it("says no binding instead of loading forever when the session is unbound", async () => {
+    const state: FakeState = {
+      stats: ROWS,
+      bindingEntryId: null,
+      explainAnswer: { ok: true, executionId: "x", plan: PLAN, analyzed: true, durationMs: 2, historyId: "h1" },
+      statsCalls: [],
+      explainCalls: [],
+    };
+    await mount(state);
+    expect(container.querySelector("[data-pgc-perf-idle]")).not.toBeNull();
+    expect(container.querySelector("[role='status']")).toBeNull();
+    expect(state.statsCalls).toHaveLength(0);
+  });
+
+  it("drops an option that conflicts with ANALYZE instead of sending it", async () => {
+    const state: FakeState = {
+      stats: ROWS,
+      explainAnswer: { ok: true, executionId: "x", plan: PLAN, analyzed: true, durationMs: 2, historyId: "h1" },
+      statsCalls: [],
+      explainCalls: [],
+    };
+    await mount(state);
+    // Default is ANALYZE on; turn it off to select GENERIC_PLAN, then turn it
+    // back on. The checkbox becomes disabled, and the selection must be gone.
+    await click("[data-pgc-perf-analyze]");
+    await click("[data-pgc-perf-option='generic_plan']");
+    await click("[data-pgc-perf-analyze]");
+    const generic = container.querySelector<HTMLInputElement>("[data-pgc-perf-option='generic_plan']");
+    expect(generic?.disabled).toBe(true);
+    expect(generic?.checked).toBe(false);
+    await click("[data-pgc-perf-explain-run]");
+    expect(state.explainCalls[0]?.options?.generic_plan).toBeUndefined();
+
+    // The same in reverse: WAL is only valid without ANALYZE.
+    await click("[data-pgc-perf-analyze]");
+    await click("[data-pgc-perf-option='wal']");
+    await click("[data-pgc-perf-analyze]");
+    expect(container.querySelector<HTMLInputElement>("[data-pgc-perf-option='wal']")?.checked).toBe(false);
+    await click("[data-pgc-perf-explain-run]");
+    expect(state.explainCalls[1]?.options?.wal).toBeUndefined();
   });
 
   it("disables the options that conflict with the ANALYZE state", async () => {

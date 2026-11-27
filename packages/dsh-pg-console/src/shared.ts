@@ -290,6 +290,7 @@ export type GatewayCode =
   | "defaults-apply-failed"
   | "invalid-guc"
   | "invalid-explain-options"
+  | "duplicate-execution-id"
   | "env-parse-failed"
   | "env-file-not-found"
   | "maintenance-db-unavailable"

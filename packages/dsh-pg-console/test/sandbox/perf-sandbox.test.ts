@@ -17,7 +17,7 @@ import { createHistoryRecorder, type HistoryRecorderFace } from "../../src/host/
 import { createPerfService, type PerfService } from "../../src/host/perf.ts";
 import { createPoolRegistry, type PoolRegistry } from "../../src/host/pool.ts";
 import type { RegistryService } from "../../src/host/registry.ts";
-import { createSqlSessionRegistry } from "../../src/host/session.ts";
+import { createSqlSessionRegistry, type SqlSessionRegistry } from "../../src/host/session.ts";
 import { createMemoryStore } from "../../src/host/storage.ts";
 
 const dsn = process.env.PG_CONSOLE_SANDBOX_URL;
@@ -38,6 +38,7 @@ function targetOf(value: string, user?: string): ConnectionTarget {
 interface Stack {
   readonly service: PerfService;
   readonly pools: PoolRegistry;
+  readonly sessions: SqlSessionRegistry;
   readonly history: HistoryRecorderFace;
   readonly target: ConnectionTarget;
 }
@@ -78,7 +79,7 @@ function makeStack(options: { readonly defaults?: () => Promise<Record<string, s
     sessionDefaults: options.defaults ?? (async () => ({})),
     history,
   });
-  return { service, pools, history, target };
+  return { service, pools, sessions, history, target };
 }
 
 const stacks: Stack[] = [];
@@ -90,7 +91,14 @@ function stack(options: { readonly defaults?: () => Promise<Record<string, strin
 }
 
 afterAll(async () => {
-  await Promise.all(stacks.map(async made => await made.pools.closeAll()));
+  // A pinned SQL session keeps a pooled client checked out; `pool.end()` waits
+  // for it forever, so sessions go first.
+  await Promise.all(
+    stacks.map(async made => {
+      await made.sessions.closeAll();
+      await made.pools.closeAll();
+    }),
+  );
 });
 
 /** Every Plan node in one EXPLAIN JSON answer. */
@@ -115,10 +123,23 @@ describe.skipIf(!enabled)("the performance surface", () => {
     expect(answer.total).toBeGreaterThanOrEqual(answer.rows.length);
     expect(answer.rows.length).toBeGreaterThan(0);
     const row = answer.rows[0] as unknown as Record<string, unknown>;
-    expect(typeof row.queryid).toBe("string");
-    expect(typeof row.calls).toBe("string");
-    expect(typeof row.rows).toBe("string");
-    expect(typeof row.total_exec_time).toBe("number");
+    for (const field of [
+      "queryid",
+      "query",
+      "calls",
+      "rows",
+      "shared_blks_hit",
+      "shared_blks_read",
+      "shared_blks_dirtied",
+      "shared_blks_written",
+      "temp_blks_read",
+      "temp_blks_written",
+    ]) {
+      expect(typeof row[field], field).toBe("string");
+    }
+    for (const field of ["total_exec_time", "mean_exec_time", "min_exec_time", "max_exec_time", "blk_read_time", "blk_write_time"]) {
+      expect(typeof row[field], field).toBe("number");
+    }
     expect(typeof row.toplevel).toBe("boolean");
     expect(answer.degraded).toBeUndefined();
     const calls = answer.rows.map(item => Number(item.calls));
@@ -192,6 +213,33 @@ describe.skipIf(!enabled)("the performance surface", () => {
     expect(scan?.["Relation Name"]).toBe("perf_fixture");
     // The shadow table holds ten rows; the public one holds five hundred.
     expect(scan?.["Actual Rows"]).toBe(10);
+  });
+
+  it("copies a live session's effective GUCs, leaving an inactive role alone", async () => {
+    const { service, sessions, target } = stack();
+    const session = await sessions.ensure({ entryId: "sandbox", target, readOnly: false }, "dsh-live");
+    // A plain session has never run SET ROLE, and its search_path is changed by
+    // the reader, not by any saved default. The ANALYZE copy must take exactly
+    // this context.
+    await session.client.query("SET search_path TO perf_schema");
+    const answer = (await service.explain({
+      entryId: "sandbox",
+      executionId: "ex-live-guc",
+      sql: "select count(*) from perf_fixture",
+      source: "perf",
+      analyze: true,
+      sessionId: "dsh-live",
+    })) as ExplainResponse;
+    expect(answer.ok).toBe(true);
+    const scan = planNodes(answer.plan).find(node => node["Node Type"] === "Seq Scan");
+    expect(scan?.["Relation Name"]).toBe("perf_fixture");
+    // The shadow table holds ten rows; the public one holds five hundred.
+    expect(scan?.["Actual Rows"]).toBe(10);
+    const role = (await session.client.query({ text: "select current_setting('role')", rowMode: "array" })) as {
+      rows: readonly (readonly unknown[])[];
+    };
+    expect(role.rows[0]?.[0]).toBe("none");
+    await sessions.close(session.sqlSessionId);
   });
 
   it("writes a failed explain to history with its SQLSTATE and history id", async () => {

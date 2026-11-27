@@ -71,11 +71,29 @@ describe("GET perf-stats", () => {
       "blk_read_time",
       "blk_write_time",
     ]);
+    // Every field's wire type, not only a representative sample: a bigint that
+    // silently became a JSON number and a double that became a string both pass
+    // a key-set assertion.
+    for (const field of [
+      "queryid",
+      "query",
+      "calls",
+      "rows",
+      "shared_blks_hit",
+      "shared_blks_read",
+      "shared_blks_dirtied",
+      "shared_blks_written",
+      "temp_blks_read",
+      "temp_blks_written",
+    ]) {
+      expect(typeof row[field], field).toBe("string");
+    }
+    for (const field of ["total_exec_time", "mean_exec_time", "min_exec_time", "max_exec_time", "blk_read_time", "blk_write_time"]) {
+      expect(typeof row[field], field).toBe("number");
+    }
+    expect(typeof row.toplevel).toBe("boolean");
     expect(row.queryid).toBe("123");
-    expect(typeof row.calls).toBe("string");
     expect(row.calls).toBe("10");
-    expect(typeof row.rows).toBe("string");
-    expect(typeof row.total_exec_time).toBe("number");
     expect(row.total_exec_time).toBe(12.5);
     expect(row.toplevel).toBe(true);
     expect(answer.total).toBe(7);

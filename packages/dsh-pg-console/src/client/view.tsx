@@ -298,7 +298,7 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
               </p>
             ) : "error" in perf ? (
               <section className="pgc-panel pgc-unavailable" data-pgc-chunk="failed-perf" role="alert">
-                <span className="pgc-kicker">{t("pg-console.editorChunkFailed")}</span>
+                <span className="pgc-kicker">{t("pg-console.perfChunkFailed")}</span>
                 <p className="pgc-diagnostic">{perf.error}</p>
                 <button type="button" className="pgc-button" data-pgc-action="reload-perf" onClick={() => setPerf(undefined)}>
                   {t("pg-console.retry")}
