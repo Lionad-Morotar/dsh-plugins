@@ -2,7 +2,7 @@
 
 日期：2026-11-27
 切片：S10（锚点 `/Users/lionad/.flow-workflow/devmap/run/261127/gel-ui-pg-port/slices/slice-s10.md`）
-状态：浏览器断言 30 条全部通过（`RESULT ALL PASS`）；包内 613 用例、沙箱 55 用例（含 11 条写路径集成）通过；`build --check`、`tsc` 绿。
+状态：浏览器断言 32 条全部通过（`RESULT ALL PASS`）；包内 617 用例、沙箱 55 用例（含 11 条写路径集成，连续三次全绿）通过；`build --check`、`tsc` 绿。
 
 ## 环境
 
@@ -13,7 +13,7 @@
 - 沙箱：一次性 `pgvector/pgvector:pg16` 容器（标签 `dsh-pg-console.sandbox=s10-browser`，随机宿主端口 59905，验收后 `docker rm -f`）；种子 `browser_todos` 三行 + `browser_nokey` 无键表
 - 注册表：沙箱实例与两个条目（`sandbox-write` 可写、`sandbox-ro` 只读）由概览表单通过 UI 注册，验收后经插件路由删除；共享注册表只剩既有 `ai86 本地只读` 与 `sandbox-s3`
 
-## 浏览器断言（`zRefs/verify/verify-s10.cjs`，30 条）
+## 浏览器断言（`zRefs/verify/verify-s10.cjs`，32 条）
 
 | # | 断言 | 结果 |
 | --- | --- | --- |
@@ -45,8 +45,10 @@
 | 26 | 重载丢弃过期暂存 | PASS |
 | 27 | 缺必填字段在审阅里点名 title | PASS |
 | 28 | 有问题时提交按钮禁用 | PASS |
-| 29 | 无行标识表写明原因且无编辑入口 | PASS |
-| 30 | 只读条目写明原因且无编辑入口 | PASS |
+| 29 | 跨暂存行 FK 在审阅里被拒绝并给出原因 | PASS |
+| 30 | 跨暂存行 FK 时提交禁用，且该条预览不生成 SQL | PASS |
+| 31 | 无行标识表写明原因且无编辑入口 | PASS |
+| 32 | 只读条目写明原因且无编辑入口 | PASS |
 
 ## 截图
 
@@ -60,6 +62,7 @@
 | `06-missing-field.png` | 新增行缺 title：审阅标出「缺必填字段：title」，提交禁用 |
 | `07-no-row-identity.png` | `browser_nokey`：写明没有主键或合格唯一键，无编辑入口 |
 | `08-read-only-entry.png` | `sandbox-ro` 条目：写明只读护栏，无编辑入口 |
+| `09-cross-staged-fk.png` | `browser_tree`：第二条新增行引用第一条的 id，审阅拒绝、该条无 SQL 预览、提交禁用 |
 
 ## 同批的自动化验证
 
@@ -69,8 +72,8 @@
   - `write-service.test.ts`（11 例）：一个 BEGIN/COMMIT、网关自有游标先收口、读者事务拒绝、失败回滚与 failedIndex/statementCount 历史口径、write-conflict、连接中断 `repository:"unknown"`、25006、校验先行不 BEGIN、取消台账 57014、write-forbidden。
   - `routes-write.test.ts`（8 例）：POST write 形状与域错误 200、畸形体 400、重复执行 id 400、GET write-catalog 参数与域错误。
   - `data-edit.test.ts`（15 例）：草稿/单元格/删除转意图、缺必填与格式错误、跨暂存 FK、顺序、删除抑制编辑、预览不含值、编辑列过滤。
-  - `data-write-render.test.tsx`（10 例）：只读条目/无行标识/视图三种无编辑入口、暂存显示、生成列无编辑器、缺必填禁用提交、提交结果与冲突保留暂存。
-- 沙箱档（真实 PostgreSQL 16）：6 文件 55 用例通过（连续两次运行全绿）。新增 `write-sandbox.test.ts` 11 例：
+  - `data-write-render.test.tsx`（11 例）：只读条目/无行标识/视图三种无编辑入口、暂存显示、生成列无编辑器、缺必填禁用提交、跨暂存 FK 禁用提交且无 SQL 预览、提交结果与冲突保留暂存。
+- 沙箱档（真实 PostgreSQL 16）：6 文件 55 用例通过，连续三次运行全绿。新增 `write-sandbox.test.ts` 11 例：
   - 一次事务提交 INSERT/UPDATE/DELETE，默认列由服务端填、RETURNING 取回主键，写历史 `source=data-write, parameterized=true, statementCount=3`；
   - 复合主键更新与唯一键回退更新（jsonb/text[] 值往返）；
   - 无键/偏唯一/可空唯一三种表答 `write-forbidden{reason:"no-row-identity"}`；
@@ -85,4 +88,4 @@
 - 提交批：`browser_todos` 由 alpha/beta/gamma 变为 alpha-renamed/beta/browser-new（1+2+7 行读数与截图一致）。
 - 预算（临时值，S13 重钉）：启动包 126,004B（128KiB 上限）、`client.repl.js` 75,491B（80KiB）、`client.editor.js` 443,270B（512KiB）、`client.data.js` 39,864B（48KiB）。
 - 已知边界：1440×900 下审阅面板底部会被宿主输入框浮层遮住，需要滚动才能看到提交按钮（点击与断言不受影响）；已作为后续候选登记。
-- 沙箱运行期间观察到一次单用例偶发失败（未捕获名称，后续连续两次全量绿未复现），疑似 perf 宽表并列 calls 的排序断言，不属本片改动面。
+- 沙箱跑动中暴露并修复的既有缺陷：perf 宽表按 `calls`/`rows` 排序时，`ORDER BY` 命中了 select 里的 `::text` 别名，得到字典序（「14」排在「2」前）。本片把排序改为表限定列后，该用例连续三次随全量沙箱绿；修复提交 `4285b37e`。
