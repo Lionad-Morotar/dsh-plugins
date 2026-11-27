@@ -24,6 +24,7 @@ import { realpath } from "node:fs/promises";
 import type { Context } from "@deepseek-ai/cordis";
 
 import { readEnvCandidates, resolveEnvReference } from "./host/env.ts";
+import { createIntrospectService } from "./host/introspect.ts";
 import { listDatabases, probeConnection } from "./host/pg.ts";
 import { createRegistryService } from "./host/registry.ts";
 import { registerPgConsoleRoutes, type PgConsoleRouteDeps, type WebServerFace } from "./host/routes.ts";
@@ -145,6 +146,7 @@ export function apply(ctx: Context): void {
 
       const deps: PgConsoleRouteDeps = {
         registry,
+        introspect: createIntrospectService({ registry }),
         envCandidates: readEnvCandidates,
         resolveEnv: resolveEnvReference,
         probe: (target, database, options) => probeConnection(target, database, options),

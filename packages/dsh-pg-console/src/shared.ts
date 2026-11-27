@@ -234,6 +234,12 @@ export interface BindingOverrideResponse {
  * slice introduces because a refused socket is neither a PG error (no SQLSTATE)
  * nor a missing driver, and reporting it as either would lie about which of the
  * three happened.
+ *
+ * `ambiguous-object` and `undefined-object` exist because a name alone does not
+ * identify a function overload, a constraint or a trigger: silently picking the
+ * first match would show the reader another object's DDL. `ddl-unavailable` is
+ * the honest answer for the kinds PostgreSQL has no definition function for
+ * (aggregates and window functions).
  */
 export type GatewayCode =
   | "entry-not-found"
@@ -242,7 +248,10 @@ export type GatewayCode =
   | "env-file-not-found"
   | "maintenance-db-unavailable"
   | "driver-unavailable"
-  | "connect-failed";
+  | "connect-failed"
+  | "ambiguous-object"
+  | "undefined-object"
+  | "ddl-unavailable";
 
 /**
  * A PostgreSQL error, passed through as the server reported it.
@@ -272,6 +281,23 @@ export interface PgErrorWire {
   readonly routine?: string;
 }
 
+/**
+ * One object an ambiguous name could have meant.
+ *
+ * Functions carry `oid` + `args` (their identity is name + argument types);
+ * constraints and triggers carry `relid` + the table they belong to (their name
+ * is unique per table, not per schema).
+ */
+export interface AmbiguousCandidateWire {
+  readonly oid?: string;
+  readonly args?: string;
+  readonly relid?: string;
+  readonly schema?: string;
+  readonly name?: string;
+  /** The table a constraint/trigger candidate belongs to, so a pick is actionable. */
+  readonly table?: string;
+}
+
 /** A gateway-level rejection: the request was understood and refused. */
 export interface GatewayErrorWire {
   readonly kind: "gateway";
@@ -279,6 +305,8 @@ export interface GatewayErrorWire {
   readonly message: string;
   /** Extra context the code implies (the env key, the database it tried). */
   readonly context?: Readonly<Record<string, string>>;
+  /** The matches behind an `ambiguous-object` rejection. */
+  readonly candidates?: readonly AmbiguousCandidateWire[];
 }
 
 /** The domain-error envelope; always HTTP 200. */
@@ -377,4 +405,229 @@ export interface ConnectionTarget {
   readonly password: string;
   readonly database: string;
   readonly ssl: SslMode;
+}
+
+/**
+ * Which schemas a `GET schema` answer covers.
+ *
+ * `public` (the default) is the single schema named `public`, which is the one
+ * the console's corpus lives in; `all` is every user schema, including the
+ * extra ones a migration tool created. The two counts are reported side by side
+ * in the acceptance because they differ by exactly those extra schemas.
+ */
+export type SchemaScope = "public" | "all";
+
+/** The four introspection domains `GET schema` serves. */
+export type SchemaDomain = "tree" | "fk" | "completion" | "extensions";
+
+/** One relation: tables and views share this array, told apart by `kind`. */
+export interface SchemaTableWire {
+  readonly schema: string;
+  readonly name: string;
+  readonly kind: "r" | "v" | "m" | "p";
+  readonly comment: string | null;
+}
+
+/** One column, with everything the data grid and DDL preview need. */
+export interface SchemaColumnWire {
+  readonly schema: string;
+  readonly table: string;
+  readonly name: string;
+  /** `format_type`, so `vector(1024)` keeps its modifier. */
+  readonly type: string;
+  readonly notNull: boolean;
+  readonly default: string | null;
+  /** `a` = GENERATED ALWAYS AS IDENTITY, `d` = BY DEFAULT, `""` = none. */
+  readonly identity: "" | "a" | "d";
+  /** `s` = STORED generated column, `""` = none. */
+  readonly generated: "" | "s";
+  readonly comment: string | null;
+}
+
+/** One constraint; `oid` is the identity `GET ddl` takes. */
+export interface SchemaConstraintWire {
+  readonly schema: string;
+  readonly table: string;
+  readonly name: string;
+  readonly kind: "p" | "u" | "f" | "c" | "t" | "x";
+  readonly def: string;
+  readonly oid: string;
+}
+
+/** One index, definition included (the tree shows it, DDL reuses it). */
+export interface SchemaIndexWire {
+  readonly schema: string;
+  readonly table: string;
+  readonly name: string;
+  readonly def: string;
+}
+
+/**
+ * One function.
+ *
+ * `def` is the full `CREATE FUNCTION` text for ordinary functions and
+ * procedures and null for aggregates and window functions — PostgreSQL refuses
+ * `pg_get_functiondef` on those, and the endpoint answers `ddl-unavailable`
+ * rather than pretending they have a definition.
+ */
+export interface SchemaFunctionWire {
+  readonly schema: string;
+  readonly name: string;
+  readonly args: string;
+  readonly result: string;
+  readonly kind: "f" | "p" | "a" | "w";
+  readonly oid: string;
+  readonly def: string | null;
+}
+
+/** One enum label; labels of one enum share `schema` + `name` and sort by `ord`. */
+export interface SchemaEnumWire {
+  readonly schema: string;
+  readonly name: string;
+  readonly label: string;
+  readonly ord: number;
+}
+
+/** One sequence (from `pg_sequences`, which has no oid). */
+export interface SchemaSequenceWire {
+  readonly schema: string;
+  readonly name: string;
+  readonly dataType: string;
+  readonly comment: string | null;
+}
+
+/** One user trigger; its name is unique per table, not per schema. */
+export interface SchemaTriggerWire {
+  readonly schema: string;
+  readonly table: string;
+  readonly name: string;
+  readonly def: string;
+}
+
+/**
+ * One user-meaningful type.
+ *
+ * Extension base types are included (there is no other way to reach them from
+ * the tree); implicit array types and table row types are excluded because
+ * they would bury the list in hundreds of noise nodes.
+ */
+export interface SchemaTypeWire {
+  readonly schema: string;
+  readonly name: string;
+  readonly kind: "b" | "c" | "d" | "r" | "m";
+  readonly comment: string | null;
+}
+
+/** The tree domain: nine arrays, one per object family. */
+export interface SchemaTreeWire {
+  readonly tables: readonly SchemaTableWire[];
+  readonly columns: readonly SchemaColumnWire[];
+  readonly constraints: readonly SchemaConstraintWire[];
+  readonly indexes: readonly SchemaIndexWire[];
+  readonly functions: readonly SchemaFunctionWire[];
+  readonly enums: readonly SchemaEnumWire[];
+  readonly sequences: readonly SchemaSequenceWire[];
+  readonly triggers: readonly SchemaTriggerWire[];
+  readonly types: readonly SchemaTypeWire[];
+}
+
+/** One foreign-key edge; `cols`/`refCols` are attribute numbers. */
+export interface SchemaFkEdgeWire {
+  readonly schema: string;
+  readonly table: string;
+  readonly name: string;
+  readonly cols: readonly number[];
+  readonly refSchema: string;
+  readonly refTable: string;
+  readonly refCols: readonly number[];
+}
+
+/** The fk domain feeds the graph view. */
+export interface SchemaFkWire {
+  readonly edges: readonly SchemaFkEdgeWire[];
+}
+
+/**
+ * The completion domain.
+ *
+ * Nested exactly the way `@codemirror/lang-sql`'s `schemaCompletionSource`
+ * wants it: schema → table → column names. The client hands this straight to
+ * the extension, with no reshaping step to invent at the editor slice.
+ */
+export type SchemaCompletionWire = Readonly<Record<string, Readonly<Record<string, readonly string[]>>>>;
+
+/** One installed extension, as `pg_extension` reports it. */
+export interface SchemaExtensionWire {
+  readonly name: string;
+  readonly version: string;
+  readonly schema: string;
+}
+
+/** The extensions domain is library-level and ignores `scope`. */
+export interface SchemaExtensionsWire {
+  readonly extensions: readonly SchemaExtensionWire[];
+}
+
+/** Any one domain's payload, discriminated by the domain name. */
+export type SchemaDataWire =
+  | { readonly domain: "tree"; readonly data: SchemaTreeWire }
+  | { readonly domain: "fk"; readonly data: SchemaFkWire }
+  | { readonly domain: "completion"; readonly data: SchemaCompletionWire }
+  | { readonly domain: "extensions"; readonly data: SchemaExtensionsWire };
+
+/** A full `GET schema` answer. `version` is the catalog fingerprint. */
+export type SchemaResponse = {
+  readonly ok: true;
+  readonly version: string;
+  readonly scope: SchemaScope;
+} & SchemaDataWire;
+
+/** The short-circuit answer when `knownVersion` still matches the catalog. */
+export interface SchemaUnchangedResponse {
+  readonly ok: true;
+  readonly version: string;
+  readonly scope: SchemaScope;
+  readonly unchanged: true;
+}
+
+/** Everything `GET ddl` can render. */
+export type DdlKind =
+  | "table"
+  | "view"
+  | "matview"
+  | "function"
+  | "procedure"
+  | "index"
+  | "constraint"
+  | "trigger"
+  | "sequence"
+  | "enum"
+  | "type";
+
+/** The object a DDL answer is about, echoed back for the preview header. */
+export interface DdlObjectWire {
+  readonly kind: DdlKind;
+  readonly schema: string;
+  readonly name: string;
+  readonly oid?: string;
+  readonly table?: string;
+  /** The identity arguments of the resolved overload, when it has any. */
+  readonly args?: string;
+}
+
+/**
+ * Where the DDL text came from.
+ *
+ * `catalog-function` is `pg_get_*def`; `reconstructed` means the gateway built
+ * the statement from catalog rows because PostgreSQL has no definition
+ * function for that kind (tables, sequences, enums, types).
+ */
+export type DdlSource = "catalog-function" | "reconstructed";
+
+/** `GET ddl`. */
+export interface DdlResponse {
+  readonly ok: true;
+  readonly ddl: string;
+  readonly source: DdlSource;
+  readonly object: DdlObjectWire;
 }

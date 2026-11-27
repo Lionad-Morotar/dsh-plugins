@@ -62,6 +62,8 @@ export interface RegistryService {
   setOverride(sessionId: string, entryId: string | null): Promise<BindingOverrideResponse | DomainErrorResponse>;
   /** The stored record behind an id, for the probe and databases routes. */
   instanceRecord(id: string): Promise<InstanceRecord | undefined>;
+  /** The stored connection entry behind an id, for the introspection routes. */
+  entryRecord(id: string): Promise<EntryRecord | undefined>;
   /** Resolve an instance into the fields a connection dials with. */
   connectionTarget(instance: InstanceRecord, database?: string): Promise<ConnectionTarget | DomainErrorResponse>;
   close(): Promise<void>;
@@ -321,6 +323,11 @@ export function createRegistryService(options: {
     async instanceRecord(id) {
       await prepare();
       return await findInstance(id);
+    },
+
+    async entryRecord(id) {
+      await prepare();
+      return await findEntry(id);
     },
 
     async connectionTarget(instance, database) {

@@ -20,6 +20,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type {
   BindingOverrideRequest,
   BindingSetRequest,
+  DdlKind,
   DomainErrorResponse,
   EntrySaveRequest,
   EnvCandidateWire,
@@ -27,10 +28,13 @@ import type {
   IdRequest,
   InstanceSaveRequest,
   ProtocolErrorResponse,
+  SchemaDomain,
+  SchemaScope,
   SslMode,
 } from "../shared.ts";
 import { ROUTE_PREFIX } from "../shared.ts";
 import { EnvError, type ResolvedEnv } from "./env.ts";
+import type { IntrospectService } from "./introspect.ts";
 import type { RegistryService } from "./registry.ts";
 import type { ProbeOptions as PgProbeOptions } from "./pg.ts";
 
@@ -62,6 +66,8 @@ export const MAX_BODY_BYTES = 1024 * 1024;
 /** What the routes need from the host-half assembly. */
 export interface PgConsoleRouteDeps {
   readonly registry: RegistryService;
+  /** Schema introspection and the DDL preview. */
+  readonly introspect: IntrospectService;
   /** Read an env file into masked candidates. */
   readonly envCandidates: (file: string) => Promise<readonly EnvCandidateWire[]>;
   /** Resolve one env reference to connection fields. */
@@ -199,6 +205,38 @@ function sessionIdOf(url: URL): string | undefined {
   return nonEmptyString(url.searchParams.get("sessionId"));
 }
 
+/** The four introspection domains, spelled once for the validator and the error. */
+const SCHEMA_DOMAINS: readonly SchemaDomain[] = ["tree", "fk", "completion", "extensions"];
+
+/** The eleven kinds `GET ddl` renders. */
+const DDL_KINDS: readonly DdlKind[] = [
+  "table",
+  "view",
+  "matview",
+  "function",
+  "procedure",
+  "index",
+  "constraint",
+  "trigger",
+  "sequence",
+  "enum",
+  "type",
+];
+
+function schemaDomainOf(value: string | null): SchemaDomain | null {
+  return SCHEMA_DOMAINS.find(domain => domain === value) ?? null;
+}
+
+/** Absent scope is the default (`public`); an unknown value is a protocol error. */
+function schemaScopeOf(value: string | null): SchemaScope | undefined | null {
+  if (value === null || value === "") return undefined;
+  return value === "public" || value === "all" ? value : null;
+}
+
+function ddlKindOf(value: string | null): DdlKind | null {
+  return DDL_KINDS.find(kind => kind === value) ?? null;
+}
+
 /** Convert an env failure into the gateway envelope. */
 function envFailure(error: EnvError): DomainErrorResponse {
   return { ok: false, error: { kind: "gateway", code: error.code, message: error.message, context: error.context } };
@@ -320,6 +358,57 @@ export async function handleRequest(deps: PgConsoleRouteDeps, request: RouteRequ
       const target = await deps.registry.connectionTarget(instance);
       if ("ok" in target) return domain(target);
       return { status: 200, body: (await deps.listDatabases(target, {})).body };
+    }
+
+    if (suffix === "schema") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on schema`);
+      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      if (entryId === undefined) return protocol(400, "entryId query parameter is required");
+      const domain = schemaDomainOf(url.searchParams.get("domain"));
+      if (domain === null) return protocol(400, `domain must be one of ${SCHEMA_DOMAINS.join(", ")}`);
+      const scope = schemaScopeOf(url.searchParams.get("scope"));
+      if (scope === null) return protocol(400, "scope must be public or all");
+      const knownVersion = nonEmptyString(url.searchParams.get("knownVersion"));
+      return {
+        status: 200,
+        body: await deps.introspect.schema({
+          entryId,
+          domain,
+          scope: scope ?? "public",
+          ...(knownVersion === undefined ? {} : { knownVersion }),
+        }),
+      };
+    }
+
+    if (suffix === "ddl") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on ddl`);
+      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      if (entryId === undefined) return protocol(400, "entryId query parameter is required");
+      const kind = ddlKindOf(url.searchParams.get("kind"));
+      if (kind === null) return protocol(400, `kind must be one of ${DDL_KINDS.join(", ")}`);
+      const schema = nonEmptyString(url.searchParams.get("schema"));
+      if (schema === undefined) return protocol(400, "schema query parameter is required");
+      const name = nonEmptyString(url.searchParams.get("name"));
+      if (name === undefined) return protocol(400, "name query parameter is required");
+      const oid = nonEmptyString(url.searchParams.get("oid"));
+      const table = nonEmptyString(url.searchParams.get("table"));
+      // `args` keeps the empty string: a zero-argument function's identity
+      // signature is "", and dropping it would turn a precise request into an
+      // ambiguous one.
+      const argsParam = url.searchParams.get("args");
+      const args = argsParam === null ? undefined : argsParam;
+      return {
+        status: 200,
+        body: await deps.introspect.ddl({
+          entryId,
+          kind,
+          schema,
+          name,
+          ...(oid === undefined ? {} : { oid }),
+          ...(args === undefined ? {} : { args }),
+          ...(table === undefined ? {} : { table }),
+        }),
+      };
     }
 
     return protocol(404, `no pg-console route for ${method} ${url.pathname}`);

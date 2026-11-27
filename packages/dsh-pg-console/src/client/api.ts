@@ -16,6 +16,8 @@ import {
   type BindingResolveResponse,
   type BindingSetResponse,
   type DatabasesResponse,
+  type DdlKind,
+  type DdlResponse,
   type DomainErrorResponse,
   type EntryDeleteResponse,
   type EntrySaveRequest,
@@ -27,6 +29,10 @@ import {
   type ProbeRequest,
   type ProbeResponse,
   type RegistryResponse,
+  type SchemaDomain,
+  type SchemaResponse,
+  type SchemaScope,
+  type SchemaUnchangedResponse,
 } from "../shared.ts";
 
 /** A protocol failure: the request never reached the contract. */
@@ -40,7 +46,26 @@ export class ApiError extends Error {
   }
 }
 
-/** Every call the overview makes. */
+/** One `GET schema` call. */
+export interface SchemaApiQuery {
+  readonly entryId: string;
+  readonly domain: SchemaDomain;
+  readonly scope: SchemaScope;
+  readonly knownVersion?: string;
+}
+
+/** One `GET ddl` call. */
+export interface DdlApiQuery {
+  readonly entryId: string;
+  readonly kind: DdlKind;
+  readonly schema: string;
+  readonly name: string;
+  readonly oid?: string;
+  readonly args?: string;
+  readonly table?: string;
+}
+
+/** Every call the console makes. */
 export interface PgConsoleApi {
   registry(): Promise<RegistryResponse>;
   saveInstance(input: InstanceSaveRequest): Promise<InstanceSaveResponse | DomainErrorResponse>;
@@ -53,6 +78,8 @@ export interface PgConsoleApi {
   envCandidates(file: string): Promise<EnvCandidatesResponse | DomainErrorResponse>;
   probe(request: ProbeRequest): Promise<ProbeResponse | DomainErrorResponse>;
   databases(instanceId: string): Promise<DatabasesResponse | DomainErrorResponse>;
+  schema(query: SchemaApiQuery): Promise<SchemaResponse | SchemaUnchangedResponse | DomainErrorResponse>;
+  ddl(query: DdlApiQuery): Promise<DdlResponse | DomainErrorResponse>;
 }
 
 /** What a call needs from its environment. */
@@ -120,5 +147,17 @@ export function createPgConsoleApi(options: ApiOptions = {}): PgConsoleApi {
     envCandidates: file => call<EnvCandidatesResponse | DomainErrorResponse>("env/candidates", { method: "POST", body: { file } }),
     probe: request => call<ProbeResponse | DomainErrorResponse>("probe", { method: "POST", body: request }),
     databases: instanceId => call<DatabasesResponse | DomainErrorResponse>(`databases?instanceId=${encodeURIComponent(instanceId)}`),
+    schema: query => {
+      const params = new URLSearchParams({ entryId: query.entryId, domain: query.domain, scope: query.scope });
+      if (query.knownVersion !== undefined) params.set("knownVersion", query.knownVersion);
+      return call<SchemaResponse | SchemaUnchangedResponse | DomainErrorResponse>(`schema?${params.toString()}`);
+    },
+    ddl: query => {
+      const params = new URLSearchParams({ entryId: query.entryId, kind: query.kind, schema: query.schema, name: query.name });
+      if (query.oid !== undefined) params.set("oid", query.oid);
+      if (query.args !== undefined) params.set("args", query.args);
+      if (query.table !== undefined) params.set("table", query.table);
+      return call<DdlResponse | DomainErrorResponse>(`ddl?${params.toString()}`);
+    },
   };
 }

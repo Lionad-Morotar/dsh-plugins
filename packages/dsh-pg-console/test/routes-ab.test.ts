@@ -67,6 +67,23 @@ function createHarness(): Harness {
   }));
   const deps: PgConsoleRouteDeps = {
     registry,
+    // The A/B suites never call the introspection routes; an explicit stub
+    // keeps the dependency honest without dragging a fake driver in.
+    introspect: {
+      schema: async query => ({
+        ok: true,
+        version: "test",
+        scope: query.scope,
+        domain: "tree",
+        data: { tables: [], columns: [], constraints: [], indexes: [], functions: [], enums: [], sequences: [], triggers: [], types: [] },
+      }),
+      ddl: async query => ({
+        ok: true,
+        ddl: `-- ${query.name}`,
+        source: "reconstructed",
+        object: { kind: query.kind, schema: query.schema, name: query.name },
+      }),
+    },
     envCandidates: readEnvCandidates,
     resolveEnv: resolveEnvReference,
     probe,

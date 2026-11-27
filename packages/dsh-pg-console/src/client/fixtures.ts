@@ -14,6 +14,7 @@
 import type {
   BindingResolveResponse,
   DatabasesResponse,
+  DdlResponse,
   DomainErrorResponse,
   EntryDeleteResponse,
   EnvCandidatesResponse,
@@ -21,6 +22,9 @@ import type {
   InstanceSaveResponse,
   ProbeResponse,
   RegistryResponse,
+  SchemaResponse,
+  SchemaTreeWire,
+  SchemaUnchangedResponse,
 } from "../shared.ts";
 import type { PgConsoleApi } from "./api.ts";
 import { buildResult, type ContainerItem, type ResultColumn } from "./inspector/items.ts";
@@ -75,6 +79,53 @@ export function demoRegistry(): RegistryResponse {
   };
 }
 
+/** A small catalog for the preview page: one of each tree family. */
+export function demoSchemaTree(): SchemaTreeWire {
+  return {
+    tables: [
+      { schema: "public", name: "agents", kind: "r", comment: "registered agents" },
+      { schema: "public", name: "agent_tools", kind: "r", comment: null },
+      { schema: "public", name: "agent_overview", kind: "v", comment: null },
+      { schema: "public", name: "agent_rollup", kind: "m", comment: null },
+    ],
+    columns: [
+      { schema: "public", table: "agents", name: "id", type: "uuid", notNull: true, default: "gen_random_uuid()", identity: "", generated: "", comment: null },
+      { schema: "public", table: "agents", name: "name", type: "text", notNull: true, default: null, identity: "", generated: "", comment: null },
+      { schema: "public", table: "agent_tools", name: "tool", type: "text", notNull: true, default: null, identity: "", generated: "", comment: null },
+    ],
+    constraints: [
+      { schema: "public", table: "agents", name: "agents_pkey", kind: "p", def: "PRIMARY KEY (id)", oid: "1001" },
+      { schema: "public", table: "agent_tools", name: "agent_tools_pkey", kind: "p", def: "PRIMARY KEY (tool)", oid: "1002" },
+    ],
+    indexes: [{ schema: "public", table: "agents", name: "agents_name_idx", def: "CREATE INDEX agents_name_idx ON public.agents USING btree (name)" }],
+    functions: [
+      { schema: "public", name: "agent_count", args: "", result: "bigint", kind: "f", oid: "2001", def: "CREATE FUNCTION public.agent_count() RETURNS bigint LANGUAGE sql AS $$ SELECT count(*) FROM public.agents $$" },
+    ],
+    enums: [{ schema: "public", name: "chat_role", label: "user", ord: 1 }, { schema: "public", name: "chat_role", label: "assistant", ord: 2 }],
+    sequences: [{ schema: "public", name: "agents_seq", dataType: "bigint", comment: null }],
+    triggers: [{ schema: "public", table: "agents", name: "agents_touch", def: "CREATE TRIGGER agents_touch BEFORE UPDATE ON public.agents FOR EACH ROW EXECUTE FUNCTION public.touch()" }],
+    types: [{ schema: "public", name: "vector", kind: "b", comment: null }],
+  };
+}
+
+/** Demo DDL for the preview, keyed by the request identity. */
+function demoDdl(kind: string, schema: string, name: string): DdlResponse {
+  if (kind === "table") {
+    return {
+      ok: true,
+      source: "reconstructed",
+      object: { kind: "table", schema, name },
+      ddl: `CREATE TABLE "${schema}"."${name}" (\n  "id" uuid DEFAULT gen_random_uuid() NOT NULL,\n  "name" text NOT NULL,\n  CONSTRAINT "${name}_pkey" PRIMARY KEY ("id")\n);`,
+    };
+  }
+  return {
+    ok: true,
+    source: "reconstructed",
+    object: { kind: "sequence", schema, name },
+    ddl: `CREATE SEQUENCE "${schema}"."${name}"\n    AS bigint\n    START WITH 1\n    INCREMENT BY 1\n    NO CYCLE;`,
+  };
+}
+
 /**
  * An in-memory stand-in for the host gateway, used by the standalone preview.
  *
@@ -123,5 +174,29 @@ export function createDemoApi(): PgConsoleApi {
       maintenanceDb: "postgres",
       databases: ["agent_obs", "appdb", "goose_probe", "postgres"].map(name => ({ name })),
     }),
+    schema: async (query): Promise<SchemaResponse | SchemaUnchangedResponse | DomainErrorResponse> => {
+      if (query.domain === "tree") {
+        return { ok: true, version: "demo-fingerprint", scope: query.scope, domain: "tree", data: demoSchemaTree() };
+      }
+      if (query.domain === "extensions") {
+        return {
+          ok: true,
+          version: "demo-fingerprint",
+          scope: query.scope,
+          domain: "extensions",
+          data: {
+            extensions: [
+              { name: "plpgsql", version: "1.0", schema: "pg_catalog" },
+              { name: "vector", version: "0.8.2", schema: "public" },
+            ],
+          },
+        };
+      }
+      if (query.domain === "fk") {
+        return { ok: true, version: "demo-fingerprint", scope: query.scope, domain: "fk", data: { edges: [] } };
+      }
+      return { ok: true, version: "demo-fingerprint", scope: query.scope, domain: "completion", data: { public: { agents: ["id", "name"] } } };
+    },
+    ddl: async (query): Promise<DdlResponse | DomainErrorResponse> => demoDdl(query.kind, query.schema, query.name),
   };
 }

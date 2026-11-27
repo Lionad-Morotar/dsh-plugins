@@ -218,7 +218,7 @@ function clientConfig(target, ssl, connectTimeoutMs) {
     application_name: "dsh-pg-console"
   };
 }
-async function withClient(target, options, run) {
+async function withPgClient(target, options, run) {
   const driver = await (options.loadDriver ?? loadPgModule)();
   if (driver === void 0) {
     return {
@@ -251,7 +251,7 @@ async function withClient(target, options, run) {
 }
 async function probeConnection(target, database, options = {}) {
   const connected = { ...target, database: database ?? (target.database !== "" ? target.database : "postgres") };
-  const answer = await withClient(connected, options, async (client) => {
+  const answer = await withPgClient(connected, options, async (client) => {
     const version = await client.query("SHOW server_version");
     const row = version.rows[0];
     const serverVersion = typeof row === "object" && row !== null && typeof row.server_version === "string" ? row.server_version : "";
@@ -274,7 +274,7 @@ async function listDatabases(target, options = {}) {
   const candidates = ["postgres", "template1"];
   let lastFailure;
   for (const database of candidates) {
-    const attempt = await withClient({ ...target, database }, options, async (client) => {
+    const attempt = await withPgClient({ ...target, database }, options, async (client) => {
       const result = await client.query("SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname");
       return result.rows.map(nameOf).filter((name2) => name2 !== void 0);
     });
@@ -299,13 +299,799 @@ async function listDatabases(target, options = {}) {
   };
 }
 
+// src/host/introspect.ts
+function scopeSql(scope, column) {
+  return scope === "public" ? `${column} = 'public'` : `${column} not in ('pg_catalog', 'information_schema') and ${column} not like 'pg_temp%' and ${column} not like 'pg_toast%'`;
+}
+var FINGERPRINT_SQL = `
+with user_ns as (
+  select oid from pg_namespace
+  where nspname not in ('pg_catalog','information_schema')
+    and nspname not like 'pg_temp%' and nspname not like 'pg_toast%'
+), user_rel as (
+  select c.oid from pg_class c
+  where c.relnamespace in (select oid from user_ns)
+    and c.relkind in ('r','v','m','p','c','f','i','S')
+), user_obj as (
+  select oid from user_rel
+  union select oid from pg_type where typnamespace in (select oid from user_ns)
+  union select oid from pg_proc where pronamespace in (select oid from user_ns)
+  union select oid from user_ns
+)
+select md5(coalesce(string_agg(h, ',' order by h), '')) as fingerprint
+from (
+  select md5('n:'||oid||':'||nspname) as h from pg_namespace where oid in (select oid from user_ns)
+  union all
+  select md5('c:'||c.oid||':'||c.relname||':'||c.relkind::text||':'||c.relnamespace||':'||c.relpersistence::text||':'||coalesce(c.reloptions::text,'')||':'||c.reltablespace)
+    from pg_class c where c.oid in (select oid from user_rel)
+  union all
+  select md5('a:'||a.attrelid||':'||a.attnum||':'||a.attname||':'||a.atttypid||':'||a.atttypmod||':'||a.attnotnull||':'||a.atthasdef||':'||a.attidentity::text||':'||a.attgenerated::text||':'||a.attstorage::text||':'||a.attcollation)
+    from pg_attribute a
+    where a.attrelid in (select oid from user_rel) and a.attnum > 0 and not a.attisdropped
+  union all
+  select md5('t:'||t.oid||':'||t.typname||':'||t.typtype::text||':'||t.typnamespace)
+    from pg_type t where t.typnamespace in (select oid from user_ns)
+  union all
+  select md5('e:'||e.enumtypid||':'||e.enumsortorder||':'||e.enumlabel)
+    from pg_enum e where e.enumtypid in (select oid from pg_type where typnamespace in (select oid from user_ns))
+  union all
+  select md5('p:'||p.oid||':'||p.proname||':'||p.pronamespace||':'||p.proargtypes::text||':'||p.prorettype||':'||p.prokind::text)
+    from pg_proc p where p.pronamespace in (select oid from user_ns)
+  union all
+  select md5('k:'||k.oid||':'||k.conname||':'||k.contype::text||':'||k.conrelid||':'||k.confrelid||':'||k.conkey::text||':'||k.confkey::text||':'||k.condeferrable||':'||k.condeferred||':'||k.convalidated)
+    from pg_constraint k where k.connamespace in (select oid from user_ns)
+  union all
+  select md5('d:'||d.adrelid||':'||d.adnum||':'||coalesce(pg_get_expr(d.adbin, d.adrelid),''))
+    from pg_attrdef d where d.adrelid in (select oid from user_rel)
+  union all
+  select md5('r:'||r.ev_class||':'||r.oid||':'||coalesce(pg_get_ruledef(r.oid),''))
+    from pg_rewrite r where r.ev_class in (select oid from user_rel)
+  union all
+  select md5('i:'||x.indexrelid||':'||x.indrelid||':'||x.indkey::text||':'||x.indoption::text||':'||x.indcollation::text||':'||x.indisunique||':'||x.indisprimary||':'||x.indisvalid||':'||coalesce(pg_get_expr(x.indexprs, x.indrelid),'')||':'||coalesce(pg_get_expr(x.indpred, x.indrelid),''))
+    from pg_index x where x.indrelid in (select oid from user_rel)
+  union all
+  select md5('cm:'||d.classoid||':'||d.objoid||':'||d.objsubid||':'||d.description)
+    from pg_description d where d.objoid in (select oid from user_obj)
+) parts`;
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function rowsOf(result) {
+  return result.rows.filter(isRecord);
+}
+function textOf(row, key) {
+  const value = row[key];
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return "";
+}
+function textOrNull(row, key) {
+  const value = row[key];
+  return typeof value === "string" ? value : null;
+}
+function boolOf(row, key) {
+  return row[key] === true;
+}
+function numberOf(row, key) {
+  const value = row[key];
+  return typeof value === "number" ? value : Number(value ?? 0);
+}
+function numberArrayOf(row, key) {
+  const value = row[key];
+  return Array.isArray(value) ? value.map((item) => Number(item)) : [];
+}
+function quoteIdent(name2) {
+  return `"${name2.replace(/"/gu, '""')}"`;
+}
+function quoteLiteral(value) {
+  return `'${value.replace(/'/gu, "''")}'`;
+}
+function qualified(schema, name2) {
+  return `${quoteIdent(schema)}.${quoteIdent(name2)}`;
+}
+function statementBody(text) {
+  return text.trim().replace(/;+$/u, "");
+}
+function refuse(code, message, extra = {}) {
+  return {
+    ok: false,
+    error: {
+      kind: "gateway",
+      code,
+      message,
+      ...extra.context === void 0 ? {} : { context: extra.context },
+      ...extra.candidates === void 0 ? {} : { candidates: extra.candidates }
+    }
+  };
+}
+function undefinedObject(message) {
+  return refuse("undefined-object", message);
+}
+function ambiguousObject(message, candidates) {
+  return refuse("ambiguous-object", message, { candidates });
+}
+async function loadTree(client, scope) {
+  const ns = scopeSql(scope, "n.nspname");
+  const indexNs = scopeSql(scope, "schemaname");
+  const tables = await client.query(
+    `select n.nspname as "schema", c.relname as "name", c.relkind::text as "kind",
+            obj_description(c.oid, 'pg_class') as "comment"
+     from pg_class c join pg_namespace n on n.oid = c.relnamespace
+     where ${ns} and c.relkind in ('r','v','m','p')
+     order by 1, 2`
+  );
+  const columns = await client.query(
+    `select n.nspname as "schema", c.relname as "table", a.attname as "name",
+            format_type(a.atttypid, a.atttypmod) as "type",
+            a.attnotnull as "notNull",
+            pg_get_expr(d.adbin, d.adrelid) as "default",
+            a.attidentity::text as "identity",
+            a.attgenerated::text as "generated",
+            col_description(c.oid, a.attnum) as "comment"
+     from pg_attribute a
+     join pg_class c on c.oid = a.attrelid
+     join pg_namespace n on n.oid = c.relnamespace
+     left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+     where ${ns} and c.relkind in ('r','v','m','p') and a.attnum > 0 and not a.attisdropped
+     order by 1, 2, a.attnum`
+  );
+  const constraints = await client.query(
+    `select n.nspname as "schema", c.relname as "table", k.conname as "name",
+            k.contype::text as "kind", pg_get_constraintdef(k.oid) as "def", k.oid::text as "oid"
+     from pg_constraint k
+     join pg_class c on c.oid = k.conrelid
+     join pg_namespace n on n.oid = c.relnamespace
+     where ${ns}
+     order by 1, 2, 3`
+  );
+  const indexes = await client.query(
+    `select schemaname as "schema", tablename as "table", indexname as "name", indexdef as "def"
+     from pg_indexes where ${indexNs}
+     order by 1, 2, 3`
+  );
+  const functions = await client.query(
+    `select n.nspname as "schema", p.proname as "name",
+            pg_get_function_arguments(p.oid) as "args",
+            pg_get_function_result(p.oid) as "result",
+            p.prokind::text as "kind", p.oid::text as "oid",
+            case when p.prokind in ('f','p') then pg_get_functiondef(p.oid) else null end as "def"
+     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where ${ns}
+     order by 1, 2`
+  );
+  const enums = await client.query(
+    `select n.nspname as "schema", t.typname as "name", e.enumlabel as "label", e.enumsortorder as "ord"
+     from pg_enum e
+     join pg_type t on t.oid = e.enumtypid
+     join pg_namespace n on n.oid = t.typnamespace
+     where ${ns}
+     order by 1, 2, 4`
+  );
+  const sequences = await client.query(
+    `select s.schemaname as "schema", s.sequencename as "name", s.data_type::text as "dataType",
+            obj_description(c.oid, 'pg_class') as "comment"
+     from pg_sequences s
+     join pg_namespace n on n.nspname = s.schemaname
+     join pg_class c on c.relnamespace = n.oid and c.relname = s.sequencename and c.relkind = 'S'
+     where ${ns}
+     order by 1, 2`
+  );
+  const triggers = await client.query(
+    `select n.nspname as "schema", c.relname as "table", t.tgname as "name",
+            pg_get_triggerdef(t.oid) as "def"
+     from pg_trigger t
+     join pg_class c on c.oid = t.tgrelid
+     join pg_namespace n on n.oid = c.relnamespace
+     where ${ns} and not t.tgisinternal
+     order by 1, 2, 3`
+  );
+  const types = await client.query(
+    `select n.nspname as "schema", t.typname as "name", t.typtype::text as "kind",
+            obj_description(t.oid, 'pg_type') as "comment"
+     from pg_type t join pg_namespace n on n.oid = t.typnamespace
+     where ${ns}
+       and t.typtype in ('b','c','d','r','m')
+       and t.typcategory <> 'A'
+       and (t.typrelid = 0 or exists (
+         select 1 from pg_class rc where rc.oid = t.typrelid and rc.relkind = 'c'
+       ))
+     order by 1, 2`
+  );
+  return {
+    tables: rowsOf(tables).map((row) => ({
+      schema: textOf(row, "schema"),
+      name: textOf(row, "name"),
+      kind: textOf(row, "kind") ?? "r",
+      comment: textOrNull(row, "comment")
+    })),
+    columns: rowsOf(columns).map((row) => ({
+      schema: textOf(row, "schema"),
+      table: textOf(row, "table"),
+      name: textOf(row, "name"),
+      type: textOf(row, "type"),
+      notNull: boolOf(row, "notNull"),
+      default: textOrNull(row, "default"),
+      identity: textOf(row, "identity") ?? "",
+      generated: textOf(row, "generated") ?? "",
+      comment: textOrNull(row, "comment")
+    })),
+    constraints: rowsOf(constraints).map((row) => ({
+      schema: textOf(row, "schema"),
+      table: textOf(row, "table"),
+      name: textOf(row, "name"),
+      kind: textOf(row, "kind") ?? "c",
+      def: textOf(row, "def"),
+      oid: textOf(row, "oid")
+    })),
+    indexes: rowsOf(indexes).map((row) => ({
+      schema: textOf(row, "schema"),
+      table: textOf(row, "table"),
+      name: textOf(row, "name"),
+      def: textOf(row, "def")
+    })),
+    functions: rowsOf(functions).map((row) => ({
+      schema: textOf(row, "schema"),
+      name: textOf(row, "name"),
+      args: textOf(row, "args"),
+      result: textOf(row, "result"),
+      kind: textOf(row, "kind") ?? "f",
+      oid: textOf(row, "oid"),
+      def: textOrNull(row, "def")
+    })),
+    enums: rowsOf(enums).map((row) => ({
+      schema: textOf(row, "schema"),
+      name: textOf(row, "name"),
+      label: textOf(row, "label"),
+      ord: numberOf(row, "ord")
+    })),
+    sequences: rowsOf(sequences).map((row) => ({
+      schema: textOf(row, "schema"),
+      name: textOf(row, "name"),
+      dataType: textOf(row, "dataType"),
+      comment: textOrNull(row, "comment")
+    })),
+    triggers: rowsOf(triggers).map((row) => ({
+      schema: textOf(row, "schema"),
+      table: textOf(row, "table"),
+      name: textOf(row, "name"),
+      def: textOf(row, "def")
+    })),
+    types: rowsOf(types).map((row) => ({
+      schema: textOf(row, "schema"),
+      name: textOf(row, "name"),
+      kind: textOf(row, "kind") ?? "b",
+      comment: textOrNull(row, "comment")
+    }))
+  };
+}
+async function loadFk(client, scope) {
+  const ns = scopeSql(scope, "n.nspname");
+  const result = await client.query(
+    `select n.nspname as "schema", c.relname as "table", k.conname as "name",
+            k.conkey as "cols", fn.nspname as "refSchema",
+            fc.relname as "refTable", k.confkey as "refCols"
+     from pg_constraint k
+     join pg_class c on c.oid = k.conrelid
+     join pg_namespace n on n.oid = c.relnamespace
+     join pg_class fc on fc.oid = k.confrelid
+     join pg_namespace fn on fn.oid = fc.relnamespace
+     where k.contype = 'f' and ${ns}
+     order by 1, 2, 3`
+  );
+  return {
+    edges: rowsOf(result).map((row) => ({
+      schema: textOf(row, "schema"),
+      table: textOf(row, "table"),
+      name: textOf(row, "name"),
+      cols: numberArrayOf(row, "cols"),
+      refSchema: textOf(row, "refSchema"),
+      refTable: textOf(row, "refTable"),
+      refCols: numberArrayOf(row, "refCols")
+    }))
+  };
+}
+async function loadCompletion(client, scope) {
+  const ns = scopeSql(scope, "n.nspname");
+  const result = await client.query(
+    `select n.nspname as "schema", c.relname as "table",
+            array_agg(a.attname order by a.attnum) as "columns"
+     from pg_attribute a
+     join pg_class c on c.oid = a.attrelid
+     join pg_namespace n on n.oid = c.relnamespace
+     where ${ns} and c.relkind in ('r','v','m','p') and a.attnum > 0 and not a.attisdropped
+     group by 1, 2
+     order by 1, 2`
+  );
+  const nested = {};
+  for (const row of rowsOf(result)) {
+    const schema = textOf(row, "schema");
+    const table = textOf(row, "table");
+    const columns = Array.isArray(row.columns) ? row.columns.map((column) => String(column)) : [];
+    (nested[schema] ??= {})[table] = columns;
+  }
+  return nested;
+}
+async function loadExtensions(client) {
+  const result = await client.query(
+    `select e.extname as "name", e.extversion as "version", n.nspname as "schema"
+     from pg_extension e join pg_namespace n on n.oid = e.extnamespace
+     order by 1`
+  );
+  return {
+    extensions: rowsOf(result).map((row) => ({
+      name: textOf(row, "name"),
+      version: textOf(row, "version"),
+      schema: textOf(row, "schema")
+    }))
+  };
+}
+async function loadDomain(client, domain2, scope) {
+  switch (domain2) {
+    case "tree":
+      return { domain: domain2, data: await loadTree(client, scope) };
+    case "fk":
+      return { domain: domain2, data: await loadFk(client, scope) };
+    case "completion":
+      return { domain: domain2, data: await loadCompletion(client, scope) };
+    case "extensions":
+      return { domain: domain2, data: await loadExtensions(client) };
+  }
+}
+async function fingerprint(client) {
+  const result = await client.query(FINGERPRINT_SQL);
+  const row = rowsOf(result)[0];
+  return row === void 0 ? "" : textOf(row, "fingerprint");
+}
+async function resolveRelation(client, query, relkinds) {
+  const result = await client.query(
+    `select c.oid::text as "oid", c.relkind::text as "kind", obj_description(c.oid, 'pg_class') as "comment"
+     from pg_class c join pg_namespace n on n.oid = c.relnamespace
+     where n.nspname = $1 and c.relname = $2 and c.relkind in (${relkinds.map((kind) => `'${kind}'`).join(",")})`,
+    [query.schema, query.name]
+  );
+  const row = rowsOf(result)[0];
+  if (row === void 0) {
+    return undefinedObject(`no ${query.kind} ${query.schema}.${query.name}`);
+  }
+  return { oid: textOf(row, "oid"), relkind: textOf(row, "kind"), comment: textOrNull(row, "comment") };
+}
+async function tableDdl(client, query, oid, comment) {
+  const columns = await client.query(
+    `select a.attname as "name", format_type(a.atttypid, a.atttypmod) as "type",
+            a.attnotnull as "notNull", pg_get_expr(d.adbin, d.adrelid) as "default",
+            a.attidentity::text as "identity", a.attgenerated::text as "generated",
+            col_description(a.attrelid, a.attnum) as "comment"
+     from pg_attribute a
+     left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+     where a.attrelid = $1::oid and a.attnum > 0 and not a.attisdropped
+     order by a.attnum`,
+    [oid]
+  );
+  const constraints = await client.query(
+    `select k.conname as "name", pg_get_constraintdef(k.oid) as "def"
+     from pg_constraint k where k.conrelid = $1::oid order by k.conname`,
+    [oid]
+  );
+  const indexes = await client.query(
+    `select ic.relname as "name", pg_get_indexdef(i.indexrelid) as "def"
+     from pg_index i join pg_class ic on ic.oid = i.indexrelid
+     where i.indrelid = $1::oid
+       and not exists (select 1 from pg_constraint k where k.conindid = i.indexrelid)
+     order by 1`,
+    [oid]
+  );
+  const partkey = await client.query(
+    `select case when c.relkind = 'p' then pg_get_partkeydef(c.oid) else null end as "partkey"
+     from pg_class c where c.oid = $1::oid`,
+    [oid]
+  );
+  const lines = [];
+  for (const row of rowsOf(columns)) {
+    const identity = textOf(row, "identity");
+    const generated = textOf(row, "generated");
+    const fallback = textOrNull(row, "default");
+    const parts = [quoteIdent(textOf(row, "name")), textOf(row, "type")];
+    if (identity === "a") parts.push("GENERATED ALWAYS AS IDENTITY");
+    else if (identity === "d") parts.push("GENERATED BY DEFAULT AS IDENTITY");
+    if (generated === "s" && fallback !== null) parts.push(`GENERATED ALWAYS AS (${fallback}) STORED`);
+    else if (identity === "" && fallback !== null) parts.push(`DEFAULT ${fallback}`);
+    if (boolOf(row, "notNull")) parts.push("NOT NULL");
+    lines.push(`  ${parts.join(" ")}`);
+  }
+  for (const row of rowsOf(constraints)) {
+    lines.push(`  CONSTRAINT ${quoteIdent(textOf(row, "name"))} ${textOf(row, "def")}`);
+  }
+  const partkeyRow = rowsOf(partkey)[0];
+  const partkeyText = partkeyRow === void 0 ? null : textOrNull(partkeyRow, "partkey");
+  const statements = [
+    `CREATE TABLE ${qualified(query.schema, query.name)} (
+${lines.join(",\n")}
+)${partkeyText === null ? "" : `
+PARTITION BY ${partkeyText}`};`
+  ];
+  for (const row of rowsOf(indexes)) {
+    statements.push(`${statementBody(textOf(row, "def"))};`);
+  }
+  if (comment !== null) {
+    statements.push(`COMMENT ON TABLE ${qualified(query.schema, query.name)} IS ${quoteLiteral(comment)};`);
+  }
+  for (const row of rowsOf(columns)) {
+    const columnComment = textOrNull(row, "comment");
+    if (columnComment !== null) {
+      statements.push(
+        `COMMENT ON COLUMN ${qualified(query.schema, query.name)}.${quoteIdent(textOf(row, "name"))} IS ${quoteLiteral(columnComment)};`
+      );
+    }
+  }
+  return statements.join("\n\n");
+}
+async function viewDdl(client, query, oid, comment) {
+  const result = await client.query(`select pg_get_viewdef($1::oid, true) as "def"`, [oid]);
+  const row = rowsOf(result)[0];
+  const body = row === void 0 ? "" : statementBody(textOf(row, "def"));
+  const keyword = query.kind === "matview" ? "CREATE MATERIALIZED VIEW" : "CREATE VIEW";
+  const statements = [`${keyword} ${qualified(query.schema, query.name)} AS
+${body};`];
+  if (comment !== null) {
+    statements.push(`COMMENT ON ${query.kind === "matview" ? "MATERIALIZED VIEW" : "VIEW"} ${qualified(query.schema, query.name)} IS ${quoteLiteral(comment)};`);
+  }
+  return statements.join("\n\n");
+}
+async function resolveRoutine(client, query) {
+  const kinds = query.kind === "procedure" ? ["p"] : ["f", "a", "w"];
+  const result = await client.query(
+    `select p.oid::text as "oid", p.prokind::text as "kind",
+            pg_get_function_identity_arguments(p.oid) as "args",
+            case when p.prokind in ('f','p') then pg_get_functiondef(p.oid) else null end as "def"
+     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = $1 and p.proname = $2 and p.prokind in (${kinds.map((kind) => `'${kind}'`).join(",")})
+     order by p.oid`,
+    [query.schema, query.name]
+  );
+  let rows = rowsOf(result).map((row) => ({
+    oid: textOf(row, "oid"),
+    kind: textOf(row, "kind"),
+    args: textOf(row, "args"),
+    def: textOrNull(row, "def")
+  }));
+  if (query.oid !== void 0) {
+    rows = rows.filter((row) => row.oid === query.oid);
+    if (rows.length === 0) {
+      return undefinedObject(`no ${query.kind} ${query.schema}.${query.name} with oid ${query.oid}`);
+    }
+    return rows;
+  }
+  if (query.args !== void 0) {
+    rows = rows.filter((row) => row.args === query.args);
+    if (rows.length === 0) {
+      return undefinedObject(`no ${query.kind} ${query.schema}.${query.name}(${query.args})`);
+    }
+    return rows;
+  }
+  if (rows.length === 0) return undefinedObject(`no ${query.kind} ${query.schema}.${query.name}`);
+  if (rows.length > 1) {
+    return ambiguousObject(
+      `${rows.length} overloads of ${query.schema}.${query.name} match; pass oid or args`,
+      rows.map((row) => ({ oid: row.oid, args: row.args }))
+    );
+  }
+  return rows;
+}
+function routineDdl(query, row) {
+  if (row.def === null) {
+    const kindName = row.kind === "a" ? "an aggregate function" : row.kind === "w" ? "a window function" : "a routine";
+    return refuse(
+      "ddl-unavailable",
+      `${query.schema}.${query.name} is ${kindName}; PostgreSQL has no definition function for it`,
+      { context: { prokind: row.kind } }
+    );
+  }
+  return {
+    object: {
+      kind: query.kind,
+      schema: query.schema,
+      name: query.name,
+      oid: row.oid,
+      ...row.args === "" ? {} : { args: row.args }
+    },
+    ddl: `${statementBody(row.def)};`,
+    source: "catalog-function"
+  };
+}
+async function indexDdl(client, query) {
+  const result = await client.query(
+    `select c.oid::text as "oid", pg_get_indexdef(c.oid) as "def"
+     from pg_class c join pg_namespace n on n.oid = c.relnamespace
+     where n.nspname = $1 and c.relname = $2 and c.relkind = 'i'`,
+    [query.schema, query.name]
+  );
+  const row = rowsOf(result)[0];
+  if (row === void 0) return undefinedObject(`no index ${query.schema}.${query.name}`);
+  return {
+    object: { kind: "index", schema: query.schema, name: query.name, oid: textOf(row, "oid") },
+    ddl: `${statementBody(textOf(row, "def"))};`,
+    source: "catalog-function"
+  };
+}
+async function resolvePerTable(client, query, source) {
+  const sql = source === "pg_constraint" ? `select k.oid::text as "oid", k.conrelid::text as "relid", n.nspname as "schema",
+                c.relname as "table", k.conname as "name", pg_get_constraintdef(k.oid) as "def"
+         from pg_constraint k
+         join pg_class c on c.oid = k.conrelid
+         join pg_namespace n on n.oid = c.relnamespace
+         where n.nspname = $1 and k.conname = $2
+         order by 1` : `select t.oid::text as "oid", t.tgrelid::text as "relid", n.nspname as "schema",
+                c.relname as "table", t.tgname as "name", pg_get_triggerdef(t.oid) as "def"
+         from pg_trigger t
+         join pg_class c on c.oid = t.tgrelid
+         join pg_namespace n on n.oid = c.relnamespace
+         where n.nspname = $1 and t.tgname = $2 and not t.tgisinternal
+         order by 1`;
+  const result = await client.query(sql, [query.schema, query.name]);
+  let rows = rowsOf(result).map((row) => ({
+    oid: textOf(row, "oid"),
+    relid: textOf(row, "relid"),
+    schema: textOf(row, "schema"),
+    table: textOf(row, "table"),
+    name: textOf(row, "name"),
+    def: textOf(row, "def")
+  }));
+  if (query.table !== void 0) {
+    rows = rows.filter((row) => row.table === query.table);
+    if (rows.length === 0) {
+      return undefinedObject(`no ${query.kind} ${query.schema}.${query.name} on table ${query.table}`);
+    }
+    return rows[0];
+  }
+  if (rows.length === 0) return undefinedObject(`no ${query.kind} ${query.schema}.${query.name}`);
+  if (rows.length > 1) {
+    return ambiguousObject(
+      `${rows.length} tables carry a ${query.kind} named ${query.schema}.${query.name}; pass table`,
+      rows.map((row) => ({ relid: row.relid, schema: row.schema, name: row.name, table: row.table }))
+    );
+  }
+  return rows[0];
+}
+async function sequenceDdl(client, query, oid, comment) {
+  const values = await client.query(
+    `select s.data_type::text as "dataType", s.start_value::text as "start",
+            s.min_value::text as "min", s.max_value::text as "max",
+            s.increment_by::text as "increment", s.cycle as "cycle", s.cache_size::text as "cache"
+     from pg_sequences s join pg_namespace n on n.nspname = s.schemaname
+     where n.nspname = $1 and s.sequencename = $2`,
+    [query.schema, query.name]
+  );
+  const owner = await client.query(
+    `select tn.nspname as "schema", tc.relname as "table", a.attname as "column"
+     from pg_depend d
+     join pg_class tc on tc.oid = d.refobjid
+     join pg_namespace tn on tn.oid = tc.relnamespace
+     join pg_attribute a on a.attrelid = d.refobjid and a.attnum = d.refobjsubid
+     where d.objid = $1::oid and d.classid = 'pg_class'::regclass
+       and d.refclassid = 'pg_class'::regclass and d.deptype = 'a'`,
+    [oid]
+  );
+  const row = rowsOf(values)[0];
+  if (row === void 0) return `-- sequence ${query.schema}.${query.name} disappeared during introspection`;
+  const lines = [
+    `CREATE SEQUENCE ${qualified(query.schema, query.name)}`,
+    `    AS ${textOf(row, "dataType")}`,
+    `    START WITH ${textOf(row, "start")}`,
+    `    INCREMENT BY ${textOf(row, "increment")}`,
+    `    MINVALUE ${textOf(row, "min")}`,
+    `    MAXVALUE ${textOf(row, "max")}`,
+    `    CACHE ${textOf(row, "cache")}`,
+    `    ${boolOf(row, "cycle") ? "CYCLE" : "NO CYCLE"};`
+  ];
+  const ownerRow = rowsOf(owner)[0];
+  if (ownerRow !== void 0) {
+    lines.push(
+      `ALTER SEQUENCE ${qualified(query.schema, query.name)} OWNED BY ${qualified(textOf(ownerRow, "schema"), textOf(ownerRow, "table"))}.${quoteIdent(textOf(ownerRow, "column"))};`
+    );
+  }
+  if (comment !== null) {
+    lines.push(`COMMENT ON SEQUENCE ${qualified(query.schema, query.name)} IS ${quoteLiteral(comment)};`);
+  }
+  return lines.join("\n");
+}
+async function enumDdl(client, query) {
+  const result = await client.query(
+    `select e.enumlabel as "label"
+     from pg_type t
+     join pg_namespace n on n.oid = t.typnamespace
+     left join pg_enum e on e.enumtypid = t.oid
+     where n.nspname = $1 and t.typname = $2 and t.typtype = 'e'
+     order by e.enumsortorder`,
+    [query.schema, query.name]
+  );
+  const rows = rowsOf(result);
+  if (rows.length === 0) return undefinedObject(`no enum ${query.schema}.${query.name}`);
+  const labels = rows.map((row) => textOrNull(row, "label")).filter((label) => label !== null);
+  const body = labels.map((label) => `  ${quoteLiteral(label)}`).join(",\n");
+  return {
+    object: { kind: "enum", schema: query.schema, name: query.name },
+    ddl: `CREATE TYPE ${qualified(query.schema, query.name)} AS ENUM (
+${body}
+);`,
+    source: "reconstructed"
+  };
+}
+async function typeDdl(client, query) {
+  const result = await client.query(
+    `select t.oid::text as "oid", t.typrelid::text as "relid", t.typtype::text as "kind",
+            format_type(t.typbasetype, t.typtypmod) as "basetype",
+            t.typnotnull as "notNull", t.typdefault as "default",
+            obj_description(t.oid, 'pg_type') as "comment"
+     from pg_type t join pg_namespace n on n.oid = t.typnamespace
+     where n.nspname = $1 and t.typname = $2 and t.typtype in ('b','c','d','r','m')`,
+    [query.schema, query.name]
+  );
+  const row = rowsOf(result)[0];
+  if (row === void 0) return undefinedObject(`no type ${query.schema}.${query.name}`);
+  const oid = textOf(row, "oid");
+  const kind = textOf(row, "kind");
+  const comment = textOrNull(row, "comment");
+  const statements = [];
+  if (kind === "c") {
+    const attributes = await client.query(
+      `select a.attname as "name", format_type(a.atttypid, a.atttypmod) as "type"
+       from pg_attribute a
+       where a.attrelid = $1::oid and a.attnum > 0 and not a.attisdropped
+       order by a.attnum`,
+      [textOf(row, "relid")]
+    );
+    const body = rowsOf(attributes).map((attribute) => `  ${quoteIdent(textOf(attribute, "name"))} ${textOf(attribute, "type")}`).join(",\n");
+    statements.push(`CREATE TYPE ${qualified(query.schema, query.name)} AS (
+${body}
+);`);
+  } else if (kind === "d") {
+    const constraints = await client.query(
+      `select k.conname as "name", pg_get_constraintdef(k.oid) as "def"
+       from pg_constraint k where k.contypid = $1::oid order by k.conname`,
+      [oid]
+    );
+    const head = [`CREATE DOMAIN ${qualified(query.schema, query.name)} AS ${textOf(row, "basetype")}`];
+    if (boolOf(row, "notNull")) head.push("NOT NULL");
+    const fallback = textOrNull(row, "default");
+    if (fallback !== null) head.push(`DEFAULT ${fallback}`);
+    for (const constraint of rowsOf(constraints)) {
+      head.push(`CONSTRAINT ${quoteIdent(textOf(constraint, "name"))} ${textOf(constraint, "def")}`);
+    }
+    statements.push(`${head.join("\n    ")};`);
+  } else {
+    const kindName = kind === "b" ? "base" : kind === "r" ? "range" : "multirange";
+    statements.push(
+      `-- ${query.schema}.${query.name} is a ${kindName} type.`,
+      `-- PostgreSQL stores no SQL definition for ${kindName} types; the extension or C code owns it.`
+    );
+    if (comment !== null) {
+      statements.push(`COMMENT ON TYPE ${qualified(query.schema, query.name)} IS ${quoteLiteral(comment)};`);
+    }
+  }
+  if (comment !== null && statements.every((statement) => !statement.startsWith("COMMENT"))) {
+    statements.push(`COMMENT ON TYPE ${qualified(query.schema, query.name)} IS ${quoteLiteral(comment)};`);
+  }
+  return {
+    object: { kind: "type", schema: query.schema, name: query.name, oid },
+    ddl: statements.join("\n"),
+    source: "reconstructed"
+  };
+}
+async function renderDdl(client, query) {
+  switch (query.kind) {
+    case "table": {
+      const relation = await resolveRelation(client, query, ["r", "p"]);
+      if ("ok" in relation) return relation;
+      return {
+        object: { kind: query.kind, schema: query.schema, name: query.name, oid: relation.oid },
+        ddl: await tableDdl(client, query, relation.oid, relation.comment),
+        source: "reconstructed"
+      };
+    }
+    case "view":
+    case "matview": {
+      const relation = await resolveRelation(client, query, [query.kind === "view" ? "v" : "m"]);
+      if ("ok" in relation) return relation;
+      return {
+        object: { kind: query.kind, schema: query.schema, name: query.name, oid: relation.oid },
+        ddl: await viewDdl(client, query, relation.oid, relation.comment),
+        source: "catalog-function"
+      };
+    }
+    case "sequence": {
+      const relation = await resolveRelation(client, query, ["S"]);
+      if ("ok" in relation) return relation;
+      return {
+        object: { kind: query.kind, schema: query.schema, name: query.name, oid: relation.oid },
+        ddl: await sequenceDdl(client, query, relation.oid, relation.comment),
+        source: "reconstructed"
+      };
+    }
+    case "function":
+    case "procedure": {
+      const routine = await resolveRoutine(client, query);
+      if (!Array.isArray(routine)) return routine;
+      return routineDdl(query, routine[0]);
+    }
+    case "index":
+      return await indexDdl(client, query);
+    case "constraint": {
+      const found = await resolvePerTable(client, query, "pg_constraint");
+      if ("ok" in found) return found;
+      const table = found;
+      return {
+        object: { kind: query.kind, schema: query.schema, name: query.name, oid: table.oid, table: table.table },
+        ddl: `ALTER TABLE ${qualified(table.schema, table.table)} ADD CONSTRAINT ${quoteIdent(table.name)} ${statementBody(table.def)};`,
+        source: "catalog-function"
+      };
+    }
+    case "trigger": {
+      const found = await resolvePerTable(client, query, "pg_trigger");
+      if ("ok" in found) return found;
+      const table = found;
+      return {
+        object: { kind: query.kind, schema: query.schema, name: query.name, oid: table.oid, table: table.table },
+        ddl: `${statementBody(table.def)};`,
+        source: "catalog-function"
+      };
+    }
+    case "enum":
+      return await enumDdl(client, query);
+    case "type":
+      return await typeDdl(client, query);
+  }
+}
+function createIntrospectService(deps) {
+  const served = /* @__PURE__ */ new Map();
+  async function targetFor(entryId) {
+    const entry = await deps.registry.entryRecord(entryId);
+    if (entry === void 0) return refuse("entry-not-found", `no entry ${entryId}`);
+    const instance = await deps.registry.instanceRecord(entry.instanceId);
+    if (instance === void 0) return refuse("instance-not-found", `no instance ${entry.instanceId}`);
+    return await deps.registry.connectionTarget(instance, entry.database);
+  }
+  return {
+    async schema(query) {
+      const target = await targetFor(query.entryId);
+      if ("ok" in target) return target;
+      const key = `${query.domain}:${query.scope}`;
+      const answer = await withPgClient(target, { loadDriver: deps.loadDriver }, async (client) => {
+        const version = await fingerprint(client);
+        if (query.knownVersion !== void 0 && query.knownVersion === version && served.get(query.entryId)?.get(key) === version) {
+          return { unchanged: true, version };
+        }
+        const domainData = await loadDomain(client, query.domain, query.scope);
+        return { unchanged: false, version, domainData };
+      });
+      if (!answer.ok) return { ok: false, error: answer.error };
+      if (answer.value.unchanged) {
+        return { ok: true, version: answer.value.version, scope: query.scope, unchanged: true };
+      }
+      const versions = served.get(query.entryId) ?? /* @__PURE__ */ new Map();
+      versions.set(key, answer.value.version);
+      served.set(query.entryId, versions);
+      const data = answer.value.domainData;
+      return { ok: true, version: answer.value.version, scope: query.scope, ...data };
+    },
+    async ddl(query) {
+      const target = await targetFor(query.entryId);
+      if ("ok" in target) return target;
+      const answer = await withPgClient(target, { loadDriver: deps.loadDriver }, async (client) => await renderDdl(client, query));
+      if (!answer.ok) return { ok: false, error: answer.error };
+      const rendered = answer.value;
+      if ("ok" in rendered) return rendered;
+      return { ok: true, ddl: rendered.ddl, source: rendered.source, object: rendered.object };
+    }
+  };
+}
+
 // src/host/registry.ts
 import { randomUUID } from "node:crypto";
-function refuse(code, message, context) {
+function refuse2(code, message, context) {
   return { ok: false, error: { kind: "gateway", code, message, ...context === void 0 ? {} : { context } } };
 }
 function envRefusal(error) {
-  return refuse(error.code, error.message, error.context);
+  return refuse2(error.code, error.message, error.context);
 }
 async function toWireInstance(record) {
   if (record.credential.kind === "inline") {
@@ -397,10 +1183,10 @@ function createRegistryService(options) {
       await prepare();
       const existing = input.id === void 0 ? void 0 : await findInstance(input.id);
       if (input.id !== void 0 && existing === void 0) {
-        return refuse("instance-not-found", `no instance ${input.id}`);
+        return refuse2("instance-not-found", `no instance ${input.id}`);
       }
       if (existing === void 0 && input.credential === void 0) {
-        return refuse("env-parse-failed", "a new instance needs a credential");
+        return refuse2("env-parse-failed", "a new instance needs a credential");
       }
       let credential = existing?.credential;
       if (input.credential !== void 0) {
@@ -417,7 +1203,7 @@ function createRegistryService(options) {
           credential = { kind: "env", file: input.credential.file, key };
         }
       }
-      if (credential === void 0) return refuse("env-parse-failed", "a new instance needs a credential");
+      if (credential === void 0) return refuse2("env-parse-failed", "a new instance needs a credential");
       const record = {
         id: existing?.id ?? newId(),
         label: input.label,
@@ -433,7 +1219,7 @@ function createRegistryService(options) {
     async deleteInstance(id) {
       await prepare();
       const instance = await findInstance(id);
-      if (instance === void 0) return refuse("instance-not-found", `no instance ${id}`);
+      if (instance === void 0) return refuse2("instance-not-found", `no instance ${id}`);
       const children = (await store.loadEntries()).filter((entry) => entry.instanceId === id);
       let history = 0;
       let sessionConfig = 0;
@@ -448,10 +1234,10 @@ function createRegistryService(options) {
     async saveEntry(input) {
       await prepare();
       const instance = await findInstance(input.instanceId);
-      if (instance === void 0) return refuse("instance-not-found", `no instance ${input.instanceId}`);
+      if (instance === void 0) return refuse2("instance-not-found", `no instance ${input.instanceId}`);
       const existing = input.id === void 0 ? void 0 : await findEntry(input.id);
       if (input.id !== void 0 && existing === void 0) {
-        return refuse("entry-not-found", `no entry ${input.id}`);
+        return refuse2("entry-not-found", `no entry ${input.id}`);
       }
       const record = {
         id: existing?.id ?? newId(),
@@ -467,7 +1253,7 @@ function createRegistryService(options) {
     async deleteEntry(id) {
       await prepare();
       const entry = await findEntry(id);
-      if (entry === void 0) return refuse("entry-not-found", `no entry ${id}`);
+      if (entry === void 0) return refuse2("entry-not-found", `no entry ${id}`);
       const counts = await cascadeEntry(entry);
       return { ok: true, cascaded: { history: counts.history, sessionConfig: counts.sessionConfig }, released: counts.released };
     },
@@ -491,7 +1277,7 @@ function createRegistryService(options) {
     async setBinding(sessionId, entryId) {
       await prepare();
       const entry = await findEntry(entryId);
-      if (entry === void 0) return refuse("entry-not-found", `no entry ${entryId}`);
+      if (entry === void 0) return refuse2("entry-not-found", `no entry ${entryId}`);
       const workspacePath = await hooks.resolveWorkspace(sessionId).catch(() => void 0);
       if (workspacePath === void 0) {
         return { ok: false, protocol: "sessionId does not resolve to a workspace" };
@@ -506,13 +1292,17 @@ function createRegistryService(options) {
         return { ok: true, entryId: null };
       }
       const entry = await findEntry(entryId);
-      if (entry === void 0) return refuse("entry-not-found", `no entry ${entryId}`);
+      if (entry === void 0) return refuse2("entry-not-found", `no entry ${entryId}`);
       overrides.set(sessionId, entryId);
       return { ok: true, entryId };
     },
     async instanceRecord(id) {
       await prepare();
       return await findInstance(id);
+    },
+    async entryRecord(id) {
+      await prepare();
+      return await findEntry(id);
     },
     async connectionTarget(instance, database) {
       if (instance.credential.kind === "inline") {
@@ -561,7 +1351,7 @@ function protocol(status, message) {
 function domain(body) {
   return { status: 200, body };
 }
-function isRecord(value) {
+function isRecord2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function nonEmptyString(value) {
@@ -582,7 +1372,7 @@ function sslOf(value) {
 }
 function credentialOf(value) {
   if (value === void 0 || value === null) return void 0;
-  if (!isRecord(value)) return null;
+  if (!isRecord2(value)) return null;
   if (value.kind === "inline") {
     if (typeof value.password !== "string") return null;
     return { kind: "inline", password: value.password };
@@ -597,7 +1387,7 @@ function credentialOf(value) {
   return null;
 }
 function readInstanceSave(body) {
-  if (!isRecord(body)) return "body must be an object";
+  if (!isRecord2(body)) return "body must be an object";
   const id = optionalString(body.id);
   if (id === null) return "id must be a string";
   const label = nonEmptyString(body.label);
@@ -623,7 +1413,7 @@ function readInstanceSave(body) {
   };
 }
 function readEntrySave(body) {
-  if (!isRecord(body)) return "body must be an object";
+  if (!isRecord2(body)) return "body must be an object";
   const id = optionalString(body.id);
   if (id === null) return "id must be a string";
   const instanceId = nonEmptyString(body.instanceId);
@@ -647,6 +1437,30 @@ function readEntrySave(body) {
 }
 function sessionIdOf(url) {
   return nonEmptyString(url.searchParams.get("sessionId"));
+}
+var SCHEMA_DOMAINS = ["tree", "fk", "completion", "extensions"];
+var DDL_KINDS = [
+  "table",
+  "view",
+  "matview",
+  "function",
+  "procedure",
+  "index",
+  "constraint",
+  "trigger",
+  "sequence",
+  "enum",
+  "type"
+];
+function schemaDomainOf(value) {
+  return SCHEMA_DOMAINS.find((domain2) => domain2 === value) ?? null;
+}
+function schemaScopeOf(value) {
+  if (value === null || value === "") return void 0;
+  return value === "public" || value === "all" ? value : null;
+}
+function ddlKindOf(value) {
+  return DDL_KINDS.find((kind) => kind === value) ?? null;
 }
 function envFailure(error) {
   return { ok: false, error: { kind: "gateway", code: error.code, message: error.message, context: error.context } };
@@ -673,7 +1487,7 @@ async function handleRequest(deps, request) {
     }
     if (suffix === "instance/delete") {
       if (method !== "POST") return protocol(405, `method ${method} is not allowed on instance/delete`);
-      const id = isRecord(request.body) ? nonEmptyString(request.body.id) : void 0;
+      const id = isRecord2(request.body) ? nonEmptyString(request.body.id) : void 0;
       if (id === void 0) return protocol(400, "id is required");
       const body = { id };
       return { status: 200, body: await deps.registry.deleteInstance(body.id) };
@@ -686,7 +1500,7 @@ async function handleRequest(deps, request) {
     }
     if (suffix === "entry/delete") {
       if (method !== "POST") return protocol(405, `method ${method} is not allowed on entry/delete`);
-      const id = isRecord(request.body) ? nonEmptyString(request.body.id) : void 0;
+      const id = isRecord2(request.body) ? nonEmptyString(request.body.id) : void 0;
       if (id === void 0) return protocol(400, "id is required");
       return { status: 200, body: await deps.registry.deleteEntry(id) };
     }
@@ -699,7 +1513,7 @@ async function handleRequest(deps, request) {
     if (suffix === "binding/set") {
       if (method !== "POST") return protocol(405, `method ${method} is not allowed on binding/set`);
       const body = request.body;
-      if (!isRecord(body)) return protocol(400, "body must be an object");
+      if (!isRecord2(body)) return protocol(400, "body must be an object");
       const sessionId = nonEmptyString(body.sessionId);
       const entryId = nonEmptyString(body.entryId);
       if (sessionId === void 0) return protocol(400, "sessionId is required");
@@ -712,7 +1526,7 @@ async function handleRequest(deps, request) {
     if (suffix === "binding/override") {
       if (method !== "POST") return protocol(405, `method ${method} is not allowed on binding/override`);
       const body = request.body;
-      if (!isRecord(body)) return protocol(400, "body must be an object");
+      if (!isRecord2(body)) return protocol(400, "body must be an object");
       const sessionId = nonEmptyString(body.sessionId);
       if (sessionId === void 0) return protocol(400, "sessionId is required");
       if (body.entryId !== null && nonEmptyString(body.entryId) === void 0) {
@@ -724,7 +1538,7 @@ async function handleRequest(deps, request) {
     if (suffix === "env/candidates") {
       if (method !== "POST") return protocol(405, `method ${method} is not allowed on env/candidates`);
       const body = request.body;
-      const file = isRecord(body) ? nonEmptyString(body.file) : void 0;
+      const file = isRecord2(body) ? nonEmptyString(body.file) : void 0;
       if (file === void 0) return protocol(400, "file is required");
       const input = { file };
       try {
@@ -749,6 +1563,52 @@ async function handleRequest(deps, request) {
       const target = await deps.registry.connectionTarget(instance);
       if ("ok" in target) return domain(target);
       return { status: 200, body: (await deps.listDatabases(target, {})).body };
+    }
+    if (suffix === "schema") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on schema`);
+      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      if (entryId === void 0) return protocol(400, "entryId query parameter is required");
+      const domain2 = schemaDomainOf(url.searchParams.get("domain"));
+      if (domain2 === null) return protocol(400, `domain must be one of ${SCHEMA_DOMAINS.join(", ")}`);
+      const scope = schemaScopeOf(url.searchParams.get("scope"));
+      if (scope === null) return protocol(400, "scope must be public or all");
+      const knownVersion = nonEmptyString(url.searchParams.get("knownVersion"));
+      return {
+        status: 200,
+        body: await deps.introspect.schema({
+          entryId,
+          domain: domain2,
+          scope: scope ?? "public",
+          ...knownVersion === void 0 ? {} : { knownVersion }
+        })
+      };
+    }
+    if (suffix === "ddl") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on ddl`);
+      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      if (entryId === void 0) return protocol(400, "entryId query parameter is required");
+      const kind = ddlKindOf(url.searchParams.get("kind"));
+      if (kind === null) return protocol(400, `kind must be one of ${DDL_KINDS.join(", ")}`);
+      const schema = nonEmptyString(url.searchParams.get("schema"));
+      if (schema === void 0) return protocol(400, "schema query parameter is required");
+      const name2 = nonEmptyString(url.searchParams.get("name"));
+      if (name2 === void 0) return protocol(400, "name query parameter is required");
+      const oid = nonEmptyString(url.searchParams.get("oid"));
+      const table = nonEmptyString(url.searchParams.get("table"));
+      const argsParam = url.searchParams.get("args");
+      const args = argsParam === null ? void 0 : argsParam;
+      return {
+        status: 200,
+        body: await deps.introspect.ddl({
+          entryId,
+          kind,
+          schema,
+          name: name2,
+          ...oid === void 0 ? {} : { oid },
+          ...args === void 0 ? {} : { args },
+          ...table === void 0 ? {} : { table }
+        })
+      };
     }
     return protocol(404, `no pg-console route for ${method} ${url.pathname}`);
   } catch (error) {
@@ -777,10 +1637,10 @@ async function inlineTarget(deps, instance, database) {
   }
 }
 async function handleProbe(deps, body) {
-  if (!isRecord(body)) return protocol(400, "body must be an object");
+  if (!isRecord2(body)) return protocol(400, "body must be an object");
   const database = optionalString(body.database);
   if (database === null) return protocol(400, "database must be a string");
-  const timeout = isRecord(body.options) ? body.options.connectTimeoutMs : void 0;
+  const timeout = isRecord2(body.options) ? body.options.connectTimeoutMs : void 0;
   if (timeout !== void 0 && (typeof timeout !== "number" || timeout <= 0)) {
     return protocol(400, "options.connectTimeoutMs must be a positive number");
   }
@@ -796,7 +1656,7 @@ async function handleProbe(deps, body) {
     const answer2 = await deps.probe(target2, database === "" ? void 0 : database, options);
     return { status: 200, body: answer2.body };
   }
-  if (!isRecord(body.instance)) return protocol(400, "instanceId or instance is required");
+  if (!isRecord2(body.instance)) return protocol(400, "instanceId or instance is required");
   const target = await inlineTarget(deps, body.instance, database === "" ? void 0 : database);
   if ("ok" in target) return domain(target);
   const answer = await deps.probe(target, database === "" ? void 0 : database, options);
@@ -1261,6 +2121,7 @@ function apply(ctx) {
       });
       const deps = {
         registry,
+        introspect: createIntrospectService({ registry }),
         envCandidates: readEnvCandidates,
         resolveEnv: resolveEnvReference,
         probe: (target, database, options) => probeConnection(target, database, options),
