@@ -151,7 +151,20 @@ export function parseEditedValue(text: string, column: WriteCatalogColumnWire): 
     // Bigint and numeric keep their decimal spelling; the host casts it back.
     return { ok: true, value: text.trim() };
   }
-  if (bare === "date" || bare === "time" || bare === "timetz" || bare === "timestamp" || bare === "timestamptz" || bare === "interval") {
+  if (
+    [
+      "date",
+      "time",
+      "timetz",
+      "timestamp",
+      "timestamptz",
+      "interval",
+      "time with time zone",
+      "time without time zone",
+      "timestamp with time zone",
+      "timestamp without time zone",
+    ].includes(bare)
+  ) {
     return text.trim() === "" ? { ok: false } : { ok: true, value: text.trim() };
   }
   if (column.enumLabels !== undefined) {

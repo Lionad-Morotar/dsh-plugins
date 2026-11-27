@@ -58,6 +58,8 @@ interface HarnessOptions {
   /** Called when the service settles a gateway-owned cursor transaction. */
   readonly settle?: (client: FakeClient) => void;
   readonly onQuery?: (text: string, values: readonly unknown[] | undefined) => void;
+  /** Make BEGIN fail, the way an already-open transaction would. */
+  readonly failBegin?: boolean;
 }
 
 interface FakeClient extends PoolClientFace {
@@ -91,6 +93,9 @@ function makeHarness(options: HarnessOptions = {}): Harness {
       sent.push({ text, ...(values === undefined ? {} : { values }) });
       options.onQuery?.(text, values);
       if (text === "BEGIN" || text === "COMMIT" || text === "ROLLBACK") {
+        if (text === "BEGIN" && options.failBegin === true) {
+          throw Object.assign(new Error("there is already a transaction in progress"), { code: "25001" });
+        }
         client._txStatus = text === "BEGIN" ? "T" : "I";
         return { command: text, rowCount: null, rows: [] };
       }
@@ -389,6 +394,14 @@ describe("write service: failures", () => {
     expect(failure.error).toMatchObject({ kind: "pg", sqlState: "57014", canceled: true });
     expect(failure.repository).toBe("unchanged");
     expect(harness.history[0]?.status).toBe("canceled");
+  });
+
+  it("names no intent when the transaction itself could not start", async () => {
+    const harness = makeHarness({ failBegin: true });
+    const failure = failureOf((await harness.service.write(request())).body);
+    expect(failure.error).toMatchObject({ kind: "pg", sqlState: "25001" });
+    expect(failure.failedIndex).toBeUndefined();
+    expect(failure.repository).toBe("unchanged");
   });
 
   it("answers write-forbidden for a table without a row identity", async () => {

@@ -4180,6 +4180,7 @@ function createWriteService(options) {
         let rollbackConfirmed = true;
         let failure;
         let failedIndex;
+        let current;
         try {
           await client.query("BEGIN");
           if (request.options?.statementTimeoutMs !== void 0) {
@@ -4189,7 +4190,9 @@ function createWriteService(options) {
             await client.query({ text: "SELECT set_config('lock_timeout', $1, true)", values: [String(request.options.lockTimeoutMs)] });
           }
           for (const statement of statements) {
+            current = statement;
             const result = await client.query({ text: statement.sql, values: [...statement.values], rowMode: "array" });
+            current = void 0;
             const rowCount = typeof result.rowCount === "number" ? result.rowCount : null;
             if (statement.op === "update" && rowCount === 0) throw new WriteConflictError(statement.intentIndex);
             const returning = statement.returningColumns.length === 0 ? void 0 : returningRow(result, statement.returningColumns);
@@ -4208,7 +4211,7 @@ function createWriteService(options) {
           await client.query("COMMIT");
         } catch (error) {
           failure = error;
-          failedIndex = error instanceof WriteConflictError ? error.intentIndex : statements[statementCount]?.intentIndex;
+          failedIndex = error instanceof WriteConflictError ? error.intentIndex : current?.intentIndex;
           const sqlState2 = sqlStateOf5(error);
           rollbackConfirmed = connectionLost(sqlState2) ? false : await settle(client, "ROLLBACK");
         } finally {

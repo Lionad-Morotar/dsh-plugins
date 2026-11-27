@@ -190,6 +190,9 @@ describe("value parsing and formatting", () => {
     expect(parseEditedValue("calm", column({ name: "e", type: "mood", enumLabels: ["calm", "busy"] })).ok).toBe(true);
     expect(parseEditedValue("angry", column({ name: "e", type: "mood", enumLabels: ["calm", "busy"] })).ok).toBe(false);
     expect(parseEditedValue("", column({ name: "t", type: "timestamptz" })).ok).toBe(false);
+    // `format_type` spells timestamptz out; the empty-string rule must hold there too.
+    expect(parseEditedValue("", column({ name: "t", type: "timestamp with time zone" })).ok).toBe(false);
+    expect(parseEditedValue("2026-01-01 00:00:00+00", column({ name: "t", type: "timestamp with time zone" })).ok).toBe(true);
   });
 
   it("keeps values out of the preview text", () => {

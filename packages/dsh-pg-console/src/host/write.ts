@@ -1108,6 +1108,8 @@ export function createWriteService(options: WriteServiceOptions): WriteService {
         let rollbackConfirmed = true;
         let failure: unknown;
         let failedIndex: number | undefined;
+        /** The statement on the wire, so a failure names the intent it came from. */
+        let current: PlannedStatement | undefined;
         try {
           await client.query("BEGIN");
           if (request.options?.statementTimeoutMs !== undefined) {
@@ -1117,7 +1119,9 @@ export function createWriteService(options: WriteServiceOptions): WriteService {
             await client.query({ text: "SELECT set_config('lock_timeout', $1, true)", values: [String(request.options.lockTimeoutMs)] });
           }
           for (const statement of statements) {
+            current = statement;
             const result = (await client.query({ text: statement.sql, values: [...statement.values], rowMode: "array" })) as DriverResultFace;
+            current = undefined;
             const rowCount = typeof result.rowCount === "number" ? result.rowCount : null;
             if (statement.op === "update" && rowCount === 0) throw new WriteConflictError(statement.intentIndex);
             const returning = statement.returningColumns.length === 0 ? undefined : returningRow(result, statement.returningColumns);
@@ -1136,7 +1140,7 @@ export function createWriteService(options: WriteServiceOptions): WriteService {
           await client.query("COMMIT");
         } catch (error) {
           failure = error;
-          failedIndex = error instanceof WriteConflictError ? error.intentIndex : statements[statementCount]?.intentIndex;
+          failedIndex = error instanceof WriteConflictError ? error.intentIndex : current?.intentIndex;
           const sqlState = sqlStateOf(error);
           rollbackConfirmed = connectionLost(sqlState) ? false : await settle(client, "ROLLBACK");
         } finally {
