@@ -384,6 +384,46 @@ function numberArrayOf(row, key) {
   const value = row[key];
   return Array.isArray(value) ? value.map((item) => Number(item)) : [];
 }
+function parseArrayLiteral(text) {
+  const body = text.startsWith("{") && text.endsWith("}") ? text.slice(1, -1) : text;
+  if (body === "") return [];
+  const out = [];
+  let current = "";
+  let quoted = false;
+  for (let index = 0; index < body.length; index += 1) {
+    const char = body[index];
+    if (quoted) {
+      if (char === "\\") {
+        current += body[index + 1] ?? "";
+        index += 1;
+      } else if (char === '"') {
+        if (body[index + 1] === '"') {
+          current += '"';
+          index += 1;
+        } else {
+          quoted = false;
+        }
+      } else {
+        current += char ?? "";
+      }
+    } else if (char === '"') {
+      quoted = true;
+    } else if (char === ",") {
+      out.push(current);
+      current = "";
+    } else {
+      current += char ?? "";
+    }
+  }
+  out.push(current);
+  return out;
+}
+function textArrayOf(row, key) {
+  const value = row[key];
+  if (Array.isArray(value)) return value.map((item) => String(item));
+  if (typeof value === "string") return parseArrayLiteral(value);
+  return [];
+}
 function quoteIdent(name2) {
   return `"${name2.replace(/"/gu, '""')}"`;
 }
@@ -598,7 +638,7 @@ async function loadCompletion(client, scope) {
   const ns = scopeSql(scope, "n.nspname");
   const result = await client.query(
     `select n.nspname as "schema", c.relname as "table",
-            array_agg(a.attname order by a.attnum) as "columns"
+            array_agg(a.attname::text order by a.attnum) as "columns"
      from pg_attribute a
      join pg_class c on c.oid = a.attrelid
      join pg_namespace n on n.oid = c.relnamespace
@@ -610,8 +650,7 @@ async function loadCompletion(client, scope) {
   for (const row of rowsOf(result)) {
     const schema = textOf(row, "schema");
     const table = textOf(row, "table");
-    const columns = Array.isArray(row.columns) ? row.columns.map((column) => String(column)) : [];
-    (nested[schema] ??= {})[table] = columns;
+    (nested[schema] ??= {})[table] = textArrayOf(row, "columns");
   }
   return nested;
 }
