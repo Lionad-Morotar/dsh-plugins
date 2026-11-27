@@ -86,7 +86,7 @@ async function clickTab(id: string): Promise<void> {
 describe("console tab bar", () => {
   it("offers every panel in order, including the REPL button the merge dropped", async () => {
     await mount();
-    expect(tabs()).toEqual(["overview", "schema", "repl", "editor"]);
+    expect(tabs()).toEqual(["overview", "schema", "repl", "editor", "perf"]);
     const selected = [...container.querySelectorAll<HTMLButtonElement>("[data-pgc-view-tab]")].filter(
       tab => tab.getAttribute("aria-selected") === "true",
     );

@@ -225,6 +225,8 @@ export function createDemoApi(): PgConsoleApi {
     release: async () => ({ ok: true, alreadyReleased: true }),
     sessionConfig: async () => ({ ok: true, gucs: { search_path: "public" }, storage: "memory" }),
     saveSessionConfig: async () => ({ ok: true, storage: "memory", applied: [] }),
+    perfStats: async () => ({ ok: true, rows: [], total: 0 }),
+    explain: async () => ({ ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "the preview has no gateway" } }),
     openSqlSession: async () => ({
       ok: true,
       sqlSessionId: "sql-demo",

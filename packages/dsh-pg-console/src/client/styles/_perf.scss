@@ -1,0 +1,330 @@
+// The performance panel: the statistics table and the plan treemap.
+//
+// The treemap is a stack of absolutely positioned boxes expressed in
+// percentages, so the drawing follows the container at any size and the layout
+// never needs a second measurement pass. Only the aspect ratio is read from the
+// DOM (ResizeObserver in the component); everything else is fractions.
+
+@use "tokens";
+
+.pgc-perf {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.pgc-perf-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.pgc-perf-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pgc-perf-degraded {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--pgc-border);
+  border-radius: 6px;
+  background: var(--pgc-diagnostic-bg);
+  font-size: 12px;
+  color: var(--pgc-text);
+
+  span {
+    color: var(--pgc-muted);
+  }
+}
+
+.pgc-perf-meta {
+  font-size: 12px;
+  color: var(--pgc-muted);
+}
+
+.pgc-perf-table-wrap {
+  overflow: auto;
+  max-height: 340px;
+  border: 1px solid var(--pgc-border);
+  border-radius: 6px;
+}
+
+.pgc-perf-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+
+  th,
+  td {
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--pgc-border);
+    text-align: left;
+    vertical-align: top;
+  }
+
+  thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--pgc-surface);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  tbody tr:hover {
+    background: var(--pgc-row-hover);
+  }
+}
+
+.pgc-perf-query {
+  font-family: var(--pgc-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  color: var(--pgc-text);
+  max-width: 520px;
+  overflow-wrap: anywhere;
+}
+
+.pgc-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pgc-perf-sort {
+  appearance: none;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+
+  &:hover {
+    color: var(--pgc-accent);
+  }
+}
+
+.pgc-perf-arrow {
+  font-size: 9px;
+  color: var(--pgc-accent);
+}
+
+.pgc-perf-explain {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--pgc-border);
+}
+
+.pgc-perf-explain-title {
+  margin: 0;
+  font-size: 14px;
+  color: var(--pgc-text);
+}
+
+.pgc-perf-sql {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--pgc-border);
+  border-radius: 6px;
+  background: var(--pgc-surface);
+  color: var(--pgc-text);
+  font-family: var(--pgc-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.pgc-perf-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  font-size: 12px;
+  color: var(--pgc-muted);
+}
+
+.pgc-perf-options-label {
+  color: var(--pgc-faint);
+}
+
+.pgc-perf-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  color: var(--pgc-text);
+
+  input:disabled + * {
+    color: var(--pgc-faint);
+  }
+}
+
+.pgc-perf-run {
+  margin-left: auto;
+}
+
+.pgc-perf-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pgc-perf-plan-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--pgc-muted);
+}
+
+.pgc-perf-modes {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.pgc-perf-mode[aria-pressed="true"] {
+  border-color: var(--pgc-accent);
+  color: var(--pgc-accent);
+}
+
+.pgc-perf-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--pgc-row-hover);
+  color: var(--pgc-accent);
+  font-size: 11px;
+}
+
+.pgc-perf-plan-body {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(180px, 1fr);
+  gap: 12px;
+  align-items: stretch;
+}
+
+.pgc-perf-treemap {
+  position: relative;
+  height: 320px;
+  border: 1px solid var(--pgc-border);
+  border-radius: 6px;
+  background: var(--pgc-surface);
+  overflow: hidden;
+}
+
+.pgc-perf-plan-node {
+  position: absolute;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--pgc-border);
+  background: var(--pgc-row-hover);
+  cursor: default;
+}
+
+.pgc-perf-plan-node-hover {
+  border-color: var(--pgc-accent);
+  box-shadow: inset 0 0 0 1px var(--pgc-accent);
+}
+
+.pgc-perf-plan-label {
+  display: block;
+  padding: 2px 3px;
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--pgc-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: clip;
+  pointer-events: none;
+}
+
+.pgc-perf-plan-hint {
+  font-size: 12px;
+  color: var(--pgc-faint);
+  margin: 0;
+  align-self: center;
+}
+
+.pgc-perf-plan-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--pgc-border);
+  border-radius: 6px;
+  background: var(--pgc-surface);
+  font-size: 12px;
+  color: var(--pgc-text);
+
+  header {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-weight: 600;
+  }
+}
+
+.pgc-perf-plan-node-name {
+  overflow-wrap: anywhere;
+}
+
+.pgc-perf-plan-cost {
+  color: var(--pgc-purple);
+  font-variant-numeric: tabular-nums;
+}
+
+.pgc-perf-plan-facts {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+
+  div {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  dt {
+    color: var(--pgc-muted);
+  }
+
+  dd {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.pgc-perf-raw {
+  font-size: 12px;
+  color: var(--pgc-muted);
+
+  summary {
+    cursor: pointer;
+  }
+
+  pre {
+    max-height: 240px;
+    overflow: auto;
+    padding: 10px;
+    border-radius: 6px;
+    background: var(--pgc-surface);
+    font-size: 11px;
+  }
+}
+
+.pgc-perf-history {
+  color: var(--pgc-faint);
+  font-size: 11px;
+  font-family: var(--pgc-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}

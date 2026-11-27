@@ -130,6 +130,17 @@ describe("the committed build products", () => {
     expect(chunk).toContain('chunk: "client.editor.js"');
   });
 
+  it("ships the performance panel as its own lazy chunk", () => {
+    // The treemap and the statistics table are not on the boot path; the marker
+    // proves the panel stayed out of the boot bundle and the chunk field proves
+    // the artifact is the one the loader asks for.
+    const entry = product("lib/client.js");
+    const chunk = product("lib/client.perf.js");
+    expect(entry).not.toContain("data-pgc-perf");
+    expect(chunk).toContain("data-pgc-perf");
+    expect(chunk).toContain('chunk: "client.perf.js"');
+  });
+
   it("exports a host half the Loader can mount", async () => {
     const module = (await import(pathToFileURL(join(packageRoot, "lib/index.js")).href)) as {
       name?: unknown;

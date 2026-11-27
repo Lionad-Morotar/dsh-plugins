@@ -18,6 +18,7 @@ import { LOCALE_NAMESPACE, PACKAGE_NAME, VIEW_ID, VIEW_ORDER, VIEW_SLOT } from "
 import { EN, ZH } from "./copy.ts";
 import { loadEditorChunk } from "./editor/loader.ts";
 import { bootLoader, type LoaderRequire } from "./lazy.ts";
+import { loadPerfChunk } from "./perf/loader.ts";
 import { loadReplChunk } from "./repl/loader.ts";
 import { ensureStyles } from "./styles.ts";
 import { createPgConsoleView } from "./view.tsx";
@@ -91,6 +92,7 @@ export function apply(ctx: PgConsoleClientContext): () => void {
     getLocale: () => activeLocale(ctx),
     loadRepl: loadReplChunk,
     loadEditor: loadEditorChunk,
+    loadPerf: loadPerfChunk,
   });
 
   // `inject` is a deferred registration: the factory runs when the slot itself

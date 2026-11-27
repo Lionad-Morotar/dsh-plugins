@@ -32,9 +32,15 @@ import {
   type ExecuteFailure,
   type ExecuteRequest,
   type ExecuteResponse,
+  type ExplainFailure,
+  type ExplainRequest,
+  type ExplainResponse,
   type InstanceDeleteResponse,
   type InstanceSaveRequest,
   type InstanceSaveResponse,
+  type PerfSortColumn,
+  type PerfSortOrder,
+  type PerfStatsResponse,
   type ProbeRequest,
   type ProbeResponse,
   type RegistryResponse,
@@ -82,6 +88,14 @@ export interface DdlApiQuery {
   readonly table?: string;
 }
 
+/** One `GET perf-stats` call. */
+export interface PerfStatsApiQuery {
+  readonly entryId: string;
+  readonly sort?: PerfSortColumn;
+  readonly order?: PerfSortOrder;
+  readonly limit?: number;
+}
+
 /** Every call the console makes. */
 export interface PgConsoleApi {
   registry(): Promise<RegistryResponse>;
@@ -107,6 +121,8 @@ export interface PgConsoleApi {
   closeSqlSession(sqlSessionId: string): Promise<SqlSessionCloseResponse>;
   sessionConfig(entryId: string): Promise<SessionConfigResponse | DomainErrorResponse>;
   saveSessionConfig(entryId: string, gucs: Record<string, string>): Promise<SessionConfigSaveResponse | DomainErrorResponse>;
+  perfStats(query: PerfStatsApiQuery): Promise<PerfStatsResponse | DomainErrorResponse>;
+  explain(request: ExplainRequest): Promise<ExplainResponse | ExplainFailure>;
 }
 
 /** What a call needs from its environment. */
@@ -199,5 +215,13 @@ export function createPgConsoleApi(options: ApiOptions = {}): PgConsoleApi {
     sessionConfig: entryId => call<SessionConfigResponse | DomainErrorResponse>(`session-config?entryId=${encodeURIComponent(entryId)}`),
     saveSessionConfig: (entryId, gucs) =>
       call<SessionConfigSaveResponse | DomainErrorResponse>("session-config/save", { method: "POST", body: { entryId, gucs } }),
+    perfStats: query => {
+      const params = new URLSearchParams({ entryId: query.entryId });
+      if (query.sort !== undefined) params.set("sort", query.sort);
+      if (query.order !== undefined) params.set("order", query.order);
+      if (query.limit !== undefined) params.set("limit", String(query.limit));
+      return call<PerfStatsResponse | DomainErrorResponse>(`perf-stats?${params.toString()}`);
+    },
+    explain: request => call<ExplainResponse | ExplainFailure>("explain", { method: "POST", body: request }),
   };
 }
