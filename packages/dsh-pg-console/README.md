@@ -23,10 +23,10 @@ schema 视角与同一套权限。网格与查看器是懒分块（`client.data.
 ## 现在能看到什么
 
 - 会话顶栏多一个「PG 控制台」标签（`conversation.view`，order 150，排在工作台既有视图之后）。
-- 标签页内分「概览 / 结构 / REPL / 编辑器 / 性能」五页。REPL、编辑器与性能面板本身是懒分块
-  （`client.repl.js` / `client.editor.js` / `client.perf.js`），第一次点开才取，启动包不为它们付费。
-- 标签页内分「概览 / 结构 / 数据 / REPL / 编辑器」五页。REPL、编辑器与数据面板本身是懒分块
-  （`client.repl.js` / `client.editor.js` / `client.data.js`），第一次点开才取，启动包不为它们付费。
+- 标签页内分「概览 / 结构 / 数据 / REPL / 编辑器 / 性能」六页。REPL、编辑器、数据与性能面板
+  本身是懒分块（`client.repl.js` / `client.editor.js` / `client.data.js` / `client.perf.js`），
+  结构面板里的关系图也单独成块（`client.schema.js`，webcola 随块走），第一次用到才取，
+  启动包不为它们付费。
 - REPL 的编辑器上方是 SQL 会话条：状态与后端进程、八项白名单默认值（只列白名单，没有
   改只读模式的行）、当前运行态、保存/清除/打开/刷新/关闭。执行过一次查询后会话条自动接上
   那条钉住的连接并显示事务态；降级会话会指名是哪个默认没应用上。
@@ -106,6 +106,13 @@ schema 视角与同一套权限。网格与查看器是懒分块（`client.data.
     再刷新，版本变化、树跟着更新。
   - DDL 预览标注来源（目录函数 / 目录重建）。聚合与窗口函数、以及基础类型没有可生成的
     SQL 定义时，面板明说原因，不假装成功；同名约束/触发器/重载会列出候选供选择。
+  - 「文本 / 关系图」模式切换。关系图（`client.schema.js` 懒分块，webcola 随块加载）把表画成
+    节点、外键画成带箭头的有向边：public 口径 86 个节点、全用户 schema 87 个（含 drizzle），
+    两口径的 FK 都是 51 条；端点不在当前口径内的外键不画，但数量在工具栏标出。同对表的多条
+    外键按序号扇出，避免叠成一条线。右下角 minimap 画全图缩略与当前视口，点它即居中；拖拽
+    平移、滚轮缩放，「放大 / 缩小 / 适应」三颗按钮改变视口。点表（或聚焦后按 Enter/Space）
+    以 `table:<schema>.<name>` 焦点跳到「数据」页并选中该表；宿主的 `viewRequest` 与
+    workbench focus 队列走同一条投递路径。
 - 「性能」面板（`client.perf.js`，第五个标签）：
   - 上半是 `pg_stat_statements` 宽表：查询文本、总耗时、调用次数、平均耗时、行数。四个
     数值列都可点排序（`total_exec_time` / `mean_exec_time` / `calls` / `rows`），排序参数
@@ -310,9 +317,12 @@ pnpm --filter dsh-pg-console preview    # 独立预览页（内存假网关）�
 ```
 
 `lib/` 是提交入库的构建产物（profile 安装态不跑构建）：`lib/index.js` 是宿主半，
-`lib/client.js` 是浏览器半，`lib/client.repl.js` 与 `lib/client.editor.js` 是两块懒分块；
-四份都是 ModuleLoader 工厂包装、SCSS 预编译后内联进启动包。`pg` 与 `zod`
-都是宿主半的运行时依赖（external，不进 bundle）；CodeMirror 只进编辑器分块。
+`lib/client.js` 是浏览器半，`lib/client.repl.js`、`lib/client.editor.js`、`lib/client.data.js`、
+`lib/client.perf.js` 与 `lib/client.schema.js` 是懒分块。宿主半是纯 ESM；六份客户端产物
+（启动包 + 五块懒分块）都是 ModuleLoader 工厂包装，SCSS 预编译后内联进启动包。
+`pg` 与 `zod` 都是宿主半的运行时依赖（external，不进 bundle）；
+CodeMirror 只进编辑器分块，webcola 只进结构关系图分块（vendor 在
+`src/client/schema/vendor/webcola/`，来源见 `VENDOR.md`）。
 `test` 先跑 `build --check`，防止 `src/` 与已提交的 `lib/` 脱节；`check:lib` 只比较不写盘。
 
 样式只有一份源：`src/client/styles/` 下的 SCSS，构建期由 dart-sass 编译为压缩 CSS，

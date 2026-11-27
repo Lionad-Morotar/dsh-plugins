@@ -72,7 +72,7 @@ const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-
  * The final ceiling is re-pinned in the wrap-up slice, when every tab's weight
  * is known.
  */
-const CLIENT_MAX_BYTES = 128 * 1024;
+const CLIENT_MAX_BYTES = 136 * 1024;
 /**
  * The REPL chunk's name and budget.
  *
@@ -156,6 +156,22 @@ const DATA_VIEWER_MARKER = "data-pgc-pg-literal";
  * component's JSX only.
  */
 const HISTORY_MARKER = "toggle-history";
+
+/**
+ * The schema graph chunk's name and budget.
+ *
+ * The text tree is on the boot path; the layout engine is not. webcola is
+ * vendored (see VENDOR.md) and rides this chunk, which is why the artifact is
+ * the heaviest of the console's panels after the editor. The ceiling is the
+ * measured artifact plus margin; the wrap-up slice re-pins every ceiling.
+ */
+const SCHEMA_CHUNK = "client.schema.js";
+const SCHEMA_MAX_BYTES = 160 * 1024;
+/** The literals the graph chunk must carry, and the boot bundle must not. */
+const SCHEMA_MARKER = "data-pgc-graph";
+const SCHEMA_MINIMAP_MARKER = "data-pgc-graph-minimap";
+/** The engine name the graph renders; minification keeps attribute values. */
+const SCHEMA_ENGINE_MARKER = "webcola";
 
 /**
  * Literals that must survive bundling.
@@ -280,6 +296,33 @@ function assertClientHalf(clientText) {
   }
   if (clientText.includes(HISTORY_MARKER)) {
     throw new Error("lib/client.js contains the history panel; it belongs with the query chunks");
+  }
+  if (clientText.includes(SCHEMA_MARKER)) {
+    throw new Error("lib/client.js contains the schema graph; that work belongs in its lazy chunk");
+  }
+  if (clientText.includes(SCHEMA_ENGINE_MARKER)) {
+    throw new Error("lib/client.js contains the layout engine; webcola belongs in the schema chunk");
+  }
+}
+
+/**
+ * Assert the schema graph chunk is the graph and fits its own budget.
+ * @param chunkText - built chunk, wrapper included.
+ * @throws when a marker is missing or the chunk is over budget.
+ */
+function assertSchemaChunk(chunkText) {
+  if (!chunkText.includes(SCHEMA_MARKER)) {
+    throw new Error(`lib/${SCHEMA_CHUNK} lost ${SCHEMA_MARKER}; the fetched chunk would not be the graph`);
+  }
+  if (!chunkText.includes(SCHEMA_MINIMAP_MARKER)) {
+    throw new Error(`lib/${SCHEMA_CHUNK} lost the minimap (${SCHEMA_MINIMAP_MARKER})`);
+  }
+  if (!chunkText.includes(SCHEMA_ENGINE_MARKER)) {
+    throw new Error(`lib/${SCHEMA_CHUNK} does not name the layout engine; webcola was not bundled`);
+  }
+  const bytes = Buffer.byteLength(chunkText);
+  if (bytes > SCHEMA_MAX_BYTES) {
+    throw new Error(`lib/${SCHEMA_CHUNK} is ${bytes}B (> ${SCHEMA_MAX_BYTES}B); the schema chunk blew its budget`);
   }
 }
 
@@ -440,7 +483,15 @@ async function main(checkOnly) {
   await emit(DATA_CHUNK, dataText);
   assertDataChunk(dataText);
 
-  const written = ["index.js", "client.js", REPL_CHUNK, EDITOR_CHUNK, PERF_CHUNK, DATA_CHUNK];
+  const schema = await bundle(join(packageRoot, "src", "client", "schema", "chunk.ts"), "cjs", {
+    external: CLIENT_EXTERNALS,
+    minify: true,
+  });
+  const schemaText = wrap(manifest.name, schema, { chunk: SCHEMA_CHUNK });
+  await emit(SCHEMA_CHUNK, schemaText);
+  assertSchemaChunk(schemaText);
+
+  const written = ["index.js", "client.js", REPL_CHUNK, EDITOR_CHUNK, PERF_CHUNK, DATA_CHUNK, SCHEMA_CHUNK];
 
   if (checkOnly) {
     const stale = [];

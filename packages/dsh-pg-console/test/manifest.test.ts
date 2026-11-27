@@ -63,8 +63,8 @@ describe("the package manifest", () => {
     expect(manifest.engines.dsh).toBe(">=0.2.1-rc.5 <0.3.0-0");
   });
 
-  it("ships the build products, the patch and the vendored licence", () => {
-    expect(manifest.files).toEqual(["lib", "cordis.patch.yml", "README.md", "VENDOR.md", "LICENSE"]);
+  it("ships the build products, the patch and the vendored licences", () => {
+    expect(manifest.files).toEqual(["lib", "cordis.patch.yml", "README.md", "VENDOR.md", "LICENSE", "LICENSE-WEBCOLA"]);
     expect(manifest.license).toBe("Apache-2.0");
   });
 
@@ -153,6 +153,20 @@ describe("the committed build products", () => {
     expect(chunk).toContain('chunk: "client.perf.js"');
   });
 
+  it("ships the schema graph as its own lazy chunk with webcola inside it", () => {
+    // The layout engine is the reason this is a chunk at all: the boot bundle
+    // carries the text tree, and the graph is fetched on the first switch. The
+    // engine marker is a rendered attribute rather than a module name, because
+    // minification strips identifiers while attributes survive.
+    const entry = product("lib/client.js");
+    const chunk = product("lib/client.schema.js");
+    expect(entry).not.toContain("data-pgc-graph");
+    expect(chunk).toContain("data-pgc-graph");
+    expect(chunk).toContain("data-pgc-graph-minimap");
+    expect(chunk).toContain('"webcola"');
+    expect(chunk).toContain('chunk: "client.schema.js"');
+  });
+
   it("exports a host half the Loader can mount", async () => {
     const module = (await import(pathToFileURL(join(packageRoot, "lib/index.js")).href)) as {
       name?: unknown;
@@ -176,5 +190,12 @@ describe("the vendored licence", () => {
     const licence = readFileSync(join(packageRoot, "LICENSE"), "utf8");
     expect(licence).toContain("Apache License");
     expect(licence).toContain("Version 2.0");
+  });
+
+  it("ships the MIT text for the vendored layout engine", () => {
+    // webcola is MIT: the notice must travel with the bundle that contains it.
+    const licence = readFileSync(join(packageRoot, "LICENSE-WEBCOLA"), "utf8");
+    expect(licence).toContain("The MIT License");
+    expect(licence).toContain("Tim Dwyer");
   });
 });

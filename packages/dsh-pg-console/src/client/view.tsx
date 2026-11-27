@@ -14,16 +14,18 @@
  * The probe and the API face are injected so tests and the standalone preview
  * can drive each state without a host process.
  */
-import { useCallback, useEffect, useState, type ComponentType } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 
-import { HEALTH_PATH, type GatewayState, type GatewayUnavailable } from "../shared.ts";
+import { HEALTH_PATH, VIEW_ID, type GatewayState, type GatewayUnavailable } from "../shared.ts";
 import { createPgConsoleApi, type PgConsoleApi } from "./api.ts";
 import { bindCopy, type Translate } from "./copy.ts";
+import type { DataFocus, DataProps } from "./data/Data.tsx";
 import type { EditorProps } from "./editor/Editor.tsx";
 import { probeGateway, type ProbeResult } from "./gateway.ts";
-import type { DataProps } from "./data/Data.tsx";
 import { Overview } from "./overview/Overview.tsx";
 import type { PerfProps } from "./perf/Perf.tsx";
+import type { GraphProps } from "./schema/Graph.tsx";
+import { parseTableFocus, tableFocus } from "./schema/focus.ts";
 import { Schema } from "./schema/Schema.tsx";
 import type { ReplProps } from "./repl/Repl.tsx";
 
@@ -43,10 +45,36 @@ const PANEL_COPY = {
   perf: "pg-console.viewPerf",
 } as const satisfies Record<Panel, string>;
 
+/** The request the host carries when `openView` targets this tab. */
+export interface ViewRequestLike {
+  readonly view: string;
+  readonly focus: string;
+}
+
+/**
+ * The slice of the workbench service this view consumes.
+ *
+ * Deliberately narrow and optional: the focus queue is how a sibling plugin
+ * hands this tab a target, and a host without the workbench core (or a preview
+ * page) simply never delivers one.
+ */
+export interface ViewFocusFace {
+  take(view: string): string | undefined;
+  subscribe(listener: () => void): () => void;
+}
+
+export interface WorkbenchFace {
+  readonly viewFocus?: ViewFocusFace;
+}
+
 /** Props the conversation view slot passes to the component. */
 export interface PgConsoleViewProps {
   /** The bound DSH session; used for the workspace/session binding. */
   readonly sessionId?: string;
+  /** A focus delivered through the host's `openView(id, focus)` path. */
+  readonly viewRequest?: ViewRequestLike | null;
+  /** Acknowledge the host's request once it was consumed. */
+  readonly completeViewRequest?: () => void;
 }
 
 /** What the view needs from its owner. */
@@ -86,6 +114,21 @@ export interface PgConsoleViewOptions {
    * needed after a click, so they ride their own chunk.
    */
   loadData?: () => Promise<{ readonly Data: ComponentType<DataProps> }>;
+  /**
+   * Fetch the schema graph chunk.
+   *
+   * The graph carries webcola; the text tree on the boot path does not. The
+   * panel asks for this loader on the first switch to the graph mode.
+   */
+  loadSchema?: () => Promise<{ readonly Graph: ComponentType<GraphProps> }>;
+  /**
+   * The workbench service, when the host exposes it.
+   *
+   * Used only for the focus queue: a sibling plugin that wants this tab to open
+   * a table leaves `table:<schema>.<name>` there. Absent on hosts without the
+   * workbench core, which costs nothing but that path.
+   */
+  workbench?: WorkbenchFace;
 }
 
 /**
@@ -154,6 +197,51 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
     const [dataPanel, setDataPanel] = useState<
       { readonly Component: ComponentType<DataProps> } | { readonly error: string } | undefined
     >(undefined);
+    const [dataFocus, setDataFocus] = useState<DataFocus>();
+    /** The last host request this view acted on; a rerender is not a new request. */
+    const handledRequest = useRef<string | undefined>(undefined);
+
+    /**
+     * Deliver a focus string to the tab that owns it.
+     *
+     * `table:<schema>.<name>` is the only spelling this view consumes today
+     * (ticket 05 Q5). The graph click, the host's view request and the
+     * workbench queue all land here, so the panel switch and the nonce that
+     * makes the selection idempotent exist once.
+     */
+    const deliverFocus = useCallback((focus: string): boolean => {
+      const table = parseTableFocus(focus);
+      if (table === undefined) return false;
+      setPanel("data");
+      setDataFocus(current => ({ schema: table.schema, name: table.name, nonce: (current?.nonce ?? 0) + 1 }));
+      return true;
+    }, []);
+
+    // The host hands a request straight to the view it opened; acknowledge it
+    // once consumed, otherwise the host keeps replaying it.
+    useEffect(() => {
+      const request = props.viewRequest;
+      if (request === null || request === undefined || request.view !== VIEW_ID) return;
+      const key = `${request.view}:${request.focus}`;
+      if (handledRequest.current === key) return;
+      handledRequest.current = key;
+      deliverFocus(request.focus);
+      props.completeViewRequest?.();
+    }, [props.viewRequest, props.completeViewRequest, deliverFocus]);
+
+    // A caller outside the host's View More menu cannot hand its focus to this
+    // view, so it leaves one in the workbench queue. Take whatever is waiting
+    // and keep listening while the tab is on screen.
+    useEffect(() => {
+      const queue = options.workbench?.viewFocus;
+      if (queue === undefined) return undefined;
+      const consume = (): void => {
+        const focus = queue.take(VIEW_ID);
+        if (focus !== undefined) deliverFocus(focus);
+      };
+      consume();
+      return queue.subscribe(consume);
+    }, [deliverFocus]);
 
     // The REPL chunk is fetched on the first click that needs it, and the
     // failure is kept on screen with a retry rather than swallowed: a chunk
@@ -284,7 +372,17 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
           ) : null}
           {state.status === "unavailable" ? <GatewayUnavailablePanel state={state} t={t} onRetry={retry} /> : null}
           {state.status === "ready" && panel === "overview" ? <Overview api={api} sessionId={sessionId} t={t} /> : null}
-          {state.status === "ready" && panel === "schema" ? <Schema api={api} sessionId={sessionId} t={t} /> : null}
+          {state.status === "ready" && panel === "schema" ? (
+            <Schema
+              api={api}
+              sessionId={sessionId}
+              t={t}
+              {...(options.loadSchema === undefined ? {} : { loadGraph: options.loadSchema })}
+              onOpenTable={(schema, name) => {
+                deliverFocus(tableFocus(schema, name));
+              }}
+            />
+          ) : null}
           {state.status === "ready" && panel === "data" ? (
             dataPanel === undefined ? (
               <p className="pgc-probing" role="status" data-pgc-chunk="loading-data">
@@ -299,7 +397,7 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
                 </button>
               </section>
             ) : DataPanel === undefined ? null : (
-              <DataPanel api={api} sessionId={sessionId} t={t} />
+              <DataPanel api={api} sessionId={sessionId} t={t} {...(dataFocus === undefined ? {} : { focus: dataFocus })} />
             )
           ) : null}
           {state.status === "ready" && panel === "repl" ? (

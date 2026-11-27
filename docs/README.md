@@ -51,6 +51,7 @@
 | [evidence/261127/pg-console-s12-evidence/README.md](./evidence/261127/pg-console-s12-evidence/README.md) | PG 控制台性能与执行计划：pg_stat_statements 宽表与服务端排序、treemap 节点与面积按时间/成本缩放、悬停乘循环数、受限角色 text-restricted、ANALYZE 回滚与 GUC 拷贝 |
 | [evidence/261127/pg-console-s9-evidence/README.md](./evidence/261127/pg-console-s9-evidence/README.md) | PG 控制台数据网格：26 列宽表 sticky 横滚、空态 10 列、vector(1024)/bytea/text[]/enum/jsonb 查看器抽屉、截断 cell 取全值、data-read 分页；沙箱会话默认一致性 |
 | [evidence/261127/pg-console-s8-evidence/README.md](./evidence/261127/pg-console-s8-evidence/README.md) | PG 控制台查询历史与持久化：结算写入与预算淘汰、50/页 keyset 分页、加载只填不跑、写批审计只读与参数条目不可加载、跨重启持久化 |
+| [evidence/261127/pg-console-s11-evidence/README.md](./evidence/261127/pg-console-s11-evidence/README.md) | PG 控制台 schema 关系图：86/87 节点与 51 条 FK、webcola 懒分块与引擎标记、minimap 视口、table: focus 跳数据网格 |
 
 ### 评审与思考
 
