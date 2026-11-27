@@ -36,9 +36,10 @@ afterEach(() => {
 
 const Repl = () => createElement("div", { "data-testid": "fake-repl" });
 const Editor = () => createElement("div", { "data-testid": "fake-editor" });
+const Data = () => createElement("div", { "data-testid": "fake-data" });
 
-async function mount(options: { readonly failEditor?: boolean } = {}): Promise<{ replLoads: number; editorLoads: number }> {
-  const counts = { replLoads: 0, editorLoads: 0 };
+async function mount(options: { readonly failEditor?: boolean } = {}): Promise<{ replLoads: number; editorLoads: number; dataLoads: number }> {
+  const counts = { replLoads: 0, editorLoads: 0, dataLoads: 0 };
   const View = createPgConsoleView({
     getLocale: () => "zh",
     probe: async () => ({ status: "ready", version: "0.1.0" }),
@@ -51,6 +52,10 @@ async function mount(options: { readonly failEditor?: boolean } = {}): Promise<{
       counts.editorLoads += 1;
       if (options.failEditor === true) throw new Error("editor chunk 404");
       return { Editor };
+    },
+    loadData: async () => {
+      counts.dataLoads += 1;
+      return { Data };
     },
   });
   await act(async () => {
@@ -86,7 +91,7 @@ async function clickTab(id: string): Promise<void> {
 describe("console tab bar", () => {
   it("offers every panel in order, including the REPL button the merge dropped", async () => {
     await mount();
-    expect(tabs()).toEqual(["overview", "schema", "repl", "editor"]);
+    expect(tabs()).toEqual(["overview", "schema", "data", "repl", "editor"]);
     const selected = [...container.querySelectorAll<HTMLButtonElement>("[data-pgc-view-tab]")].filter(
       tab => tab.getAttribute("aria-selected") === "true",
     );
@@ -98,6 +103,15 @@ describe("console tab bar", () => {
     await clickTab("repl");
     expect(counts.replLoads).toBe(1);
     expect(container.querySelector("[data-testid='fake-repl']")).not.toBeNull();
+  });
+
+  it("opens the data panel through its button and loads its chunk once", async () => {
+    const counts = await mount();
+    await clickTab("data");
+    await clickTab("overview");
+    await clickTab("data");
+    expect(counts.dataLoads).toBe(1);
+    expect(container.querySelector("[data-testid='fake-data']")).not.toBeNull();
   });
 
   it("opens the editor panel through its button and loads its chunk once", async () => {

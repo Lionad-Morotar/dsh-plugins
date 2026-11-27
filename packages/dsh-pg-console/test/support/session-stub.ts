@@ -19,5 +19,7 @@ export function unusedSessionService(): SessionService {
     close: async () => ({ ok: true }),
     readConfig: async () => refused,
     saveConfig: async () => refused,
+    resolve: async () => ({}),
+    apply: async () => ({ applied: {} }),
   };
 }

@@ -56,6 +56,29 @@ describe("cursor continuation", () => {
     expect(again.body.error).toMatchObject({ kind: "gateway", code: "cursor-released" });
   });
 
+  it("pages a stateless data read with the same cursor and returns the connection at the end", async () => {
+    const test = harness({ extended: () => ({ rows: thousand, fields: intFields }) });
+    const first = await test.service.execute(request({ source: "data-read", options: { rowLimit: 500 } }));
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    // A stateless read has no SQL session on the wire, but it does have a cursor.
+    expect(first.body.session).toBeUndefined();
+    expect(first.body.cursor).toEqual({ hasMore: true });
+    expect(test.trace.clientReleases).toBe(0);
+
+    const second = await test.service.fetch(fetchRequest());
+    expect(second.ok).toBe(true);
+    let hasMore = second.ok ? second.body.hasMore : false;
+    expect(hasMore).toBe(true);
+    const third = await test.service.fetch(fetchRequest());
+    expect(third.ok).toBe(true);
+    hasMore = third.ok ? third.body.hasMore : true;
+    expect(hasMore).toBe(false);
+    // The exhausted portal returned the borrowed connection to the pool.
+    expect(test.trace.clientReleases).toBe(1);
+    expect(test.client._txStatus).toBe("I");
+  });
+
   it("expires an idle cursor after the idle TTL and concludes its transaction", async () => {
     const test = harness({ extended: () => ({ rows: thousand, fields: intFields }) }, { cursorIdleTtlMs: 60_000 });
     const first = await test.service.execute(request({ options: { rowLimit: 500 } }));

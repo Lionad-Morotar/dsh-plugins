@@ -301,10 +301,12 @@ export function createTypeNames(builtins?: BuiltinTypes): ReadonlyMap<number, st
  * Resolve a column's display type name.
  *
  * The driver's field definitions carry an OID but no name (the name lives in
- * the parser table), so the table does the work; an extension type (pgvector)
- * or a domain is not in it and is reported as `oid:<n>` so the renderer can
- * still show something true. Typmod-qualified names (`vector(1024)`) need
- * `format_type` and arrive with the data-grid slice.
+ * the parser table), so the table does the work. Extension and user types are
+ * not in the driver's table; the pool learns their OIDs from `pg_type` on the
+ * first connection of an entry and merges them in, which is what lets the
+ * serialiser parse a `vector` and lets the grid classify it. A typmod-qualified
+ * display name (`vector(1024)`) still comes from the catalog's `format_type` on
+ * the client; the wire name stays the bare type.
  * @param field - the driver's field definition.
  * @param names - the OID → name table.
  * @returns the display name.

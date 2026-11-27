@@ -30,6 +30,8 @@ function deps(session: Partial<SessionService>): PgConsoleRouteDeps {
       close: async () => ({ ok: true }),
       readConfig: async () => ({ ok: false, error: { kind: "gateway", code: "entry-not-found", message: "not used" } }),
       saveConfig: async () => ({ ok: false, error: { kind: "gateway", code: "entry-not-found", message: "not used" } }),
+      resolve: async () => ({}),
+      apply: async () => ({ applied: {} }),
       ...session,
     },
     envCandidates: async () => [],

@@ -47,6 +47,7 @@ import type {
   ExecuteRequest,
   ExecuteResponse,
   ExecutionSource,
+  FailedGucWire,
   GatewayErrorWire,
   NoticeWire,
   PgErrorWire,
@@ -62,12 +63,14 @@ import {
   DEFAULT_CURSOR_IDLE_TTL_MS,
   DEFAULT_RETENTION_BYTE_LIMIT,
   DEFAULT_ROW_LIMIT,
+  DEFAULT_TOTAL_RETENTION_BYTE_LIMIT,
   RETAINED_EXECUTIONS,
   RETAINED_RELEASED_IDS,
 } from "../shared.ts";
 import type { PoolClientFace, PoolLease, PoolRegistry } from "./pool.ts";
 import { PoolError } from "./pool.ts";
 import { readOnlyGuard } from "./guard.ts";
+import type { SessionDefaultsSeam } from "./guc.ts";
 import { createTypeNames, serializeCell, truncateCell, typeNameOf, type FieldFace, type TruncationSink } from "./serialize.ts";
 import type { SqlSessionRecord, SqlSessionRegistry } from "./session.ts";
 
@@ -121,6 +124,15 @@ export interface ExecutionDeps {
    * The default keeps the protocol suites independent of that service.
    */
   readonly openSession?: (lease: PoolLease, dshSessionId: string) => Promise<SqlSessionRecord>;
+  /**
+   * Session defaults for stateless reads, owned by the same service.
+   *
+   * The data path asks the service for the entry's map in effect and applies it
+   * through the one applier the pinned path uses, so a grid read sees the same
+   * role and `search_path` as the REPL. Optional: a host assembled without the
+   * service (the protocol suites) simply has no defaults on stateless reads.
+   */
+  readonly sessionDefaults?: SessionDefaultsSeam;
   /** Optional driver loader override for the pools. */
   readonly cursorLoader?: CursorLoader;
   /** Clock and id generator, injectable for tests. */
@@ -129,6 +141,8 @@ export interface ExecutionDeps {
   readonly cursorIdleTtlMs?: number;
   /** How many bytes of truncated-cell full values one execution may retain. */
   readonly retentionByteLimit?: number;
+  /** How many bytes all retained executions may keep together. */
+  readonly totalRetentionByteLimit?: number;
   /** Largest cell that stays inline on the wire. */
   readonly cellByteLimit?: number;
 }
@@ -510,10 +524,19 @@ export function createExecutionService(options: {
   const cursorLoader = deps.cursorLoader ?? loadCursorModule;
   const cursorIdleTtlMs = deps.cursorIdleTtlMs ?? DEFAULT_CURSOR_IDLE_TTL_MS;
   const retentionByteLimit = deps.retentionByteLimit ?? DEFAULT_RETENTION_BYTE_LIMIT;
+  const totalRetentionByteLimit = deps.totalRetentionByteLimit ?? DEFAULT_TOTAL_RETENTION_BYTE_LIMIT;
   const defaultCellByteLimit = deps.cellByteLimit ?? DEFAULT_CELL_BYTE_LIMIT;
   const executions = new Map<string, ExecutionRecord>();
   const releasedIds = new Set<string>();
   const cursorIdsBySession = new Map<string, Set<string>>();
+  /**
+   * Bytes of full cell values held across every execution.
+   *
+   * The per-execution limit is a ceiling per record; without this sum, 32
+   * records could still hold 32 × 8 MiB. Keeping one number is what makes the
+   * total a budget instead of a hope.
+   */
+  let totalRetainedBytes = 0;
 
   const rememberReleased = (executionId: string): void => {
     releasedIds.add(executionId);
@@ -533,7 +556,53 @@ export function createExecutionService(options: {
   };
 
   /**
-   * A truncation sink whose retention budget belongs to one execution.
+   * The fail-closed envelope for a stateless defaults failure (ticket 09).
+   *
+   * The pinned path answers `sql-session-degraded` from the session service's
+   * flag; a stateless read has no session to mark, so the refusal travels with
+   * the one setting that could not be applied.
+   * @param entryId - the entry the read was for.
+   * @param outcome - what the applier reported.
+   * @returns the gateway error the reader sees instead of rows.
+   */
+  const defaultsFailure = (entryId: string, failed: FailedGucWire | undefined, message?: string): DomainErrorResponse =>
+    gatewayError("defaults-apply-failed", failed?.message ?? message ?? "the saved session defaults could not be applied", {
+      entryId,
+      guc: failed?.name ?? "session-config",
+      ...(failed?.sqlState === undefined ? {} : { sqlState: failed.sqlState }),
+    });
+
+  /** Drop one execution's retained full values and give the bytes back. */
+  const clearRetained = (record: ExecutionRecord): void => {
+    totalRetainedBytes = Math.max(0, totalRetainedBytes - record.retainedBytes);
+    record.retainedBytes = 0;
+    record.fullCells.clear();
+  };
+
+  /**
+   * Make room for one more retained value by dropping the oldest executions'
+   * values.
+   *
+   * Oldest-first is the same discipline the retained-execution eviction uses:
+   * the execution the reader is looking at now keeps its full values, while
+   * executions they moved past answer `cell-not-retained` — their rows are
+   * still on screen and only the "load full value" action degrades.
+   * @param current - the execution the value belongs to; never evicted itself.
+   * @param needed - bytes the caller is about to retain.
+   */
+  const evictRetainedValues = (current: ExecutionRecord, needed: number): void => {
+    const candidates = [...executions.values()]
+      .filter(record => record !== current && record.state !== "running" && record.retainedBytes > 0)
+      .sort((left, right) => left.createdAt - right.createdAt);
+    for (const record of candidates) {
+      if (totalRetainedBytes + needed <= totalRetentionByteLimit) return;
+      clearRetained(record);
+    }
+  };
+
+  /**
+   * A truncation sink whose retention budget belongs to one execution, and
+   * whose over-budget answer is "evict the oldest record's values, not fail".
    *
    * `retainValues` is false for cursor pages after the first: those rows are
    * not kept on the gateway (D6), so `POST cell` cannot address them. Retaining
@@ -546,8 +615,13 @@ export function createExecutionService(options: {
     retain: (row, column, value, retainBytes) => {
       if (!retainValues) return;
       if (record.retainedBytes + retainBytes > retentionByteLimit) return;
+      if (totalRetainedBytes + retainBytes > totalRetentionByteLimit) evictRetainedValues(record, retainBytes);
+      // A single value larger than the whole budget is not retained rather
+      // than evicting every other execution for it.
+      if (totalRetainedBytes + retainBytes > totalRetentionByteLimit) return;
       record.fullCells.set(`${String(resultIndex)}:${String(row)}:${String(column)}`, value);
       record.retainedBytes += retainBytes;
+      totalRetainedBytes += retainBytes;
     },
   });
 
@@ -563,7 +637,7 @@ export function createExecutionService(options: {
     const page = await readPage(cursor, rowLimit);
     const hasMore = cursor.state !== "done";
     const sink = sinkFor(record, resultIndex, cellByteLimit, retainValues);
-    const set = toResultSet(page.result, page.rows, rowLimit, hasMore, pools.typeNames(), sink);
+    const set = toResultSet(page.result, page.rows, rowLimit, hasMore, pools.typeNames(record.entryId), sink);
     return { set, hasMore, truncatedCells: sink.truncatedCells };
   };
 
@@ -718,7 +792,7 @@ export function createExecutionService(options: {
     raw: readonly DriverResultFace[],
     rowLimit: number,
     cellByteLimit: number,
-  ): ResultSet[] => raw.map((result, index) => toResultSet(result, result.rows ?? [], rowLimit, false, pools.typeNames(), sinkFor(record, index, cellByteLimit)));
+  ): ResultSet[] => raw.map((result, index) => toResultSet(result, result.rows ?? [], rowLimit, false, pools.typeNames(record.entryId), sinkFor(record, index, cellByteLimit)));
 
   /** The cell byte limit one execution asked for. */
   const cellLimitOf = (request: ExecuteRequest): number => request.options?.cellByteLimit ?? defaultCellByteLimit;
@@ -976,7 +1050,8 @@ export function createExecutionService(options: {
     if (cursor.stateless) {
       const settled = await settleTransaction(cursor.client, options.abort === true ? "ROLLBACK" : "COMMIT");
       // A connection that cannot finish its transaction must not go back to
-      // the pool believing it is clean.
+      // the pool believing it is clean. The defaults this read applied are
+      // cleared by the pool's own per-acquire reset before the next reader.
       cursor.client.release(!settled);
     } else if (cursor.ownership === "gateway") {
       await settleTransaction(cursor.client, options.abort === true ? "ROLLBACK" : "COMMIT");
@@ -987,8 +1062,7 @@ export function createExecutionService(options: {
     await cursor.restoreBudgets?.();
     if (options.keepResults !== true) {
       record.results = [];
-      record.fullCells.clear();
-      record.retainedBytes = 0;
+      clearRetained(record);
     }
   };
 
@@ -1053,6 +1127,12 @@ export function createExecutionService(options: {
   /** Forget one record entirely; its id is remembered so `cell` can explain the loss. */
   const forget = async (record: ExecutionRecord, options: { readonly abort?: boolean; readonly keepResults?: boolean }): Promise<void> => {
     await disposeCursor(record, options);
+    // A record without a cursor never reaches the disposal path above; its
+    // retained values still have to leave the global budget with it.
+    if (options.keepResults !== true) {
+      record.results = [];
+      clearRetained(record);
+    }
     if (record.state === "running") record.releaseRequested = true;
     record.state = "released";
     executions.delete(record.executionId);
@@ -1143,6 +1223,24 @@ export function createExecutionService(options: {
         } catch (error) {
           if (error instanceof PoolError) return { ok: false, body: gatewayError(error.code, error.message) };
           return { ok: false, body: toDomainError(error) };
+        }
+        // The grid must read with the same role and search_path as the REPL
+        // (ticket 11 rev3). The service resolves and applies through the one
+        // applier; the engine only decides that this connection needs it.
+        try {
+          const defaults = await deps.sessionDefaults?.resolve(request.entryId);
+          if (defaults !== undefined && Object.keys(defaults).length > 0) {
+            const outcome = await deps.sessionDefaults?.apply(client, defaults);
+            if (outcome?.failedGuc !== undefined) {
+              // Discard rather than pool: a connection half-configured with
+              // another role must never be handed to the next reader.
+              client.release(true);
+              return { ok: false, body: defaultsFailure(request.entryId, outcome.failedGuc) };
+            }
+          }
+        } catch (error) {
+          client.release(true);
+          return { ok: false, body: defaultsFailure(request.entryId, undefined, error instanceof Error ? error.message : String(error)) };
         }
       } else {
         const explicit = request.sqlSessionId === undefined ? undefined : sessions.byId(request.sqlSessionId);

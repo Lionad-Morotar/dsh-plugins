@@ -38,14 +38,14 @@ import {
   DEFAULT_STATEMENT_TIMEOUT_MS,
   SESSION_GUC_WHITELIST,
 } from "../shared.ts";
-import { applySessionDefaults, readEffectiveGucs, validateGucs } from "./guc.ts";
+import { applySessionDefaults, readEffectiveGucs, resolveDefaults, validateGucs, type SessionDefaultsSeam } from "./guc.ts";
 import { PoolError, type PoolClientFace, type PoolLease, type PoolRegistry } from "./pool.ts";
 import type { RegistryService } from "./registry.ts";
 import type { SqlSessionRecord, SqlSessionRegistry } from "./session.ts";
 import type { EntryRecord, RegistryStore } from "./storage.ts";
 
 /** The five endpoints plus the engine's session opener. */
-export interface SessionService {
+export interface SessionService extends SessionDefaultsSeam {
   /**
    * Reuse or pin the session for (entry, DSH session), applying the saved
    * defaults when the session is new. Returns the record; the caller checks
@@ -116,14 +116,7 @@ export function createSessionService(deps: SessionServiceDeps): SessionService {
   };
 
   /** The sparse defaults that apply to one entry right now. */
-  const defaultsFor = async (entry: EntryRecord): Promise<GucMap> => {
-    const record = await store.loadSessionConfig(entry.id);
-    const gucs: Record<string, string> = { ...(record?.gucs ?? {}) };
-    if (gucs.search_path === undefined && entry.searchPath !== undefined) {
-      gucs.search_path = entry.searchPath;
-    }
-    return gucs;
-  };
+  const defaultsFor = async (entry: EntryRecord): Promise<GucMap> => resolveDefaults(entry.searchPath, await store.loadSessionConfig(entry.id));
 
   /** The connection baseline a cleared timeout default returns to. */
   const baselineOf = (name: string): string | undefined => {
@@ -219,6 +212,15 @@ export function createSessionService(deps: SessionServiceDeps): SessionService {
 
   return {
     openFor,
+
+    async resolve(entryId) {
+      const entry = await registry.entryRecord(entryId);
+      return entry === undefined ? {} : await defaultsFor(entry);
+    },
+
+    apply(client, defaults) {
+      return applySessionDefaults(client, defaults);
+    },
 
     async open(request) {
       const lease = await leaseOf(request.entryId);
