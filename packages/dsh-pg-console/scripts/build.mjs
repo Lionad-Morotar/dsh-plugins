@@ -45,32 +45,29 @@ const HOST_EXTERNALS = ["@deepseek-ai/*", "pg", "zod"];
 const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-ai/dsh-client-ui-primitives"];
 
 /**
- * Startup-bundle budget.
+ * Host-half budget.
+ *
+ * `index.js` is imported once by the Loader in the host process; it is not on
+ * any page boot path. It still gets a ceiling because without one a growing
+ * route module ships silently: the file is plain ESM with no minification, so
+ * its size tracks source lines rather than compressed weight. Measured 246,352 B
+ * at the wrap-up slice; the ceiling leaves room for a route or a schema tweak,
+ * not for a second copy of the gateway.
+ */
+const HOST_MAX_BYTES = 256 * 1024;
+
+/**
+ * Startup-bundle budget: 144 KiB.
  *
  * `client.js` is evaluated on every page boot whether or not the tab is ever
- * opened, so growth here is a cost every user pays. The first slice shipped the
- * frame, the probe and the row renderer; the schema slice adds the tree and the
- * DDL preview, which are core views that need no engine. The ceiling covers
- * those panels and their copy but still refuses a query editor or a graph
- * engine — those belong in lazy chunks and the assertion below fails if one
- * creeps in. The session bar added its copy dictionary entries to every boot
- * (the dictionary is shared by all panels, and splitting it per chunk would
- * make the translator locale-dependent in a way the host does not model), so
- * the ceiling moved to 96 KiB. The performance panel added its tab, its copy
- * and its stylesheet (every panel's CSS is inlined into the boot bundle), so
- * the temporary ceiling is 112 KiB. The final ceiling is re-pinned in the
- * creeps in. The session bar and the data tab both added their copy dictionary
- * entries to every boot (the dictionary is shared by all panels, and splitting
- * it per chunk would make the translator locale-dependent in a way the host
- * does not model), and the data tab's stylesheet rides this bundle because
- * every panel's styles do (the chunk carries code, not a second style
- * injector). The ceiling covers both; the final value is re-pinned in the
- * wrap-up slice, when every tab's weight is known.
- * the ceiling moved to 96 KiB. The history panel added its stylesheet rules:
- * the sheet is one document-wide `<style>`, so a chunk's CSS cannot live with
- * the chunk, and its rules now ride every boot. The ceiling moved to 104 KiB.
- * The final ceiling is re-pinned in the wrap-up slice, when every tab's weight
- * is known.
+ * opened, so growth here is a cost every user pays. It carries the frame, the
+ * probe, the connection registry, the schema tree and DDL preview, the view tab
+ * bar, and every panel's compiled stylesheet: the sheet is one document-wide
+ * `<style>`, so a chunk's CSS cannot travel with the chunk. Copy dictionaries
+ * are shared by all panels for the same reason. Measured 139,936 B at the
+ * wrap-up slice (30.5 KB gzip); the ceiling is that measurement plus 7,520 B,
+ * and the assertions below still refuse an editor, a REPL, a data panel, a
+ * graph engine or a history panel in this bundle.
  */
 const CLIENT_MAX_BYTES = 144 * 1024;
 /**
@@ -83,22 +80,20 @@ const CLIENT_MAX_BYTES = 144 * 1024;
  */
 const REPL_CHUNK = "client.repl.js";
 /**
- * 64 KiB: the panel carries cursor continuation, cancel, the ROLLBACK
- * affordance, the partial-results block and the SQL session bar (eight GUC
- * rows and their copy), and it imports the shared copy dictionary, which grew
- * when the data tab added its keys even though the data panel itself stays in
- * its own chunk. The wrap-up slice re-pins every ceiling against the full tab
- * set; until then this is the measured value plus a small margin.
- * 80 KiB: the panel carries cursor continuation, cancel, the ROLLBACK
- * affordance, the partial-results block, the SQL session bar (eight GUC rows and
- * their copy) and the shared query-history panel (rows, load/delete/clear, the
- * explain locator). The history panel is shared with the editor chunk and is
- * bundled into each rather than split a third time: it is fetched only when the
- * REPL tab is opened, and a fourth artifact would buy back a few kilobytes at
- * the price of another loader. The wrap-up slice re-pins every ceiling against
- * the full tab set.
+ * REPL chunk budget: 92 KiB.
+ *
+ * The panel carries cursor continuation, cancel, the ROLLBACK affordance, the
+ * partial-results block, the SQL session bar (eight GUC rows and their copy),
+ * the shared result/error cards and the shared query-history panel. The
+ * history panel is bundled into both the REPL and the editor rather than split
+ * a third time: it is fetched only when the panel opens, and a fourth artifact
+ * would buy back a few kilobytes at the price of another loader. The session
+ * bar stays in this chunk on purpose: it edits the defaults of the pinned
+ * connection the REPL runs on, so a second chunk would add a request and a
+ * loader without changing anything the reader sees. Measured 89,386 B at the
+ * wrap-up slice; the ceiling is that measurement plus 4,822 B.
  */
-const REPL_MAX_BYTES = 88 * 1024;
+const REPL_MAX_BYTES = 92 * 1024;
 /** The literal the REPL chunk must carry, and the boot bundle must not. */
 const REPL_MARKER = "data-pgc-sql";
 
@@ -106,42 +101,41 @@ const REPL_MARKER = "data-pgc-sql";
 const SESSION_MARKER = "data-pgc-guc";
 
 /**
- * The editor chunk's name and budget.
+ * The editor chunk's name and budget: 480 KiB.
  *
  * CodeMirror plus the SQL language is the largest dependency in the package;
- * it rides a lazy chunk so no page boot pays for it. The ceiling is measured
- * from the shipped artifact (see the build output) with headroom for a
- * point release, not a number picked to make the assertion pass.
+ * it rides a lazy chunk so no page boot pays for it. Measured 457,425 B at the
+ * wrap-up slice (142.9 KB gzip); the ceiling is that measurement plus 34,095 B
+ * for a point release of CodeMirror, not a number picked to make the assertion
+ * pass.
  */
 const EDITOR_CHUNK = "client.editor.js";
-const EDITOR_MAX_BYTES = 512 * 1024;
+const EDITOR_MAX_BYTES = 480 * 1024;
 
 /** The literal the editor chunk must carry, and the boot bundle must not. */
 const EDITOR_MARKER = "data-pgc-editor-cm";
 
 /**
- * The performance chunk's name and budget.
+ * The performance chunk's name and budget: 24 KiB.
  *
  * The statistics table and the plan treemap are fetched on the first click that
- * opens the panel; neither is on the boot path. The ceiling is measured from
- * the shipped artifact plus a small margin; the wrap-up slice re-pins every
- * chunk against the full tab set.
+ * opens the panel; neither is on the boot path. Measured 16,632 B at the
+ * wrap-up slice; the ceiling is that measurement plus 7,944 B, enough for a
+ * column or a plan field, not for a charting library.
  */
 const PERF_CHUNK = "client.perf.js";
-const PERF_MAX_BYTES = 96 * 1024;
+const PERF_MAX_BYTES = 24 * 1024;
 
 /** The literal the perf chunk must carry, and the boot bundle must not. */
 const PERF_MARKER = "data-pgc-perf";
 
 /**
- * The data chunk's name and budget.
- * The grid, the drawer and six viewers are only needed after the data tab is
- * opened. The ceiling is measured from the shipped artifact with headroom for
- * a point release; the wrap-up slice re-pins every ceiling against the full
- * tab set.
+ * The data chunk's name and budget: 48 KiB.
+ * The grid, the drawer and the viewer registry are only needed after the data
+ * tab is opened. Measured 40,571 B at the wrap-up slice; the ceiling is that
+ * measurement plus 8,581 B, enough for a viewer tweak, not a new engine.
  */
 const DATA_CHUNK = "client.data.js";
-/** 32 KiB: the measured artifact is ~22 KB; the margin covers a viewer tweak, not a new engine. */
 const DATA_MAX_BYTES = 48 * 1024;
 /** The literals the data chunk must carry, and the boot bundle must not. */
 const DATA_MARKER = "data-pgc-grid";
@@ -158,15 +152,15 @@ const DATA_VIEWER_MARKER = "data-pgc-pg-literal";
 const HISTORY_MARKER = "toggle-history";
 
 /**
- * The schema graph chunk's name and budget.
+ * The schema graph chunk's name and budget: 80 KiB.
  *
  * The text tree is on the boot path; the layout engine is not. webcola is
  * vendored (see VENDOR.md) and rides this chunk, which is why the artifact is
- * the heaviest of the console's panels after the editor. The ceiling is the
- * measured artifact plus margin; the wrap-up slice re-pins every ceiling.
+ * the heaviest of the console's panels after the editor. Measured 70,151 B at
+ * the wrap-up slice; the ceiling is that measurement plus 11,769 B.
  */
 const SCHEMA_CHUNK = "client.schema.js";
-const SCHEMA_MAX_BYTES = 160 * 1024;
+const SCHEMA_MAX_BYTES = 80 * 1024;
 /** The literals the graph chunk must carry, and the boot bundle must not. */
 const SCHEMA_MARKER = "data-pgc-graph";
 const SCHEMA_MINIMAP_MARKER = "data-pgc-graph-minimap";
@@ -415,6 +409,10 @@ async function assertHostHalf(file) {
   if (!ok) throw new Error("lib/index.js does not export {name, inject, apply}");
   if (module.name !== manifest.name) {
     throw new Error(`lib/index.js exports name ${module.name}, expected ${manifest.name}`);
+  }
+  const bytes = (await readFile(file)).length;
+  if (bytes > HOST_MAX_BYTES) {
+    throw new Error(`lib/index.js is ${bytes}B (> ${HOST_MAX_BYTES}B); the host half blew its budget`);
   }
 }
 

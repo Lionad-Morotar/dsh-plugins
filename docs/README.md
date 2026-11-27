@@ -6,7 +6,7 @@
 
 ## 入库文档
 
-跟踪进版本库的 20 篇 Markdown 与它们的附图、测量脚本。按分区排列，组内按日期或字母序。
+跟踪进版本库的 21 篇 Markdown 与它们的附图、测量脚本。按分区排列，组内按日期或字母序。
 
 ### 北极星
 
@@ -53,6 +53,7 @@
 | [evidence/261127/pg-console-s8-evidence/README.md](./evidence/261127/pg-console-s8-evidence/README.md) | PG 控制台查询历史与持久化：结算写入与预算淘汰、50/页 keyset 分页、加载只填不跑、写批审计只读与参数条目不可加载、跨重启持久化 |
 | [evidence/261127/pg-console-s11-evidence/README.md](./evidence/261127/pg-console-s11-evidence/README.md) | PG 控制台 schema 关系图：86/87 节点与 51 条 FK、webcola 懒分块与引擎标记、minimap 视口、table: focus 跳数据网格 |
 | [evidence/261127/pg-console-s10-evidence/README.md](./evidence/261127/pg-console-s10-evidence/README.md) | PG 控制台写路径：暂存→审阅→一事务提交、原值守卫冲突、缺必填与跨暂存 FK 预校验、无行标识/只读条目无编辑入口；沙箱 11 例含 42501 与六形只读绕过 |
+| [evidence/261127/pg-console-s13-evidence/README.md](./evidence/261127/pg-console-s13-evidence/README.md) | PG 控制台收尾基线：全量门禁读数、35 项浏览器扫掠、testboard 包组发现、窄屏前后对照、键盘与响应式继承、合并与回滚清单 |
 
 ### 评审与思考
 

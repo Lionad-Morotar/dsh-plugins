@@ -1,16 +1,14 @@
 # dsh-pg-console
 
 DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台」标签页，浏览结构、
-跑只读查询、看结果。
+跑查询、看结果，并在可写条目上做暂存编辑。
 
-当前是第十三片（数据编辑写路径）：在概览、结构、数据网格、REPL、编辑器与性能六页之上，把
-数据页从只读面扩成可写面。编辑先暂存（单元格修改、新增行、删除行），审阅面板逐条列出将执行
-的语句与问题，提交时整批进入一个显式事务：行定位主键优先（含复合键）、合格唯一键回退、无
-行标识的表禁写；UPDATE 用原值守卫，`rowCount=0` 判冲突；DELETE 只用行标识；INSERT 省略带默认
-的列并用 `RETURNING` 取回主键。客户端发的是封闭联合写意图，SQL 与参数化由宿主生成，任何值都
-不会拼进 SQL 文本。readOnly 是事故护栏不是安全边界：条目标记关掉编辑入口，连接上的
-`default_transaction_read_only=on` 让写入撞 25006，SQL 会话面另有六形与 `RESET ALL` 的窄守卫；
-它会话内 `SET` 就能关掉，真正的边界是数据库角色。查询历史与其余页面由后续切片补上。
+当前是收尾片（S13）：六页（概览 / 结构 / 数据 / REPL / 编辑器 / 性能）与写路径全部落地后的
+基线收口。本片把 REPL 自带的结果/错误渲染合流到共享的 `results.tsx`，按全量 tab 实测重钉
+七个产物的体积上限，补上窄窗（<900px）的 tab 条横滚与数据页堆叠，跑完整浏览器验收 sweep
+与全量门，并把包计数、能力族与发行事实同步进仓级文档。写路径的语义仍如前：编辑先暂存
+（单元格修改、新增行、删除行），审阅面板逐条列出将执行的语句与问题，提交时整批进入一个显式
+事务；readOnly 是事故护栏不是安全边界，真正的边界是数据库角色。
 
 ## 现在能看到什么
 
@@ -18,10 +16,7 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
 - 标签页内分「概览 / 结构 / 数据 / REPL / 编辑器 / 性能」六页。REPL、编辑器、数据与性能面板
   本身是懒分块（`client.repl.js` / `client.editor.js` / `client.data.js` / `client.perf.js`），
   结构面板里的关系图也单独成块（`client.schema.js`，webcola 随块走），第一次用到才取，
-  启动包不为它们付费。
-- 标签页内分「概览 / 结构 / 数据 / REPL / 编辑器 / 性能」六页。数据、REPL、编辑器与性能面板
-  本身是懒分块（`client.data.js` / `client.repl.js` / `client.editor.js` / `client.perf.js`），
-  第一次点开才取，启动包不为它们付费。
+  启动包不为它们付费。窄窗（<900px）下 tab 条自己横向滚动、数据页两栏改上下堆叠，页面不横向溢出。
 - REPL 的编辑器上方是 SQL 会话条：状态与后端进程、八项白名单默认值（只列白名单，没有
   改只读模式的行）、当前运行态、保存/清除/打开/刷新/关闭。执行过一次查询后会话条自动接上
   那条钉住的连接并显示事务态；降级会话会指名是哪个默认没应用上。
@@ -124,7 +119,7 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
     父节点自己的剩余区域上，避免与子节点标签重叠；悬停任一节点，右侧给出实际总时间、循环
     次数、两者乘积与自身耗时。
 
-## 执行链（第四片）
+## 执行链
 
 - 每条目一个 `pg.Pool`（max 4、idle 30s、连接超时 5s），readOnly 条目在取到连接的当场
   `SET default_transaction_read_only = on`（事故护栏，不是安全边界：GUC 是 `context=user`，
@@ -184,7 +179,7 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
   出来的两个同名列各取各的；`result` 加性指向多语句的第 N 个结果集（默认 0）。执行记录保留
   最近 32 条（更早的按最旧先逐，带游标的会先收口），`POST cell` 对超出范围的位置答
   `execution-not-found`。
-- 未实现（后续切片）：查询历史（S8）。fetch 页的 cell 不留在网关，只能从当前页重新读取；
+- 边界：fetch 页的 cell 不留在网关，只能从当前页重新读取；
   数据网格据此只在首页的截断格上提供「加载完整值」。
 - 连接卫生：每次从池里取到连接先 `RESET ROLE`、`RESET ALL`，再写入两个默认预算
   （`statement_timeout` 30s、`lock_timeout` 5s），只读条目再加
@@ -193,7 +188,7 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
   无状态读（数据网格）借用连接后不在归还前单独复位：下一次取用时的这条重置同时清掉它应用
   的角色与 GUC，池是唯一的复位点。
 
-## SQL 会话与默认（第六片）
+## SQL 会话与默认
 
 - 会话默认是八个白名单 GUC（`search_path` / `role` / `statement_timeout` / `lock_timeout` /
   `idle_in_transaction_session_timeout` / `default_transaction_isolation` / `TimeZone` /
@@ -227,7 +222,7 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
   左列运行态、右列保存默认；清空输入即移除该项，整表清空回落到条目 `searchPath`。保存时若有
   多个会话应用失败，逐条列出会话 id、GUC 与原因。它随 REPL 懒分块加载，启动包只多出字典键。
 
-## 查询历史（第八片）
+## 查询历史
 
 - 记录者是宿主网关：`POST execute` 的成功、多语句中途失败、抛错（含取消）三条终态路径结算后
   写一条历史，响应带 `historyId`。在取连接或执行之前就被拒绝的请求（只读守卫、降级会话、条目
@@ -246,18 +241,19 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
   写失败只丢召回（响应无 historyId），绝不让执行失败。
 - 级联：删除条目带走它的历史；域打开时清扫无主记录。记录形状是严格 schema
   （`{version:1, items:[...]}`），坏记录由宿主 quarantine，降级层宽容读按缺席处理。
-- 尚未接线：`POST explain` 的 `historyId` 归后续切片（perf 条目的记录/读取通道已就绪）；
-  写路径（`source=data-write`）的写入归数据编辑切片，本片先按同一形状渲染与判定。
+- perf 的 `POST explain` 与写路径的 `POST write` 各自把结算交给同一个写入器：explain 记录
+  `source=perf`、`sql` 存包络后的实际文本；写入批记录 `source=data-write`、`parameterized=true`、
+  `statementCount` 是逐意图成功执行数。两类条目都按同一形状渲染与判定（写入批不提供加载/重跑）。
 
-## 查询编辑器（第五片）
+## 查询编辑器
 
-- 分块：`client.editor.js`（CodeMirror 6 + `@codemirror/lang-sql`，约 428 KiB 原始 / 139 KiB gzip）
-  只在第一次点开「编辑器」时取。启动包（`client.js`）与两个 chunk 各有一条体积断言：
-  启动包 104 KiB 上限（当前约 96 KiB，会话条与历史面板的字典键、以及历史面板的样式规则
-  随全站样式表进启动包，收尾切片按全量页面重钉），REPL 80 KiB（含会话条与历史面板），
-  编辑器 480 KiB。`client.js` 出现 editor marker（`data-pgc-editor-cm`）、会话条行属性
-  （`data-pgc-guc`）或历史面板的开关动作（`toggle-history`）即构建失败；两个 chunk 则必须
-  各自带着历史面板。
+- 分块：`client.editor.js`（CodeMirror 6 + `@codemirror/lang-sql`，约 447 KiB 原始 / 143 KiB gzip）
+  只在第一次点开「编辑器」时取。每个产物各有一条体积断言（2026-11-27 收尾切片按实测重钉）：
+  宿主半 `index.js` 256 KiB（246,352 B）、启动包 144 KiB（139,936 B）、REPL 92 KiB（89,386 B）、
+  编辑器 480 KiB（457,425 B）、性能 24 KiB（16,632 B）、数据 48 KiB（40,571 B）、
+  结构关系图 80 KiB（70,151 B）。`client.js` 出现 editor marker（`data-pgc-editor-cm`）、
+  会话条行属性（`data-pgc-guc`）或历史面板的开关动作（`toggle-history`）即构建失败；
+  两个 chunk 则必须各自带着历史面板。
 - 补全：`GET schema?domain=completion&scope=all` 的 `data` 就是 lang-sql 的 `SQLNamespace`，
   原样进 `sql({dialect: PostgreSQL, schema: data})`；客户端只决定默认 schema
   （有 `public` 取 `public`，单 schema 取它，多 schema 无 public 时不设默认、要求全限定），
@@ -301,6 +297,22 @@ DSH_HOME=$HOME/.dsh dsh --profile pg-verify --port <唯一端口> --no-open
 token 只在启动输出里出现一次，页面 URL 必须带 `?token=…`。改完 `lib/` 要重启宿主：
 客户端产物在启动时组装并带 immutable 缓存头，刷新页面拿不到新码。
 
+## 收编与回滚
+
+交付分支 `devmap/gel-ui-pg-port` 的收编由用户事后执行，以下三步顺序是硬约束：
+
+1. **沙箱孤儿清扫（必须先做）**：`docker ps -aq --filter label=dsh-pg-console.sandbox | xargs -r docker rm -f`。
+   残容器若挂着已删除的 bind mount 会进永久 restarting 循环，拖垮主仓测试。
+2. **临时 profile 实例停止**：杀掉 `dsh --profile pg-verify-*` 进程；profile 目录按需保留
+   （复拍用）或删除（`~/.dsh/profiles/pg-verify-*`），删除时在交付说明里披露。
+3. **交付分支处置**：主仓 `git merge --no-ff devmap/gel-ui-pg-port` 收编；daily profile 加
+   `link:` 依赖与 `dsh.profile.bundles` 条目并重启宿主。放弃则删分支
+   `git branch -D devmap/gel-ui-pg-port`。merge 失败时禁止先删 worktree 或分支，祖先校验依赖现场存在。
+
+回滚（收编后要撤销）：`git merge --abort`（merge 进行中）或 `git reset --hard <merge 前>`；
+删交付分支与临时 profile 目录；清扫沙箱孤儿；删 `~/.dsh` 里 `dsh_pg_console` 存储域的测试条目
+（实例、条目、绑定、历史与会话默认会随实例删除级联）。
+
 ## 开发
 
 ```sh
@@ -324,7 +336,7 @@ CodeMirror 只进编辑器分块，webcola 只进结构关系图分块（vendor 
 `--dsw-alias-*` 提供随主题变化的表面与文字色，本包五个语义色在
 `body[data-ds-dark-theme]` 下另有一套取值。
 
-## 数据编辑写路径（第十三片）
+## 数据编辑写路径
 
 - 网格的编辑入口只在「条目可写 + 表可写」时出现：条目 readOnly、或表没有可用行标识（主键优先，
   回退非偏、无表达式、非延迟、全列 NOT NULL 的唯一键）时不提供入口并写明原因；identity-ALWAYS
@@ -475,9 +487,9 @@ entry × domain × scope 上次返回过同一版本时，答 `{ok,version,scope
 不变、多语句隐式回滚、T/E 态 25P02 与显式 ROLLBACK、statement_timeout 复位、CancelRequest、
 200 KB cell 截断与全值取回）跑一次性容器。性能面也在这里验收：`pg_stat_statements` 字段
 类型与服务端排序、受限角色（`sandbox_limited`，无 `pg_read_all_stats`）的文本降级、
-`ANALYZE` 写入回滚、以及 GUC 拷贝改变扫描目标（`perf_schema` 同名表 10 行 vs public 500 行）：
-200 KB cell 截断与全值取回），以及历史的结算事实（真实 rowCount / statementCount / 42P01 /
-取消态 / 40 KiB 语句截断 / 参数值不落库 / 1 MiB 预算）都跑一次性容器：
+`ANALYZE` 写入回滚、以及 GUC 拷贝改变扫描目标（`perf_schema` 同名表 10 行 vs public 500 行）。
+历史的结算事实（真实 rowCount / statementCount / 42P01 / 取消态 / 40 KiB 语句截断 /
+参数值不落库 / 1 MiB 预算）同样只在这里跑：
 
 ```sh
 pnpm --filter dsh-pg-console run test:sandbox

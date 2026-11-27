@@ -1,12 +1,12 @@
 # 测试模式（Testing Patterns）
 
-更新: 2026-11-26
+更新: 2026-11-27
 
 ## 测试框架
 
 **运行器：**
 - vitest ^3.2.0（根 `package.json` devDependencies 声明，全仓唯一的测试运行器）
-- 配置：33 份 `vitest.config.ts`，`ascii-rest-scenes` 零配置走 vitest 默认（node 环境、默认 include 仍能命中 `test/*.test.ts`），`dsh-jump` 与 `dsh-notify-me` 是 submodule 不计入。变体（2026-11-26 逐份读取）：32 份 `environment: "node"`、1 份 `jsdom`（`dsh-workspace-open-local`，它读 `localStorage`）；include 面 22 份只收 `test/**/*.test.ts`、8 份加收 `test/**/*.test.tsx`、1 份写 `test/**/*.test.{ts,tsx}`（`dsh-fs-markdown`）、1 份只收 `src/**/*.test.ts`（`dsh-repo-tasks` 的同置测试）。三份配了 `setupFiles`：`dsh-arch` 的 `test/setup.ts`（把 Node 26 那个未初始化的 `localStorage` 全局换成 jsdom 的实例）、`dsh-fs-explorer` 的 `test/setup-dom.ts`、`dsh-preview-viewers` 的 `test/support/pdf-globals.ts`（pdf.js 在模块体求值期就碰浏览器全局，早于任何测试文件装桩）。`dsh-testboard` 另设 `testTimeout: 15_000`（同一份视图套件在整仓并行跑时事件循环被别的包共享，15s 防调度噪声变红板）；`dsh-preview-viewers` 还有两条 `resolve.alias` 把 `virtual:pdf-worker` / `virtual:draco-assets` 指到 `test/support/` 的桩
+- 配置：36 份 `vitest.config.ts`（`dsh-pg-console` 两份），`ascii-rest-scenes`、`dsh-bash-guard`、`dsh-wakeup` 零配置走 vitest 默认（node 环境、默认 include 仍能命中 `test/*.test.ts`），`dsh-jump` 与 `dsh-notify-me` 是 submodule 不计入。变体（2026-11-27 逐份读取）：35 份 `environment: "node"`、1 份 `jsdom`（`dsh-workspace-open-local`，它读 `localStorage`）；include 面 24 份只收 `test/**/*.test.ts`、8 份加收 `test/**/*.test.tsx`、1 份写 `test/**/*.test.{ts,tsx}`（`dsh-fs-markdown`）、1 份只收 `src/**/*.test.ts`（`dsh-repo-tasks` 的同置测试）。三份配了 `setupFiles`：`dsh-arch` 的 `test/setup.ts`（把 Node 26 那个未初始化的 `localStorage` 全局换成 jsdom 的实例）、`dsh-fs-explorer` 的 `test/setup-dom.ts`、`dsh-preview-viewers` 的 `test/support/pdf-globals.ts`（pdf.js 在模块体求值期就碰浏览器全局，早于任何测试文件装桩）。`dsh-testboard` 与 `dsh-pg-console` 各设 `testTimeout: 15_000`（同一份视图套件在整仓并行跑时事件循环被别的包共享，15s 防调度噪声变红板）；`dsh-pg-console` 另有 `vitest.sandbox.config.ts` 只收 `test/sandbox/**`（真容器档，`pnpm test` 不含它）；`dsh-preview-viewers` 还有两条 `resolve.alias` 把 `virtual:pdf-worker` / `virtual:draco-assets` 指到 `test/support/` 的桩
 
 **断言库：** vitest 内置 expect
 
@@ -17,16 +17,23 @@ pnpm --filter dsh-fs-explorer test        # 仅单包
 pnpm build                                # pnpm -r build：lib/ 入库，改 src 后先跑
 pnpm typecheck                            # pnpm -r typecheck，每包 tsc 严格检查（质量门之二）
 ```
-其中 30 个包的 `test` 是裸 `vitest run`，5 个包是 `node scripts/build.mjs --check && vitest run`（`dsh-archive-landing`、`dsh-fs-explorer`、`dsh-fs-markdown`、`dsh-preview-more`、`dsh-review-map`）——这几个包的测试先从构建脚本的 `--check` 过一遍产物一致性，再跑用例。`packages/dsh-jump` 与 `packages/dsh-notify-me` 是 submodule，未初始化时目录为空，`pnpm -r` 自动跳过。
+其中 32 个包的 `test` 是裸 `vitest run`，6 个包是 `node scripts/build.mjs --check && vitest run`（`dsh-archive-landing`、`dsh-fs-explorer`、`dsh-fs-markdown`、`dsh-pg-console`、`dsh-preview-more`、`dsh-review-map`）——这几个包的测试先从构建脚本的 `--check` 过一遍产物一致性，再跑用例。`packages/dsh-jump` 与 `packages/dsh-notify-me` 是 submodule，未初始化时目录为空，`pnpm -r` 自动跳过。`dsh-pg-console` 另有 `test:sandbox`（`node scripts/sandbox.mjs`）跑需要 Docker 的 `test/sandbox/**`，不进默认 `pnpm test`。
+
+**本机的全局提交钩子会拖住真 git 套件：** 全局 `core.hooksPath` 指向 `~/.config/git/hooks`（`commit-msg` 会去读会话转录），`commit.gpgsign` 又是真。测试里临时 `git init` 的仓库继承这两项，`git commit` 会在钩子里停住（实测残留进程挂起一个半小时，后续同仓测试跟着等锁）。跑全量时用 env 覆盖关掉，不改任何配置文件：
+
+```bash
+GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=hooks.readcheck GIT_CONFIG_VALUE_0=false \
+GIT_CONFIG_KEY_1=commit.gpgsign GIT_CONFIG_VALUE_1=false pnpm -r --no-bail run test
+```
 
 **实测规模（2026-11-26 静态清点，未执行全量）：**
 - 口径说明：文件数取 `git ls-tree -r --name-only HEAD packages` 过滤 `*.test.ts` / `*.test.tsx`；用例数是对 `it(` / `test(` 调用点的正则清点，不是 vitest 的 `numTotalTests`。本轮按约束没有跑全量测试，所以「用例数」是调用点数——34 处 `it.each` 在运行时展开成更多用例，实际执行数只会比这个数大
-- 583 个测试文件（543 个 `.ts` + 40 个 `.tsx`），其中 570 份在 `test/` 目录里（34 个包各有 `test/`），13 份与源码同置在 `dsh-repo-tasks/src` 下
+- 669 个测试文件（`git ls-tree` 口径），其中多数在 `test/` 目录里（37 个包各有 `test/`），13 份与源码同置在 `dsh-repo-tasks/src` 下；`dsh-pg-console` 单包 76 个文件、732 例（2026-11-27 实跑）
 - 8586 个用例调用点、1781 个 `describe`
 - 过百用例的 18 个包（文件数 / 用例数）：`dsh-fs-explorer` 95/1419、`dsh-better` 62/1121、`dsh-git-explorer` 60/884、`dsh-testboard` 26/648、`dsh-command-panel` 25/543、`dsh-review-map` 27/431、`dsh-pr-review` 22/426、`dsh-arch` 25/319、`dsh-fs-markdown` 22/297、`dsh-pr-explorer` 15/280、`dsh-slash-commands` 21/249、`dsh-chat-search` 7/204、`dsh-better-keybindings` 9/200、`dsh-repo-tasks` 13/189、`dsh-workbench-core` 18/173、`dsh-term-dock` 21/146、`dsh-preview-viewers` 20/143、`dsh-session-activity` 6/111
 - 90 上下三包：`dsh-client-ui-skin-ascii-rest` 9/91、`ascii-rest-scenes` 5/90、`dsh-text-languages` 3/91
 - 其余 14 包（10–62 用例）：`dsh-more-config` 8/62、`dsh-repo-harness` 7/58、`dsh-preview-more` 7/54、`dsh-fav-explorer` 10/50、`dsh-turn-clock` 5/45、`dsh-session-timing` 4/44、`dsh-resize` 5/39、`dsh-archive-landing` 3/36、`dsh-session-interruption` 4/32、`dsh-workspace-open-local` 4/31、`dsh-fs-address` 6/27、`dsh-text-highlight` 4/22、`dsh-wakeup` 3/21、`dsh-blank-new-chat` 2/10
-- 口径提醒：`dsh-jump` 的 12 文件 167 用例（旧基线曾计入本仓）现在属于独立仓库，只有 submodule 初始化后才随 `pnpm -r test` 一起跑；本仓 HEAD 的 583 文件不包含它
+- 口径提醒：`dsh-jump` 的 12 文件 167 用例（旧基线曾计入本仓）现在属于独立仓库，只有 submodule 初始化后才随 `pnpm -r test` 一起跑；本仓 HEAD 的 669 文件不包含它
 
 ## 测试文件组织
 

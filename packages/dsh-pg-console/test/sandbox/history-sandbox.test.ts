@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ConnectionTarget, ExecuteFailure, ExecuteResponse, HistoryItem } from "../../src/shared.ts";
 import { createExecutionService, type ExecutionService } from "../../src/host/execute.ts";
 import { createHistoryService, type HistoryService } from "../../src/host/history.ts";
+import { withPgClient } from "../../src/host/pg.ts";
 import { createPoolRegistry } from "../../src/host/pool.ts";
 import type { RegistryService } from "../../src/host/registry.ts";
 import { createSqlSessionRegistry } from "../../src/host/session.ts";
@@ -50,6 +51,32 @@ interface Stack {
 
 let counter = 0;
 const stacks: Stack[] = [];
+
+/**
+ * Wait until the sleep really is a running backend.
+ *
+ * `cancel` finds the execution's token as soon as the request is registered,
+ * but a token whose statement has not reached the server yet cancels nothing:
+ * the pool is what decides when the statement starts, so a fixed delay races
+ * it under load. Polling `pg_stat_activity` states the precondition instead.
+ */
+async function waitForRunningSleep(): Promise<void> {
+  const answer = await withPgClient(target as ConnectionTarget, {}, async client => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const result = await client.query(
+        // `pid <> pg_backend_pid()` keeps this poll from matching itself: its
+        // own text contains the LIKE pattern and would otherwise answer "yes"
+        // before the statement under test has started.
+        "select count(*)::int as n from pg_stat_activity where pid <> pg_backend_pid() and state = 'active' and query like '%pg_sleep(10)%'",
+      );
+      const row = result.rows[0] as { n?: number } | undefined;
+      if ((row?.n ?? 0) > 0) return true;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    return false;
+  });
+  if (!answer.ok || !answer.value) throw new Error("the cancelled statement never reached an active backend");
+}
 
 /** One real stack: memory-tier store, real history service, real engine, real server. */
 function makeStack(): Stack {
@@ -181,8 +208,8 @@ describe.skipIf(!enabled)("history against a real server", () => {
       sql: "select pg_sleep(10)",
       source: "repl",
     });
-    // Give the statement time to reach the server, then cancel it.
-    await new Promise(resolve => setTimeout(resolve, 300));
+    // Cancel only once the statement is running; see waitForRunningSleep.
+    await waitForRunningSleep();
     const accepted = await stack.execution.cancel({ executionId });
     expect(accepted.accepted).toBe(true);
     const answer = await running;

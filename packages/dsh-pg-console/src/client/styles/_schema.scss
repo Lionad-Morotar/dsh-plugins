@@ -5,14 +5,21 @@
 // state and only change its colour when selected, so selecting a row does not
 // shift the text by the width of the accent bar.
 
+// Six tabs do not fit a narrow conversation pane. The bar scrolls inside
+// itself instead of widening the page: the tabs keep their natural width
+// (`flex: none`) and the strip owns the horizontal overflow.
 .pgc-view-tabs {
   display: flex;
+  flex: none;
   gap: 4px;
   padding: 0 16px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
   border-bottom: 1px solid var(--pgc-border);
 }
 
 .pgc-view-tab {
+  flex: none;
   padding: 6px 10px;
   font: inherit;
   font-size: 12px;
@@ -284,4 +291,13 @@
   margin-top: 4px;
   font-family: var(--dsh-code-font, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 11px;
+}
+
+// Narrow conversation panes (under 900px) lose horizontal room first; the tab
+// strip keeps all six reachable by scrolling itself and gives back the side
+// padding so the first and last tab are not clipped by the edges.
+@media (max-width: 900px) {
+  .pgc-view-tabs {
+    padding: 0 8px;
+  }
 }

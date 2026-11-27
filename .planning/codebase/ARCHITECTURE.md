@@ -1,12 +1,12 @@
 # 架构（Architecture）
 
-更新: 2026-11-26
+更新: 2026-11-27
 
 ## 系统总览
 
 ```text
 DSH 宿主（Cordis 上下文 + 模块加载器 + webServer / sessionProjections / web 面服务）
-├─ 宿主进程内的插件半边（29 条 Loader row）
+├─ 宿主进程内的插件半边（32 条 Loader row）
 │   ├─ HTTP 数据面（webServer.register：10 个包、32 个端点路径；多数只读，写入口只有 testboard run、repo-tasks start/stop、arch state 与 wakeup）
 │   │   ├─ /arch/api · /testboard/api · /review-map/api · /pr-explorer/api
 │   │   ├─ /pr-review/api · /repo-tasks/api · /chat-search/api · /better/api
@@ -34,7 +34,7 @@ DSH 宿主（Cordis 上下文 + 模块加载器 + webServer / sessionProjections
 
 ```text
 构建期工具链（产物提交入库，安装态零构建）
-├─ packages/*/scripts/build.mjs（30 个包有 build 脚本：29 个产 lib/，加皮肤场景目录的 generate-catalog.mjs）
+├─ packages/*/scripts/build.mjs（33 个包有 build 脚本：32 个产 lib/，加皮肤场景目录的 generate-catalog.mjs）
 │   └─ packages/ascii-rest-scenes/scripts/generate-catalog.mjs → src/catalog.generated.ts
 ├─ 根 scripts/ 三件（市场投稿，当前只服务 dsh-jump 一个可投稿包）
 │   ├─ check-market-manifest.mjs  逐条断言宿主真正读取的字段
@@ -43,9 +43,9 @@ DSH 宿主（Cordis 上下文 + 模块加载器 + webServer / sessionProjections
 └─ refs/：4 个只读 submodule（ignore = all）；packages/dsh-jump 与 dsh-notify-me 也是 submodule 挂载点
 ```
 
-`packages/` 在 HEAD 上是 37 个条目：35 棵带 `package.json` 的包树，加 `dsh-jump` 与 `dsh-notify-me` 两个 submodule 挂载点。35 棵树按发行形态分三类：27 个带客户端半边的 Loader 包、2 个纯宿主包（`dsh-repo-harness`、`dsh-wakeup`）、6 个内部源码包（`ascii-rest-scenes`、`dsh-preview-viewers`、`dsh-fs-address`、`dsh-resize`、`dsh-text-highlight`、`dsh-text-languages`）。29 条 Loader row 每条在包根 `cordis.patch.yml` 插一行（`id` 短名、`name` 包名），29 个包的 `lib/` 构建产物提交入库，共 158 个文件；6 个内部源码包的 `exports` 直指 `src/`，没有 `lib/`、没有 Loader row、不进市场索引，只在构建期被消费包打进各自的 chunk。
+`packages/` 在 HEAD 上是 40 个条目：38 棵带 `package.json` 的包树，加 `dsh-jump` 与 `dsh-notify-me` 两个 submodule 挂载点。38 棵树按发行形态分三类：28 个带客户端半边的 Loader 包、4 个纯宿主包（`dsh-repo-harness`、`dsh-wakeup`、`dsh-time-reminder`、`dsh-bash-guard`）、6 个内部源码包（`ascii-rest-scenes`、`dsh-preview-viewers`、`dsh-fs-address`、`dsh-resize`、`dsh-text-highlight`、`dsh-text-languages`）。32 条 Loader row 每条在包根 `cordis.patch.yml` 插一行（`id` 短名、`name` 包名），32 个包的 `lib/` 构建产物提交入库，共 167 个文件（约 37.0 MiB）；6 个内部源码包的 `exports` 直指 `src/`，没有 `lib/`、没有 Loader row、不进市场索引，只在构建期被消费包打进各自的 chunk。
 
-发行纪律是「安装态零构建」：profile 直接读包内 `lib/`，所以改源码必须重建并把产物一起提交。客户端半边的注册有两条依赖声明：`package.json` 的 `dsh.client.inject` 写包名，决定 Loader row 的激活顺序（工作台消费方都写 `dsh-workbench-core`）；模块级 `export const inject` 写 Cordis 服务名（`slots`、`locale`、`workbench`、`remote`、`commandPanel`、`fsExplorer`、`sessions`），决定服务就绪后才 apply。跨包协作只走三条通道——workbench 服务、Typert 远程服务、会话投影——功能包不 import 另一个包的客户端模块。`dsh-jump` 已独立成仓，本仓以 submodule 挂在 `packages/dsh-jump`（`ignore = all`），改它要进 submodule 提交再更新指针；35 棵包树都是 `private: true`，`market/` 因此只收录独立仓的 `dsh-jump` 一条，`scripts/` 仍从包元数据派生索引与社区条目，宿主与 profile 从不读它。
+发行纪律是「安装态零构建」：profile 直接读包内 `lib/`，所以改源码必须重建并把产物一起提交。客户端半边的注册有两条依赖声明：`package.json` 的 `dsh.client.inject` 写包名，决定 Loader row 的激活顺序（工作台消费方都写 `dsh-workbench-core`）；模块级 `export const inject` 写 Cordis 服务名（`slots`、`locale`、`workbench`、`remote`、`commandPanel`、`fsExplorer`、`sessions`），决定服务就绪后才 apply。跨包协作只走三条通道——workbench 服务、Typert 远程服务、会话投影——功能包不 import 另一个包的客户端模块。`dsh-jump` 已独立成仓，本仓以 submodule 挂在 `packages/dsh-jump`（`ignore = all`），改它要进 submodule 提交再更新指针；38 棵包树都是 `private: true`，`market/` 因此只收录独立仓的 `dsh-jump` 一条，`scripts/` 仍从包元数据派生索引与社区条目，宿主与 profile 从不读它。
 
 ## 组件职责
 
@@ -133,11 +133,11 @@ DSH 宿主（Cordis 上下文 + 模块加载器 + webServer / sessionProjections
 
 ## 模式总览
 
-**总体：** 多形态插件集合（27 个 web 客户端半边 / 29 个宿主半边 / 6 个构建期源码包）+ 三套宿主数据面（HTTP 路由、Typert 远程服务、会话投影）+ 工作台视图体系（`conversation.view` + workbench seam）+ 构建期代码生成 + 按需分块加载 + Loader row 挂载发行；发行之外再挂一条从包元数据派生市场产物的投稿工具链
+**总体：** 多形态插件集合（28 个 web 客户端半边 / 32 个宿主半边 / 6 个构建期源码包）+ 三套宿主数据面（HTTP 路由、Typert 远程服务、会话投影）+ 工作台视图体系（`conversation.view` + workbench seam）+ 构建期代码生成 + 按需分块加载 + Loader row 挂载发行；发行之外再挂一条从包元数据派生市场产物的投稿工具链
 
 **关键特征：**
 - 纯/DOM 边界硬隔离：`ascii-rest-scenes` 零 DOM，`dsh-jump` 的 `keys.ts`/`hints.ts` 与 `dsh-slash-commands` 的 `arguments.ts`/`history.ts`/`resume.ts` 同样纯函数，`clipboard-shim.ts` 也不触全局 DOM（`document` 与 scheduler 都从参数进来）。`/resume` 的切换语义整段都能脱离浏览器断言，DOM 与副作用只在最外层适配器
-- 「提交构建产物」的发行模型：29 个 Loader 包的 `lib/` 全部入库（HEAD 实测 158 个文件），安装态零构建；6 个内部源码包直发源码（`exports` 指向 `src/`），由消费包在构建期打进各自 chunk
+- 「提交构建产物」的发行模型：32 个 Loader 包的 `lib/` 全部入库（HEAD 实测 167 个文件，约 37.0 MiB），安装态零构建；6 个内部源码包直发源码（`exports` 指向 `src/`），由消费包在构建期打进各自 chunk
 - 视图即插件：会话顶栏的每个标签都是一个包（文件 100 / Git 110 / PR 对比 115 / PR 评审 116 / 架构 120 / 测试 130 / 评审 140），注册与切换归 workbench，功能包只声明 `conversation.view` 与 `VIEW_*` 常量
 - 宿主数据面按需选型：要 HTTP 语义（外部唤醒、子进程状态、轮询快照）走 `webServer.register`；要按会话解析工作区并返回结构化快照走 Typert 远程服务；要跨轮累计的读数走 `sessionProjections`
 - 只读是代码性质而非纪律：Git 取数一律 argv-only 白名单、`--no-ext-diff --no-textconv`、`GIT_EXTERNAL_DIFF` 置空；评审与 PR 路由不做写操作
@@ -151,9 +151,9 @@ DSH 宿主（Cordis 上下文 + 模块加载器 + webServer / sessionProjections
 ## 分层
 
 **构建期源码层：** `packages/dsh-resize/`、`dsh-preview-viewers/`、`dsh-fs-address/`、`dsh-text-highlight/`、`dsh-text-languages/` 与 `ascii-rest-scenes/`；`exports` 直指 `src/`，无 `lib`、无 Loader row，只在构建期被消费包各自打包。核心文件刻意 DOM-free（`resize/elastic.ts`、`fs-address/kind.ts`、`text-highlight/lines.ts`），数值与判据可脱离浏览器断言；`ascii-rest-scenes` 仅内部互引 + 构建期消费上游，被皮肤、其测试与生成脚本共用（jump 与 copy 不依赖它）
-**客户端行为层：** 27 个包的 `src/client/`；依赖 DOM 与宿主 slots 服务。视图包以 `src/shared.ts` 的 `VIEW_SLOT` / `VIEW_ID` / `VIEW_ORDER` 为契约、`entry.ts` 里声明 `inject` 并以 `{name, inject, apply}` 工厂挂载；纯逻辑（model / rules / keys / focus 队列）单独成文件以便 node 直测。模块作用域禁止调 `getLoader()`（bundle 顶层先于 boot 运行），`dsh-jump` 只经 `boot(require)` 拿 React（平台种子，不是依赖）、`entry.ts` 只做交接、`runtime.ts` 才是组装点；`dsh-slash-commands` 的客户端半边读四个宿主服务（命令 UI、会话目录、归档集、会话导航），把它们当注入的协作者而非全局
-**宿主半边：** 29 个包的 `src/index.ts`。三类职责：HTTP 路由（`src/host/routes.ts`）、Typert 远程服务（`src/index.ts` 里的 `@Remote` 方法）、会话投影（`src/projection.ts`）；纯客户端包的宿主入口是空 apply（皮肤、`dsh-jump`、`dsh-better-keybindings`、`dsh-blank-new-chat` 等），但 Loader 双侧挂载要求 main 可解析
-**进程副作用层：** 宿主半边内的 git / vitest / PTY / 文件系统 / Gitee 调用集中在 `src/host/`，参数与结果结构化后可脱离宿主测试
+**客户端行为层：** 28 个包的 `src/client/`；依赖 DOM 与宿主 slots 服务。视图包以 `src/shared.ts` 的 `VIEW_SLOT` / `VIEW_ID` / `VIEW_ORDER` 为契约、`entry.ts` 里声明 `inject` 并以 `{name, inject, apply}` 工厂挂载；纯逻辑（model / rules / keys / focus 队列）单独成文件以便 node 直测。模块作用域禁止调 `getLoader()`（bundle 顶层先于 boot 运行），`dsh-jump` 只经 `boot(require)` 拿 React（平台种子，不是依赖）、`entry.ts` 只做交接、`runtime.ts` 才是组装点；`dsh-slash-commands` 的客户端半边读四个宿主服务（命令 UI、会话目录、归档集、会话导航），把它们当注入的协作者而非全局
+**宿主半边：** 32 个包的 `src/index.ts`。三类职责：HTTP 路由（`src/host/routes.ts`）、Typert 远程服务（`src/index.ts` 里的 `@Remote` 方法）、会话投影（`src/projection.ts`）；纯客户端包的宿主入口是空 apply（皮肤、`dsh-jump`、`dsh-better-keybindings`、`dsh-blank-new-chat` 等），但 Loader 双侧挂载要求 main 可解析
+**进程副作用层：** 宿主半边内的 git / vitest / PTY / 文件系统 / Gitee / PostgreSQL 调用集中在 `src/host/`，参数与结果结构化后可脱离宿主测试。`dsh-pg-console` 是这条纪律最重的一例：`pg` 驱动惰性加载（缺驱动答 `driver-unavailable`），池、会话、游标、取消、只读守卫、GUC 与写路径各成一个模块，路由层只有 `handleRequest` 纯函数分派 31 个端点，所有端点可脱离 HTTP 测；凭据只留在宿主进程，浏览器读不到密码。
 
 ## 共享交互内核
 
@@ -161,7 +161,7 @@ DSH 宿主（Cordis 上下文 + 模块加载器 + webServer / sessionProjections
 
 ## 两种半边形态
 
-| 维度 | web 半边（27 个包的 `src/client/`） | host 半边（29 个包的 `src/index.ts`） |
+| 维度 | web 半边（28 个包的 `src/client/`） | host 半边（32 个包的 `src/index.ts`） |
 |------|------|------|
 | 宿主入口 | `src/index.ts`；纯客户端包的宿主入口是空 apply（皮肤、`dsh-jump`、`dsh-better-keybindings`、`dsh-blank-new-chat` 等），带数据面的包承载路由、远程服务或投影 | `src/index.ts` 即 apply 本体 |
 | 客户端入口 | `exports["./client"]` 指向 `lib/client.js`，构建期包进 `window.__ModuleLoader__.load({id, factory})`；分块按需 `require.async` | 无 |
@@ -270,8 +270,8 @@ DSH 宿主（Cordis 上下文 + 模块加载器 + webServer / sessionProjections
 
 ## 入口点
 
-**构建：** `generate-catalog.mjs`（`build`/`build:catalog`，支持 `--check`）；30 个包有 `build` 脚本（29 个产 `lib/`，另一个是场景目录生成），根 `build` 走 `pnpm -r build`；`check:lib`（`build.mjs --check`）比对落盘产物与全新构建
-**运行：** 29 个 `lib/index.js`（宿主 apply）与 27 个 `lib/client.js`（`__ModuleLoader__.load` 工厂）。多分块家族：皮肤 37 个文件（`client.js` + `client.gui.js` + 34 个 `client.<scene>.js`）、`dsh-fs-explorer` 24（预览五家族、注释器、mermaid、十个语言块）、`dsh-pr-review` 19、`dsh-review-map` 17、`dsh-fs-markdown` 7（`client.editor.js` + 四个 `client.editor-langs-*.js`）、`dsh-preview-more` 7、`dsh-arch` / `dsh-term-dock` / `dsh-testboard` 各 3。29 个包合计 158 个产物文件；分块 id 必须形如 `<package>/<file>`，否则加载器拒收
+**构建：** `generate-catalog.mjs`（`build`/`build:catalog`，支持 `--check`）；33 个包有 `build` 脚本（32 个产 `lib/`，另一个是场景目录生成），根 `build` 走 `pnpm -r build`；`check:lib`（`build.mjs --check`）比对落盘产物与全新构建
+**运行：** 32 个 `lib/index.js`（宿主 apply）与 28 个 `lib/client.js`（`__ModuleLoader__.load` 工厂）。多分块家族：皮肤 37 个文件（`client.js` + `client.gui.js` + 34 个 `client.<scene>.js`）、`dsh-fs-explorer` 24（预览五家族、注释器、mermaid、十个语言块）、`dsh-pr-review` 19、`dsh-review-map` 17、`dsh-fs-markdown` 7（`client.editor.js` + 四个 `client.editor-langs-*.js`）、`dsh-preview-more` 7、`dsh-arch` / `dsh-term-dock` / `dsh-testboard` 各 3。32 个包合计 167 个产物文件；分块 id 必须形如 `<package>/<file>`，否则加载器拒收
 **构建期（不进产物）：** 根 `scripts/` 三个脚本与 `market/` 产物是第三类入口——`pnpm check:market` / `build:market` / `check:market-index` / `build:awesome`，只在本机或 CI 跑，宿主与 profile 从不读
 
 ## 架构约束
@@ -294,7 +294,7 @@ DSH 宿主（Cordis 上下文 + 模块加载器 + webServer / sessionProjections
 - **宿主数据面只经四类接入点：** HTTP 走 `webServer.register`（路由表与依赖对象在 `src/host/routes.ts`），结构化快照走 `TypertRemoteService`，跨轮读数走 `sessionProjections.register`，菜单行走 `contextMenus.register`；绕过它们直接读宿主内部形状的做法（例如自己扫描文件系统冒充 git 结果）不在本仓
 - **视图位次是常量：** `VIEW_ORDER` 100 / 110 / 115 / 116 / 120 / 130 / 140 已分配，新视图必须取空位并写进 `shared.ts`；位次重复会让顶栏顺序由注册时序决定
 - **只读路由的边界在参数校验：** 每个 `/…/api` 先校验 `sessionId`，再解析工作区，路径在解析工作区之前就用 `safeRelativePath` 拒绝越界；域失败作为 200 的错误码返回，不抛给 HTTP 层
-- **市场产物只能派生，不能手改：** `market/index.json` 与 `market/awesome/*.yml` 由 `scripts/` 从包元数据生成；手写会在版本号一动的瞬间过期。当前 `market/` 只收录独立仓的 `dsh-jump`（1 条 plugin、1 条社区条目），本仓 35 个包全部 `private: true`，清单检查器会断言它们保持 private。索引为 npm source 并钉精确版本，`publishTimestamp` 取自 registry 的真实发布时刻。发版后仍须重跑 `build:market` / `build:awesome`；`check:market-index` 会读落盘文件并与全新构建逐字节比对，忘记重跑即红灯
+- **市场产物只能派生，不能手改：** `market/index.json` 与 `market/awesome/*.yml` 由 `scripts/` 从包元数据生成；手写会在版本号一动的瞬间过期。当前 `market/` 只收录独立仓的 `dsh-jump`（1 条 plugin、1 条社区条目），本仓 38 份包清单全部 `private: true`，清单检查器会断言它们保持 private。索引为 npm source 并钉精确版本，`publishTimestamp` 取自 registry 的真实发布时刻。发版后仍须重跑 `build:market` / `build:awesome`；`check:market-index` 会读落盘文件并与全新构建逐字节比对，忘记重跑即红灯
 - **`refs/` 只读：** submodule 设 `ignore = all`，不参与构建与测试、不进任何依赖图；只用于查阅上游实现细节，改动一律不进本仓
 
 ## 反模式（本仓库明令规避的）
