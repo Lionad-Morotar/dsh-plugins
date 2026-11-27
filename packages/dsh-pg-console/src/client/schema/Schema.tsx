@@ -17,7 +17,7 @@
  * The extensions list is a read-only capability gate (ticket 02): the console
  * shows what is installed and never offers to install or drop anything.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 
 import type {
   AmbiguousCandidateWire,
@@ -25,6 +25,7 @@ import type {
   GatewayErrorWire,
   PgErrorWire,
   SchemaExtensionsWire,
+  SchemaFkWire,
   SchemaResponse,
   SchemaScope,
   SchemaTreeWire,
@@ -32,6 +33,7 @@ import type {
 } from "../../shared.ts";
 import type { PgConsoleApi } from "../api.ts";
 import type { Translate } from "../copy.ts";
+import type { GraphProps } from "./Graph.tsx";
 import { buildOutline, extensionSection, type OutlineDdl, type OutlineRow, type OutlineSection } from "./model.ts";
 
 /** What the schema tab needs from its owner. */
@@ -40,6 +42,16 @@ export interface SchemaProps {
   /** The bound DSH session; absent on hosts that do not pass one. */
   readonly sessionId?: string;
   readonly t: Translate;
+  /**
+   * Fetch the graph chunk.
+   *
+   * Injected rather than imported: the graph carries webcola and must not ride
+   * the boot bundle. The preview and the tests pass their own loader, so the
+   * same panel drives both the real chunk and a stand-in.
+   */
+  readonly loadGraph?: () => Promise<{ readonly Graph: ComponentType<GraphProps> }>;
+  /** Deliver a table as the console's `table:<schema>.<name>` focus. */
+  readonly onOpenTable?: (schema: string, name: string) => void;
 }
 
 type DdlFailure = PgErrorWire | GatewayErrorWire;
@@ -189,10 +201,18 @@ function OutlineSectionView(props: {
  * Render the schema tab.
  * @param props - the API face, the session id and the translator.
  */
-export function Schema({ api, sessionId, t }: SchemaProps) {
+export function Schema({ api, sessionId, t, loadGraph, onOpenTable }: SchemaProps) {
   const [entries, setEntries] = useState<readonly WireEntry[]>([]);
   const [entryId, setEntryId] = useState<string>();
   const [scope, setScope] = useState<SchemaScope>("public");
+  const [mode, setMode] = useState<"text" | "graph">("text");
+  const [graphChunk, setGraphChunk] = useState<
+    { readonly Component: ComponentType<GraphProps> } | { readonly error: string } | undefined
+  >(undefined);
+  const [fk, setFk] = useState<SchemaFkWire>();
+  const [graphLoading, setGraphLoading] = useState(false);
+  const [graphError, setGraphError] = useState<string>();
+  const [graphEpoch, setGraphEpoch] = useState(0);
   const [tree, setTree] = useState<SchemaTreeWire>();
   const [extensions, setExtensions] = useState<SchemaExtensionsWire>();
   const [extensionsError, setExtensionsError] = useState<string>();
@@ -216,6 +236,14 @@ export function Schema({ api, sessionId, t }: SchemaProps) {
    * the other scope's tree on screen under an `unchanged` notice.
    */
   const trees = useRef(new Map<string, { readonly version: string; readonly tree: SchemaTreeWire }>());
+  /**
+   * The fk payload served per entry × scope.
+   *
+   * The graph is the only consumer, so the text face never asks for it; once
+   * fetched, switching text ↔ graph must not re-read the catalog for the same
+   * scope.
+   */
+  const fks = useRef(new Map<string, SchemaFkWire>());
   /** Latest DDL request; a slower earlier answer must not overwrite a newer one. */
   const ddlSequence = useRef(0);
 
@@ -282,6 +310,63 @@ export function Schema({ api, sessionId, t }: SchemaProps) {
     // `t` is rebuilt per render but its output is stable; keeping it out of the
     // dependency list avoids re-reading the catalog on every copy change.
   }, [api, entryId, scope, epoch]);
+
+  // The graph chunk is fetched on the first switch, never on mount: a reader
+  // who only reads the text tree must not download webcola.
+  useEffect(() => {
+    if (mode !== "graph" || graphChunk !== undefined || loadGraph === undefined) return;
+    let live = true;
+    loadGraph()
+      .then(module => {
+        if (live) setGraphChunk({ Component: module.Graph });
+      })
+      .catch((error: unknown) => {
+        if (live) setGraphChunk({ error: messageOf(error) });
+      });
+    return () => {
+      live = false;
+    };
+  }, [mode, graphChunk, loadGraph]);
+
+  // The fk domain is fetched when the graph first needs it, and kept per
+  // entry × scope. A failed read stays retryable: it is not cached.
+  useEffect(() => {
+    if (mode !== "graph" || entryId === undefined) return;
+    const key = `${entryId}:${scope}`;
+    const cached = fks.current.get(key);
+    if (cached !== undefined) {
+      setFk(cached);
+      setGraphError(undefined);
+      return;
+    }
+    let live = true;
+    setFk(undefined);
+    setGraphLoading(true);
+    setGraphError(undefined);
+    api
+      .schema({ entryId, domain: "fk", scope })
+      .then(answer => {
+        if (!live) return;
+        if (answer.ok === false) {
+          setGraphError(answer.error.message);
+          return;
+        }
+        if ("unchanged" in answer && answer.unchanged) return;
+        const full = answer as SchemaResponse;
+        if (full.domain !== "fk") return;
+        fks.current.set(key, full.data);
+        setFk(full.data);
+      })
+      .catch(error => {
+        if (live) setGraphError(messageOf(error));
+      })
+      .finally(() => {
+        if (live) setGraphLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [api, mode, entryId, scope, graphEpoch]);
 
   useEffect(() => {
     if (entryId === undefined) return;
@@ -366,6 +451,7 @@ export function Schema({ api, sessionId, t }: SchemaProps) {
     });
   }, []);
 
+  const GraphView = graphChunk !== undefined && !("error" in graphChunk) ? graphChunk.Component : undefined;
   const outline = useMemo(() => (tree === undefined ? [] : buildOutline(tree)), [tree]);
   const extensionOutline = useMemo(() => (extensions === undefined ? [] : [extensionSection(extensions)]), [extensions]);
 
@@ -380,6 +466,26 @@ export function Schema({ api, sessionId, t }: SchemaProps) {
   return (
     <section className="pgc-schema" data-pgc-panel="schema">
       <div className="pgc-schema-toolbar">
+        <span className="pgc-schema-modes" role="group" aria-label={t("pg-console.schemaModeText")}>
+          <button
+            type="button"
+            className="pgc-button"
+            data-pgc-schema-mode="text"
+            aria-pressed={mode === "text"}
+            onClick={() => setMode("text")}
+          >
+            {t("pg-console.schemaModeText")}
+          </button>
+          <button
+            type="button"
+            className="pgc-button"
+            data-pgc-schema-mode="graph"
+            aria-pressed={mode === "graph"}
+            onClick={() => setMode("graph")}
+          >
+            {t("pg-console.schemaModeGraph")}
+          </button>
+        </span>
         <label className="pgc-schema-field">
           <span>{t("pg-console.schemaEntry")}</span>
           <select
@@ -418,7 +524,16 @@ export function Schema({ api, sessionId, t }: SchemaProps) {
             {t("pg-console.schemaScopeAll")}
           </button>
         </span>
-        <button type="button" className="pgc-button" data-pgc-action="schema-refresh" onClick={() => setEpoch(value => value + 1)}>
+        <button
+          type="button"
+          className="pgc-button"
+          data-pgc-action="schema-refresh"
+          onClick={() => {
+            setEpoch(value => value + 1);
+            setGraphEpoch(value => value + 1);
+            fks.current.clear();
+          }}
+        >
           {t("pg-console.schemaRefresh")}
         </button>
         {version === undefined ? null : (
@@ -444,7 +559,42 @@ export function Schema({ api, sessionId, t }: SchemaProps) {
         </p>
       ) : null}
 
-      <div className="pgc-schema-body">
+      {mode === "graph" ? (
+        <section className="pgc-schema-graph" data-pgc-schema-graph="">
+          {graphChunk === undefined ? (
+            <p className="pgc-probing" role="status" data-pgc-chunk="loading-schema">
+              {t("pg-console.schemaGraphLoading")}
+            </p>
+          ) : "error" in graphChunk ? (
+            <section className="pgc-panel pgc-unavailable" data-pgc-chunk="failed-schema" role="alert">
+              <span className="pgc-kicker">{t("pg-console.schemaGraphChunkFailed")}</span>
+              <p className="pgc-diagnostic">{graphChunk.error}</p>
+              <button type="button" className="pgc-button" data-pgc-action="reload-schema" onClick={() => setGraphChunk(undefined)}>
+                {t("pg-console.retry")}
+              </button>
+            </section>
+          ) : graphError !== undefined ? (
+            <div className="pgc-graph-failure" role="alert" data-pgc-schema-graph-error="">
+              <p className="pgc-diagnostic">{t("pg-console.graphError", { message: graphError })}</p>
+              <button
+                type="button"
+                className="pgc-button"
+                data-pgc-action="graph-retry"
+                onClick={() => setGraphEpoch(value => value + 1)}
+              >
+                {t("pg-console.retry")}
+              </button>
+            </div>
+          ) : graphLoading || tree === undefined || fk === undefined ? (
+            <p className="pgc-probing" role="status">
+              {t("pg-console.graphLoading")}
+            </p>
+          ) : GraphView === undefined ? null : (
+            <GraphView tree={tree} fk={fk} scope={scope} t={t} onOpenTable={onOpenTable ?? (() => undefined)} />
+          )}
+        </section>
+      ) : (
+        <div className="pgc-schema-body">
         <aside className="pgc-schema-tree" data-pgc-schema-tree>
           {outline.map(section => (
             <OutlineSectionView
@@ -527,7 +677,8 @@ export function Schema({ api, sessionId, t }: SchemaProps) {
             </pre>
           )}
         </section>
-      </div>
+        </div>
+      )}
     </section>
   );
 }

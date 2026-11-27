@@ -94,6 +94,32 @@ export const DATA_CHUNK = "client.data.js";
 export const DATA_CHUNK_MARKER = "data-pgc-grid";
 
 /**
+ * The schema graph's lazy chunk.
+ *
+ * The text tree is part of the boot bundle (it is the schema tab's first face),
+ * but the graph brings the layout engine with it. The chunk is fetched the
+ * first time the reader switches the panel to the graph, so a reader who never
+ * does never pays for webcola. The name must match the artifact
+ * `scripts/build.mjs` writes and the `chunk` field in the ModuleLoader wrapper.
+ */
+export const SCHEMA_CHUNK = "client.schema.js";
+
+/** A literal only the graph chunk carries; the boot bundle must not have it. */
+export const SCHEMA_CHUNK_MARKER = "data-pgc-graph";
+
+/** The minimap half of the graph; asserted with the chunk so the map cannot be dropped. */
+export const SCHEMA_MINIMAP_MARKER = "data-pgc-graph-minimap";
+
+/**
+ * The layout engine the graph names on screen.
+ *
+ * `webcola` is vendored into the chunk rather than declared as a dependency, so
+ * the package name is not proof of anything at runtime. The rendered attribute
+ * is: it survives minification and states which engine produced the geometry.
+ */
+export const SCHEMA_GRAPH_ENGINE = "webcola";
+
+/**
  * Why the gateway could not be reached.
  *
  * The three cases are kept apart because they send the reader to different

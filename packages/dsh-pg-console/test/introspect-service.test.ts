@@ -245,6 +245,37 @@ describe("GET schema fk / completion / extensions", () => {
     });
   });
 
+  it("states the fk wire key set and the scope the answer was computed for", async () => {
+    // The graph reads these seven fields by name; a rename is a silent blank
+    // node or a link drawn to nowhere. The scope field is part of the contract
+    // too: the graph draws 86 nodes for `public` and 87 for `all`, so an answer
+    // without its scope would leave the two runs indistinguishable.
+    const db = new FakeDb().on(FINGERPRINT.needle, FINGERPRINT.rows).on('k.conkey as "cols"', [
+      { schema: "public", table: "agent_tools", name: "agent_tools_agent_id_fkey", cols: [2], refSchema: "public", refTable: "agents", refCols: [1] },
+    ]);
+    const answer = await service(db).schema({ entryId: "e1", domain: "fk", scope: "all" });
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.scope).toBe("all");
+    expect(Object.keys(answer).sort()).toEqual(["data", "domain", "ok", "scope", "version"]);
+    const data = (answer as SchemaResponse & { data: { edges: readonly Record<string, unknown>[] } }).data;
+    expect(Object.keys(data).sort()).toEqual(["edges"]);
+    expect(Object.keys(data.edges[0] ?? {}).sort()).toEqual(["cols", "name", "refCols", "refSchema", "refTable", "schema", "table"]);
+    expect(data.edges[0]?.cols).toEqual([2]);
+    expect(data.edges[0]?.refCols).toEqual([1]);
+  });
+
+  it("filters the fk query by the same scope predicates as the tree", async () => {
+    const db = new FakeDb().on(FINGERPRINT.needle, FINGERPRINT.rows);
+    const introspect = service(db);
+    await introspect.schema({ entryId: "e1", domain: "fk", scope: "public" });
+    await introspect.schema({ entryId: "e1", domain: "fk", scope: "all" });
+    const fkQueries = db.queries.filter(query => query.text.includes("k.contype = 'f'"));
+    expect(fkQueries).toHaveLength(2);
+    expect(fkQueries[0]?.text).toContain("n.nspname = 'public'");
+    expect(fkQueries[1]?.text).toContain("n.nspname not in ('pg_catalog', 'information_schema')");
+  });
+
   it("returns the completion domain exactly as SchemaCompletionWire nests it", async () => {
     // The ticket pinned this shape and only this shape: schema → table →
     // column-name array, with same-named tables in different schemas kept as

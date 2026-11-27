@@ -443,3 +443,59 @@ describe("the cell drawer", () => {
     expect(drawer()?.querySelector("[data-pgc-drawer-unretained]")).toBeTruthy();
   });
 });
+
+describe("table focus", () => {
+  interface FocusTarget {
+    readonly schema: string;
+    readonly name: string;
+    readonly nonce: number;
+  }
+
+  // One API face for the whole test: a fresh object per render would re-run
+  // every fetch effect and make the panel look like it lost the table.
+  const api = corpusApi();
+
+  async function render(focus: FocusTarget | undefined): Promise<void> {
+    await act(async () => {
+      root.render(
+        createElement(Data, {
+          api,
+          sessionId: "session-a",
+          t,
+          ...(focus === undefined ? {} : { focus }),
+        }),
+      );
+    });
+    await flush();
+  }
+
+  function gridTable(): string | null {
+    return container.querySelector("[data-pgc-grid-table]")?.getAttribute("data-pgc-grid-table") ?? null;
+  }
+
+  it("selects the named table as soon as the catalog arrives", async () => {
+    await render({ schema: "public", name: "embed_hosts", nonce: 1 });
+    expect(gridTable()).toBe("public.embed_hosts");
+    expect(container.querySelectorAll("[data-pgc-row]")).toHaveLength(1);
+  });
+
+  it("hands the reader control after the first focus and only a new nonce selects again", async () => {
+    await render({ schema: "public", name: "embed_hosts", nonce: 1 });
+    await openTable("agents");
+    expect(gridTable()).toBe("public.agents");
+
+    // A re-render with the same focus (same nonce) must not steal the table back.
+    await render({ schema: "public", name: "embed_hosts", nonce: 1 });
+    expect(gridTable()).toBe("public.agents");
+
+    // A new delivery is a new navigation.
+    await render({ schema: "public", name: "embed_hosts", nonce: 2 });
+    expect(gridTable()).toBe("public.embed_hosts");
+  });
+
+  it("names a table the catalog does not contain instead of failing silently", async () => {
+    await render({ schema: "public", name: "no_such_table", nonce: 1 });
+    expect(gridTable()).toBeNull();
+    expect(container.querySelector("[data-pgc-data-focus-missing]")?.textContent).toContain("public.no_such_table");
+  });
+});

@@ -15,11 +15,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DdlApiQuery, PgConsoleApi, SchemaApiQuery } from "../src/client/api.ts";
 import { bindCopy } from "../src/client/copy.ts";
 import { createDemoApi, demoSchemaTree } from "../src/client/fixtures.ts";
+import type { GraphProps } from "../src/client/schema/Graph.tsx";
 import { Schema } from "../src/client/schema/Schema.tsx";
 import type {
   DdlResponse,
   DomainErrorResponse,
   SchemaExtensionsWire,
+  SchemaFkWire,
   SchemaResponse,
   SchemaScope,
   SchemaTreeWire,
@@ -38,6 +40,7 @@ interface Harness {
   setTree(next: SchemaTreeWire): void;
   setTreeForScope(scope: SchemaScope, next: SchemaTreeWire): void;
   setExtensions(next: SchemaExtensionsWire | DomainErrorResponse): void;
+  setFk(next: SchemaFkWire | DomainErrorResponse): void;
   setDdl(next: DdlResponse | DomainErrorResponse): void;
   readonly state: { unchanged: boolean };
 }
@@ -52,6 +55,11 @@ function createHarness(options: { readonly entries?: readonly WireEntry[] } = {}
     extensions: [
       { name: "plpgsql", version: "1.0", schema: "pg_catalog" },
       { name: "vector", version: "0.8.2", schema: "public" },
+    ],
+  };
+  let fk: SchemaFkWire | DomainErrorResponse = {
+    edges: [
+      { schema: "public", table: "agent_tools", name: "agent_tools_agent_fkey", cols: [1], refSchema: "public", refTable: "agents", refCols: [1] },
     ],
   };
   let ddl: DdlResponse | DomainErrorResponse = {
@@ -80,6 +88,10 @@ function createHarness(options: { readonly entries?: readonly WireEntry[] } = {}
         if ("ok" in extensions) return extensions;
         return { ok: true, version: "v1", scope: query.scope, domain: "extensions", data: extensions };
       }
+      if (query.domain === "fk") {
+        if ("ok" in fk) return fk;
+        return { ok: true, version: "v1", scope: query.scope, domain: "fk", data: fk };
+      }
       if (state.unchanged && query.knownVersion !== undefined) {
         return { ok: true, version: "v1", scope: query.scope, unchanged: true };
       }
@@ -103,6 +115,9 @@ function createHarness(options: { readonly entries?: readonly WireEntry[] } = {}
     },
     setExtensions: next => {
       extensions = next;
+    },
+    setFk: next => {
+      fk = next;
     },
     setDdl: next => {
       ddl = next;
@@ -133,9 +148,23 @@ async function flush(): Promise<void> {
   });
 }
 
-async function render(harness: Harness): Promise<void> {
+async function render(
+  harness: Harness,
+  options: {
+    readonly loadGraph?: () => Promise<{ readonly Graph: (props: GraphProps) => React.ReactElement }>;
+    readonly onOpenTable?: (schema: string, name: string) => void;
+  } = {},
+): Promise<void> {
   act(() => {
-    root.render(createElement(Schema, { api: harness.api, sessionId: "s1", t }));
+    root.render(
+      createElement(Schema, {
+        api: harness.api,
+        sessionId: "s1",
+        t,
+        ...(options.loadGraph === undefined ? {} : { loadGraph: options.loadGraph }),
+        ...(options.onOpenTable === undefined ? {} : { onOpenTable: options.onOpenTable }),
+      }),
+    );
   });
   await flush();
 }
@@ -293,5 +322,122 @@ describe("Schema rendering", () => {
     const harness = createHarness({ entries: [] });
     await render(harness);
     expect(container.querySelector("[data-pgc-panel=schema]")?.textContent).toContain("还没有连接条目");
+  });
+});
+
+describe("Schema graph mode", () => {
+  const FakeGraph = (props: GraphProps) =>
+    createElement(
+      "div",
+      {
+        "data-testid": "fake-graph",
+        "data-graph-scope": props.scope,
+        "data-graph-tables": String(props.tree.tables.length),
+        "data-graph-edges": String(props.fk.edges.length),
+      },
+      createElement("button", {
+        "data-testid": "fake-graph-open",
+        onClick: () => props.onOpenTable("public", "agents"),
+      }),
+    );
+
+  async function openGraph(options: {
+    readonly harness?: Harness;
+    readonly loadGraph?: () => Promise<{ readonly Graph: (props: GraphProps) => React.ReactElement }>;
+    readonly onOpenTable?: (schema: string, name: string) => void;
+  } = {}): Promise<{ harness: Harness; loads: () => number }> {
+    const harness = options.harness ?? createHarness();
+    let loads = 0;
+    await render(harness, {
+      loadGraph:
+        options.loadGraph ??
+        (async () => {
+          loads += 1;
+          return { Graph: FakeGraph };
+        }),
+      ...(options.onOpenTable === undefined ? {} : { onOpenTable: options.onOpenTable }),
+    });
+    act(() => (container.querySelector('[data-pgc-schema-mode="graph"]') as HTMLButtonElement).click());
+    await flush();
+    return { harness, loads: () => loads };
+  }
+
+  it("fetches the graph chunk and the fk domain on first use, then reuses both", async () => {
+    const harness = createHarness();
+    let loads = 0;
+    await render(harness, {
+      loadGraph: async () => {
+        loads += 1;
+        return { Graph: FakeGraph };
+      },
+    });
+    // The text face never pays for the graph.
+    expect(loads).toBe(0);
+    expect(harness.schemaCalls.some(call => call.domain === "fk")).toBe(false);
+
+    act(() => (container.querySelector('[data-pgc-schema-mode="graph"]') as HTMLButtonElement).click());
+    await flush();
+    expect(loads).toBe(1);
+    expect(harness.schemaCalls.filter(call => call.domain === "fk")).toHaveLength(1);
+    const graph = container.querySelector('[data-testid="fake-graph"]');
+    expect(graph?.getAttribute("data-graph-scope")).toBe("public");
+    expect(graph?.getAttribute("data-graph-tables")).toBe("4");
+    expect(graph?.getAttribute("data-graph-edges")).toBe("1");
+
+    // Back to text and into the graph again: neither the chunk nor the fk
+    // payload is fetched twice for the same entry and scope.
+    act(() => (container.querySelector('[data-pgc-schema-mode="text"]') as HTMLButtonElement).click());
+    await flush();
+    act(() => (container.querySelector('[data-pgc-schema-mode="graph"]') as HTMLButtonElement).click());
+    await flush();
+    expect(loads).toBe(1);
+    expect(harness.schemaCalls.filter(call => call.domain === "fk")).toHaveLength(1);
+  });
+
+  it("re-reads the fk edges for the other scope", async () => {
+    const { harness } = await openGraph();
+    act(() => (container.querySelector('[data-pgc-scope="all"]') as HTMLButtonElement).click());
+    await flush();
+    const fkCalls = harness.schemaCalls.filter(call => call.domain === "fk");
+    expect(fkCalls.map(call => call.scope)).toEqual(["public", "all"]);
+  });
+
+  it("hands a clicked node to the view as a table focus", async () => {
+    const opened: string[] = [];
+    await openGraph({
+      onOpenTable: (schema, name) => opened.push(`${schema}.${name}`),
+    });
+    act(() => (container.querySelector('[data-testid="fake-graph-open"]') as HTMLButtonElement).click());
+    expect(opened).toEqual(["public.agents"]);
+  });
+
+  it("renders a graph chunk failure with a retry that refetches", async () => {
+    const harness = createHarness();
+    let attempts = 0;
+    await render(harness, {
+      loadGraph: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("chunk 404");
+        return { Graph: FakeGraph };
+      },
+    });
+    act(() => (container.querySelector('[data-pgc-schema-mode="graph"]') as HTMLButtonElement).click());
+    await flush();
+    const failed = container.querySelector('[data-pgc-chunk="failed-schema"]');
+    expect(failed?.textContent).toContain("chunk 404");
+    act(() => (failed?.querySelector('[data-pgc-action="reload-schema"]') as HTMLButtonElement).click());
+    await flush();
+    expect(container.querySelector('[data-testid="fake-graph"]')).not.toBeNull();
+  });
+
+  it("renders an fk refusal in the graph area with a retry", async () => {
+    const harness = createHarness();
+    harness.setFk({ ok: false, error: { kind: "gateway", code: "entry-not-found", message: "no entry" } });
+    await openGraph({ harness });
+    expect(container.querySelector("[data-pgc-schema-graph-error]")?.textContent).toContain("no entry");
+    harness.setFk({ edges: [] });
+    act(() => (container.querySelector('[data-pgc-action="graph-retry"]') as HTMLButtonElement).click());
+    await flush();
+    expect(container.querySelector('[data-testid="fake-graph"]')?.getAttribute("data-graph-edges")).toBe("0");
   });
 });

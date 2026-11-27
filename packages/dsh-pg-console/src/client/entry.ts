@@ -21,8 +21,9 @@ import { loadEditorChunk } from "./editor/loader.ts";
 import { bootLoader, type LoaderRequire } from "./lazy.ts";
 import { loadPerfChunk } from "./perf/loader.ts";
 import { loadReplChunk } from "./repl/loader.ts";
+import { loadSchemaChunk } from "./schema/loader.ts";
 import { ensureStyles } from "./styles.ts";
-import { createPgConsoleView } from "./view.tsx";
+import { createPgConsoleView, type WorkbenchFace } from "./view.tsx";
 
 /**
  * Capture the loader's `require` for the lazy chunks.
@@ -49,6 +50,14 @@ export interface PgConsoleClientContext {
     /** Locale snapshot; absent on hosts that only expose the binder. */
     getSnapshot?(): { readonly active?: string };
   };
+  /**
+   * Service lookup by name.
+   *
+   * The workbench focus queue is read through this rather than declared in
+   * `inject`: the tab's own slot comes from the workbench bundle, but a host
+   * (or a preview) that cannot deliver a focus must still render the console.
+   */
+  get?(name: string): unknown;
 }
 
 /** Services this plugin waits for before applying. */
@@ -89,12 +98,15 @@ export function apply(ctx: PgConsoleClientContext): () => void {
   const offLocale = ctx.locale.register(LOCALE_NAMESPACE, { zh: ZH, en: EN });
   registeredDictionaries = offLocale;
 
+  const workbench = ctx.get?.("workbench") as WorkbenchFace | undefined;
   const View = createPgConsoleView({
     getLocale: () => activeLocale(ctx),
     loadRepl: loadReplChunk,
     loadEditor: loadEditorChunk,
     loadPerf: loadPerfChunk,
     loadData: loadDataChunk,
+    loadSchema: loadSchemaChunk,
+    ...(workbench === undefined ? {} : { workbench }),
   });
 
   // `inject` is a deferred registration: the factory runs when the slot itself

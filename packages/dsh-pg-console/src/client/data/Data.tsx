@@ -41,11 +41,26 @@ import { viewerFor } from "./viewers.tsx";
 /** How many rows one page carries; the gateway's cursor does the rest. */
 const PAGE_SIZE = 200;
 
+/**
+ * A table the reader asked for by name.
+ *
+ * `nonce` distinguishes a new navigation from a re-render: the same nonce is
+ * consumed once, so a focus delivered by the graph cannot steal the grid back
+ * after the reader has picked another table.
+ */
+export interface DataFocus {
+  readonly schema: string;
+  readonly name: string;
+  readonly nonce: number;
+}
+
 /** Props the view hands the data tab. */
 export interface DataProps {
   readonly api: PgConsoleApi;
   readonly sessionId?: string;
   readonly t: Translate;
+  /** `table:<schema>.<name>` delivered from the graph or an outside caller. */
+  readonly focus?: DataFocus;
 }
 
 /** The table the reader picked. */
@@ -101,7 +116,7 @@ function failureText(failure: GridFailure, t: Translate): string {
  * Render the data tab.
  * @param props - the API face, the bound session and the translator.
  */
-export function Data({ api, sessionId, t }: DataProps) {
+export function Data({ api, sessionId, t, focus }: DataProps) {
   const [entries, setEntries] = useState<readonly WireEntry[]>([]);
   const [entryId, setEntryId] = useState<string>();
   const [tree, setTree] = useState<SchemaTreeWire>();
@@ -116,8 +131,11 @@ export function Data({ api, sessionId, t }: DataProps) {
   const [pageError, setPageError] = useState<string>();
   const [drawer, setDrawer] = useState<DrawerState>();
   const [epoch, setEpoch] = useState(0);
+  const [focusMissing, setFocusMissing] = useState<string>();
   /** Keeps a late table answer from writing into a table the reader left. */
   const sequence = useRef(0);
+  /** The last focus nonce this panel acted on; a re-render is not a navigation. */
+  const handledFocus = useRef(0);
 
   useEffect(() => {
     let live = true;
@@ -163,6 +181,26 @@ export function Data({ api, sessionId, t }: DataProps) {
       live = false;
     };
   }, [api, entryId, epoch, scope]);
+
+  // A delivered focus is a navigation: select the named table once its catalog
+  // row exists. The tree may still be loading when the focus arrives, so this
+  // effect also fires when the tree lands; the nonce makes the consumption
+  // idempotent, and a name the catalog does not have is reported rather than
+  // silently ignored.
+  useEffect(() => {
+    if (focus === undefined || tree === undefined || entryId === undefined) return;
+    if (handledFocus.current === focus.nonce) return;
+    const found = tree.tables.find(table => table.schema === focus.schema && table.name === focus.name);
+    handledFocus.current = focus.nonce;
+    if (found === undefined) {
+      setFocusMissing(`${focus.schema}.${focus.name}`);
+      return;
+    }
+    setFocusMissing(undefined);
+    setSelected({ schema: found.schema, name: found.name, kind: found.kind });
+    setGrid(undefined);
+    setGridFailure(undefined);
+  }, [focus, tree, entryId]);
 
   useEffect(() => {
     if (entryId === undefined || selected === undefined) return;
@@ -389,6 +427,7 @@ export function Data({ api, sessionId, t }: DataProps) {
                   aria-pressed={current}
                   onClick={() => {
                     setSelected({ schema: table.schema, name: table.name, kind: table.kind });
+                    setFocusMissing(undefined);
                     // Drop the previous grid in the same render that moves the
                     // heading; otherwise the old table stays on screen until
                     // the new page arrives and every selector reads it.
@@ -426,6 +465,12 @@ export function Data({ api, sessionId, t }: DataProps) {
             </span>
           )}
         </header>
+
+        {focusMissing === undefined ? null : (
+          <p className="pgc-diagnostic" role="alert" data-pgc-data-focus-missing="">
+            {t("pg-console.dataFocusMissing", { table: focusMissing })}
+          </p>
+        )}
 
         {selected === undefined ? (
           <p className="pgc-empty" data-pgc-data-pick="">

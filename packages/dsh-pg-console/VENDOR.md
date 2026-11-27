@@ -30,6 +30,43 @@
 注入 store）、`buildScalar.tsx` 的 Gel 运行时值类型（`Range`/`MultiRange`/`Geometry`/
 `SparseVector`/`Float16Array`）。
 
+## schema 关系图（S11）
+
+关系图按票 05 Q7 的 V/A 档移植：布局算法与渲染骨架保留，节点类型与连线机制按 PostgreSQL
+语料重写。图本身在 `client.schema.js` 懒分块里，启动包不含 webcola。
+
+### 上游布局引擎：webcola 3.4.0（MIT）
+
+| 项 | 值 |
+| --- | --- |
+| 包 | `webcola@3.4.0`（npm 快照在 gel-ui 的 `node_modules/webcola`，2019-08 发布） |
+| 许可 | MIT，Copyright (c) 2013 Tim Dwyer；全文随包分发为包根 `LICENSE-WEBCOLA`（同一份文本也在 `src/client/schema/vendor/webcola/LICENSE`） |
+
+`src/client/schema/vendor/webcola/` 是 `Layout` 与 `removeOverlaps` 的**依赖闭包**，共 11 个
+`.js` + 11 个 `.d.ts`：`layout`、`powergraph`、`linklengths`、`descent`、`rectangle`、
+`shortestpaths`、`geom`、`handledisconnected`、`vpsc`、`rbtree`、`pqueue`。改动只有三处：
+
+- 删除每个 `.js` 末尾的 `//# sourceMappingURL=` 行（没有随包分发 `.map`，留着只会让打包器
+  报缺源文件）。
+- 同目录 `package.json` 写 `{ "type": "commonjs" }`：本包的 `"type": "module"` 会让 Node 与
+  Vite 把 `.js` 当 ESM 解释，而快照是 CommonJS。
+- 不 vendor `adaptor`/`d3adaptor`/`d3v3adaptor`/`d3v4adaptor`：它们的 d3 运行时依赖只服务于
+  交互 adapter，本包的布局是主线程同步调用，不经过这些入口。
+
+### gel-ui 图代码
+
+| 源文件 | 落点 | 改写 |
+| --- | --- | --- |
+| `shared/schemaGraph/core/webcolaLayout.ts` | `src/client/schema/graph-layout.ts` | 保留 webcola `Layout` 的调用形态（`avoidOverlaps`、`removeOverlaps` 后回写坐标）与网格起点思路；去掉 gel 的 object/linkprop/virtual 节点类型、`GRID_SIZE` 网格对齐与 margins 语义（改为固定边距），布局迭代次数改为固定三段常量；边从 aStar 正交路由改为按节点边框裁剪的三次贝塞尔，同对节点多边按序号扇出 |
+| `shared/schemaGraph/components/schemaMinimap/index.tsx`、`schemaMinimap.module.scss` | `src/client/schema/Graph.tsx`（minimap 部分）与 `src/client/styles/_graph.scss` | 保留「缩略图 + 视口矩形 + 点击居中 + 缩放按钮」的骨架；MobX 状态改为 React state，`useDragHandler` 改为原生指针事件，颜色改走 `--pgc-*` token |
+| `shared/schemaGraph/components/schemaGraph/SchemaNode.tsx`、`SchemaLink.tsx` | `src/client/schema/Graph.tsx`（节点与边部分） | 保留节点盒、名称行与悬停/选中描边的视觉骨架；节点内容改为「表名 + 列数」；边改为带箭头 marker 的路径，去掉端口与避障 |
+
+未移植（按 Q7「linkprop/virtual/inherit 无 PG 对应物弃用」推断）：`core/aStar.ts`、
+`core/grid.ts`、`core/linkLayout.ts`、`core/routeLinks.ts`、`core/focusedLayout.ts`、
+`core/worker/*`、`state/*`。它们的输入是 linkprop 节点与按属性数量派生的端口，PG 映射里
+不存在这两类；本片验收只要求 FK 拓扑与 minimap，不需要正交避障。`state/*` 的 FK 拓扑查询
+按 `pg_constraint` 重写在宿主半（`src/host/introspect.ts` 的 fk 域）。
+
 ## 改写原则
 
 - **状态即数据**：行树是只读数据，可见行由「树 + 展开 id 集合」导出，不存在两份需要同步的树。

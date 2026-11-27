@@ -48,26 +48,20 @@ const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-
  * Startup-bundle budget.
  *
  * `client.js` is evaluated on every page boot whether or not the tab is ever
- * opened, so growth here is a cost every user pays. The first slice shipped the
- * frame, the probe and the row renderer; the schema slice adds the tree and the
- * DDL preview, which are core views that need no engine. The ceiling covers
- * those panels and their copy but still refuses a query editor or a graph
- * engine — those belong in lazy chunks and the assertion below fails if one
- * creeps in. The session bar added its copy dictionary entries to every boot
- * (the dictionary is shared by all panels, and splitting it per chunk would
- * make the translator locale-dependent in a way the host does not model), so
- * the ceiling moved to 96 KiB. The performance panel added its tab, its copy
- * and its stylesheet (every panel's CSS is inlined into the boot bundle), so
- * the temporary ceiling is 112 KiB. The final ceiling is re-pinned in the
- * creeps in. The session bar and the data tab both added their copy dictionary
- * entries to every boot (the dictionary is shared by all panels, and splitting
- * it per chunk would make the translator locale-dependent in a way the host
- * does not model), and the data tab's stylesheet rides this bundle because
- * every panel's styles do (the chunk carries code, not a second style
- * injector). The ceiling covers both; the final value is re-pinned in the
- * wrap-up slice, when every tab's weight is known.
+ * opened, so growth here is a cost every user pays. It carries the frame, the
+ * probe, the connection registry, the schema text tree and the tab skeleton.
+ * The rules that keep it honest:
+ *
+ * - Every panel's copy and stylesheet ride this bundle (the dictionary is
+ *   shared, and every panel's SCSS is inlined here), so adding a tab costs
+ *   boot bytes even though its code is a chunk.
+ * - CodeMirror, webcola, the data grid and the plan treemap must not appear
+ *   here at all; the assertions below fail if one creeps in.
+ *
+ * The value is the measured artifact plus a small margin; the wrap-up slice
+ * re-pins every ceiling against the full tab set.
  */
-const CLIENT_MAX_BYTES = 120 * 1024;
+const CLIENT_MAX_BYTES = 128 * 1024;
 
 /**
  * The REPL chunk's name and budget.
@@ -135,6 +129,22 @@ const DATA_MAX_BYTES = 32 * 1024;
 /** The literals the data chunk must carry, and the boot bundle must not. */
 const DATA_MARKER = "data-pgc-grid";
 const DATA_VIEWER_MARKER = "data-pgc-pg-literal";
+
+/**
+ * The schema graph chunk's name and budget.
+ *
+ * The text tree is on the boot path; the layout engine is not. webcola is
+ * vendored (see VENDOR.md) and rides this chunk, which is why the artifact is
+ * the heaviest of the console's panels after the editor. The ceiling is the
+ * measured artifact plus margin; the wrap-up slice re-pins every ceiling.
+ */
+const SCHEMA_CHUNK = "client.schema.js";
+const SCHEMA_MAX_BYTES = 160 * 1024;
+/** The literals the graph chunk must carry, and the boot bundle must not. */
+const SCHEMA_MARKER = "data-pgc-graph";
+const SCHEMA_MINIMAP_MARKER = "data-pgc-graph-minimap";
+/** The engine name the graph renders; minification keeps attribute values. */
+const SCHEMA_ENGINE_MARKER = '"webcola"';
 
 /**
  * Literals that must survive bundling.
@@ -256,6 +266,33 @@ function assertClientHalf(clientText) {
   }
   if (clientText.includes(DATA_MARKER)) {
     throw new Error("lib/client.js contains the data panel; that work belongs in its lazy chunk");
+  }
+  if (clientText.includes(SCHEMA_MARKER)) {
+    throw new Error("lib/client.js contains the schema graph; that work belongs in its lazy chunk");
+  }
+  if (clientText.includes(SCHEMA_ENGINE_MARKER)) {
+    throw new Error("lib/client.js contains the layout engine; webcola belongs in the schema chunk");
+  }
+}
+
+/**
+ * Assert the schema graph chunk is the graph and fits its own budget.
+ * @param chunkText - built chunk, wrapper included.
+ * @throws when a marker is missing or the chunk is over budget.
+ */
+function assertSchemaChunk(chunkText) {
+  if (!chunkText.includes(SCHEMA_MARKER)) {
+    throw new Error(`lib/${SCHEMA_CHUNK} lost ${SCHEMA_MARKER}; the fetched chunk would not be the graph`);
+  }
+  if (!chunkText.includes(SCHEMA_MINIMAP_MARKER)) {
+    throw new Error(`lib/${SCHEMA_CHUNK} lost the minimap (${SCHEMA_MINIMAP_MARKER})`);
+  }
+  if (!chunkText.includes(SCHEMA_ENGINE_MARKER)) {
+    throw new Error(`lib/${SCHEMA_CHUNK} does not name the layout engine; webcola was not bundled`);
+  }
+  const bytes = Buffer.byteLength(chunkText);
+  if (bytes > SCHEMA_MAX_BYTES) {
+    throw new Error(`lib/${SCHEMA_CHUNK} is ${bytes}B (> ${SCHEMA_MAX_BYTES}B); the schema chunk blew its budget`);
   }
 }
 
@@ -410,7 +447,15 @@ async function main(checkOnly) {
   await emit(DATA_CHUNK, dataText);
   assertDataChunk(dataText);
 
-  const written = ["index.js", "client.js", REPL_CHUNK, EDITOR_CHUNK, PERF_CHUNK, DATA_CHUNK];
+  const schema = await bundle(join(packageRoot, "src", "client", "schema", "chunk.ts"), "cjs", {
+    external: CLIENT_EXTERNALS,
+    minify: true,
+  });
+  const schemaText = wrap(manifest.name, schema, { chunk: SCHEMA_CHUNK });
+  await emit(SCHEMA_CHUNK, schemaText);
+  assertSchemaChunk(schemaText);
+
+  const written = ["index.js", "client.js", REPL_CHUNK, EDITOR_CHUNK, PERF_CHUNK, DATA_CHUNK, SCHEMA_CHUNK];
 
   if (checkOnly) {
     const stale = [];
