@@ -1,0 +1,82 @@
+{
+  "url": "http://127.0.0.1:39629/?token=REDACTED",
+  "results": [
+    {
+      "name": "conversation view offers the PG console tab",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "gateway is ready",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "session bar mounts with the REPL",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "session defaults load from the host domain tier",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "session bar lists exactly the eight whitelisted GUCs",
+      "ok": true,
+      "detail": "[\"search_path\",\"role\",\"statement_timeout\",\"lock_timeout\",\"idle_in_transaction_session_timeout\",\"default_transaction_isolation\",\"TimeZone\",\"work_mem\"]"
+    },
+    {
+      "name": "no row lets the panel change the read-only mode",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the bound entry resolved (no unbound hint)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "session starts unopened",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "SHOW search_path ran",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "session bar attached to the pinned session",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "live search_path reads \"$user\", public",
+      "ok": true,
+      "detail": "\"$user\", public"
+    },
+    {
+      "name": "backend pid is shown",
+      "ok": true,
+      "detail": "261320"
+    },
+    {
+      "name": "console mode-change is refused by the read-only guard",
+      "ok": true,
+      "detail": "此条目只读：换一个可写条目。this connection entry is read-only; the gateway refused a statement that tries to change the read-only mode (readOnly is an accident guard, not a "
+    },
+    {
+      "name": "the session stayed idle after the refusal",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "panel has no default_transaction_read_only input",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "consoleErrors": [],
+  "at": "2026-11-27T04:04:15.426Z"
+}

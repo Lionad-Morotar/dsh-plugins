@@ -120,21 +120,39 @@ export function createSessionService(deps: SessionServiceDeps): SessionService {
     return gucs;
   };
 
+  /**
+   * Put a gateway-applied role back when the new default map has none.
+   *
+   * Only a role this gateway set is reset: a reader's own `SET ROLE` in the
+   * console is runtime state the panel must not silently undo. `RESET ROLE`
+   * is the other half of ticket 09's "role 单独 SET ROLE/RESET ROLE".
+   */
+  const resetRoleIfNeeded = async (record: SqlSessionRecord, defaults: GucMap): Promise<FailedGucWire | undefined> => {
+    if (record.appliedGucs.role === undefined || defaults.role !== undefined) return undefined;
+    try {
+      await record.client.query("RESET ROLE");
+      return undefined;
+    } catch (error) {
+      return {
+        name: "role",
+        ...(sqlStateOf(error) === undefined ? {} : { sqlState: sqlStateOf(error) as string }),
+        message: messageOf(error),
+      };
+    }
+  };
+
   /** Apply defaults to one session and record the outcome on it. */
   const applyTo = async (record: SqlSessionRecord, defaults: GucMap): Promise<{ ok: boolean; failedGuc?: FailedGucWire }> => {
-    if (Object.keys(defaults).length === 0) {
-      record.appliedGucs = {};
-      record.degraded = undefined;
-      return { ok: true };
-    }
-    const outcome = await applySessionDefaults(record.client, defaults);
+    const outcome =
+      Object.keys(defaults).length === 0 ? { applied: {} as Readonly<Record<string, string>> } : await applySessionDefaults(record.client, defaults);
+    const failedGuc = outcome.failedGuc ?? (await resetRoleIfNeeded(record, defaults));
     record.appliedGucs = outcome.applied;
-    if (outcome.failedGuc === undefined) {
+    if (failedGuc === undefined) {
       record.degraded = undefined;
       return { ok: true };
     }
-    record.degraded = { failedGuc: outcome.failedGuc };
-    return { ok: false, failedGuc: outcome.failedGuc };
+    record.degraded = { failedGuc };
+    return { ok: false, failedGuc };
   };
 
   /**

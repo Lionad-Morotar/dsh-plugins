@@ -60,10 +60,8 @@ import type {
 import {
   DEFAULT_CELL_BYTE_LIMIT,
   DEFAULT_CURSOR_IDLE_TTL_MS,
-  DEFAULT_LOCK_TIMEOUT_MS,
   DEFAULT_RETENTION_BYTE_LIMIT,
   DEFAULT_ROW_LIMIT,
-  DEFAULT_STATEMENT_TIMEOUT_MS,
   RETAINED_EXECUTIONS,
   RETAINED_RELEASED_IDS,
 } from "../shared.ts";
@@ -581,19 +579,31 @@ export function createExecutionService(options: {
     return cursor;
   };
 
-  /** The budgets one execution asks for, with the pinned defaults applied. */
-  const budgetsOf = (request: ExecuteRequest): { statement: string; lock: string } => ({
-    statement: String(request.options?.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS),
-    lock: String(request.options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS),
-  });
+  /**
+   * The budgets one execution explicitly asked for.
+   *
+   * Ticket 11 R14: when `options` names neither budget, the gateway issues no
+   * SET at all and the session's own value (the pinned connection baseline, or
+   * the reader's saved default) governs. Applying a built-in default here would
+   * silently override a saved `statement_timeout` on every execution.
+   */
+  const budgetEntries = (request: ExecuteRequest): { name: "statement_timeout" | "lock_timeout"; value: string }[] => {
+    const entries: { name: "statement_timeout" | "lock_timeout"; value: string }[] = [];
+    if (request.options?.statementTimeoutMs !== undefined) {
+      entries.push({ name: "statement_timeout", value: String(request.options.statementTimeoutMs) });
+    }
+    if (request.options?.lockTimeoutMs !== undefined) {
+      entries.push({ name: "lock_timeout", value: String(request.options.lockTimeoutMs) });
+    }
+    return entries;
+  };
 
-  /** Apply the per-execution budgets inside a transaction (SET LOCAL's function form). */
+  /** Apply the asked-for budgets inside a transaction (SET LOCAL's function form). */
   const applyBudgets = async (client: PoolClientFace, request: ExecuteRequest): Promise<void> => {
-    const budgets = budgetsOf(request);
-    await client.query({
-      text: "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)",
-      values: [budgets.statement, budgets.lock],
-    });
+    const entries = budgetEntries(request);
+    if (entries.length === 0) return;
+    const parts = entries.map((entry, index) => `set_config('${entry.name}', $${String(index + 1)}, true)`);
+    await client.query({ text: `SELECT ${parts.join(", ")}`, values: entries.map(entry => entry.value) });
   };
 
   /** Read one SHOW result's single cell (array row mode). */
@@ -605,35 +615,30 @@ export function createExecutionService(options: {
   };
 
   /**
-   * Apply budgets at session scope for the simple fallback.
+   * Apply asked-for budgets at session scope for the simple fallback.
    *
    * The simple-protocol fallback runs outside any transaction (a multi-statement
    * simple query is its own implicit transaction), so `SET LOCAL` has nothing to
-   * attach to. Without a session-scoped budget the retry would run unbounded —
-   * exactly the long, lock-waiting statement the budget exists to cap. The
-   * previous values are read first so the reader's own `SET statement_timeout`
-   * (if any) survives the detour.
+   * attach to. Only an explicitly requested budget moves to session scope here;
+   * with none, the session's own value already governs and the fallback must
+   * not read or write it. The previous values are captured for the ones that do
+   * move, so the reader's own value survives the detour.
    */
   const applySessionBudgets = async (client: PoolClientFace, request: ExecuteRequest): Promise<() => Promise<void>> => {
-    const previous = {
-      statement: firstCell(await client.query({ text: "SHOW statement_timeout", rowMode: "array" })),
-      lock: firstCell(await client.query({ text: "SHOW lock_timeout", rowMode: "array" })),
-    };
-    const budgets = budgetsOf(request);
-    await client.query({
-      text: "SELECT set_config('statement_timeout', $1, false), set_config('lock_timeout', $2, false)",
-      values: [budgets.statement, budgets.lock],
-    });
+    const entries = budgetEntries(request);
+    if (entries.length === 0) return async () => undefined;
+    const previous = new Map<string, string | undefined>();
+    for (const entry of entries) {
+      previous.set(entry.name, firstCell(await client.query({ text: `SHOW ${entry.name}`, rowMode: "array" })));
+    }
+    const parts = entries.map((entry, index) => `set_config('${entry.name}', $${String(index + 1)}, false)`);
+    await client.query({ text: `SELECT ${parts.join(", ")}`, values: entries.map(entry => entry.value) });
     return async () => {
-      const restore = async (name: string, value: string | undefined): Promise<void> => {
-        if (value === undefined) {
-          await client.query(`RESET ${name}`);
-          return;
-        }
-        await client.query({ text: `SELECT set_config('${name}', $1, false)`, values: [value] });
-      };
-      await restore("statement_timeout", previous.statement).catch(() => undefined);
-      await restore("lock_timeout", previous.lock).catch(() => undefined);
+      for (const entry of entries) {
+        const value = previous.get(entry.name);
+        if (value === undefined) continue;
+        await client.query({ text: `SELECT set_config('${entry.name}', $1, false)`, values: [value] }).catch(() => undefined);
+      }
     };
   };
 

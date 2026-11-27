@@ -1338,9 +1338,18 @@ function createPoolRegistry(options = {}) {
     pool.on("error", () => void 0);
     return { fingerprint: poolFingerprint(lease.target, lease.readOnly), pool };
   };
-  const applyGuard = async (client, lease) => {
-    if (!lease.readOnly) return;
-    await client.query("SET default_transaction_read_only = on");
+  const prepareConnection = async (client, lease) => {
+    const statements = [
+      // `RESET ALL` covers the run-time parameters (`search_path`, budgets,
+      // `TimeZone`), but the current role is not one of them: it has no
+      // `pg_settings` row and needs its own reset.
+      "RESET ROLE",
+      "RESET ALL",
+      `SET statement_timeout = ${String(DEFAULT_STATEMENT_TIMEOUT_MS)}`,
+      `SET lock_timeout = ${String(DEFAULT_LOCK_TIMEOUT_MS)}`
+    ];
+    if (lease.readOnly) statements.push("SET default_transaction_read_only = on");
+    await client.query(statements.join("; "));
   };
   return {
     async acquire(lease) {
@@ -1364,7 +1373,7 @@ function createPoolRegistry(options = {}) {
         throw new PoolError("pool-exhausted", message, { entryId: lease.entryId });
       }
       try {
-        await applyGuard(client, lease);
+        await prepareConnection(client, lease);
       } catch (error) {
         client.release(true);
         throw error;
@@ -1783,16 +1792,21 @@ function createExecutionService(options) {
     void client.query(cursor);
     return cursor;
   };
-  const budgetsOf = (request) => ({
-    statement: String(request.options?.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS),
-    lock: String(request.options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS)
-  });
+  const budgetEntries = (request) => {
+    const entries = [];
+    if (request.options?.statementTimeoutMs !== void 0) {
+      entries.push({ name: "statement_timeout", value: String(request.options.statementTimeoutMs) });
+    }
+    if (request.options?.lockTimeoutMs !== void 0) {
+      entries.push({ name: "lock_timeout", value: String(request.options.lockTimeoutMs) });
+    }
+    return entries;
+  };
   const applyBudgets = async (client, request) => {
-    const budgets = budgetsOf(request);
-    await client.query({
-      text: "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)",
-      values: [budgets.statement, budgets.lock]
-    });
+    const entries = budgetEntries(request);
+    if (entries.length === 0) return;
+    const parts = entries.map((entry, index) => `set_config('${entry.name}', $${String(index + 1)}, true)`);
+    await client.query({ text: `SELECT ${parts.join(", ")}`, values: entries.map((entry) => entry.value) });
   };
   const firstCell = (result) => {
     const rows = result.rows;
@@ -1801,25 +1815,20 @@ function createExecutionService(options) {
     return Array.isArray(row) && typeof row[0] === "string" ? row[0] : void 0;
   };
   const applySessionBudgets = async (client, request) => {
-    const previous = {
-      statement: firstCell(await client.query({ text: "SHOW statement_timeout", rowMode: "array" })),
-      lock: firstCell(await client.query({ text: "SHOW lock_timeout", rowMode: "array" }))
-    };
-    const budgets = budgetsOf(request);
-    await client.query({
-      text: "SELECT set_config('statement_timeout', $1, false), set_config('lock_timeout', $2, false)",
-      values: [budgets.statement, budgets.lock]
-    });
+    const entries = budgetEntries(request);
+    if (entries.length === 0) return async () => void 0;
+    const previous = /* @__PURE__ */ new Map();
+    for (const entry of entries) {
+      previous.set(entry.name, firstCell(await client.query({ text: `SHOW ${entry.name}`, rowMode: "array" })));
+    }
+    const parts = entries.map((entry, index) => `set_config('${entry.name}', $${String(index + 1)}, false)`);
+    await client.query({ text: `SELECT ${parts.join(", ")}`, values: entries.map((entry) => entry.value) });
     return async () => {
-      const restore = async (name2, value) => {
-        if (value === void 0) {
-          await client.query(`RESET ${name2}`);
-          return;
-        }
-        await client.query({ text: `SELECT set_config('${name2}', $1, false)`, values: [value] });
-      };
-      await restore("statement_timeout", previous.statement).catch(() => void 0);
-      await restore("lock_timeout", previous.lock).catch(() => void 0);
+      for (const entry of entries) {
+        const value = previous.get(entry.name);
+        if (value === void 0) continue;
+        await client.query({ text: `SELECT set_config('${entry.name}', $1, false)`, values: [value] }).catch(() => void 0);
+      }
     };
   };
   const applyUserBudgets = async (client, request) => {
@@ -3450,20 +3459,29 @@ function createSessionService(deps) {
     }
     return gucs;
   };
+  const resetRoleIfNeeded = async (record, defaults) => {
+    if (record.appliedGucs.role === void 0 || defaults.role !== void 0) return void 0;
+    try {
+      await record.client.query("RESET ROLE");
+      return void 0;
+    } catch (error) {
+      return {
+        name: "role",
+        ...sqlStateOf4(error) === void 0 ? {} : { sqlState: sqlStateOf4(error) },
+        message: messageOf2(error)
+      };
+    }
+  };
   const applyTo = async (record, defaults) => {
-    if (Object.keys(defaults).length === 0) {
-      record.appliedGucs = {};
-      record.degraded = void 0;
-      return { ok: true };
-    }
-    const outcome = await applySessionDefaults(record.client, defaults);
+    const outcome = Object.keys(defaults).length === 0 ? { applied: {} } : await applySessionDefaults(record.client, defaults);
+    const failedGuc = outcome.failedGuc ?? await resetRoleIfNeeded(record, defaults);
     record.appliedGucs = outcome.applied;
-    if (outcome.failedGuc === void 0) {
+    if (failedGuc === void 0) {
       record.degraded = void 0;
       return { ok: true };
     }
-    record.degraded = { failedGuc: outcome.failedGuc };
-    return { ok: false, failedGuc: outcome.failedGuc };
+    record.degraded = { failedGuc };
+    return { ok: false, failedGuc };
   };
   const openFor = async (lease, dshSessionId) => {
     const existing = sessions.find(lease.entryId, dshSessionId);

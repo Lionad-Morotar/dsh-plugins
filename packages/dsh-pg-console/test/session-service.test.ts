@@ -61,6 +61,10 @@ function makeClient(options: { readonly failRole?: Error; readonly pid?: number 
           values.role = config.slice("SET ROLE ".length).replace(/^"|"$/gu, "");
           return { command: "SET", rowCount: null, rows: [], fields: [] };
         }
+        if (config === "RESET ROLE") {
+          values.role = "none";
+          return { command: "RESET", rowCount: null, rows: [], fields: [] };
+        }
         if (config === "ROLLBACK") {
           client._txStatus = "I";
           return { command: "ROLLBACK", rowCount: null, rows: [], fields: [] };
@@ -268,6 +272,20 @@ describe("saving defaults", () => {
     expect(await h.store.loadSessionConfig(entry.id)).toBeUndefined();
     const status = await h.service.get(opened.sqlSessionId);
     expect(status.ok && status.gucs.search_path).toBe("legacy_path");
+  });
+
+  it("resets a gateway-applied role when the map no longer names one", async () => {
+    const h = harness();
+    const opened = await h.service.open({ entryId: entry.id, sessionId: "chat-1" });
+    if (!opened.ok) throw new Error("open refused");
+    await h.service.saveConfig(entry.id, { role: "sandbox_role" });
+    expect(h.clients[0]?.values.role).toBe("sandbox_role");
+
+    await h.service.saveConfig(entry.id, {});
+    expect(h.clients[0]?.values.role).toBe("none");
+    expect(h.clients[0]?.sent.map(query => query.sql)).toContain("RESET ROLE");
+    const status = await h.service.get(opened.sqlSessionId);
+    expect(status.ok && status.gucs.role).toBe("none");
   });
 
   it("leaves a busy or in-transaction session alone and says so", async () => {

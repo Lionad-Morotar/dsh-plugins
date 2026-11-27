@@ -77,6 +77,13 @@ create sequence sandbox_seq as bigint start with 5 increment by 2;
 
 create type sandbox_mood as enum ('calm', 'busy');
 create type sandbox_pair as (x integer, y integer);
+
+-- The session-default suite needs a second schema for the two search_path
+-- values and a role that the login role is a member of (the sandbox user is
+-- the cluster superuser, so pg_has_role answers true for any existing role).
+create schema drizzle;
+create table drizzle.marker (id integer primary key);
+create role sandbox_role;
 `;
 
 function docker(args, options = {}) {
