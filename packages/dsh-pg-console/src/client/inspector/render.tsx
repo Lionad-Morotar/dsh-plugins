@@ -107,6 +107,13 @@ export function scalarText(item: ScalarItem): string {
       return `'${quote(String(item.value))}'`;
     case "temporal":
       return temporalText(item.value);
+    case "truncated": {
+      const truncation = item.truncation;
+      if (truncation === undefined) return String(item.value);
+      // The head is a literal prefix of the original display text. Text is
+      // quoted like every other string; a byte or jsonb head is shown raw.
+      return truncation.kind === "text" ? `'${truncation.head}…'` : `${truncation.head}…`;
+    }
     case "numeric":
     case "number":
     case "vector":
@@ -134,6 +141,20 @@ function rowBody(item: Item, expanded: boolean, t: Translate) {
     return collapsedBody(item, t);
   }
   if (item.type === ItemType.Other) return <span className="pgc-bracket">{item.text}</span>;
+  if (item.valueKind === "truncated" && item.truncation !== undefined) {
+    return (
+      <>
+        <span className="pgc-trunc-badge">
+          {item.truncation.kind === "text"
+            ? t("pg-console.truncatedChars", { full: item.truncation.full })
+            : t("pg-console.truncatedBytes", { full: item.truncation.full })}
+        </span>
+        <span className="pgc-scalar pgc-scalar-truncated" data-pgc-truncated-cell="">
+          {scalarText(item)}
+        </span>
+      </>
+    );
+  }
   return <span className={`pgc-scalar pgc-scalar-${item.valueKind}`}>{scalarText(item)}</span>;
 }
 

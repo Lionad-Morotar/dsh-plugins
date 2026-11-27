@@ -38,6 +38,10 @@ function createHarness(): Harness {
     introspect: { schema, ddl },
     execute: async () => ({ ok: false, body: { ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } } }),
     cell: async () => ({ ok: false, body: { ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } } }),
+    fetch: async () => ({ ok: false, body: { ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } } }),
+    cancel: async () => ({ ok: true, accepted: false }),
+    release: async () => ({ ok: true, alreadyReleased: true }),
+    executionExists: () => false,
     envCandidates: async () => [],
     resolveEnv: async () => {
       throw new Error("not used");

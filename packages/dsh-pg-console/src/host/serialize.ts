@@ -13,11 +13,19 @@
  *   printed it, because re-reading it as a local Date would shift it by the
  *   host's offset.
  *
+ * A value too large for the inline wire becomes a `$trunc` envelope (ticket 11,
+ * the 07 prototype's shape): the cell shows a head and the true size, and the
+ * full value stays on the host for `POST cell`. Text is measured in characters,
+ * everything else in UTF-8 bytes — the 07 corpus has both a 100 K-character text
+ * cell and a 2.4 MB jsonb cell, and the two truncations are honestly different.
+ *
  * The three OIDs that need the raw text are intercepted per connection rather
  * than through `pg.types.setTypeParser`, which is process-global: a second
  * plugin using pg in the same host process must not inherit this package's
  * parsing choices.
  */
+import type { CellTruncation } from "../shared.ts";
+import { TRUNC_HEAD_CHARS } from "../shared.ts";
 
 /** OID of `timestamp with time zone`. */
 const TIMESTAMPTZ_OID = 1184;
@@ -147,6 +155,83 @@ export function serializeCell(value: unknown, typeName: string): unknown {
   // bytea keeps the server's `\x…` spelling; timestamp keeps its local wall
   // clock; bigint/numeric keep every digit as text.
   return value;
+}
+
+/** A full value that did not fit inline, with what `POST cell` needs to serve it. */
+export interface TruncatedCell {
+  /** What the wire carries in place of the value. */
+  readonly wire: { readonly $trunc: CellTruncation };
+  /** The full value, kept on the host for `POST cell`. */
+  readonly full: unknown;
+  /** Bytes the full value costs while retained (not the display size). */
+  readonly retainBytes: number;
+}
+
+/** UTF-8 byte length without allocating a Buffer for small strings. */
+function utf8Bytes(text: string): number {
+  return Buffer.byteLength(text, "utf8");
+}
+
+/**
+ * Truncate one cell that is too large for the inline wire.
+ *
+ * Text keeps a character count (`full`) because that is the unit the reader
+ * typed; jsonb and bytea keep a byte count because their text spelling is not
+ * what the reader sees. `head` is a literal prefix of the display text, so a
+ * client can show it without inventing anything.
+ * @param value - the serialised cell value.
+ * @param typeName - the column's wire type name.
+ * @param limitBytes - largest value that stays inline.
+ * @param headChars - how many characters of the display text the preview keeps.
+ * @returns the truncation, or undefined when the value fits.
+ */
+export function truncateCell(value: unknown, typeName: string, limitBytes: number, headChars = TRUNC_HEAD_CHARS): TruncatedCell | undefined {
+  if (limitBytes <= 0) return undefined;
+  const head = (text: string): string => (text.length > headChars ? text.slice(0, headChars) : text);
+  if (typeof value === "string") {
+    const base = bareTypeName(typeName);
+    if (base === "bytea" && value.startsWith("\\x")) {
+      // The server's hex spelling costs two characters per byte; the reported
+      // size is the decoded byte count, the retained size is the hex string
+      // the host would keep.
+      const bytes = Math.max(0, (value.length - 2) / 2);
+      if (bytes <= limitBytes) return undefined;
+      const truncation: CellTruncation = { kind: "bytes", full: bytes, head: head(value) };
+      return { wire: { $trunc: truncation }, full: value, retainBytes: value.length };
+    }
+    const bytes = utf8Bytes(value);
+    if (bytes <= limitBytes) return undefined;
+    const truncation: CellTruncation = { kind: "text", full: value.length, head: head(value) };
+    return { wire: { $trunc: truncation }, full: value, retainBytes: bytes };
+  }
+  if (value === null || typeof value !== "object") return undefined;
+  let text: string;
+  try {
+    text = JSON.stringify(value);
+  } catch {
+    // A value JSON cannot represent (a cyclic object cannot come out of the
+    // driver, but a future parser might) is left alone rather than guessed at.
+    return undefined;
+  }
+  if (typeof text !== "string") return undefined;
+  const bytes = utf8Bytes(text);
+  if (bytes <= limitBytes) return undefined;
+  const truncation: CellTruncation = { kind: "bytes", full: bytes, head: head(text) };
+  return { wire: { $trunc: truncation }, full: value, retainBytes: bytes };
+}
+
+/**
+ * The retention sink `toResultSet` reports truncated cells to.
+ *
+ * `truncatedCells` is mutable and counts every cell replaced by an envelope in
+ * this page; `retain` is called for each of them so the engine can decide
+ * whether the full value fits its retention budget.
+ */
+export interface TruncationSink {
+  readonly cellByteLimit: number;
+  readonly headChars?: number;
+  truncatedCells: number;
+  retain?: (row: number, column: number, value: unknown, retainBytes: number) => void;
 }
 
 /** The field facts one column descriptor needs, as the driver reports them. */

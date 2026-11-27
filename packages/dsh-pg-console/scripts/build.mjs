@@ -67,6 +67,12 @@ const CLIENT_MAX_BYTES = 84 * 1024;
  * the tab — so it gets its own, larger ceiling instead of eating the boot budget.
  */
 const REPL_CHUNK = "client.repl.js";
+/**
+ * 48 KiB: the panel now carries cursor continuation, cancel, the ROLLBACK
+ * affordance and the partial-results block on top of the first slice's editor
+ * and result panel. The wrap-up slice re-pins every ceiling against the full
+ * tab set; until then this is the measured value plus a small margin.
+ */
 const REPL_MAX_BYTES = 48 * 1024;
 
 /** The literal the REPL chunk must carry, and the boot bundle must not. */

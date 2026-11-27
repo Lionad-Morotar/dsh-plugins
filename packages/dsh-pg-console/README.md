@@ -8,12 +8,19 @@ CodeMirror 6 + `@codemirror/lang-sql`，补全直接吃 `GET schema?domain=compl
 `SQLNamespace`（网关已按 schema → table → columns 分组，客户端零映射），`$n` 位置参数由
 客户端扫描成输入框、经同一执行引擎发送。编辑器与 REPL 各自是懒分块，启动包不为它们付费。
 游标续取、取消、大 cell、SQL 会话面板与其余功能页由后续切片补上。
+当前是第五片（多语句 / 游标 / 取消 / 大 cell）：在前四片的标签页、网关探活、连接注册表、
+结构树与单语句 REPL 之上，执行记录长成一条有生命周期的东西——单语句的大结果由服务端游标
+分页并跨请求续取，多语句经 42601 回退 simple 且中途报错时前序结果照常返回，长查询可取消，
+超大的 cell 走 `$trunc` 信封并可按需取回全值，release 与空闲 TTL 按执行模式收口。
+SQL 会话面板、查询历史、数据网格与其余功能页由后续切片补上。
 
 ## 现在能看到什么
 
 - 会话顶栏多一个「PG 控制台」标签（`conversation.view`，order 150，排在工作台既有视图之后）。
 - 标签页内分「总览 / 结构 / REPL / 编辑器」四页。REPL 与编辑器面板本身是懒分块
   （`client.repl.js` / `client.editor.js`），第一次点开才取，启动包不为它们付费。
+- 标签页内分「概览 / 结构 / REPL」三页。REPL 面板本身是懒分块（`client.repl.js`），
+  第一次点开才取，启动包不为它付费。
 - 网关在线后是连接注册表：实例（host/port/用户/凭据来源）按条目（database）分组平铺，
   每条目带只读标记。
 - 新增/编辑实例支持两种凭据来源：直接存密码（编辑时留空即保持原密码），或只读引用
@@ -42,6 +49,14 @@ CodeMirror 6 + `@codemirror/lang-sql`，补全直接吃 `GET schema?domain=compl
     空值按空串发送；不提供显式 NULL 标记与命名参数（PostgreSQL 没有命名参数）。
   - ⌘/Ctrl+Enter 执行；结果与错误卡与 REPL 共用同一套渲染（`results.tsx`），
     语法错的行内 `^` 标记与光标落位一致。
+- REPL 的生命周期控件：
+  - 单语句结果超过一页时出现「加载更多」，按 `executionId` 续取下一页并追加到当前结果；
+    游标尽后按钮换成「已加载全部 N 行」。
+  - 执行期间「执行」旁出现「取消」，向网关发 `POST cancel`；结果落在 `canceled` 态。
+  - 多语句中途报错时，错误卡上方先列出失败前已完成语句的结果，并说明隐式事务已回滚。
+  - `transaction-aborted`（25P02）多一个「回滚事务」按钮，执行 `ROLLBACK` 后回到 idle。
+  - 超过 `cellByteLimit` 的 cell 显示「已截断，共 N 字符/字节」徽章与前缀预览，不把前缀
+    假装成完整值。
 - 宿主半完全缺席时仍是 `gateway-unavailable` 降级态：写明探测的端点、失败原因并提供重试。
 - 「结构」面板（视图内第二个标签）：
   - 连接条目选择器 + `scope` 切换（`public` / 全部 schema）+「刷新结构」。
@@ -67,16 +82,47 @@ CodeMirror 6 + `@codemirror/lang-sql`，补全直接吃 `GET schema?domain=compl
   网关不解析 SQL 数语句。回退发生在事务之外，`SET LOCAL` 的预算随 ROLLBACK 失效，因此回退前把
   执行/锁超时改设到会话级（先 `SHOW` 记原值，执行后复位）；simple 路径没有服务端行上限，
   多语句的大结果会整段进宿主内存后再按 `rowLimit` 截断（游标分页只覆盖 extended 单语句）。
+- 游标生命周期：首页没读完时执行记录留下 portal、连接与事务；`POST fetch {executionId}` 续读
+  下一页，游标尽则关 portal 并收口事务。`cursorIdleTtl`（60s）由惰性判据与一个 unref 定时器
+  共同收口，超时后 fetch 答 `cursor-released`。同一 SQL 会话上的新执行先收口旧游标，避免
+  网关自持事务被误判成读者事务；网关自持游标事务期间，响应里的 `session.transaction.status`
+  按读者视角报 `I`（`cursor.hasMore` 才是待续取的信号）。
+- `POST release {executionId}` 按执行模式分流：stateless（`data-read`）关游标、收口事务、把
+  连接还池；钉连接只关游标、收口网关自持事务、**不还连接**（会话关闭才还）；读者事务内的
+  portal 只关 portal，绝不 COMMIT/ROLLBACK 读者的事务。未知或已释放的 id 答
+  `{ok:true, alreadyReleased:true}`。
+- 事务控制语句（`BEGIN` / `START TRANSACTION` / `COMMIT` / `ROLLBACK` / `END` / `ABORT` /
+  `SAVEPOINT` / `RELEASE` 打头）在 idle 会话上不套网关自持事务：否则 `BEGIN` 会被网关的
+  `COMMIT` 一起收掉。这是保守的首关键字扫描，不是 SQL 解析；多语句的判定仍归服务器 Parse。
+- 取消：`POST cancel {executionId}` 用一条新 `pg.Connection` 发 CancelRequest（协议要求
+  取消请求不能走被取消的连接），成功才置执行记录的取消台账；随后到达的 57014 信封加性带
+  `canceled:true`，客户端按台账优先、消息文本兜底区分「用户取消」与「语句超时」。
+  `accepted:false` 表示没有在途执行，或驱动拿不到 backend key、请求根本没发出去。
+- per-execution 预算：`statementTimeoutMs`/`lockTimeoutMs` 在网关自持事务里用
+  `set_config(..., is_local=true)`（SET LOCAL 的函数形式），随 COMMIT 自动复位；在读者 T/E
+  事务里先 `SHOW` 原值、SET LOCAL 新值，游标关闭时再 SET LOCAL 回原值（事务若已中止则跳过，
+  那些值随事务一起消失）。事务块外不发 SET LOCAL（官方语义是告警且无效）。
 - 序列化：`bigint`/`numeric` 保持字符串，`timestamptz` 转 ISO 8601 UTC（保留微秒），
   `timestamp` 保留服务器原文，`bytea` 保留 `\x` hex，`vector` 文本解析为数字数组，
   `jsonb`/`json` 原样为对象。三个需要原文的 OID 用 per-client `types` 覆盖，
   不改宿主进程的全局 `pg.types`（同宿主其它插件不受影响）。
-- `POST cell {executionId,row,column}` 里 `row`/`column` 是 `rows` 数组下标，因此 JOIN 出来的
-  两个同名列各取各的。执行记录保留最近 32 条（更早的按最旧先逐），`POST cell` 对超出范围的
-  位置答 `execution-not-found`。
-- 本片未实现（后续切片）：`POST fetch` 续取与游标保留、`POST cancel`（其取消台账也是 57014
-  取消/超时二分的契约要求，当前按消息文本判别）、`POST release`、per-execution 超时的用户事务分支
-  （自持事务内已按 `SET LOCAL` 生效）、cell 级 `$trunc` 与 retention 预算。
+- 截断与 retention：超过 `cellByteLimit`（默认 64 KiB）的 cell 在 wire 上变成
+  `{$trunc:{kind:"text"|"bytes", full, head}}`：text 按字符计 `full`、jsonb/bytea 按字节计，
+  head 是原显示文本的前 2000 字符。全值只为被截断的 cell 保留在宿主侧，单次执行累计 8 MiB，
+  超出预算的位置答 `cell-not-retained{reason:"beyond-retention-budget"}`；已释放的执行答
+  `cell-not-retained{reason:"execution-released"}`。
+- `POST cell {executionId,row,column,result?}` 里 `row`/`column` 是 `rows` 数组下标，因此 JOIN
+  出来的两个同名列各取各的；`result` 加性指向多语句的第 N 个结果集（默认 0）。执行记录保留
+  最近 32 条（更早的按最旧先逐，带游标的会先收口），`POST cell` 对超出范围的位置答
+  `execution-not-found`。
+- 本片未实现（后续切片）：SQL 会话面板与 `sql-session/*` 端点（S6）、查询历史与编辑器（S7/S8）、
+  数据网格与写路径（S9/S10）、性能与 explain（S12）。数据网格之前的 fetch 页 cell 不留在网关，
+  只能从当前页重新读取。
+- S6 前置：关闭单个 SQL 会话前必须先经 `ExecutionService` 收口该会话的游标（`release` 或会话级
+  清理），再调 `SqlSessionRegistry.close`。当前 `close` 只做 ROLLBACK 并还池；若连接上仍挂着网关
+  自持的游标事务，ROLLBACK 会落在网关事务上并让后续 `fetch` 在已被别的会话取走的连接上执行。
+  今天不可达（`close` 仅由条目删除与全量关闭调用，二者先释放执行记录），关闭会话的入口出现时
+  必须带上这一步。
 
 ## 查询编辑器（第五片）
 
@@ -149,7 +195,7 @@ pnpm --filter dsh-pg-console preview    # 独立预览页（内存假网关）�
 ## 契约
 
 端点前缀 `/pg-console/api`，分派是 `handleRequest(deps, request)` 纯函数（可脱离 HTTP 测），
-注册适配器只读写 JSON。A/B 两组 11 个端点：
+注册适配器只读写 JSON。端点按组分派：
 
 | 端点 | 说明 |
 | --- | --- |
@@ -164,8 +210,17 @@ pnpm --filter dsh-pg-console preview    # 独立预览页（内存假网关）�
 | `GET databases` | 非模板库列表（维护库 postgres → template1 回落） |
 | `GET schema` | `?entryId=&domain=tree\|fk\|completion\|extensions&scope=public\|all&knownVersion=`；四域形状见下 |
 | `GET ddl` | `?entryId=&kind=<11 kind>&schema=&name=&oid?=&args?=&table?=`；对象身份见下 |
+| `POST execute` | `{entryId,sessionId,executionId,sql,params?,source,sqlSessionId?,options?}`；成功 `{ok,executionId,results,cursor?,session?,notices?,durationMs}` |
+| `POST fetch` | `{executionId}` → `{ok,rows,columns?,hasMore,truncated?}`；没有打开的游标答 `cursor-released` |
+| `POST cell` | `{executionId,row,column,result?}` → 全值；截断超预算或已释放答 `cell-not-retained` |
+| `POST cancel` | `{executionId}` → `{ok,accepted}`；`accepted:false` 表示没有在途执行或请求没发出去 |
+| `POST release` | `{executionId}` → `{ok,alreadyReleased?}`；幂等 |
 
 另有客户端探活用的 `GET health`。
+
+执行失败的信封仍是 `ok:false`，但加性带 `executionId` / `results`（多语句失败前已完成的结果）/
+`session` / `notices` / `durationMs`；客户端据此同时渲染错误与读者已经看到的结果。57014 的
+`canceled` 是 `PgErrorWire` 的加性字段（台账优先于消息文本）。
 
 - 状态语义：200 带 `{ok:true,...}` 或域错误 `{ok:false,error:{kind:"pg"|"gateway",...}}`；
   400/404/405/413 带 `{error:{kind:"protocol",message}}`。客户端按状态区分协议错，按信封区分域错。
@@ -223,10 +278,14 @@ entry × domain × scope 上次返回过同一版本时，答 `{ok,version,scope
 ### 沙箱测试
 
 需要 DDL 的验收（物化视图、procedure、trigger、跨表同名约束/触发器、函数重载、
-`CREATE TABLE` 后的指纹刷新）跑一次性容器：
+`CREATE TABLE` 后的指纹刷新）与执行链的真链路验收（游标 5000 行续取、release 后 backendPid
+不变、多语句隐式回滚、T/E 态 25P02 与显式 ROLLBACK、statement_timeout 复位、CancelRequest、
+200 KB cell 截断与全值取回）跑一次性容器：
 
 ```sh
 pnpm --filter dsh-pg-console run test:sandbox
+# 或指定标签，便于并行批次分辨容器：
+pnpm --filter dsh-pg-console exec node scripts/sandbox.mjs s5
 ```
 
 `scripts/sandbox.mjs` 起 `pgvector/pgvector:pg16`（随机宿主端口、标签

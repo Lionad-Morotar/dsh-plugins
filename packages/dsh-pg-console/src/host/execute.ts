@@ -1,5 +1,6 @@
 /**
- * The execution engine: one `POST execute`, one `POST cell`.
+ * The execution engine: one `POST execute`, one retained execution, one
+ * server-side cursor, one cancel ledger.
  *
  * Protocol selection is ticket 03's R1 choice, implemented literally:
  *
@@ -17,32 +18,58 @@
  * The transaction discipline around the cursor is what keeps the fallback
  * honest. A named portal lives until its transaction ends, so a cursor needs a
  * transaction to survive between two reads; in an idle session the gateway
- * opens and closes its own (`gatewayOwned`). That means a Parse failure inside
- * it has already aborted *that* transaction, and the gateway must roll its own
- * transaction back before the simple retry — rolling back a transaction the
- * gateway opened is bookkeeping, whereas rolling back the reader's would throw
- * away their work. In an open user transaction (T/E) there is no fallback at
- * all: the Parse failure already aborted the user's transaction, so the answer
- * is the 25P02 envelope and the reader decides what happens next.
+ * opens and closes its own (`gatewayTransaction`). That means a Parse failure
+ * inside it has already aborted *that* transaction, and the gateway must roll
+ * its own transaction back before the simple retry — rolling back a transaction
+ * the gateway opened is bookkeeping, whereas rolling back the reader's would
+ * throw away their work. In an open user transaction (T/E) there is no fallback
+ * at all: the Parse failure already aborted the user's transaction, so the
+ * answer is the 25P02 envelope and the reader decides what happens next.
+ *
+ * A cursor outlives its request, so the gateway keeps the portal, the client
+ * and the transaction in the execution record. `POST fetch` reads the next
+ * page, `POST release` closes the portal and settles the transaction, the idle
+ * TTL does the same when nobody asks, and a new execution on the same SQL
+ * session settles the old cursor first. A stateless (data-read) cursor owns its
+ * pooled connection until it is done; a pinned cursor never returns the
+ * session's connection.
  */
 import type {
+  CancelRequest,
+  CancelResponse,
   CellRequest,
   CellResponse,
   ColumnDescriptor,
+  CursorPageRequest,
+  CursorPageResponse,
   DomainErrorResponse,
+  ExecuteFailure,
   ExecuteRequest,
   ExecuteResponse,
+  ExecutionSource,
   GatewayErrorWire,
   NoticeWire,
   PgErrorWire,
+  ReleaseRequest,
+  ReleaseResponse,
   ResultSet,
   Row,
+  SqlSessionWire,
   TransactionStatus,
 } from "../shared.ts";
-import { DEFAULT_LOCK_TIMEOUT_MS, DEFAULT_ROW_LIMIT, DEFAULT_STATEMENT_TIMEOUT_MS, RETAINED_EXECUTIONS } from "../shared.ts";
+import {
+  DEFAULT_CELL_BYTE_LIMIT,
+  DEFAULT_CURSOR_IDLE_TTL_MS,
+  DEFAULT_LOCK_TIMEOUT_MS,
+  DEFAULT_RETENTION_BYTE_LIMIT,
+  DEFAULT_ROW_LIMIT,
+  DEFAULT_STATEMENT_TIMEOUT_MS,
+  RETAINED_EXECUTIONS,
+  RETAINED_RELEASED_IDS,
+} from "../shared.ts";
 import type { PoolClientFace, PoolLease, PoolRegistry } from "./pool.ts";
 import { PoolError } from "./pool.ts";
-import { createTypeNames, serializeCell, typeNameOf, type FieldFace } from "./serialize.ts";
+import { createTypeNames, serializeCell, truncateCell, typeNameOf, type FieldFace, type TruncationSink } from "./serialize.ts";
 import type { SqlSessionRecord, SqlSessionRegistry } from "./session.ts";
 
 /** The driver result fields this engine reads. */
@@ -68,6 +95,18 @@ export interface CursorConstructorFace {
 /** Loader seam for pg-cursor, injectable so tests drive the protocol without it. */
 export type CursorLoader = () => Promise<CursorConstructorFace | undefined>;
 
+/** The query object one simple-protocol run is driven through (pg.Query). */
+export interface SimpleQueryFace {
+  on(event: "error", listener: (error: Error) => void): unknown;
+  on(event: "end", listener: (results: unknown) => void): unknown;
+  readonly _results?: unknown;
+}
+
+/** The constructor of {@link SimpleQueryFace} (pg.Query). */
+export interface SimpleQueryConstructorFace {
+  new (config: { readonly text: string; readonly rowMode?: string }): SimpleQueryFace;
+}
+
 /** What the engine needs from the registry and driver seams. */
 export interface ExecutionDeps {
   /** Resolve an entry by id (undefined when it was deleted). */
@@ -78,30 +117,159 @@ export interface ExecutionDeps {
   readonly cursorLoader?: CursorLoader;
   /** Clock and id generator, injectable for tests. */
   readonly now?: () => number;
+  /** How long an idle cursor holds its portal; defaults to ticket 08's 60s. */
+  readonly cursorIdleTtlMs?: number;
+  /** How many bytes of truncated-cell full values one execution may retain. */
+  readonly retentionByteLimit?: number;
+  /** Largest cell that stays inline on the wire. */
+  readonly cellByteLimit?: number;
 }
 
 /** One successful or refused service answer. */
 export type ServiceAnswer<Body> = { readonly ok: true; readonly body: Body } | { readonly ok: false; readonly body: DomainErrorResponse };
 
+/**
+ * One execute answer.
+ *
+ * The failure variant is wider than the plain domain envelope: a simple
+ * multi-statement run that stopped mid-batch still carries the results of the
+ * statements that completed (ticket 11's "前序结果照常返回").
+ */
+export type ExecuteAnswer =
+  | { readonly ok: true; readonly body: ExecuteResponse }
+  | { readonly ok: false; readonly body: ExecuteFailure | DomainErrorResponse };
+
 /** What the routes need from the engine. */
 export interface ExecutionService {
-  execute(request: ExecuteRequest): Promise<ServiceAnswer<ExecuteResponse>>;
+  execute(request: ExecuteRequest): Promise<ExecuteAnswer>;
+  /** Read the next page of one retained server-side cursor. */
+  fetch(request: CursorPageRequest): Promise<ServiceAnswer<CursorPageResponse>>;
   cell(request: CellRequest): Promise<ServiceAnswer<CellResponse>>;
+  /** Ask the server to cancel one running execution; best effort. */
+  cancel(request: CancelRequest): Promise<CancelResponse>;
+  /** Drop one execution's cursor and retained values; idempotent. */
+  release(request: ReleaseRequest): Promise<ReleaseResponse>;
+  /** Whether this id is currently registered (running or retained). */
+  executionExists(executionId: string): boolean;
   /** Release everything pinned to one entry (entry/instance delete cascade). */
   releaseEntry(entryId: string): Promise<{ readonly executions: number; readonly sqlSessions: number }>;
   close(): Promise<void>;
 }
 
-/** One retained execution: the rows POST cell reads from. */
+/** Who opened the transaction a cursor's portal lives in. */
+type CursorOwnership = "gateway" | "user";
+
+/** One portal that outlives the request that opened it. */
+interface CursorRecord {
+  readonly handle: CursorFace;
+  readonly client: PoolClientFace;
+  readonly lease: PoolLease;
+  readonly session: SqlSessionRecord | undefined;
+  readonly ownership: CursorOwnership;
+  readonly stateless: boolean;
+  readonly rowLimit: number;
+  /** The cell size the execution asked for, so every page truncates alike. */
+  readonly cellByteLimit: number;
+  readonly columns: readonly ColumnDescriptor[];
+  /** Restores a per-execution budget in the reader's own transaction. */
+  readonly restoreBudgets: (() => Promise<void>) | undefined;
+  lastReadAt: number;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+/** One execution, from registration to release. */
 interface ExecutionRecord {
   readonly executionId: string;
   readonly entryId: string;
-  readonly results: readonly ResultSet[];
+  readonly lease: PoolLease;
+  readonly source: ExecutionSource;
+  state: "running" | "retained" | "released";
+  cancelRequested: boolean;
+  releaseRequested: boolean;
+  results: readonly ResultSet[];
+  /** Full values of truncated cells, keyed `result:row:column`. */
+  readonly fullCells: Map<string, unknown>;
+  retainedBytes: number;
+  cursor: CursorRecord | undefined;
+  client: PoolClientFace | undefined;
+  session: SqlSessionRecord | undefined;
+  /** Serialises fetch/expiry/release against one another. */
+  lock: Promise<void>;
   readonly createdAt: number;
+  lastUsedAt: number;
+}
+
+/** What one protocol branch produced. */
+interface RunOutcome {
+  readonly results: ResultSet[];
+  readonly hasMore: boolean;
+  /** Set when the simple fallback stopped mid-batch; results stay populated. */
+  readonly failure?: unknown;
+  /** The portal to retain when `hasMore` is true. */
+  readonly cursor?: Omit<CursorRecord, "lastReadAt" | "timer">;
 }
 
 /** How long the cursor close may block before the engine gives up on it. */
 const CURSOR_CLOSE_TIMEOUT_MS = 250;
+
+/**
+ * Leading transaction-control keywords.
+ *
+ * A conservative text scan, not SQL parsing: it answers "may this statement
+ * open or end a transaction?" only for the first keyword, which is the one
+ * shape a reader types to take control. It exists because the gateway wraps an
+ * idle-session execution in its own transaction for the cursor's portal; a
+ * reader's `BEGIN` executed inside that wrapper would be ended by the wrapper's
+ * own COMMIT. The gateway still never counts statements (ticket 11's rule):
+ * multi-statement detection remains the server's Parse.
+ */
+const TRANSACTION_CONTROL = /^(?:begin|start\s+transaction|commit|end|rollback|abort|savepoint|release)\b/iu;
+
+/**
+ * Drop leading SQL comments so the keyword scan sees the statement.
+ *
+ * Readers do write `-- open a transaction` above `BEGIN`, and the Parse
+ * pipeline treats comments as whitespace. Only leading comments matter here:
+ * a keyword inside a comment is not the statement's first word. Unterminated
+ * comments consume the rest of the text, which makes the scan answer false and
+ * leaves the statement on the ordinary (wrapped) path, where the server decides.
+ * Nested block comments are legal in PostgreSQL and are counted here too.
+ */
+function stripLeadingComments(sql: string): string {
+  let rest = sql.trimStart();
+  for (;;) {
+    if (rest.startsWith("--")) {
+      const newline = rest.indexOf("\n");
+      if (newline < 0) return "";
+      rest = rest.slice(newline + 1).trimStart();
+      continue;
+    }
+    if (rest.startsWith("/*")) {
+      let depth = 1;
+      let index = 2;
+      while (index < rest.length && depth > 0) {
+        if (rest.startsWith("/*", index)) {
+          depth += 1;
+          index += 2;
+        } else if (rest.startsWith("*/", index)) {
+          depth -= 1;
+          index += 2;
+        } else {
+          index += 1;
+        }
+      }
+      if (depth > 0) return "";
+      rest = rest.slice(index).trimStart();
+      continue;
+    }
+    return rest;
+  }
+}
+
+/** Whether the statement starts with a transaction-control keyword. */
+export function isTransactionControl(sql: string): boolean {
+  return TRANSACTION_CONTROL.test(stripLeadingComments(sql));
+}
 
 let cachedCursor: CursorConstructorFace | undefined | null = null;
 
@@ -222,11 +390,15 @@ function closeCursor(cursor: CursorFace): Promise<void> {
  *
  * Exported because it is the contract the tests pin: column descriptors in
  * result order, rows as positional arrays of the same length, and each cell
- * converted by its own column's type name.
+ * converted by its own column's type name. Oversized cells become `$trunc`
+ * envelopes and are reported to the sink so the caller can retain the full
+ * value for `POST cell`.
  * @param result - the driver result (fields, command, rowCount).
  * @param rows - the page of raw rows.
  * @param rowLimit - the page size the caller asked for.
  * @param forceTruncated - whether the caller already knows more rows exist.
+ * @param names - OID → type-name table.
+ * @param sink - truncation limit and the retention callback.
  * @returns the wire result set.
  */
 export function toResultSet(
@@ -235,6 +407,7 @@ export function toResultSet(
   rowLimit: number,
   forceTruncated: boolean,
   names: ReadonlyMap<number, string> = createTypeNames(),
+  sink?: TruncationSink,
 ): ResultSet {
   const fields = result.fields ?? [];
   const columns: readonly ColumnDescriptor[] = fields.map(field => {
@@ -248,17 +421,25 @@ export function toResultSet(
     return descriptor;
   });
   const page = rows.slice(0, rowLimit);
-  const truncated = forceTruncated || rows.length > page.length;
-  const wireRows: Row[] = page.map(row => {
+  const rowsCut = forceTruncated || rows.length > page.length;
+  const wireRows: Row[] = page.map((row, rowIndex) => {
     const values = Array.isArray(row) ? row : [row];
-    return values.map((value, index) => serializeCell(value, columns[index]?.typeName ?? ""));
+    return values.map((value, columnIndex) => {
+      const serialized = serializeCell(value, columns[columnIndex]?.typeName ?? "");
+      if (sink === undefined) return serialized;
+      const truncation = truncateCell(serialized, columns[columnIndex]?.typeName ?? "", sink.cellByteLimit, sink.headChars);
+      if (truncation === undefined) return serialized;
+      sink.truncatedCells += 1;
+      sink.retain?.(rowIndex, columnIndex, truncation.full, truncation.retainBytes);
+      return truncation.wire;
+    });
   });
   return {
     command: typeof result.command === "string" ? result.command : "",
     rowCount: typeof result.rowCount === "number" ? result.rowCount : null,
     rows: wireRows,
     columns,
-    ...(truncated ? { truncated: { rows: true, cells: 0 } } : {}),
+    ...(rowsCut || (sink?.truncatedCells ?? 0) > 0 ? { truncated: { rows: rowsCut, cells: sink?.truncatedCells ?? 0 } } : {}),
   };
 }
 
@@ -276,6 +457,27 @@ function collectNotices(client: PoolClientFace): { notices: NoticeWire[]; stop: 
   return { notices, stop: () => client.removeListener?.("notice", listener) };
 }
 
+/** Normalise a simple-protocol answer into a result array. */
+function resultList(raw: unknown): DriverResultFace[] {
+  if (raw === undefined || raw === null) return [];
+  return Array.isArray(raw) ? (raw as DriverResultFace[]) : [raw as DriverResultFace];
+}
+
+/** The Query constructor of a driver client, when the driver exposes one. */
+function queryConstructorOf(client: PoolClientFace): SimpleQueryConstructorFace | undefined {
+  const own = (client as { Query?: unknown }).Query;
+  if (typeof own === "function") return own as SimpleQueryConstructorFace;
+  const ctor = (client as { constructor?: { Query?: unknown } }).constructor;
+  const inherited = ctor?.Query;
+  return typeof inherited === "function" ? (inherited as SimpleQueryConstructorFace) : undefined;
+}
+
+/** Whether a cell value is a `$trunc` envelope (the host put the full value elsewhere). */
+export function isTruncationEnvelope(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  return typeof (value as Record<string, unknown>)["$trunc"] === "object" && (value as Record<string, unknown>)["$trunc"] !== null;
+}
+
 /**
  * Build the execution service.
  * @param options - pools, sessions, deps and seams.
@@ -289,14 +491,19 @@ export function createExecutionService(options: {
   const { pools, sessions, deps } = options;
   const now = deps.now ?? ((): number => Date.now());
   const cursorLoader = deps.cursorLoader ?? loadCursorModule;
-  const retained = new Map<string, ExecutionRecord>();
+  const cursorIdleTtlMs = deps.cursorIdleTtlMs ?? DEFAULT_CURSOR_IDLE_TTL_MS;
+  const retentionByteLimit = deps.retentionByteLimit ?? DEFAULT_RETENTION_BYTE_LIMIT;
+  const defaultCellByteLimit = deps.cellByteLimit ?? DEFAULT_CELL_BYTE_LIMIT;
+  const executions = new Map<string, ExecutionRecord>();
+  const releasedIds = new Set<string>();
+  const cursorIdsBySession = new Map<string, Set<string>>();
 
-  const retain = (record: ExecutionRecord): void => {
-    retained.set(record.executionId, record);
-    while (retained.size > RETAINED_EXECUTIONS) {
-      const oldest = retained.keys().next().value;
+  const rememberReleased = (executionId: string): void => {
+    releasedIds.add(executionId);
+    while (releasedIds.size > RETAINED_RELEASED_IDS) {
+      const oldest = releasedIds.values().next().value;
       if (oldest === undefined) break;
-      retained.delete(oldest);
+      releasedIds.delete(oldest);
     }
   };
 
@@ -308,41 +515,51 @@ export function createExecutionService(options: {
     return { entryId, target, readOnly: entry.readOnly };
   };
 
-  /** Run one statement on the extended protocol, one bounded page. */
-  const runExtended = async (
-    client: PoolClientFace,
-    sql: string,
-    params: readonly unknown[],
+  /**
+   * A truncation sink whose retention budget belongs to one execution.
+   *
+   * `retainValues` is false for cursor pages after the first: those rows are
+   * not kept on the gateway (D6), so `POST cell` cannot address them. Retaining
+   * them would key full values by a page-relative row index and silently
+   * overwrite the first page's value at the same index.
+   */
+  const sinkFor = (record: ExecutionRecord, resultIndex: number, cellByteLimit: number, retainValues = true): TruncationSink => ({
+    cellByteLimit,
+    truncatedCells: 0,
+    retain: (row, column, value, retainBytes) => {
+      if (!retainValues) return;
+      if (record.retainedBytes + retainBytes > retentionByteLimit) return;
+      record.fullCells.set(`${String(resultIndex)}:${String(row)}:${String(column)}`, value);
+      record.retainedBytes += retainBytes;
+    },
+  });
+
+  /** Read one page off a cursor and serialise it. */
+  const nextPage = async (
+    cursor: CursorFace,
     rowLimit: number,
-  ): Promise<{ result: DriverResultFace; rows: readonly unknown[]; hasMore: boolean }> => {
+    record: ExecutionRecord,
+    resultIndex: number,
+    cellByteLimit: number,
+    retainValues = true,
+  ): Promise<{ set: ResultSet; hasMore: boolean; truncatedCells: number }> => {
+    const page = await readPage(cursor, rowLimit);
+    const hasMore = cursor.state !== "done";
+    const sink = sinkFor(record, resultIndex, cellByteLimit, retainValues);
+    const set = toResultSet(page.result, page.rows, rowLimit, hasMore, pools.typeNames(), sink);
+    return { set, hasMore, truncatedCells: sink.truncatedCells };
+  };
+
+  /** Open a cursor and hand it to the client (which submits Parse/Bind/Describe). */
+  const openCursor = async (client: PoolClientFace, request: ExecuteRequest): Promise<CursorFace> => {
     const Cursor = await cursorLoader();
     if (Cursor === undefined) throw new PoolError("driver-unavailable", "pg-cursor could not be loaded on the host");
     // `rowMode: "array"` is load-bearing: the driver's default is a record keyed
     // by column name, which silently drops the first of two same-named columns
     // and makes the wire's positional rows impossible to build.
-    const cursor = new Cursor(sql, [...params], { rowMode: "array" });
-    // Handing the cursor to the client is what submits Parse/Bind/Describe.
+    const cursor = new Cursor(request.sql, [...(request.params ?? [])], { rowMode: "array" });
     void client.query(cursor);
-    const page = await readPage(cursor, rowLimit);
-    // PortalSuspended leaves the cursor idle with the portal open; CommandComplete
-    // closes it and marks the cursor done. `state` is pg-cursor's own vocabulary.
-    const hasMore = cursor.state !== "done";
-    await closeCursor(cursor);
-    return { result: page.result, rows: page.rows, hasMore };
-  };
-
-  /**
-   * Run SQL on the simple protocol; pg answers a result array for multiple
-   * statements.
-   *
-   * `rowMode: "array"` for the same reason as the cursor path. No `values` are
-   * passed, so the driver still takes the simple route (its preparation check
-   * is on values, not on row mode).
-   */
-  const runSimple = async (client: PoolClientFace, sql: string, rowLimit: number): Promise<ResultSet[]> => {
-    const raw = await client.query({ text: sql, rowMode: "array" });
-    const results = Array.isArray(raw) ? (raw as DriverResultFace[]) : [raw as DriverResultFace];
-    return results.map(result => toResultSet(result, result.rows ?? [], rowLimit, false, pools.typeNames()));
+    return cursor;
   };
 
   /** The budgets one execution asks for, with the pinned defaults applied. */
@@ -351,11 +568,9 @@ export function createExecutionService(options: {
     lock: String(request.options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS),
   });
 
-  /** Apply the per-execution budgets inside the gateway's own transaction. */
+  /** Apply the per-execution budgets inside a transaction (SET LOCAL's function form). */
   const applyBudgets = async (client: PoolClientFace, request: ExecuteRequest): Promise<void> => {
     const budgets = budgetsOf(request);
-    // set_config(name, value, is_local=true) is SET LOCAL's function form; it
-    // takes parameters, so a caller-supplied number never becomes SQL text.
     await client.query({
       text: "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)",
       values: [budgets.statement, budgets.lock],
@@ -371,7 +586,7 @@ export function createExecutionService(options: {
   };
 
   /**
-   * Apply budgets at session scope and hand back the restore.
+   * Apply budgets at session scope for the simple fallback.
    *
    * The simple-protocol fallback runs outside any transaction (a multi-statement
    * simple query is its own implicit transaction), so `SET LOCAL` has nothing to
@@ -379,9 +594,6 @@ export function createExecutionService(options: {
    * exactly the long, lock-waiting statement the budget exists to cap. The
    * previous values are read first so the reader's own `SET statement_timeout`
    * (if any) survives the detour.
-   * @param client - the pinned connection.
-   * @param request - the execution whose budgets apply.
-   * @returns the restore function, to be called in a `finally`.
    */
   const applySessionBudgets = async (client: PoolClientFace, request: ExecuteRequest): Promise<() => Promise<void>> => {
     const previous = {
@@ -394,8 +606,6 @@ export function createExecutionService(options: {
       values: [budgets.statement, budgets.lock],
     });
     return async () => {
-      // A missing previous value falls back to RESET, which restores the role
-      // or server default rather than inventing a number.
       const restore = async (name: string, value: string | undefined): Promise<void> => {
         if (value === undefined) {
           await client.query(`RESET ${name}`);
@@ -409,66 +619,200 @@ export function createExecutionService(options: {
   };
 
   /**
-   * Execute one statement inside a transaction the gateway owns.
+   * Apply per-execution budgets inside the reader's transaction and hand back
+   * the restore.
    *
-   * `BEGIN` before the cursor and `COMMIT` after it, because a named portal
-   * cannot outlive its transaction. A Parse refusal already aborted this
-   * transaction, so the fallback rolls it back first — the gateway's own
-   * bookkeeping, not the reader's work.
+   * The contract (R14) is SHOW the old values, SET LOCAL the new ones, run, then
+   * SET LOCAL the old ones. The restore is deferred while a cursor is open, so
+   * every page of the same execution keeps the same budget.
    */
-  const runOwned = async (
+  const applyUserBudgets = async (client: PoolClientFace, request: ExecuteRequest): Promise<(() => Promise<void>) | undefined> => {
+    const wantsStatement = request.options?.statementTimeoutMs !== undefined;
+    const wantsLock = request.options?.lockTimeoutMs !== undefined;
+    if (!wantsStatement && !wantsLock) return undefined;
+    const entries: Array<{ name: string; value: string | undefined; next: string }> = [];
+    if (wantsStatement) {
+      const value = firstCell(await client.query({ text: "SHOW statement_timeout", rowMode: "array" }));
+      entries.push({ name: "statement_timeout", value, next: String(request.options?.statementTimeoutMs) });
+    }
+    if (wantsLock) {
+      const value = firstCell(await client.query({ text: "SHOW lock_timeout", rowMode: "array" }));
+      entries.push({ name: "lock_timeout", value, next: String(request.options?.lockTimeoutMs) });
+    }
+    for (const entry of entries) {
+      await client.query({ text: `SELECT set_config('${entry.name}', $1, true)`, values: [entry.next] });
+    }
+    return async () => {
+      for (const entry of entries) {
+        if (entry.value === undefined) continue;
+        // A transaction that aborted while the statement ran cannot take the
+        // restore; its SET LOCAL values die with it, so skipping is correct.
+        await client.query({ text: `SELECT set_config('${entry.name}', $1, true)`, values: [entry.value] }).catch(() => undefined);
+      }
+    };
+  };
+
+  /** Run the simple protocol, keeping what completed before a mid-batch error. */
+  const runSimpleQuery = async (
+    client: PoolClientFace,
+    sql: string,
+  ): Promise<{ ok: boolean; results: DriverResultFace[]; partial: DriverResultFace[]; error?: unknown }> => {
+    const QueryClass = queryConstructorOf(client);
+    if (QueryClass === undefined) {
+      // Without the query class the driver answers only the success path; the
+      // gateway then reports the error without prior results rather than
+      // pretending they never existed.
+      try {
+        return { ok: true, results: resultList(await client.query({ text: sql, rowMode: "array" })), partial: [] };
+      } catch (error) {
+        return { ok: false, results: [], partial: [], error };
+      }
+    }
+    const query = new QueryClass({ text: sql, rowMode: "array" });
+    const finished = new Promise<unknown>((resolve, reject) => {
+      query.on("end", resolve);
+      query.on("error", reject);
+    });
+    // A Query object is handed to the client synchronously; the promise it
+    // returns on the string form does not exist here.
+    void client.query(query);
+    try {
+      const results = resultList(await finished);
+      return { ok: true, results, partial: [] };
+    } catch (error) {
+      // `_results` keeps every Result whose CommandComplete arrived. The failing
+      // statement's Result has no `command` yet, so it is filtered out — that is
+      // exactly "the statements before the failure".
+      const partial = resultList((query as { _results?: unknown })._results).filter(result => typeof result.command === "string");
+      return { ok: false, results: [], partial, error };
+    }
+  };
+
+  /** Serialise a simple-protocol result array, truncating oversized cells. */
+  const simpleResults = (
+    record: ExecutionRecord,
+    raw: readonly DriverResultFace[],
+    rowLimit: number,
+    cellByteLimit: number,
+  ): ResultSet[] => raw.map((result, index) => toResultSet(result, result.rows ?? [], rowLimit, false, pools.typeNames(), sinkFor(record, index, cellByteLimit)));
+
+  /** The cell byte limit one execution asked for. */
+  const cellLimitOf = (request: ExecuteRequest): number => request.options?.cellByteLimit ?? defaultCellByteLimit;
+
+  /**
+   * Re-run a statement on the simple protocol after Parse refused it.
+   *
+   * The retry runs outside a transaction, so the per-execution budget moves to
+   * session scope and is restored afterwards. In the gateway-owned path the
+   * ROLLBACK that preceded this call already cleared the SET LOCAL values; the
+   * restore below still puts the session back to the value it had.
+   */
+  const fallbackToSimple = async (
+    client: PoolClientFace,
+    request: ExecuteRequest,
+    record: ExecutionRecord,
+    rowLimit: number,
+    notices: NoticeWire[],
+  ): Promise<RunOutcome> => {
+    notices.push({ severity: "NOTICE", message: "the statement contains multiple commands; re-ran it on the simple protocol" });
+    const restore = await applySessionBudgets(client, request);
+    try {
+      const simple = await runSimpleQuery(client, request.sql);
+      if (simple.ok) return { results: simpleResults(record, simple.results, rowLimit, cellLimitOf(request)), hasMore: false };
+      return {
+        results: simpleResults(record, simple.partial, rowLimit, cellLimitOf(request)),
+        hasMore: false,
+        failure: simple.error,
+      };
+    } finally {
+      await restore();
+    }
+  };
+
+  /**
+   * Run in a transaction the gateway owns, opening a cursor and retaining it
+   * when the page did not finish.
+   */
+  const runGatewayOwned = async (
     client: PoolClientFace,
     request: ExecuteRequest,
     rowLimit: number,
+    record: ExecutionRecord,
+    session: SqlSessionRecord | undefined,
+    stateless: boolean,
     notices: NoticeWire[],
-  ): Promise<{ results: ResultSet[]; hasMore: boolean }> => {
+  ): Promise<RunOutcome> => {
+    if (session !== undefined) session.gatewayTransaction = true;
     await client.query("BEGIN");
+    let cursor: CursorFace | undefined;
     try {
       await applyBudgets(client, request);
-      const single = await runExtendedSingle(client, request, rowLimit);
-      // Close the gateway's own transaction before answering: leaving it open
-      // would make the *next* execution look like the reader had opened one,
-      // and the session would report T while nothing was pending.
+      cursor = await openCursor(client, request);
+      const page = await nextPage(cursor, rowLimit, record, 0, cellLimitOf(request));
+      if (page.hasMore) {
+        return {
+          results: [page.set],
+          hasMore: true,
+          cursor: {
+            handle: cursor,
+            client,
+            lease: record.lease,
+            session,
+            ownership: "gateway",
+            stateless,
+            rowLimit,
+            cellByteLimit: cellLimitOf(request),
+            columns: page.set.columns,
+            restoreBudgets: undefined,
+          },
+        };
+      }
+      await closeCursor(cursor);
       await client.query("COMMIT");
-      return { results: [single.result], hasMore: single.hasMore };
+      if (session !== undefined) session.gatewayTransaction = false;
+      return { results: [page.set], hasMore: false };
     } catch (error) {
-      const sqlState = sqlStateOf(error);
+      if (cursor !== undefined) await closeCursor(cursor);
       await client.query("ROLLBACK").catch(() => undefined);
-      if (sqlState === "42601" && request.params === undefined) {
-        notices.push({
-          severity: "NOTICE",
-          message: "the statement contains multiple commands; re-ran it on the simple protocol",
-        });
-        // The rollback that just ran cleared the SET LOCAL budgets with the
-        // transaction; the retry happens outside one, so the budget moves to
-        // session scope and is restored afterwards.
-        const restore = await applySessionBudgets(client, request);
-        try {
-          return { results: await runSimple(client, request.sql, rowLimit), hasMore: false };
-        } finally {
-          await restore();
-        }
+      if (session !== undefined) session.gatewayTransaction = false;
+      if (sqlStateOf(error) === "42601" && request.params === undefined) {
+        return await fallbackToSimple(client, request, record, rowLimit, notices);
       }
       throw error;
     }
   };
 
   /**
-   * One extended statement.
+   * Run one transaction-control statement on an idle session, without the
+   * gateway's own transaction.
    *
-   * This slice reports a truncated page but does not keep the portal: the
-   * cursor transaction is closed right here (the continuation fetch and the
-   * retention budget are the next slice's). Keeping a portal open past the
-   * request would leave the session inside a gateway-owned transaction the
-   * reader never asked for.
+   * `BEGIN` has to be the transaction; wrapping it would make the wrapper's
+   * COMMIT end it. A multi-statement batch that starts with BEGIN takes the
+   * same route: the extended Parse refuses it, and the simple retry runs outside
+   * the wrapper so the explicit BEGIN survives the batch.
    */
-  const runExtendedSingle = async (
+  const runIdleStatement = async (
     client: PoolClientFace,
     request: ExecuteRequest,
     rowLimit: number,
-  ): Promise<{ result: ResultSet; hasMore: boolean }> => {
-    const page = await runExtended(client, request.sql, request.params ?? [], rowLimit);
-    return { result: toResultSet(page.result, page.rows, rowLimit, page.hasMore, pools.typeNames()), hasMore: page.hasMore };
+    record: ExecutionRecord,
+    notices: NoticeWire[],
+  ): Promise<RunOutcome> => {
+    let cursor: CursorFace | undefined;
+    try {
+      cursor = await openCursor(client, request);
+      const page = await nextPage(cursor, rowLimit, record, 0, cellLimitOf(request));
+      // A portal cannot outlive the implicit transaction of an unwrapped
+      // execution, and transaction-control statements return no rows anyway.
+      await closeCursor(cursor);
+      return { results: [page.set], hasMore: false };
+    } catch (error) {
+      if (cursor !== undefined) await closeCursor(cursor);
+      if (sqlStateOf(error) === "42601" && request.params === undefined) {
+        return await fallbackToSimple(client, request, record, rowLimit, notices);
+      }
+      throw error;
+    }
   };
 
   /**
@@ -480,11 +824,36 @@ export function createExecutionService(options: {
     client: PoolClientFace,
     request: ExecuteRequest,
     rowLimit: number,
-  ): Promise<{ results: ResultSet[]; hasMore: boolean }> => {
+    record: ExecutionRecord,
+    session: SqlSessionRecord,
+  ): Promise<RunOutcome> => {
+    const restore = await applyUserBudgets(client, request);
+    let cursor: CursorFace | undefined;
     try {
-      const single = await runExtendedSingle(client, request, rowLimit);
-      return { results: [single.result], hasMore: single.hasMore };
+      cursor = await openCursor(client, request);
+      const page = await nextPage(cursor, rowLimit, record, 0, cellLimitOf(request));
+      if (page.hasMore) {
+        return {
+          results: [page.set],
+          hasMore: true,
+          cursor: {
+            handle: cursor,
+            client,
+            lease: record.lease,
+            session,
+            ownership: "user",
+            stateless: false,
+            rowLimit,
+            cellByteLimit: cellLimitOf(request),
+            columns: page.set.columns,
+            restoreBudgets: restore,
+          },
+        };
+      }
+      await closeCursor(cursor);
+      return { results: [page.set], hasMore: false };
     } catch (error) {
+      if (cursor !== undefined) await closeCursor(cursor);
       if (sqlStateOf(error) === "42601" && request.params === undefined) {
         // The Parse failure moved the user's transaction to E. Answering 25P02
         // (the state the server is now in) is the honest report; the reader
@@ -495,10 +864,232 @@ export function createExecutionService(options: {
         });
       }
       throw error;
+    } finally {
+      // A retained cursor keeps its budget until the portal closes; only an
+      // execution that finished with no portal restores immediately.
+      if (cursor === undefined || cursor.state === "done" || cursor.state === "error") await restore?.();
     }
   };
 
+  /** Add one retained cursor to the record and to its session's book. */
+  const retainCursor = (record: ExecutionRecord, cursor: CursorRecord): void => {
+    record.cursor = cursor;
+    record.client = undefined;
+    if (cursor.session !== undefined) {
+      const set = cursorIdsBySession.get(cursor.session.sqlSessionId) ?? new Set<string>();
+      set.add(record.executionId);
+      cursorIdsBySession.set(cursor.session.sqlSessionId, set);
+    }
+    scheduleExpiry(record);
+  };
+
+  /** Schedule the idle-TTL sweep for one cursor; unref'd so it never holds the process. */
+  const scheduleExpiry = (record: ExecutionRecord): void => {
+    const cursor = record.cursor;
+    if (cursor === undefined) return;
+    if (cursor.timer !== undefined) clearTimeout(cursor.timer);
+    const elapsed = now() - cursor.lastReadAt;
+    const wait = Math.max(0, cursorIdleTtlMs - elapsed);
+    const timer = setTimeout(() => {
+      void expireCursor(record);
+    }, wait);
+    timer.unref?.();
+    cursor.timer = timer;
+  };
+
+  /** Run `action` with exclusive access to one record's cursor. */
+  const runExclusive = async <T>(record: ExecutionRecord, action: () => Promise<T>): Promise<T> => {
+    const previous = record.lock;
+    let release!: () => void;
+    record.lock = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await action();
+    } finally {
+      release();
+    }
+  };
+
+  /**
+   * Settle a gateway-owned transaction, but never wait longer than the close
+   * budget.
+   *
+   * `closeCursor` is bounded because a portal close can hang. A COMMIT or
+   * ROLLBACK on a socket that already died hangs the same way: pg queues the
+   * query and never pulses it once the connection stopped reading. Without a
+   * deadline the record lock would stay held forever and every later fetch or
+   * release on that record would queue behind it.
+   * @returns true when the server answered; false on error or timeout.
+   */
+  const settleTransaction = async (client: PoolClientFace, sql: "COMMIT" | "ROLLBACK"): Promise<boolean> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<false>(resolve => {
+      timer = setTimeout(() => resolve(false), CURSOR_CLOSE_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    const settled = await Promise.race([client.query(sql).then(() => true).catch(() => false), deadline]);
+    if (timer !== undefined) clearTimeout(timer);
+    return settled;
+  };
+
+  /**
+   * Close one record's portal and settle its transaction. Assumes the record
+   * lock is held.
+   */
+  const disposeCursorLocked = async (record: ExecutionRecord, options: { readonly abort?: boolean; readonly keepResults?: boolean }): Promise<void> => {
+    const cursor = record.cursor;
+    if (cursor === undefined) return;
+    record.cursor = undefined;
+    if (cursor.timer !== undefined) clearTimeout(cursor.timer);
+    if (cursor.session !== undefined) {
+      const set = cursorIdsBySession.get(cursor.session.sqlSessionId);
+      set?.delete(record.executionId);
+      if (set !== undefined && set.size === 0) cursorIdsBySession.delete(cursor.session.sqlSessionId);
+    }
+    await closeCursor(cursor.handle);
+    if (cursor.stateless) {
+      const settled = await settleTransaction(cursor.client, options.abort === true ? "ROLLBACK" : "COMMIT");
+      // A connection that cannot finish its transaction must not go back to
+      // the pool believing it is clean.
+      cursor.client.release(!settled);
+    } else if (cursor.ownership === "gateway") {
+      await settleTransaction(cursor.client, options.abort === true ? "ROLLBACK" : "COMMIT");
+      if (cursor.session !== undefined) cursor.session.gatewayTransaction = false;
+    }
+    // A portal inside the reader's transaction only closes the portal; the
+    // transaction is theirs and no COMMIT/ROLLBACK is issued.
+    await cursor.restoreBudgets?.();
+    if (options.keepResults !== true) {
+      record.results = [];
+      record.fullCells.clear();
+      record.retainedBytes = 0;
+    }
+  };
+
+  /** Close one record's portal under its lock. */
+  const disposeCursor = async (record: ExecutionRecord, options: { readonly abort?: boolean; readonly keepResults?: boolean }): Promise<void> => {
+    await runExclusive(record, async () => disposeCursorLocked(record, options));
+  };
+
+  /**
+   * Reclaim idle stateless cursors of one entry so a new execution can get a
+   * connection.
+   *
+   * Stateless executions (`source: "data-read"`) keep their pool connection
+   * alive for the cursor until the reader fetches the rest or the idle TTL
+   * fires. Four of them fill a four-connection pool even though nobody is
+   * waiting on them; the gateway therefore drops the oldest ones when the pool
+   * refuses an acquire. Pinned sessions are not touched: their connection is
+   * the session.
+   */
+  const reclaimStatelessCursors = async (entryId: string): Promise<void> => {
+    const targets = [...executions.values()].filter(
+      record => record.state === "retained" && record.cursor?.stateless === true && record.lease.entryId === entryId,
+    );
+    for (const target of targets) await disposeCursor(target, { abort: true, keepResults: true });
+  };
+
+  /** Acquire a connection, reclaiming idle stateless cursors once on exhaustion. */
+  const acquireWithRecovery = async <T>(entryId: string, attempt: () => Promise<T>): Promise<T> => {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (error instanceof PoolError && error.code === "pool-exhausted") {
+        await reclaimStatelessCursors(entryId);
+        return await attempt();
+      }
+      throw error;
+    }
+  };
+
+  /** The idle-TTL sweep: close the portal only if it really stayed idle. */
+  const expireCursor = async (record: ExecutionRecord): Promise<void> => {
+    await runExclusive(record, async () => {
+      const cursor = record.cursor;
+      if (cursor === undefined) return;
+      if (now() - cursor.lastReadAt < cursorIdleTtlMs) {
+        scheduleExpiry(record);
+        return;
+      }
+      await disposeCursorLocked(record, { keepResults: true });
+    });
+  };
+
+  /** Settle every outstanding cursor on one SQL session (a new execution moves on). */
+  const closeCursorsForSession = async (sqlSessionId: string): Promise<void> => {
+    const ids = [...(cursorIdsBySession.get(sqlSessionId) ?? [])];
+    for (const id of ids) {
+      const record = executions.get(id);
+      if (record !== undefined) await disposeCursor(record, { keepResults: true });
+    }
+  };
+
+  /** Forget one record entirely; its id is remembered so `cell` can explain the loss. */
+  const forget = async (record: ExecutionRecord, options: { readonly abort?: boolean; readonly keepResults?: boolean }): Promise<void> => {
+    await disposeCursor(record, options);
+    if (record.state === "running") record.releaseRequested = true;
+    record.state = "released";
+    executions.delete(record.executionId);
+    rememberReleased(record.executionId);
+  };
+
+  /** Keep the retained set bounded; evicting closes any portal it still holds. */
+  const evictIfNeeded = async (): Promise<void> => {
+    while (executions.size > RETAINED_EXECUTIONS) {
+      const oldest = [...executions.values()].find(record => record.state !== "running");
+      if (oldest === undefined) return;
+      await forget(oldest, { abort: true });
+    }
+  };
+
+  /** Register one running execution so `cancel` can find it. */
+  const registerRunning = (request: ExecuteRequest, lease: PoolLease, client: PoolClientFace, session: SqlSessionRecord | undefined): ExecutionRecord => {
+    const record: ExecutionRecord = {
+      executionId: request.executionId,
+      entryId: request.entryId,
+      lease,
+      source: request.source,
+      state: "running",
+      cancelRequested: false,
+      releaseRequested: false,
+      results: [],
+      fullCells: new Map(),
+      retainedBytes: 0,
+      cursor: undefined,
+      client,
+      session,
+      lock: Promise.resolve(),
+      createdAt: now(),
+      lastUsedAt: now(),
+    };
+    executions.set(record.executionId, record);
+    return record;
+  };
+
+  /** The reader-facing transaction wire; a gateway-held cursor transaction reads as idle. */
+  const sessionWire = (session: SqlSessionRecord): SqlSessionWire => {
+    const actual = sessions.transactionStatus(session);
+    const status: TransactionStatus = actual === "T" && session.gatewayTransaction ? "I" : actual;
+    return { sqlSessionId: session.sqlSessionId, transaction: { status } };
+  };
+
+  /** Mark a 57014 as a reader cancel when the ledger says so. */
+  const markCanceled = (error: unknown, record: ExecutionRecord): DomainErrorResponse => {
+    const envelope = toDomainError(error);
+    if (record.cancelRequested && envelope.error.kind === "pg" && envelope.error.sqlState === "57014") {
+      return { ok: false, error: { ...envelope.error, canceled: true } };
+    }
+    return envelope;
+  };
+
   return {
+    executionExists(executionId) {
+      const record = executions.get(executionId);
+      return record !== undefined && record.state !== "released";
+    },
+
     async execute(request) {
       const lease = await leaseFor(request.entryId);
       if ("ok" in lease) return { ok: false, body: lease };
@@ -507,13 +1098,12 @@ export function createExecutionService(options: {
       const startedAt = now();
       let client: PoolClientFace;
       let sqlSession: SqlSessionRecord | undefined;
-      let statelessStatus: TransactionStatus = "I";
 
       if (request.source === "data-read") {
-        // Stateless: one connection out of the pool for this execution, returned
-        // afterwards. The read-only guard was applied on acquire.
+        // Stateless: one connection out of the pool for this execution. A
+        // cursor keeps it checked out until the portal finishes or is released.
         try {
-          client = await pools.acquire(lease);
+          client = await acquireWithRecovery(lease.entryId, () => pools.acquire(lease));
         } catch (error) {
           if (error instanceof PoolError) return { ok: false, body: gatewayError(error.code, error.message) };
           return { ok: false, body: toDomainError(error) };
@@ -527,77 +1117,209 @@ export function createExecutionService(options: {
           };
         }
         try {
-          sqlSession = explicit ?? (await sessions.ensure(lease, request.sessionId));
+          sqlSession = explicit ?? (await acquireWithRecovery(lease.entryId, () => sessions.ensure(lease, request.sessionId)));
         } catch (error) {
           if (error instanceof PoolError) return { ok: false, body: gatewayError(error.code, error.message) };
           return { ok: false, body: toDomainError(error) };
         }
+        // The reader moved on: a portal from a previous execution cannot keep
+        // the session inside the gateway's own transaction.
+        await closeCursorsForSession(sqlSession.sqlSessionId);
         sqlSession.lastUsedAt = now();
         client = sqlSession.client;
       }
 
+      // The route refuses a duplicate id with a protocol error; a direct caller
+      // may still reuse one, and the old record's portal must not be orphaned.
+      const previous = executions.get(request.executionId);
+      if (previous !== undefined) await forget(previous, { abort: true });
+
+      const record = registerRunning(request, lease, client, sqlSession);
       const { notices, stop } = collectNotices(client);
+      let keepClient = false;
       try {
-        const before: TransactionStatus = sqlSession === undefined ? statelessStatus : sessions.transactionStatus(sqlSession);
+        const before: TransactionStatus = sqlSession === undefined ? "I" : sessions.transactionStatus(sqlSession);
         const inUserTransaction = sqlSession !== undefined && before !== "I";
+        const control = sqlSession !== undefined && !inUserTransaction && isTransactionControl(request.sql);
         const outcome = inUserTransaction
-          ? await runInUserTransaction(client, request, rowLimit)
-          : await runOwned(client, request, rowLimit, notices);
+          ? await runInUserTransaction(client, request, rowLimit, record, sqlSession as SqlSessionRecord)
+          : control
+            ? await runIdleStatement(client, request, rowLimit, record, notices)
+            : await runGatewayOwned(client, request, rowLimit, record, sqlSession, request.source === "data-read", notices);
+        record.state = "retained";
+        record.results = outcome.results;
+        record.client = undefined;
+        record.lastUsedAt = now();
+        if (outcome.cursor !== undefined) {
+          retainCursor(record, { ...outcome.cursor, lastReadAt: now(), timer: undefined });
+          keepClient = true;
+        }
         const durationMs = Math.max(0, now() - startedAt);
-        // A stateless execution ran inside the gateway's own transaction, which
-        // is closed again before the answer; the connection is back at I.
-        statelessStatus = "I";
-        const after: TransactionStatus = sqlSession === undefined ? statelessStatus : sessions.transactionStatus(sqlSession);
-        retain({ executionId: request.executionId, entryId: request.entryId, results: outcome.results, createdAt: now() });
+        if (outcome.failure !== undefined) {
+          const failure: ExecuteFailure = {
+            ok: false,
+            error: markCanceled(outcome.failure, record).error,
+            executionId: request.executionId,
+            ...(outcome.results.length === 0 ? {} : { results: outcome.results }),
+            ...(sqlSession === undefined ? {} : { session: sessionWire(sqlSession) }),
+            ...(notices.length === 0 ? {} : { notices }),
+            durationMs,
+          };
+          if (record.releaseRequested) await forget(record, { keepResults: false });
+          else await evictIfNeeded();
+          return { ok: false, body: failure };
+        }
         const body: ExecuteResponse = {
           ok: true,
           executionId: request.executionId,
           results: outcome.results,
           ...(outcome.hasMore ? { cursor: { hasMore: true } } : {}),
-          ...(sqlSession === undefined
-            ? {}
-            : { session: { sqlSessionId: sqlSession.sqlSessionId, transaction: { status: after } } }),
+          ...(sqlSession === undefined ? {} : { session: sessionWire(sqlSession) }),
           ...(notices.length === 0 ? {} : { notices }),
           durationMs,
         };
+        if (record.releaseRequested) await forget(record, { keepResults: false });
+        else await evictIfNeeded();
         return { ok: true, body };
       } catch (error) {
-        if (error instanceof PoolError) return { ok: false, body: gatewayError(error.code, error.message) };
-        return { ok: false, body: toDomainError(error) };
+        record.state = "retained";
+        record.results = [];
+        record.client = undefined;
+        record.lastUsedAt = now();
+        if (record.releaseRequested) await forget(record, { keepResults: false });
+        else await evictIfNeeded();
+        const durationMs = Math.max(0, now() - startedAt);
+        if (error instanceof PoolError) {
+          return { ok: false, body: gatewayError(error.code, error.message) };
+        }
+        const envelope = sqlStateOf(error) === "57014" ? markCanceled(error, record) : toDomainError(error);
+        const failure: ExecuteFailure = {
+          ok: false,
+          error: envelope.error,
+          executionId: request.executionId,
+          ...(sqlSession === undefined ? {} : { session: sessionWire(sqlSession) }),
+          ...(notices.length === 0 ? {} : { notices }),
+          durationMs,
+        };
+        return { ok: false, body: failure };
       } finally {
         stop();
-        if (request.source === "data-read") client.release();
+        if (request.source === "data-read" && !keepClient) client.release();
       }
+    },
+
+    async fetch(request) {
+      const record = executions.get(request.executionId);
+      if (record === undefined) {
+        return { ok: false, body: gatewayError("execution-not-found", `no execution ${request.executionId}`) };
+      }
+      const cursor = record.cursor;
+      if (cursor === undefined) {
+        return { ok: false, body: gatewayError("cursor-released", `execution ${request.executionId} has no open cursor`) };
+      }
+      if (now() - cursor.lastReadAt >= cursorIdleTtlMs) {
+        await disposeCursor(record, { keepResults: true });
+        return { ok: false, body: gatewayError("cursor-released", `the cursor for ${request.executionId} expired after ${String(cursorIdleTtlMs)}ms idle`) };
+      }
+      return await runExclusive(record, async () => {
+        const active = record.cursor;
+        if (active === undefined) {
+          return { ok: false as const, body: gatewayError("cursor-released", `execution ${request.executionId} has no open cursor`) };
+        }
+        try {
+          const page = await nextPage(active.handle, active.rowLimit, record, 0, active.cellByteLimit, false);
+          active.lastReadAt = now();
+          if (!page.hasMore) {
+            await disposeCursorLocked(record, { keepResults: true });
+          } else {
+            scheduleExpiry(record);
+          }
+          const body: CursorPageResponse = {
+            ok: true,
+            rows: page.set.rows,
+            columns: page.set.columns,
+            hasMore: page.hasMore,
+            ...(page.set.truncated === undefined ? {} : { truncated: page.set.truncated }),
+          };
+          return { ok: true as const, body };
+        } catch (error) {
+          await disposeCursorLocked(record, { abort: true, keepResults: true });
+          return { ok: false as const, body: markCanceled(error, record) };
+        }
+      });
     },
 
     async cell(request) {
-      const record = retained.get(request.executionId);
-      if (record === undefined) return { ok: false, body: gatewayError("execution-not-found", `no execution ${request.executionId}`) };
-      const row = record.results[0]?.rows[request.row];
-      if (row === undefined) return { ok: false, body: gatewayError("execution-not-found", `row ${String(request.row)} is not retained`) };
+      const record = executions.get(request.executionId);
+      if (record === undefined) {
+        if (releasedIds.has(request.executionId)) {
+          return {
+            ok: false,
+            body: gatewayError("cell-not-retained", `execution ${request.executionId} was released`, { reason: "execution-released" }),
+          };
+        }
+        return { ok: false, body: gatewayError("execution-not-found", `no execution ${request.executionId}`) };
+      }
+      const resultIndex = request.result ?? 0;
+      const set = record.results[resultIndex];
+      const row = set?.rows[request.row];
+      if (row === undefined) {
+        return { ok: false, body: gatewayError("execution-not-found", `row ${String(request.row)} is not retained`) };
+      }
       if (request.column < 0 || request.column >= row.length) {
         return { ok: false, body: gatewayError("execution-not-found", `column ${String(request.column)} is not in the row`) };
       }
-      const body: CellResponse = { ok: true, value: row[request.column] };
-      return { ok: true, body };
+      const key = `${String(resultIndex)}:${String(request.row)}:${String(request.column)}`;
+      const value = row[request.column];
+      if (isTruncationEnvelope(value)) {
+        if (!record.fullCells.has(key)) {
+          return {
+            ok: false,
+            body: gatewayError("cell-not-retained", "the full value exceeded the retention budget; narrow the query", {
+              reason: "beyond-retention-budget",
+            }),
+          };
+        }
+        return { ok: true, body: { ok: true, value: record.fullCells.get(key) } };
+      }
+      return { ok: true, body: { ok: true, value } };
+    },
+
+    async cancel(request) {
+      const record = executions.get(request.executionId);
+      if (record === undefined || record.state !== "running" || record.client === undefined) {
+        return { ok: true, accepted: false };
+      }
+      const accepted = await pools.cancel(record.lease, record.client);
+      if (accepted) record.cancelRequested = true;
+      return { ok: true, accepted };
+    },
+
+    async release(request) {
+      const record = executions.get(request.executionId);
+      if (record === undefined) return { ok: true, alreadyReleased: true };
+      if (record.state === "running") {
+        // The execution is still on the wire; release it as soon as it settles.
+        record.releaseRequested = true;
+        return { ok: true };
+      }
+      await forget(record, { keepResults: false });
+      return { ok: true };
     },
 
     async releaseEntry(entryId) {
+      const records = [...executions.values()].filter(record => record.entryId === entryId);
+      for (const record of records) await forget(record, { abort: true, keepResults: false });
       const sqlSessions = await sessions.closeForEntry(entryId);
-      let executions = 0;
-      for (const [executionId, record] of retained) {
-        if (record.entryId === entryId) {
-          retained.delete(executionId);
-          executions += 1;
-        }
-      }
       await pools.release(entryId);
-      return { executions, sqlSessions };
+      return { executions: records.length, sqlSessions };
     },
 
     async close() {
+      for (const record of [...executions.values()]) {
+        await forget(record, { abort: true, keepResults: false });
+      }
       await sessions.closeAll();
-      retained.clear();
       await pools.closeAll();
     },
   };

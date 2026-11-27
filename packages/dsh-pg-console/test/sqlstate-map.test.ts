@@ -58,6 +58,13 @@ describe("classification edges", () => {
     expect(uiStateOf({ kind: "pg", message: "some future wording", sqlState: "57014" })).toBe("canceled");
   });
 
+  it("trusts the gateway's cancel ledger over the message text", () => {
+    // A timeout message with the ledger's mark is still the reader's cancel;
+    // the ledger is the fact the gateway owns.
+    expect(uiStateOf({ kind: "pg", message: "canceling statement due to statement timeout", sqlState: "57014", canceled: true })).toBe("canceled");
+    expect(uiStateOf({ kind: "pg", message: "canceling statement due to user request", sqlState: "57014", canceled: false })).toBe("canceled");
+  });
+
   it("maps the gateway read-only guard onto the same reader state as 25006", () => {
     expect(uiStateOf({ kind: "gateway", code: "read-only-guard", message: "refused" })).toBe("read-only-guard");
   });

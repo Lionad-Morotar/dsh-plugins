@@ -92,6 +92,10 @@ function createHarness(): Harness {
     // dependency to exist so the A/B contract stays the subject here.
     execute: async () => ({ ok: true, body: { ok: true, executionId: "x", results: [], durationMs: 0 } }),
     cell: async () => ({ ok: true, body: { ok: true, value: null } }),
+    fetch: async () => ({ ok: true, body: { ok: true, rows: [], hasMore: false } }),
+    cancel: async () => ({ ok: true, accepted: false }),
+    release: async () => ({ ok: true, alreadyReleased: true }),
+    executionExists: () => false,
     version: "0.1.0",
   };
   return { deps, probe, listDatabases };

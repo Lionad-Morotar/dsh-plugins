@@ -34,7 +34,11 @@ function deps(overrides: Partial<PgConsoleRouteDeps> = {}): PgConsoleRouteDeps {
       ok: true,
       body: { ok: true, executionId: request.executionId, results: [], durationMs: 1 },
     }),
+    fetch: async () => ({ ok: true, body: { ok: true, rows: [], hasMore: false } }),
     cell: async (request: CellRequest) => ({ ok: true, body: { ok: true, value: `${String(request.row)}:${String(request.column)}` } }),
+    cancel: async () => ({ ok: true, accepted: true }),
+    release: async () => ({ ok: true }),
+    executionExists: () => false,
     version: "0.1.0",
     ...overrides,
   };
@@ -126,10 +130,70 @@ describe("POST cell", () => {
   });
 });
 
+describe("POST fetch, cancel and release", () => {
+  it("dispatches fetch to the engine and keeps its domain rejection at HTTP 200", async () => {
+    const fetch = vi.fn(async () => ({ ok: true as const, body: { ok: true as const, rows: [[1]], hasMore: true } }));
+    const answer = await handleRequest(deps({ fetch }), {
+      method: "POST",
+      url: "/pg-console/api/fetch",
+      body: { executionId: "exec-1" },
+    });
+    expect(answer.status).toBe(200);
+    expect(answer.body).toEqual({ ok: true, rows: [[1]], hasMore: true });
+    expect(fetch).toHaveBeenCalledWith({ executionId: "exec-1" });
+
+    const refused = await handleRequest(
+      deps({ fetch: async () => ({ ok: false, body: { ok: false, error: { kind: "gateway", code: "cursor-released", message: "gone" } } }) }),
+      { method: "POST", url: "/pg-console/api/fetch", body: { executionId: "exec-1" } },
+    );
+    expect(refused.status).toBe(200);
+    expect(refused.body).toMatchObject({ ok: false, error: { code: "cursor-released" } });
+  });
+
+  it("rejects a fetch body without an executionId as a protocol error", async () => {
+    const answer = await handleRequest(deps(), { method: "POST", url: "/pg-console/api/fetch", body: {} });
+    expect(answer.status).toBe(400);
+    expect(answer.body).toMatchObject({ error: { kind: "protocol" } });
+  });
+
+  it("dispatches cancel and release", async () => {
+    const cancel = vi.fn(async () => ({ ok: true as const, accepted: false }));
+    const release = vi.fn(async () => ({ ok: true as const, alreadyReleased: true }));
+    const cancelled = await handleRequest(deps({ cancel }), { method: "POST", url: "/pg-console/api/cancel", body: { executionId: "exec-1" } });
+    expect(cancelled.status).toBe(200);
+    expect(cancelled.body).toEqual({ ok: true, accepted: false });
+    expect(cancel).toHaveBeenCalledWith({ executionId: "exec-1" });
+    const released = await handleRequest(deps({ release }), { method: "POST", url: "/pg-console/api/release", body: { executionId: "exec-1" } });
+    expect(released.status).toBe(200);
+    expect(released.body).toEqual({ ok: true, alreadyReleased: true });
+    expect(release).toHaveBeenCalledWith({ executionId: "exec-1" });
+  });
+
+  it("rejects the wrong method on the three lifecycle endpoints", async () => {
+    for (const suffix of ["fetch", "cancel", "release"]) {
+      const answer = await handleRequest(deps(), { method: "GET", url: `/pg-console/api/${suffix}` });
+      expect(answer.status).toBe(405);
+    }
+  });
+
+  it("refuses a duplicate executionId registration as a 400 before executing", async () => {
+    const execute = vi.fn(deps().execute);
+    const answer = await handleRequest(deps({ execute, executionExists: id => id === "exec-1" }), {
+      method: "POST",
+      url: "/pg-console/api/execute",
+      body: validExecute,
+    });
+    expect(answer.status).toBe(400);
+    expect(execute).not.toHaveBeenCalled();
+  });
+});
+
 describe("the parsers", () => {
   it("accept a source-less execute only when every required field is present", () => {
     expect(typeof readExecute(validExecute)).toBe("object");
     expect(typeof readExecute({ ...validExecute, source: undefined })).toBe("string");
     expect(typeof readCell({ executionId: "e", row: 0, column: 0 })).toBe("object");
+    expect(typeof readCell({ executionId: "e", row: 0, column: 0, result: 1 })).toBe("object");
+    expect(typeof readCell({ executionId: "e", row: 0, column: 0, result: -1 })).toBe("string");
   });
 });

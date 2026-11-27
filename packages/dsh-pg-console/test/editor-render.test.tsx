@@ -69,6 +69,9 @@ function fakeApi(state: FakeState): PgConsoleApi {
       return state.answer;
     },
     cell: unused,
+    fetch: unused,
+    cancel: unused,
+    release: unused,
   };
 }
 

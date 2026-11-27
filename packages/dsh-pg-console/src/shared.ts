@@ -317,6 +317,13 @@ export interface PgErrorWire {
   readonly file?: string;
   readonly line?: string;
   readonly routine?: string;
+  /**
+   * Set by the gateway when its own cancel ledger says this 57014 came from a
+   * reader-issued `POST cancel` rather than from `statement_timeout`. The
+   * ledger is the primary discriminator (ticket 11); the message text is the
+   * fallback when no ledger entry exists.
+   */
+  readonly canceled?: boolean;
 }
 
 export interface AmbiguousCandidateWire {
@@ -535,17 +542,90 @@ export interface ExecuteResponse {
   readonly historyId?: string;
 }
 
+/** `POST fetch`: take the next page of one retained server-side cursor. */
+export interface CursorPageRequest {
+  readonly executionId: string;
+}
+
+/**
+ * `POST fetch` answer.
+ *
+ * `columns` is optional because the first page already carried the descriptors;
+ * pages after the first may repeat them, and the client keeps whichever copy it
+ * has. `truncated.rows` says the cursor had more rows when the page was cut;
+ * `hasMore:false` means the portal is exhausted and the gateway already closed
+ * it.
+ */
+export interface CursorPageResponse {
+  readonly ok: true;
+  readonly rows: readonly Row[];
+  readonly columns?: readonly ColumnDescriptor[];
+  readonly hasMore: boolean;
+  readonly truncated?: { readonly rows: boolean; readonly cells: number };
+}
+
+/** `POST cancel`: the request that races a long execution. */
+export interface CancelRequest {
+  readonly executionId: string;
+}
+
+/**
+ * `POST cancel` answer.
+ *
+ * `accepted:false` means there was no running execution under that id (it was
+ * unknown or already settled). `accepted:true` means a CancelRequest was sent;
+ * it is best effort — the statement may still finish before the request lands.
+ */
+export interface CancelResponse {
+  readonly ok: true;
+  readonly accepted: boolean;
+}
+
+/** `POST release`: let go of one execution's cursor and retained values. */
+export interface ReleaseRequest {
+  readonly executionId: string;
+}
+
+/** `POST release` answer; `alreadyReleased` is the idempotent second answer. */
+export interface ReleaseResponse {
+  readonly ok: true;
+  readonly alreadyReleased?: boolean;
+}
+
 /** `POST cell`. */
 export interface CellRequest {
   readonly executionId: string;
   readonly row: number;
   readonly column: number;
+  /**
+   * Which result set of a multi-statement execution the row belongs to.
+   * Zero (the first result set) is the default, which is what a single
+   * statement always is.
+   */
+  readonly result?: number;
 }
 
 /** `POST cell` response: the full value at one position of one retained execution. */
 export interface CellResponse {
   readonly ok: true;
   readonly value: unknown;
+}
+
+/**
+ * A failed `POST execute` that still produced results.
+ *
+ * A multi-statement simple query stops at the first error but the statements
+ * before it have already answered; ticket 11 requires those result sets to be
+ * returned alongside the error (`多语句前序结果照常呈现`). The envelope stays
+ * `ok:false` so the client's error path owns the rendering, and the additive
+ * fields carry what the reader saw before the failure.
+ */
+export interface ExecuteFailure extends DomainErrorResponse {
+  readonly executionId?: string;
+  readonly results?: readonly ResultSet[];
+  readonly session?: SqlSessionWire;
+  readonly notices?: readonly NoticeWire[];
+  readonly durationMs?: number;
 }
 
 /** How many rows one page returns when the caller names no budget. */
@@ -559,6 +639,27 @@ export const DEFAULT_LOCK_TIMEOUT_MS = 5_000;
 
 /** How many executions keep their rows on the host for `POST cell`. */
 export const RETAINED_EXECUTIONS = 32;
+
+/** Largest cell the wire carries inline; longer values become `$trunc` envelopes. */
+export const DEFAULT_CELL_BYTE_LIMIT = 64 * 1024;
+
+/**
+ * How many bytes of full cell values one execution may keep for `POST cell`.
+ *
+ * Only truncated cells need a copy: an untruncated cell is already complete on
+ * the wire. 8 MiB covers the reference corpus' 2.4 MB jsonb cell with room for
+ * a page of smaller ones (ticket 08).
+ */
+export const DEFAULT_RETENTION_BYTE_LIMIT = 8 * 1024 * 1024;
+
+/** How long an idle server-side cursor holds its transaction before the gateway closes it. */
+export const DEFAULT_CURSOR_IDLE_TTL_MS = 60_000;
+
+/** How many released execution ids are remembered, so `cell` can say why a value is gone. */
+export const RETAINED_RELEASED_IDS = 64;
+
+/** Characters of the original text a `$trunc` envelope carries as its preview. */
+export const TRUNC_HEAD_CHARS = 2000;
 
 /**
  * Which schemas a `GET schema` answer covers.

@@ -25,6 +25,13 @@ export interface SqlSessionRecord {
   readonly client: PoolClientFace;
   readonly backendPid: number | undefined;
   lastUsedAt: number;
+  /**
+   * Whether the currently open transaction was opened by the gateway to hold a
+   * cursor's portal (ticket 11's `gatewayOwned`), not by the reader. While it is
+   * true the server reports `T`, but the reader never opened a transaction:
+   * responses present `I`, and any new execution settles the cursor first.
+   */
+  gatewayTransaction: boolean;
 }
 
 /** The session registry face. */
@@ -115,6 +122,7 @@ export function createSqlSessionRegistry(options: {
         client,
         backendPid: typeof client.processID === "number" ? client.processID : undefined,
         lastUsedAt: now(),
+        gatewayTransaction: false,
       };
       byKey.set(key, record);
       byId.set(record.sqlSessionId, record);

@@ -117,6 +117,21 @@
   color: var(--pgc-accent);
 }
 
+.pgc-scalar-truncated {
+  color: var(--pgc-orange);
+  word-break: break-all;
+}
+
+.pgc-trunc-badge {
+  margin-left: 8px;
+  padding: 0 4px;
+  border: 1px solid var(--pgc-border);
+  border-radius: 4px;
+  font-size: 0.85em;
+  color: var(--pgc-orange);
+  white-space: nowrap;
+}
+
 .pgc-scalar-unknown {
   color: var(--pgc-text);
 }
