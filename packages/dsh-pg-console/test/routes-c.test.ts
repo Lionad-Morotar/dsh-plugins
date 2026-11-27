@@ -36,6 +36,8 @@ function createHarness(): Harness {
   const deps: PgConsoleRouteDeps = {
     registry: {} as unknown as RegistryService,
     introspect: { schema, ddl },
+    execute: async () => ({ ok: false, body: { ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } } }),
+    cell: async () => ({ ok: false, body: { ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } } }),
     envCandidates: async () => [],
     resolveEnv: async () => {
       throw new Error("not used");

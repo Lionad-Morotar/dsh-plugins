@@ -6,10 +6,16 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
 当前是第三片（内省与 schema 文本面）：在第二片的连接注册表与 overview 之上，
 加了「结构」面板——九类对象的文本树、按 `scope` 收窄的目录快照、指纹缓存，以及
 覆盖 `GET ddl` 全 11 kind 的 DDL 预览。查询执行与其余功能页由后续切片补上。
+当前是第四片（执行引擎与 REPL 单语句）：在前两片的标签页、网关探活、连接注册表与绑定
+之上，加了「总览 / REPL」两个子页与宿主半的执行链——每条目一个连接池、REPL 钉住一条
+SQL 会话、无参数 SQL 先走 extended 单语句再按 42601 回退 simple、精度保全的序列化。
+游标续取、取消、大 cell、SQL 会话面板与其余功能页由后续切片补上。
 
 ## 现在能看到什么
 
 - 会话顶栏多一个「PG 控制台」标签（`conversation.view`，order 150，排在工作台既有视图之后）。
+- 标签页内分「总览」与「REPL」两页。REPL 面板本身是懒分块（`client.repl.js`），
+  第一次点开才取，启动包不为它付费。
 - 网关在线后是连接注册表：实例（host/port/用户/凭据来源）按条目（database）分组平铺，
   每条目带只读标记。
 - 新增/编辑实例支持两种凭据来源：直接存密码（编辑时留空即保持原密码），或只读引用
@@ -23,6 +29,10 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
   与 env 文件缺失/解析失败都各自成态。
 - 绑定分两层：工作区默认（持久化，键是工作区 realpath）与会话覆盖（宿主内存，重启回落），
   覆盖可显式清除。
+- REPL 页：输入一条 SQL（⌘/Ctrl+Enter 或点「执行」），结果按「一行一个可展开对象」渲染，
+  列名来自服务器返回的列描述符；`bigint`/`numeric` 带 `n` 后缀以区别于文本，`timestamptz`
+  以 ISO UTC 显示。错误按 20 态 SQLSTATE 映射给出状态、服务器原文与（语法错时）行/列标记，
+  光标同时落到 textarea 的对应位置。
 - 宿主半完全缺席时仍是 `gateway-unavailable` 降级态：写明探测的端点、失败原因并提供重试。
 - 「结构」面板（视图内第二个标签）：
   - 连接条目选择器 + `scope` 切换（`public` / 全部 schema）+「刷新结构」。
@@ -33,6 +43,31 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
     再刷新，版本变化、树跟着更新。
   - DDL 预览标注来源（目录函数 / 目录重建）。聚合与窗口函数、以及基础类型没有可生成的
     SQL 定义时，面板明说原因，不假装成功；同名约束/触发器/重载会列出候选供选择。
+
+## 执行链（第四片）
+
+- 每条目一个 `pg.Pool`（max 4、idle 30s、连接超时 5s），readOnly 条目在取到连接的当场
+  `SET default_transaction_read_only = on`（事故护栏，不是安全边界：GUC 是 `context=user`，
+  会话内可关；真正的边界是只读角色）。池指纹含 host/port/user/database/ssl 与密码：
+  env 文件里的密码轮换后旧池会被重建，而不是继续用创建时的旧密码拨号。
+- `source=repl|editor` 的会话钉一条连接（键 `entryId × DSH sessionId`），事务状态取自服务器
+  自己的 ReadyForQuery 指示；`source=data-read` 走无状态「取连接→执行→归还」。
+- 协议选择：无参数 SQL 先走 extended（pg-cursor，`rowLimit` 由 Execute 行数限制，默认 500），
+  Parse 报 42601 且会话在 I 态时网关内部消费该错误、`ROLLBACK` 自己开的事务（不是用户的）
+  并改走 simple；T/E 态不回落也不自动 rollback，返回 25P02 信封由读者决定；带参数永远 extended。
+  网关不解析 SQL 数语句。回退发生在事务之外，`SET LOCAL` 的预算随 ROLLBACK 失效，因此回退前把
+  执行/锁超时改设到会话级（先 `SHOW` 记原值，执行后复位）；simple 路径没有服务端行上限，
+  多语句的大结果会整段进宿主内存后再按 `rowLimit` 截断（游标分页只覆盖 extended 单语句）。
+- 序列化：`bigint`/`numeric` 保持字符串，`timestamptz` 转 ISO 8601 UTC（保留微秒），
+  `timestamp` 保留服务器原文，`bytea` 保留 `\x` hex，`vector` 文本解析为数字数组，
+  `jsonb`/`json` 原样为对象。三个需要原文的 OID 用 per-client `types` 覆盖，
+  不改宿主进程的全局 `pg.types`（同宿主其它插件不受影响）。
+- `POST cell {executionId,row,column}` 里 `row`/`column` 是 `rows` 数组下标，因此 JOIN 出来的
+  两个同名列各取各的。执行记录保留最近 32 条（更早的按最旧先逐），`POST cell` 对超出范围的
+  位置答 `execution-not-found`。
+- 本片未实现（后续切片）：`POST fetch` 续取与游标保留、`POST cancel`（其取消台账也是 57014
+  取消/超时二分的契约要求，当前按消息文本判别）、`POST release`、per-execution 超时的用户事务分支
+  （自持事务内已按 `SET LOCAL` 生效）、cell 级 `$trunc` 与 retention 预算。
 
 ## 凭据与存储
 

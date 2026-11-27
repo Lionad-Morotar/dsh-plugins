@@ -88,6 +88,10 @@ function createHarness(): Harness {
     resolveEnv: resolveEnvReference,
     probe,
     listDatabases,
+    // The D group is exercised in its own suites; this one only needs the
+    // dependency to exist so the A/B contract stays the subject here.
+    execute: async () => ({ ok: true, body: { ok: true, executionId: "x", results: [], durationMs: 0 } }),
+    cell: async () => ({ ok: true, body: { ok: true, value: null } }),
     version: "0.1.0",
   };
   return { deps, probe, listDatabases };

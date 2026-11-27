@@ -14,7 +14,7 @@
  * The probe and the API face are injected so tests and the standalone preview
  * can drive each state without a host process.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ComponentType } from "react";
 
 import { HEALTH_PATH, type GatewayState, type GatewayUnavailable } from "../shared.ts";
 import { createPgConsoleApi, type PgConsoleApi } from "./api.ts";
@@ -22,9 +22,10 @@ import { bindCopy, type Translate } from "./copy.ts";
 import { probeGateway, type ProbeResult } from "./gateway.ts";
 import { Overview } from "./overview/Overview.tsx";
 import { Schema } from "./schema/Schema.tsx";
+import type { ReplProps } from "./repl/Repl.tsx";
 
-/** The two panels the console frame carries so far. */
-type Panel = "overview" | "schema";
+/** The panels the console frame carries so far. */
+type Panel = "overview" | "schema" | "repl";
 
 /** Props the conversation view slot passes to the component. */
 export interface PgConsoleViewProps {
@@ -40,6 +41,14 @@ export interface PgConsoleViewOptions {
   probe?: () => Promise<ProbeResult>;
   /** API override; defaults to the real same-origin fetch face. */
   api?: PgConsoleApi;
+  /**
+   * Fetch the REPL panel.
+   *
+   * Injected rather than imported: the panel lives in a lazy chunk, and the
+   * boot bundle must not carry it. The standalone preview passes its own
+   * loader so the same component can be looked at without a host.
+   */
+  loadRepl?: () => Promise<{ readonly Repl: ComponentType<ReplProps> }>;
 }
 
 /**
@@ -100,6 +109,26 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
     const [state, setState] = useState<GatewayState>({ status: "probing" });
     const [attempt, setAttempt] = useState(0);
     const [panel, setPanel] = useState<Panel>("overview");
+    const [repl, setRepl] = useState<{ readonly Component: ComponentType<ReplProps> } | { readonly error: string } | undefined>(undefined);
+
+    // The REPL chunk is fetched on the first click that needs it, and the
+    // failure is kept on screen with a retry rather than swallowed: a chunk
+    // that 404s must not turn the panel into a blank one.
+    useEffect(() => {
+      if (panel !== "repl" || repl !== undefined || options.loadRepl === undefined) return;
+      let live = true;
+      options
+        .loadRepl()
+        .then(module => {
+          if (live) setRepl({ Component: module.Repl });
+        })
+        .catch((error: unknown) => {
+          if (live) setRepl({ error: error instanceof Error ? error.message : String(error) });
+        });
+      return () => {
+        live = false;
+      };
+    }, [panel, repl]);
 
     useEffect(() => {
       let live = true;
@@ -115,6 +144,9 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
 
     const retry = useCallback(() => setAttempt(count => count + 1), []);
     const sessionId = props.sessionId;
+    // A capitalized binding: JSX treats a lowercase member expression as an
+    // intrinsic element, which would render nothing at all.
+    const ReplPanel = repl !== undefined && !("error" in repl) ? repl.Component : undefined;
 
     return (
       <div className="pgc-root" data-pgc-root="" data-pgc-state={state.status}>
@@ -141,9 +173,14 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
                 className="pgc-view-tab"
                 aria-selected={panel === id}
                 data-pgc-view-tab={id}
+                data-pgc-tab={id}
                 onClick={() => setPanel(id)}
               >
-                {id === "overview" ? t("pg-console.viewOverview") : t("pg-console.viewSchema")}
+                {id === "overview"
+                  ? t("pg-console.viewOverview")
+                  : id === "schema"
+                    ? t("pg-console.viewSchema")
+                    : t("pg-console.tabRepl")}
               </button>
             ))}
           </nav>
@@ -157,6 +194,23 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
           {state.status === "unavailable" ? <GatewayUnavailablePanel state={state} t={t} onRetry={retry} /> : null}
           {state.status === "ready" && panel === "overview" ? <Overview api={api} sessionId={sessionId} t={t} /> : null}
           {state.status === "ready" && panel === "schema" ? <Schema api={api} sessionId={sessionId} t={t} /> : null}
+          {state.status === "ready" && panel === "repl" ? (
+            repl === undefined ? (
+              <p className="pgc-probing" role="status" data-pgc-chunk="loading">
+                {t("pg-console.replLoading")}
+              </p>
+            ) : "error" in repl ? (
+              <section className="pgc-panel pgc-unavailable" data-pgc-chunk="failed" role="alert">
+                <span className="pgc-kicker">{t("pg-console.replChunkFailed")}</span>
+                <p className="pgc-diagnostic">{repl.error}</p>
+                <button type="button" className="pgc-button" data-pgc-action="reload-repl" onClick={() => setRepl(undefined)}>
+                  {t("pg-console.retry")}
+                </button>
+              </section>
+            ) : ReplPanel === undefined ? null : (
+              <ReplPanel api={api} sessionId={sessionId} t={t} />
+            )
+          ) : null}
         </div>
       </div>
     );

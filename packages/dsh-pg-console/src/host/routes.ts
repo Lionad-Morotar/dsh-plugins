@@ -20,21 +20,28 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type {
   BindingOverrideRequest,
   BindingSetRequest,
+  CellRequest,
+  CellResponse,
   DdlKind,
   DomainErrorResponse,
   EntrySaveRequest,
   EnvCandidateWire,
   EnvCandidatesRequest,
+  ExecuteOptions,
+
+  ExecuteRequest,
+  ExecuteResponse,
+  ExecutionSource,
   IdRequest,
   InstanceSaveRequest,
   ProtocolErrorResponse,
+  SslMode,
   SchemaDomain,
   SchemaScope,
-  SslMode,
 } from "../shared.ts";
+import type { IntrospectService } from "./introspect.ts";
 import { ROUTE_PREFIX } from "../shared.ts";
 import { EnvError, type ResolvedEnv } from "./env.ts";
-import type { IntrospectService } from "./introspect.ts";
 import type { RegistryService } from "./registry.ts";
 import type { ProbeOptions as PgProbeOptions } from "./pg.ts";
 
@@ -66,8 +73,6 @@ export const MAX_BODY_BYTES = 1024 * 1024;
 /** What the routes need from the host-half assembly. */
 export interface PgConsoleRouteDeps {
   readonly registry: RegistryService;
-  /** Schema introspection and the DDL preview. */
-  readonly introspect: IntrospectService;
   /** Read an env file into masked candidates. */
   readonly envCandidates: (file: string) => Promise<readonly EnvCandidateWire[]>;
   /** Resolve one env reference to connection fields. */
@@ -80,6 +85,13 @@ export interface PgConsoleRouteDeps {
   ) => Promise<{ readonly ok: boolean; readonly body: unknown }>;
   /** Non-template database listing. */
   readonly listDatabases: (target: ConnTarget, options: PgProbeOptions) => Promise<{ readonly ok: boolean; readonly body: unknown }>;
+  /** Schema introspection and the DDL preview. */
+  readonly introspect: IntrospectService;
+
+  /** Run one SQL submission (D group). */
+  readonly execute: (request: ExecuteRequest) => Promise<{ readonly ok: boolean; readonly body: ExecuteResponse | DomainErrorResponse }>;
+  /** Read one retained cell by position (D group). */
+  readonly cell: (request: CellRequest) => Promise<{ readonly ok: boolean; readonly body: CellResponse | DomainErrorResponse }>;
   /** The package version reported by `GET health`. */
   readonly version: string;
 }
@@ -205,7 +217,79 @@ function sessionIdOf(url: URL): string | undefined {
   return nonEmptyString(url.searchParams.get("sessionId"));
 }
 
-/** The four introspection domains, spelled once for the validator and the error. */
+const EXECUTION_SOURCES: readonly ExecutionSource[] = ["repl", "editor", "data-read"];
+
+function positiveIntOf(value: unknown): number | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) return null;
+  return value;
+}
+
+function optionsOf(value: unknown): ExecuteOptions | undefined | null {
+  if (value === undefined || value === null) return undefined;
+  if (!isRecord(value)) return null;
+  const rowLimit = positiveIntOf(value.rowLimit);
+  if (rowLimit === null) return null;
+  const cellByteLimit = positiveIntOf(value.cellByteLimit);
+  if (cellByteLimit === null) return null;
+  const statementTimeoutMs = positiveIntOf(value.statementTimeoutMs);
+  if (statementTimeoutMs === null) return null;
+  const lockTimeoutMs = positiveIntOf(value.lockTimeoutMs);
+  if (lockTimeoutMs === null) return null;
+  return {
+    ...(rowLimit === undefined ? {} : { rowLimit }),
+    ...(cellByteLimit === undefined ? {} : { cellByteLimit }),
+    ...(statementTimeoutMs === undefined ? {} : { statementTimeoutMs }),
+    ...(lockTimeoutMs === undefined ? {} : { lockTimeoutMs }),
+  };
+}
+
+/** Parse one execute body, or explain what was wrong with it. */
+export function readExecute(body: unknown): ExecuteRequest | string {
+  if (!isRecord(body)) return "body must be an object";
+  const entryId = nonEmptyString(body.entryId);
+  if (entryId === undefined) return "entryId is required";
+  const sessionId = nonEmptyString(body.sessionId);
+  if (sessionId === undefined) return "sessionId is required";
+  const executionId = nonEmptyString(body.executionId);
+  if (executionId === undefined) return "executionId is required";
+  const sql = nonEmptyString(body.sql);
+  if (sql === undefined) return "sql is required";
+  const source = body.source;
+  if (typeof source !== "string" || !EXECUTION_SOURCES.includes(source as ExecutionSource)) {
+    return "source must be repl, editor or data-read";
+  }
+  const params = body.params;
+  if (params !== undefined && !Array.isArray(params)) return "params must be an array";
+  const sqlSessionId = optionalString(body.sqlSessionId);
+  if (sqlSessionId === null) return "sqlSessionId must be a string";
+  const options = optionsOf(body.options);
+  if (options === null) return "options must carry positive integers";
+  return {
+    entryId,
+    sessionId,
+    executionId,
+    sql,
+    source: source as ExecutionSource,
+    ...(params === undefined ? {} : { params: params as readonly unknown[] }),
+    ...(sqlSessionId === undefined || sqlSessionId === "" ? {} : { sqlSessionId }),
+    ...(options === undefined ? {} : { options }),
+  };
+}
+
+/** Parse one cell body. */
+export function readCell(body: unknown): CellRequest | string {
+  if (!isRecord(body)) return "body must be an object";
+  const executionId = nonEmptyString(body.executionId);
+  if (executionId === undefined) return "executionId is required";
+  const row = body.row;
+  const column = body.column;
+  if (typeof row !== "number" || !Number.isInteger(row) || row < 0) return "row must be a non-negative integer";
+  if (typeof column !== "number" || !Number.isInteger(column) || column < 0) return "column must be a non-negative integer";
+  return { executionId, row, column };
+}
+
+/** Convert an env failure into the gateway envelope. */
 const SCHEMA_DOMAINS: readonly SchemaDomain[] = ["tree", "fk", "completion", "extensions"];
 
 /** The eleven kinds `GET ddl` renders. */
@@ -358,6 +442,24 @@ export async function handleRequest(deps: PgConsoleRouteDeps, request: RouteRequ
       const target = await deps.registry.connectionTarget(instance);
       if ("ok" in target) return domain(target);
       return { status: 200, body: (await deps.listDatabases(target, {})).body };
+    }
+
+    if (suffix === "execute") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on execute`);
+      const input = readExecute(request.body);
+      if (typeof input === "string") return protocol(400, input);
+      // Domain answers — including a database error — are HTTP 200 (ticket 11);
+      // the envelope, not the status, tells the client what happened.
+      const answer = await deps.execute(input);
+      return { status: 200, body: answer.body };
+    }
+
+    if (suffix === "cell") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on cell`);
+      const input = readCell(request.body);
+      if (typeof input === "string") return protocol(400, input);
+      const answer = await deps.cell(input);
+      return { status: 200, body: answer.body };
     }
 
     if (suffix === "schema") {

@@ -154,6 +154,9 @@ function createFakeApi(initial: RegistryResponse): FakeApi {
     databases: async () => fake.databasesAnswer,
     schema: async () => ({ ok: true, version: "test", scope: "public", domain: "tree", data: { tables: [], columns: [], constraints: [], indexes: [], functions: [], enums: [], sequences: [], triggers: [], types: [] } }),
     ddl: async query => ({ ok: true, ddl: `-- ${query.name}`, source: "reconstructed", object: { kind: query.kind, schema: query.schema, name: query.name } }),
+    // The overview never executes anything; the D group has its own suites.
+    execute: async request => ({ ok: true, executionId: request.executionId, results: [], durationMs: 0 }),
+    cell: async () => ({ ok: true, value: null }),
   };
   fake.api = api;
   return fake;

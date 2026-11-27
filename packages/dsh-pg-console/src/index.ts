@@ -25,9 +25,12 @@ import type { Context } from "@deepseek-ai/cordis";
 
 import { readEnvCandidates, resolveEnvReference } from "./host/env.ts";
 import { createIntrospectService } from "./host/introspect.ts";
+import { createExecutionService } from "./host/execute.ts";
 import { listDatabases, probeConnection } from "./host/pg.ts";
+import { createPoolRegistry } from "./host/pool.ts";
 import { createRegistryService } from "./host/registry.ts";
 import { registerPgConsoleRoutes, type PgConsoleRouteDeps, type WebServerFace } from "./host/routes.ts";
+import { createSqlSessionRegistry } from "./host/session.ts";
 import { openRegistryStore, type StorageDomainFace } from "./host/storage.ts";
 import { HOST_VERSION, PACKAGE_NAME } from "./shared.ts";
 
@@ -133,14 +136,44 @@ export function apply(ctx: Context): void {
 
     void (async () => {
       const opened = await openRegistryStore({ storageDomain });
+      const pools = createPoolRegistry();
+      const sqlSessions = createSqlSessionRegistry({ pools });
+      let execution: ReturnType<typeof createExecutionService> | undefined;
+
       const registry = createRegistryService({
         store: opened.store,
         hooks: {
           resolveWorkspace: sessionId => sessionWorkspace(sessionId, sessions, persistence),
-          // Pools and SQL sessions arrive with the execution slice; until then
-          // an entry owns nothing that could be released, and the count is the
-          // honest zero rather than a promise.
-          releaseEntry: () => ({ executions: 0, sqlSessions: 0 }),
+          // Deleting an entry must also let go of anything pinned to it: the
+          // SQL session holds a connection, and retained rows belong to
+          // executions that pointed at the entry.
+          releaseEntry: entryId =>
+            execution === undefined ? { executions: 0, sqlSessions: 0 } : execution.releaseEntry(entryId),
+        },
+      });
+
+      execution = createExecutionService({
+        pools,
+        sessions: sqlSessions,
+        deps: {
+          entryRecord: async entryId => {
+            const entry = await registry.entryRecord(entryId);
+            return entry === undefined ? undefined : { readOnly: entry.readOnly };
+          },
+          connectionTarget: async entryId => {
+            const entry = await registry.entryRecord(entryId);
+            if (entry === undefined) {
+              return { ok: false, error: { kind: "gateway", code: "entry-not-found", message: `no entry ${entryId}` } };
+            }
+            const instance = await registry.instanceRecord(entry.instanceId);
+            if (instance === undefined) {
+              return {
+                ok: false,
+                error: { kind: "gateway", code: "instance-not-found", message: `no instance ${entry.instanceId}` },
+              };
+            }
+            return await registry.connectionTarget(instance, entry.database);
+          },
         },
       });
 
@@ -151,13 +184,16 @@ export function apply(ctx: Context): void {
         resolveEnv: resolveEnvReference,
         probe: (target, database, options) => probeConnection(target, database, options),
         listDatabases: (target, options) => listDatabases(target, options),
+        execute: request => execution.execute(request),
+        cell: request => execution.cell(request),
         version: HOST_VERSION,
       };
 
       const unregister = registerPgConsoleRoutes(webServer, deps);
-      host.effect?.(() => () => {
+      host.effect?.(() => async () => {
         unregister();
-        void registry.close();
+        await execution?.close();
+        await registry.close();
       });
     })();
   });

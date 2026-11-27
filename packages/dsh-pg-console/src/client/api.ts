@@ -15,6 +15,8 @@ import {
   type BindingOverrideResponse,
   type BindingResolveResponse,
   type BindingSetResponse,
+  type CellRequest,
+  type CellResponse,
   type DatabasesResponse,
   type DdlKind,
   type DdlResponse,
@@ -23,6 +25,8 @@ import {
   type EntrySaveRequest,
   type EntrySaveResponse,
   type EnvCandidatesResponse,
+  type ExecuteRequest,
+  type ExecuteResponse,
   type InstanceDeleteResponse,
   type InstanceSaveRequest,
   type InstanceSaveResponse,
@@ -80,6 +84,8 @@ export interface PgConsoleApi {
   databases(instanceId: string): Promise<DatabasesResponse | DomainErrorResponse>;
   schema(query: SchemaApiQuery): Promise<SchemaResponse | SchemaUnchangedResponse | DomainErrorResponse>;
   ddl(query: DdlApiQuery): Promise<DdlResponse | DomainErrorResponse>;
+  execute(request: ExecuteRequest): Promise<ExecuteResponse | DomainErrorResponse>;
+  cell(request: CellRequest): Promise<CellResponse | DomainErrorResponse>;
 }
 
 /** What a call needs from its environment. */
@@ -159,5 +165,7 @@ export function createPgConsoleApi(options: ApiOptions = {}): PgConsoleApi {
       if (query.table !== undefined) params.set("table", query.table);
       return call<DdlResponse | DomainErrorResponse>(`ddl?${params.toString()}`);
     },
+    execute: request => call<ExecuteResponse | DomainErrorResponse>("execute", { method: "POST", body: request }),
+    cell: request => call<CellResponse | DomainErrorResponse>("cell", { method: "POST", body: request }),
   };
 }
