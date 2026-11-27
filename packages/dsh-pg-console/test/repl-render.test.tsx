@@ -32,6 +32,8 @@ interface FakeState {
   gate?: { readonly promise: Promise<void>; readonly resolve: () => void };
   /** Pages `POST fetch` answers, in order. */
   pages?: CursorPageResponse[];
+  /** When set, `POST fetch` fails with this gateway message. */
+  pageError?: string;
   readonly requests: ExecuteRequest[];
   fetches?: string[];
   cancels?: string[];
@@ -67,6 +69,9 @@ function fakeApi(state: FakeState): PgConsoleApi {
     },
     fetch: async request => {
       fetches.push(request.executionId);
+      if (state.pageError !== undefined) {
+        return { ok: false, error: { kind: "gateway", code: "cursor-released", message: state.pageError } };
+      }
       return state.pages?.shift() ?? ({ ok: true, rows: [], hasMore: false } as CursorPageResponse);
     },
     cell: unused,
@@ -314,6 +319,37 @@ describe("REPL", () => {
     expect(container.querySelectorAll("[data-pgc-row-id^='.']").length).toBeGreaterThanOrEqual(8);
     expect(container.querySelector("[data-pgc-action='fetch']")).toBeNull();
     expect(container.querySelector("[data-pgc-loaded-all]")?.textContent).toContain("已加载全部 4 行");
+  });
+
+  it("drops the load-more button when the gateway closed the cursor under it", async () => {
+    const base = okAnswer("e1");
+    const first: ExecuteResponse = {
+      ...base,
+      cursor: { hasMore: true },
+      results: [{ ...base.results[0]!, truncated: { rows: true, cells: 0 } }],
+    };
+    const state: FakeState = {
+      bindingEntry: "entry-1",
+      answer: first,
+      pageError: "the cursor for e1 expired after 60000ms idle",
+      requests: [],
+    };
+    await mount(state);
+    await type("SELECT * FROM many");
+    await run();
+
+    const loadMore = container.querySelector<HTMLButtonElement>("[data-pgc-action='fetch']");
+    expect(loadMore).not.toBeNull();
+    await act(async () => {
+      loadMore?.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain("expired after 60000ms idle");
+    // The portal is gone; a second click could only repeat the same failure.
+    expect(container.querySelector("[data-pgc-action='fetch']")).toBeNull();
+    expect(container.querySelector("[data-pgc-loaded-all]")).toBeNull();
   });
 
   it("offers a cancel while the statement is running and calls the gateway with the same execution id", async () => {

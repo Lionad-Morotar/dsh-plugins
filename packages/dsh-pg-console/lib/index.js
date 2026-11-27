@@ -1384,8 +1384,38 @@ function createPoolRegistry(options = {}) {
 // src/host/execute.ts
 var CURSOR_CLOSE_TIMEOUT_MS = 250;
 var TRANSACTION_CONTROL = /^(?:begin|start\s+transaction|commit|end|rollback|abort|savepoint|release)\b/iu;
+function stripLeadingComments(sql) {
+  let rest = sql.trimStart();
+  for (; ; ) {
+    if (rest.startsWith("--")) {
+      const newline = rest.indexOf("\n");
+      if (newline < 0) return "";
+      rest = rest.slice(newline + 1).trimStart();
+      continue;
+    }
+    if (rest.startsWith("/*")) {
+      let depth = 1;
+      let index = 2;
+      while (index < rest.length && depth > 0) {
+        if (rest.startsWith("/*", index)) {
+          depth += 1;
+          index += 2;
+        } else if (rest.startsWith("*/", index)) {
+          depth -= 1;
+          index += 2;
+        } else {
+          index += 1;
+        }
+      }
+      if (depth > 0) return "";
+      rest = rest.slice(index).trimStart();
+      continue;
+    }
+    return rest;
+  }
+}
 function isTransactionControl(sql) {
-  return TRANSACTION_CONTROL.test(sql.trimStart());
+  return TRANSACTION_CONTROL.test(stripLeadingComments(sql));
 }
 var cachedCursor = null;
 async function loadCursorModule() {
@@ -1552,19 +1582,20 @@ function createExecutionService(options) {
     if ("ok" in target) return target;
     return { entryId, target, readOnly: entry.readOnly };
   };
-  const sinkFor = (record, resultIndex, cellByteLimit) => ({
+  const sinkFor = (record, resultIndex, cellByteLimit, retainValues = true) => ({
     cellByteLimit,
     truncatedCells: 0,
     retain: (row, column, value, retainBytes) => {
+      if (!retainValues) return;
       if (record.retainedBytes + retainBytes > retentionByteLimit) return;
       record.fullCells.set(`${String(resultIndex)}:${String(row)}:${String(column)}`, value);
       record.retainedBytes += retainBytes;
     }
   });
-  const nextPage = async (cursor, rowLimit, record, resultIndex, cellByteLimit) => {
+  const nextPage = async (cursor, rowLimit, record, resultIndex, cellByteLimit, retainValues = true) => {
     const page = await readPage(cursor, rowLimit);
     const hasMore = cursor.state !== "done";
-    const sink = sinkFor(record, resultIndex, cellByteLimit);
+    const sink = sinkFor(record, resultIndex, cellByteLimit, retainValues);
     const set = toResultSet(page.result, page.rows, rowLimit, hasMore, pools.typeNames(), sink);
     return { set, hasMore, truncatedCells: sink.truncatedCells };
   };
@@ -1662,6 +1693,21 @@ function createExecutionService(options) {
   };
   const simpleResults = (record, raw, rowLimit, cellByteLimit) => raw.map((result, index) => toResultSet(result, result.rows ?? [], rowLimit, false, pools.typeNames(), sinkFor(record, index, cellByteLimit)));
   const cellLimitOf = (request) => request.options?.cellByteLimit ?? defaultCellByteLimit;
+  const fallbackToSimple = async (client, request, record, rowLimit, notices) => {
+    notices.push({ severity: "NOTICE", message: "the statement contains multiple commands; re-ran it on the simple protocol" });
+    const restore = await applySessionBudgets(client, request);
+    try {
+      const simple = await runSimpleQuery(client, request.sql);
+      if (simple.ok) return { results: simpleResults(record, simple.results, rowLimit, cellLimitOf(request)), hasMore: false };
+      return {
+        results: simpleResults(record, simple.partial, rowLimit, cellLimitOf(request)),
+        hasMore: false,
+        failure: simple.error
+      };
+    } finally {
+      await restore();
+    }
+  };
   const runGatewayOwned = async (client, request, rowLimit, record, session, stateless, notices) => {
     if (session !== void 0) session.gatewayTransaction = true;
     await client.query("BEGIN");
@@ -1697,19 +1743,7 @@ function createExecutionService(options) {
       await client.query("ROLLBACK").catch(() => void 0);
       if (session !== void 0) session.gatewayTransaction = false;
       if (sqlStateOf2(error) === "42601" && request.params === void 0) {
-        notices.push({ severity: "NOTICE", message: "the statement contains multiple commands; re-ran it on the simple protocol" });
-        const restore = await applySessionBudgets(client, request);
-        try {
-          const simple = await runSimpleQuery(client, request.sql);
-          if (simple.ok) return { results: simpleResults(record, simple.results, rowLimit, cellLimitOf(request)), hasMore: false };
-          return {
-            results: simpleResults(record, simple.partial, rowLimit, cellLimitOf(request)),
-            hasMore: false,
-            failure: simple.error
-          };
-        } finally {
-          await restore();
-        }
+        return await fallbackToSimple(client, request, record, rowLimit, notices);
       }
       throw error;
     }
@@ -1724,19 +1758,7 @@ function createExecutionService(options) {
     } catch (error) {
       if (cursor !== void 0) await closeCursor(cursor);
       if (sqlStateOf2(error) === "42601" && request.params === void 0) {
-        notices.push({ severity: "NOTICE", message: "the statement contains multiple commands; re-ran it on the simple protocol" });
-        const restore = await applySessionBudgets(client, request);
-        try {
-          const simple = await runSimpleQuery(client, request.sql);
-          if (simple.ok) return { results: simpleResults(record, simple.results, rowLimit, cellLimitOf(request)), hasMore: false };
-          return {
-            results: simpleResults(record, simple.partial, rowLimit, cellLimitOf(request)),
-            hasMore: false,
-            failure: simple.error
-          };
-        } finally {
-          await restore();
-        }
+        return await fallbackToSimple(client, request, record, rowLimit, notices);
       }
       throw error;
     }
@@ -1815,6 +1837,16 @@ function createExecutionService(options) {
       release();
     }
   };
+  const settleTransaction = async (client, sql) => {
+    let timer;
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(false), CURSOR_CLOSE_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    const settled = await Promise.race([client.query(sql).then(() => true).catch(() => false), deadline]);
+    if (timer !== void 0) clearTimeout(timer);
+    return settled;
+  };
   const disposeCursorLocked = async (record, options2) => {
     const cursor = record.cursor;
     if (cursor === void 0) return;
@@ -1827,14 +1859,10 @@ function createExecutionService(options) {
     }
     await closeCursor(cursor.handle);
     if (cursor.stateless) {
-      try {
-        await cursor.client.query(options2.abort === true ? "ROLLBACK" : "COMMIT");
-        cursor.client.release();
-      } catch {
-        cursor.client.release(true);
-      }
+      const settled = await settleTransaction(cursor.client, options2.abort === true ? "ROLLBACK" : "COMMIT");
+      cursor.client.release(!settled);
     } else if (cursor.ownership === "gateway") {
-      await cursor.client.query(options2.abort === true ? "ROLLBACK" : "COMMIT").catch(() => void 0);
+      await settleTransaction(cursor.client, options2.abort === true ? "ROLLBACK" : "COMMIT");
       if (cursor.session !== void 0) cursor.session.gatewayTransaction = false;
     }
     await cursor.restoreBudgets?.();
@@ -1846,6 +1874,23 @@ function createExecutionService(options) {
   };
   const disposeCursor = async (record, options2) => {
     await runExclusive(record, async () => disposeCursorLocked(record, options2));
+  };
+  const reclaimStatelessCursors = async (entryId) => {
+    const targets = [...executions.values()].filter(
+      (record) => record.state === "retained" && record.cursor?.stateless === true && record.lease.entryId === entryId
+    );
+    for (const target of targets) await disposeCursor(target, { abort: true, keepResults: true });
+  };
+  const acquireWithRecovery = async (entryId, attempt) => {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (error instanceof PoolError && error.code === "pool-exhausted") {
+        await reclaimStatelessCursors(entryId);
+        return await attempt();
+      }
+      throw error;
+    }
   };
   const expireCursor = async (record) => {
     await runExclusive(record, async () => {
@@ -1927,7 +1972,7 @@ function createExecutionService(options) {
       let sqlSession;
       if (request.source === "data-read") {
         try {
-          client = await pools.acquire(lease);
+          client = await acquireWithRecovery(lease.entryId, () => pools.acquire(lease));
         } catch (error) {
           if (error instanceof PoolError) return { ok: false, body: gatewayError(error.code, error.message) };
           return { ok: false, body: toDomainError(error) };
@@ -1941,7 +1986,7 @@ function createExecutionService(options) {
           };
         }
         try {
-          sqlSession = explicit ?? await sessions.ensure(lease, request.sessionId);
+          sqlSession = explicit ?? await acquireWithRecovery(lease.entryId, () => sessions.ensure(lease, request.sessionId));
         } catch (error) {
           if (error instanceof PoolError) return { ok: false, body: gatewayError(error.code, error.message) };
           return { ok: false, body: toDomainError(error) };
@@ -2040,7 +2085,7 @@ function createExecutionService(options) {
           return { ok: false, body: gatewayError("cursor-released", `execution ${request.executionId} has no open cursor`) };
         }
         try {
-          const page = await nextPage(active.handle, active.rowLimit, record, 0, active.cellByteLimit);
+          const page = await nextPage(active.handle, active.rowLimit, record, 0, active.cellByteLimit, false);
           active.lastReadAt = now();
           if (!page.hasMore) {
             await disposeCursorLocked(record, { keepResults: true });

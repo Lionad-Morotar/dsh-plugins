@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { harness, intFields, request } from "./support/execute-harness.ts";
+import { fetchRequest, harness, intFields, request } from "./support/execute-harness.ts";
 import type { ExecuteResponse } from "../src/shared.ts";
 
 const textFields = [{ name: "body", dataTypeID: 25, type: { name: "text" } }];
@@ -102,5 +102,35 @@ describe("cell truncation", () => {
     expect(cell.ok).toBe(true);
     if (!cell.ok) return;
     expect(cell.body.value).toBe(long);
+  });
+});
+
+describe("cell retention across cursor pages", () => {
+  it("does not let a fetch page overwrite the first page's retained value", async () => {
+    // Slice S5 D6: fetch pages are not kept on the gateway, so their truncated
+    // cells are not addressable by POST cell. Their retention must therefore not
+    // collide with the first page's row indexes (the same index otherwise points
+    // at a different row once the portal moves on).
+    const first = "a".repeat(5_000);
+    const second = "b".repeat(5_000);
+    const test = harness(
+      { extended: () => { return { rows: [[first], [second]], fields: textFields }; } },
+      { cellByteLimit: 512 },
+    );
+    const answer = await test.service.execute(request({ options: { rowLimit: 1 } }));
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(envelopeOf(answer.body).full).toBe(5_000);
+
+    const page = await test.service.fetch(fetchRequest());
+    expect(page.ok).toBe(true);
+    if (!page.ok) return;
+    const fetchedCell = page.body.rows[0]?.[0] as { $trunc?: { full: number } };
+    expect(fetchedCell.$trunc?.full).toBe(5_000);
+
+    const cell = await test.service.cell({ executionId: "exec-1", row: 0, column: 0 });
+    expect(cell.ok).toBe(true);
+    if (!cell.ok) return;
+    expect(cell.body.value).toBe(first);
   });
 });

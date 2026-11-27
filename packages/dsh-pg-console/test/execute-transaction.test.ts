@@ -40,6 +40,20 @@ describe("transaction control", () => {
     expect(textsOf(test.sent)).not.toContain("COMMIT");
   });
 
+  it("sees through leading comments and still sends the reader's BEGIN unwrapped", async () => {
+    const lineCommented = "-- open a transaction\nBEGIN";
+    const blockCommented = "/* open a transaction */\nBEGIN";
+    for (const sql of [lineCommented, blockCommented]) {
+      const test = harness({ extended: () => ({ rows: [], fields: [] }) });
+      const answer = await test.service.execute(request({ sql }));
+      expect(answer.ok).toBe(true);
+      const texts = textsOf(test.sent);
+      expect(texts).not.toContain("BEGIN");
+      expect(texts).not.toContain("COMMIT");
+      expect(test.sent.filter(entry => entry.kind === "cursor").map(entry => entry.sql)).toEqual([sql]);
+    }
+  });
+
   it("routes a multi-statement batch that starts with BEGIN to the simple protocol without a wrapper", async () => {
     const parseRefusal = (): Error => Object.assign(new Error("cannot insert multiple commands"), { code: "42601" });
     const test = harness({

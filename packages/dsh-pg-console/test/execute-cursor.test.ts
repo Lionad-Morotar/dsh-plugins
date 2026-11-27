@@ -9,17 +9,13 @@
 import { describe, expect, it } from "vitest";
 
 import { fetchRequest, harness, intFields, request } from "./support/execute-harness.ts";
-import type { CursorPageResponse, ExecuteResponse } from "../src/shared.ts";
+import type { ExecuteResponse } from "../src/shared.ts";
 
 /** 1201 single-column integer rows: 500 + 500 + 201 (the last page short). */
 const thousand = Array.from({ length: 1201 }, (_, index) => [index]);
 
 function rowsOf(answer: unknown): readonly unknown[] {
   return (answer as ExecuteResponse).results[0]?.rows ?? [];
-}
-
-function pageOf(answer: unknown): CursorPageResponse {
-  return answer as CursorPageResponse;
 }
 
 describe("cursor continuation", () => {
@@ -151,5 +147,46 @@ describe("cursor continuation", () => {
     expect(page.ok).toBe(false);
     if (page.ok) return;
     expect(page.body.error).toMatchObject({ kind: "gateway", code: "cursor-released" });
+  });
+
+  it("reclaims an idle stateless cursor when the pool has no connection left", async () => {
+    // A stateless execution keeps its connection until the cursor finishes or
+    // is released. Four such executions fill a four-connection pool; without a
+    // reclaim step the fifth waits out the pool's connect timeout even though
+    // the oldest cursor is idle and nobody will fetch it.
+    const test = harness({ extended: () => ({ rows: thousand, fields: intFields }) }, { poolLimit: 1 });
+    const first = await test.service.execute(request({ source: "data-read", options: { rowLimit: 500 } }));
+    expect(first.ok).toBe(true);
+    const second = await test.service.execute(
+      request({ executionId: "exec-2", source: "data-read", options: { rowLimit: 500 } }),
+    );
+    expect(second.ok).toBe(true);
+    // The first cursor was the one reclaimed; the second still owns the pool.
+    const reclaimed = await test.service.fetch(fetchRequest("exec-1"));
+    expect(reclaimed.ok).toBe(false);
+    if (reclaimed.ok) return;
+    expect(reclaimed.body.error).toMatchObject({ kind: "gateway", code: "cursor-released" });
+    expect(test.trace.clientReleases).toBe(1);
+    const next = await test.service.fetch(fetchRequest("exec-2"));
+    expect(next.ok).toBe(true);
+  });
+
+  it("bounds the transaction settlement when the connection never answers", async () => {
+    // The idle-TTL sweep closes the portal and settles the gateway's
+    // transaction. On a dead socket pg leaves COMMIT pending forever, so the
+    // record lock must not wait without a deadline.
+    const test = harness(
+      { extended: () => ({ rows: thousand, fields: intFields }) },
+      { hangSettle: true, cursorIdleTtlMs: 1_000 },
+    );
+    const first = await test.service.execute(request({ options: { rowLimit: 500 } }));
+    expect(first.ok).toBe(true);
+    test.advance(1_001);
+    const started = Date.now();
+    const after = await test.service.fetch(fetchRequest());
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(after.ok).toBe(false);
+    if (after.ok) return;
+    expect(after.body.error).toMatchObject({ kind: "gateway", code: "cursor-released" });
   });
 });

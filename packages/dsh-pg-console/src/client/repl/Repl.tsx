@@ -66,6 +66,8 @@ interface PageState {
   readonly hasMore: boolean;
   readonly loading: boolean;
   readonly error?: string;
+  /** The portal is gone; neither "load more" nor "everything is in" is true. */
+  readonly failed?: boolean;
 }
 
 /** Props the view hands the REPL. */
@@ -264,7 +266,10 @@ export function Repl({ api, sessionId, t }: ReplProps) {
     try {
       const answer = await api.fetch({ executionId: current.executionId });
       if (!answer.ok) {
-        setPage({ ...current, loading: false, error: answer.error.message });
+        // The gateway closes the portal on every fetch error; leaving hasMore
+        // true would keep a button that can only replay the same failure, and
+        // flipping to false alone would claim the result is complete.
+        setPage({ ...current, hasMore: false, loading: false, failed: true, error: answer.error.message });
         return;
       }
       setOutcome(previous => {
@@ -282,7 +287,13 @@ export function Repl({ api, sessionId, t }: ReplProps) {
       });
       setPage({ executionId: current.executionId, hasMore: answer.hasMore, loading: false });
     } catch (error) {
-      setPage({ ...current, loading: false, error: error instanceof Error ? error.message : String(error) });
+      setPage({
+        ...current,
+        hasMore: false,
+        loading: false,
+        failed: true,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }, [api, outcome, page]);
 
@@ -381,7 +392,7 @@ export function Repl({ api, sessionId, t }: ReplProps) {
       ) : null}
       {page !== undefined && outcome?.kind === "ok" ? (
         <div className="pgc-page-actions">
-          {page.hasMore ? (
+          {page.failed === true ? null : page.hasMore ? (
             <button
               type="button"
               className="pgc-button"

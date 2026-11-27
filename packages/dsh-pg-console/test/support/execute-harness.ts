@@ -16,7 +16,7 @@
 import type { CursorPageRequest, ExecuteRequest } from "../../src/shared.ts";
 import { createExecutionService, type CursorFace, type DriverResultFace } from "../../src/host/execute.ts";
 import { createTypeNames } from "../../src/host/serialize.ts";
-import type { PoolClientFace, PoolRegistry } from "../../src/host/pool.ts";
+import { PoolError, type PoolClientFace, type PoolRegistry } from "../../src/host/pool.ts";
 import { createSqlSessionRegistry } from "../../src/host/session.ts";
 
 /** One scripted answer for the extended protocol, or "stay pending". */
@@ -120,6 +120,10 @@ export function makeFakeClient(options: {
   readonly sent: Sent[];
   readonly trace: PoolTrace;
   readonly pid?: number;
+  /** Make COMMIT/ROLLBACK never settle, the way a dead socket leaves pg. */
+  readonly hangSettle?: boolean;
+  /** Connections currently checked out of the fake pool. */
+  readonly held?: { count: number };
 }): FakeClient {
   const { script, sent } = options;
 
@@ -180,6 +184,9 @@ export function makeFakeClient(options: {
       }
       if (typeof config === "string") {
         sent.push({ kind: "text", sql: config });
+        if (options.hangSettle === true && (config === "COMMIT" || config === "ROLLBACK")) {
+          return new Promise(() => undefined);
+        }
         if (config === "BEGIN") client._txStatus = "T";
         if (config === "COMMIT" || config === "ROLLBACK") client._txStatus = "I";
         const answer =
@@ -215,6 +222,7 @@ export function makeFakeClient(options: {
     },
     release(): void {
       options.trace.clientReleases += 1;
+      if (options.held !== undefined) options.held.count = Math.max(0, options.held.count - 1);
     },
     on(): unknown {
       return client;
@@ -255,16 +263,32 @@ export function harness(
     readonly cellByteLimit?: number;
     /** Whether the fake pool can send a CancelRequest (false = driver lacks a key). */
     readonly cancelSends?: boolean;
+    /** Make COMMIT/ROLLBACK never settle, the way a dead socket leaves pg. */
+    readonly hangSettle?: boolean;
+    /** Connections the fake pool may hand out at once (Infinity when omitted). */
+    readonly poolLimit?: number;
   } = {},
 ): Harness {
   const sent: Sent[] = [];
   const pendingReads: PendingRead[] = [];
   const trace: PoolTrace = { acquires: 0, poolReleases: 0, cancels: 0, clientReleases: 0 };
-  const client = makeFakeClient({ script, sent, trace, ...(options.pid === undefined ? {} : { pid: options.pid }) });
+  const held = { count: 0 };
+  const client = makeFakeClient({
+    script,
+    sent,
+    trace,
+    held,
+    ...(options.pid === undefined ? {} : { pid: options.pid }),
+    ...(options.hangSettle === undefined ? {} : { hangSettle: options.hangSettle }),
+  });
   const clock = { value: 1_000 };
   const pools: PoolRegistry = {
-    acquire: async () => {
+    acquire: async lease => {
       trace.acquires += 1;
+      if (held.count >= (options.poolLimit ?? Number.POSITIVE_INFINITY)) {
+        throw new PoolError("pool-exhausted", `no connection available for ${lease.entryId}`, { entryId: lease.entryId });
+      }
+      held.count += 1;
       return client;
     },
     release: async () => {
