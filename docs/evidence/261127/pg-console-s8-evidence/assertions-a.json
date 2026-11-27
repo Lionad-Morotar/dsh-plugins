@@ -1,0 +1,98 @@
+[
+ {
+  "id": "panel-ready",
+  "text": "PG 控制台标签挂载且网关就绪",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "repl-bound",
+  "text": "REPL 绑定到 ai86 只读条目",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "history-first-row",
+  "text": "REPL 执行后历史出现一条 repl 记录",
+  "pass": true,
+  "evidence": "{\"id\":\"13e60a18-0a9b-4633-992d-f3ba6e36ff86\",\"source\":\"repl\",\"status\":\"ok\",\"focus\":\"false\",\"sql\":\"select 1 as one\",\"statements\":\"1 条语句\",\"rows\":\"1 行\",\"parameterized\":false,\"truncated\":null,\"audit\":\"\",\"hasLoad\":true}"
+ },
+ {
+  "id": "history-first-source",
+  "text": "最新一条来源是 REPL",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "history-first-status",
+  "text": "状态为成功",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "history-first-rows",
+  "text": "行数为 1",
+  "pass": true,
+  "evidence": "1 行"
+ },
+ {
+  "id": "history-first-statements",
+  "text": "单语句显示 1 条语句",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "history-first-load",
+  "text": "完整文本条目有加载按钮",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "history-batch-count",
+  "text": "多语句条目显示 3 条语句",
+  "pass": true,
+  "evidence": "3 条语句"
+ },
+ {
+  "id": "history-batch-source",
+  "text": "多语句条目仍在最新位置",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "load-fills-composer",
+  "text": "加载把历史文本填进输入框",
+  "pass": true,
+  "evidence": "select 1 as one"
+ },
+ {
+  "id": "load-does-not-run",
+  "text": "加载不产生执行（结果卡未新增）",
+  "pass": true,
+  "evidence": "1 -> 1"
+ },
+ {
+  "id": "load-notice",
+  "text": "面板说明按运行才会执行",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "editor-row",
+  "text": "编辑器执行以 source=editor 落历史",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "editor-parameterized",
+  "text": "带参数条目标注参数化",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "editor-no-load",
+  "text": "带参数条目没有加载按钮",
+  "pass": true,
+  "evidence": ""
+ }
+]

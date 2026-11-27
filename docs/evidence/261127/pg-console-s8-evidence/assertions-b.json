@@ -1,0 +1,86 @@
+[
+ {
+  "id": "panel-ready",
+  "text": "PG 控制台标签挂载且网关就绪",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "repl-bound",
+  "text": "REPL 绑定到 ai86 只读条目",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "persisted-repl-row",
+  "text": "重启后仍能读到上一轮的 REPL 记录",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "persisted-editor-row",
+  "text": "重启后仍能读到上一轮的编辑器记录",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "write-row-present",
+  "text": "写入审计条目出现在历史中",
+  "pass": true,
+  "evidence": "[\"perf\",\"data-write\",\"editor\",\"repl\",\"repl\"]"
+ },
+ {
+  "id": "write-row-no-load",
+  "text": "写入审计条目没有加载按钮",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "write-row-audit",
+  "text": "写入审计条目带只读说明",
+  "pass": true,
+  "evidence": "写入审计只读，重做请走数据编辑。"
+ },
+ {
+  "id": "write-row-statements",
+  "text": "写入审计条目显示语句数",
+  "pass": true,
+  "evidence": "2 条语句"
+ },
+ {
+  "id": "write-row-status",
+  "text": "写入审计条目显示结果状态",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "write-row-click-no-op",
+  "text": "点击写入审计条目不产生执行",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "write-row-click-no-load",
+  "text": "点击写入审计条目不填充输入框",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "perf-row-present",
+  "text": "explain 条目以 source=perf 呈现",
+  "pass": true,
+  "evidence": ""
+ },
+ {
+  "id": "perf-row-sql",
+  "text": "perf 条目存的是 EXPLAIN 包络文本",
+  "pass": true,
+  "evidence": "EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS) "
+ },
+ {
+  "id": "perf-row-load",
+  "text": "perf 条目可加载（参数化=false）",
+  "pass": true,
+  "evidence": ""
+ }
+]

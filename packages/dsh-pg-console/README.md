@@ -54,6 +54,16 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
   - `transaction-aborted`（25P02）多一个「回滚事务」按钮，执行 `ROLLBACK` 后回到 idle。
   - 超过 `cellByteLimit` 的 cell 显示「已截断，共 N 字符/字节」徽章与前缀预览，不把前缀
     假装成完整值。
+- REPL 与编辑器各有一条「历史」面板（可开合，开合状态记在浏览器）：
+  - 按连接条目读取，50 条一页、最新在前，「更早的记录」用上一页最旧一条的 id 做游标。
+  - 每行显示来源（REPL/编辑器/数据读/数据写/性能）、状态（成功/失败/已取消）、语句数、
+    行数、耗时与开始时间；SQL 超 32 KiB 的条目带「已截断（原 N 字节）」，带参数条目带
+    「带参数」标记，失败条目显示服务器原文。
+  - 「加载」只把文本填回输入框并提示「按运行才会执行」，绝不自动执行；带参数的条目与写入
+    审计条目没有加载按钮。写入审计条目另有一行「审计只读，重做请走数据编辑」。
+  - 单条「删除」即时生效；「清空」需要两段式确认（3 秒内再点一次）。
+  - 宿主给出的 historyId 可以按 id 定位：面板逐页走到该条目、加框高亮并滚到可视区
+    （性能页的 explain 结果回跳用这条通道）。
 - 宿主半完全缺席时仍是 `gateway-unavailable` 降级态：写明探测的端点、失败原因并提供重试。
 - 「结构」面板（视图内第二个标签）：
   - 连接条目选择器 + `scope` 切换（`public` / 全部 schema）+「刷新结构」。
@@ -152,13 +162,37 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
   左列运行态、右列保存默认；清空输入即移除该项，整表清空回落到条目 `searchPath`。保存时若有
   多个会话应用失败，逐条列出会话 id、GUC 与原因。它随 REPL 懒分块加载，启动包只多出字典键。
 
+## 查询历史（第八片）
+
+- 记录者是宿主网关：`POST execute` 的成功、多语句中途失败、抛错（含取消）三条终态路径结算后
+  写一条历史，响应带 `historyId`。在取连接或执行之前就被拒绝的请求（只读守卫、降级会话、条目
+  缺失、池耗尽）不记：历史记的是结算事实，那些拒绝没有耗时、SQLSTATE 与行数可记。
+- 只存文本与元数据，不存结果行与参数值：回看的是可能已过期的快照，参数值是行级敏感数据。
+  字段见 `GET history`；错误与取消也记（有召回价值）。取消用执行台账判别
+  （`POST cancel` 打过标记的 57014 记 `canceled`，`statement_timeout` 记 `error`）。
+- 边界：单条 SQL 超 32 KiB 按 UTF-8 码点截断并记 `sqlTruncated.originalBytes`（绝不拿半份
+  文本冒充完整）；错误消息截到 2 KiB；每条目 500 条与 1 MiB 双预算，任一超限逐最旧；无 TTL。
+- 分页：`GET history?entryId=&limit=&before=`，`before` 是上一页最旧一条的 id（keyset），
+  默认 50、上限 500。游标指向的条目已被逐出或删除时返回空页与真实 `total`，不从头重复。
+- 加载判据唯一：`source !== "data-write" && parameterized !== true`。写入批是 `$n` 占位、
+  值未存，重跑只会报参数缺失，因此永不提供加载；带参数提交同理。其余（repl/editor/data-read/
+  perf）在文本完整时可加载，且加载只填输入框，执行仍要按「执行」。
+- 并发：同一连接条目可能同时收到两个会话的结算，写入按条目串行化 read-modify-write；
+  写失败只丢召回（响应无 historyId），绝不让执行失败。
+- 级联：删除条目带走它的历史；域打开时清扫无主记录。记录形状是严格 schema
+  （`{version:1, items:[...]}`），坏记录由宿主 quarantine，降级层宽容读按缺席处理。
+- 尚未接线：`POST explain` 的 `historyId` 归后续切片（perf 条目的记录/读取通道已就绪）；
+  写路径（`source=data-write`）的写入归数据编辑切片，本片先按同一形状渲染与判定。
+
 ## 查询编辑器（第五片）
 
-- 分块：`client.editor.js`（CodeMirror 6 + `@codemirror/lang-sql`，约 410 KiB 原始 / 135 KiB gzip）
+- 分块：`client.editor.js`（CodeMirror 6 + `@codemirror/lang-sql`，约 428 KiB 原始 / 139 KiB gzip）
   只在第一次点开「编辑器」时取。启动包（`client.js`）与两个 chunk 各有一条体积断言：
-  启动包 96 KiB 上限（当前约 90 KiB，会话条字典键与 S3/S7 的 copy 一起推高，S13 按全量页面
-  重钉），REPL 64 KiB（含会话条），编辑器 480 KiB。`client.js` 出现 editor marker
-  （`data-pgc-editor-cm`）或会话条行属性（`data-pgc-guc`）即构建失败。
+  启动包 104 KiB 上限（当前约 96 KiB，会话条与历史面板的字典键、以及历史面板的样式规则
+  随全站样式表进启动包，收尾切片按全量页面重钉），REPL 80 KiB（含会话条与历史面板），
+  编辑器 480 KiB。`client.js` 出现 editor marker（`data-pgc-editor-cm`）、会话条行属性
+  （`data-pgc-guc`）或历史面板的开关动作（`toggle-history`）即构建失败；两个 chunk 则必须
+  各自带着历史面板。
 - 补全：`GET schema?domain=completion&scope=all` 的 `data` 就是 lang-sql 的 `SQLNamespace`，
   原样进 `sql({dialect: PostgreSQL, schema: data})`；客户端只决定默认 schema
   （有 `public` 取 `public`，单 schema 取它，多 schema 无 public 时不设默认、要求全限定），
@@ -180,10 +214,10 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
 - 主存宿主 `storageDomain`（域 `dsh_pg_console`，物理落 `~/.dsh/storages/`，不脏
   `git status`），缺失时降级 `~/.data/dsh-pg-console/registry.json`（0600 + tmp/rename
   原子写），两者皆不可用则落运行内并在面板上标「仅本次运行」。
-- 域里声明五张表：`instances` / `entries` / `bindings` / `history` / `session_config`。
-  前四个中除 `history` 外都已读写；`session_config` 带严格值 schema（坏记录由宿主隔离，
-  `~/.data` 降级层宽容读），`history` 仍是后续切片的记录面（本片只在级联删除与域打开扫孤儿时
-  计数与删除它）。
+- 域里声明五张表：`instances` / `entries` / `bindings` / `history` / `session_config`，
+  五张都已读写。`session_config`（稀疏 GUC map）与 `history`（`{version:1, items:[...]}`）
+  都带严格值 schema：宿主打开域时逐条重解析，坏记录按 `backup-and-skip` 隔离，不拖垮启动；
+  `~/.data` 降级层用同一 schema 宽容读，坏记录视作缺席。
 - `pg` 驱动惰性加载：宿主装缺了驱动时端点答 `driver-unavailable`，其余面板不受影响。
 
 ## 安装（临时 profile 验收）
@@ -250,12 +284,17 @@ pnpm --filter dsh-pg-console preview    # 独立预览页（内存假网关）�
 | `POST sql-session/close` | `{sqlSessionId}` → `{ok,rolledBack?}`；先收口游标，幂等 |
 | `GET session-config` | `?entryId=` → `{ok,gucs,storage}`；稀疏 map，缺项即服务器默认 |
 | `POST session-config/save` | `{entryId,gucs}` → `{ok,storage,applied:[{sqlSessionId,ok,failedGuc?}]}`；整表替换，`{}` 清除 |
+| `GET history` | `?entryId=&limit=&before=` → `{ok,items,total,hasMore,storage}`；默认 50/页、最新在前，`before` 是上一页最旧一条的 id |
+| `POST history/delete` | `{entryId,id}` → `{ok}`；id 不在该条目里答 `history-not-found` |
+| `POST history/clear` | `{entryId}` → `{ok,deleted}`；确认对话框是客户端职责 |
 
 另有客户端探活用的 `GET health`。
 
-执行失败的信封仍是 `ok:false`，但加性带 `executionId` / `results`（多语句失败前已完成的结果）/
+执行与写历史的响应都带 `historyId`（写失败时不带：那条结算没有可回看的条目）。执行失败的
+信封仍是 `ok:false`，但加性带 `executionId` / `results`（多语句失败前已完成的结果）/
 `session` / `notices` / `durationMs`；客户端据此同时渲染错误与读者已经看到的结果。57014 的
-`canceled` 是 `PgErrorWire` 的加性字段（台账优先于消息文本）。
+`canceled` 是 `PgErrorWire` 的加性字段（台账优先于消息文本），历史用它区分「已取消」与
+「超时失败」。
 
 - 状态语义：200 带 `{ok:true,...}` 或域错误 `{ok:false,error:{kind:"pg"|"gateway",...}}`；
   400/404/405/413 带 `{error:{kind:"protocol",message}}`。客户端按状态区分协议错，按信封区分域错。
@@ -313,14 +352,15 @@ entry × domain × scope 上次返回过同一版本时，答 `{ok,version,scope
 ### 沙箱测试
 
 需要 DDL 的验收（物化视图、procedure、trigger、跨表同名约束/触发器、函数重载、
-`CREATE TABLE` 后的指纹刷新）与执行链的真链路验收（游标 5000 行续取、release 后 backendPid
+`CREATE TABLE` 后的指纹刷新）、执行链的真链路验收（游标 5000 行续取、release 后 backendPid
 不变、多语句隐式回滚、T/E 态 25P02 与显式 ROLLBACK、statement_timeout 复位、CancelRequest、
-200 KB cell 截断与全值取回）跑一次性容器：
+200 KB cell 截断与全值取回），以及历史的结算事实（真实 rowCount / statementCount / 42P01 /
+取消态 / 40 KiB 语句截断 / 参数值不落库 / 1 MiB 预算）都跑一次性容器：
 
 ```sh
 pnpm --filter dsh-pg-console run test:sandbox
 # 或指定标签，便于并行批次分辨容器：
-pnpm --filter dsh-pg-console exec node scripts/sandbox.mjs s5
+pnpm --filter dsh-pg-console exec node scripts/sandbox.mjs s8
 ```
 
 `scripts/sandbox.mjs` 起 `pgvector/pgvector:pg16`（随机宿主端口、标签
