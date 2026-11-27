@@ -479,6 +479,27 @@ describe("HistoryPane columns", () => {
     expect(chip?.querySelector(".gx-ref-tip")?.textContent).toBe(full);
   });
 
+  it("tones each ref chip by its family while keeping the raw kind", async () => {
+    const list = commits(3);
+    const first = list[0];
+    if (first === undefined) throw new Error("list empty");
+    list[0] = {
+      ...first,
+      refs: [
+        { kind: "branch", name: "main", head: true },
+        { kind: "branch", name: "feat/x", head: false },
+        { kind: "branch", name: "worktree-abc", head: false },
+        { kind: "tag", name: "v1.2.3", head: false },
+      ],
+    };
+    await mount({ list });
+    const chips = [...host.querySelectorAll<HTMLElement>('[data-testid="git-history-refs"] .gx-ref')];
+    expect(chips.map(chip => chip.dataset.tone)).toEqual(["trunk", "feature", "other", "tag-release"]);
+    // The tone names a family, not a kind: `tag` is still readable as the git
+    // fact it is.
+    expect(chips.map(chip => chip.dataset.refKind)).toEqual(["branch", "branch", "branch", "tag"]);
+  });
+
   it("keeps the short hash in the last column", async () => {
     await mount();
     const row = host.querySelector<HTMLElement>('[data-testid="git-history-row"]');
