@@ -1098,6 +1098,11 @@ var DEFAULT_ROW_LIMIT = 500;
 var DEFAULT_STATEMENT_TIMEOUT_MS = 3e4;
 var DEFAULT_LOCK_TIMEOUT_MS = 5e3;
 var RETAINED_EXECUTIONS = 32;
+var DEFAULT_CELL_BYTE_LIMIT = 64 * 1024;
+var DEFAULT_RETENTION_BYTE_LIMIT = 8 * 1024 * 1024;
+var DEFAULT_CURSOR_IDLE_TTL_MS = 6e4;
+var RETAINED_RELEASED_IDS = 64;
+var TRUNC_HEAD_CHARS = 2e3;
 
 // src/host/serialize.ts
 var TIMESTAMPTZ_OID = 1184;
@@ -1151,6 +1156,38 @@ function serializeCell(value, typeName) {
   if (base === "timestamptz") return timestamptzToIsoUtc(value);
   if (base === "vector" || base === "halfvec" || base === "sparsevec") return parseVectorText(value);
   return value;
+}
+function utf8Bytes(text) {
+  return Buffer.byteLength(text, "utf8");
+}
+function truncateCell(value, typeName, limitBytes, headChars = TRUNC_HEAD_CHARS) {
+  if (limitBytes <= 0) return void 0;
+  const head = (text2) => text2.length > headChars ? text2.slice(0, headChars) : text2;
+  if (typeof value === "string") {
+    const base = bareTypeName(typeName);
+    if (base === "bytea" && value.startsWith("\\x")) {
+      const bytes3 = Math.max(0, (value.length - 2) / 2);
+      if (bytes3 <= limitBytes) return void 0;
+      const truncation3 = { kind: "bytes", full: bytes3, head: head(value) };
+      return { wire: { $trunc: truncation3 }, full: value, retainBytes: value.length };
+    }
+    const bytes2 = utf8Bytes(value);
+    if (bytes2 <= limitBytes) return void 0;
+    const truncation2 = { kind: "text", full: value.length, head: head(value) };
+    return { wire: { $trunc: truncation2 }, full: value, retainBytes: bytes2 };
+  }
+  if (value === null || typeof value !== "object") return void 0;
+  let text;
+  try {
+    text = JSON.stringify(value);
+  } catch {
+    return void 0;
+  }
+  if (typeof text !== "string") return void 0;
+  const bytes = utf8Bytes(text);
+  if (bytes <= limitBytes) return void 0;
+  const truncation = { kind: "bytes", full: bytes, head: head(text) };
+  return { wire: { $trunc: truncation }, full: value, retainBytes: bytes };
 }
 var FALLBACK_TYPE_NAMES = [
   [16, "bool"],
@@ -1284,6 +1321,39 @@ function createPoolRegistry(options = {}) {
       }
       return client;
     },
+    async cancel(lease, client) {
+      const processID = client.processID;
+      const secretKey = client.secretKey;
+      if (typeof processID !== "number" || typeof secretKey !== "number") return false;
+      const loaded = await driver();
+      const Connection = loaded?.Connection;
+      if (typeof Connection !== "function") return false;
+      try {
+        const connection = new Connection(lease.target.ssl === "require" ? { ssl: { rejectUnauthorized: false } } : { ssl: false });
+        connection.on("error", () => void 0);
+        connection.on("connect", () => {
+          try {
+            connection.cancel(processID, secretKey);
+          } catch {
+          }
+          const timer = setTimeout(() => {
+            try {
+              connection.end();
+            } catch {
+            }
+          }, 50);
+          timer.unref?.();
+        });
+        if (lease.target.host.startsWith("/")) {
+          connection.connect(`${lease.target.host}/.s.PGSQL.${String(lease.target.port)}`);
+        } else {
+          connection.connect(lease.target.port, lease.target.host);
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    },
     async release(entryId) {
       const record = pools.get(entryId);
       if (record === void 0) return;
@@ -1392,7 +1462,7 @@ function closeCursor(cursor) {
     }
   });
 }
-function toResultSet(result, rows, rowLimit, forceTruncated, names = createTypeNames()) {
+function toResultSet(result, rows, rowLimit, forceTruncated, names = createTypeNames(), sink) {
   const fields = result.fields ?? [];
   const columns = fields.map((field) => {
     const descriptor = {
@@ -1405,17 +1475,25 @@ function toResultSet(result, rows, rowLimit, forceTruncated, names = createTypeN
     return descriptor;
   });
   const page = rows.slice(0, rowLimit);
-  const truncated = forceTruncated || rows.length > page.length;
-  const wireRows = page.map((row) => {
+  const rowsCut = forceTruncated || rows.length > page.length;
+  const wireRows = page.map((row, rowIndex) => {
     const values = Array.isArray(row) ? row : [row];
-    return values.map((value, index) => serializeCell(value, columns[index]?.typeName ?? ""));
+    return values.map((value, columnIndex) => {
+      const serialized = serializeCell(value, columns[columnIndex]?.typeName ?? "");
+      if (sink === void 0) return serialized;
+      const truncation = truncateCell(serialized, columns[columnIndex]?.typeName ?? "", sink.cellByteLimit, sink.headChars);
+      if (truncation === void 0) return serialized;
+      sink.truncatedCells += 1;
+      sink.retain?.(rowIndex, columnIndex, truncation.full, truncation.retainBytes);
+      return truncation.wire;
+    });
   });
   return {
     command: typeof result.command === "string" ? result.command : "",
     rowCount: typeof result.rowCount === "number" ? result.rowCount : null,
     rows: wireRows,
     columns,
-    ...truncated ? { truncated: { rows: true, cells: 0 } } : {}
+    ...rowsCut || (sink?.truncatedCells ?? 0) > 0 ? { truncated: { rows: rowsCut, cells: sink?.truncatedCells ?? 0 } } : {}
   };
 }
 function collectNotices(client) {
@@ -1430,17 +1508,37 @@ function collectNotices(client) {
   client.on?.("notice", listener);
   return { notices, stop: () => client.removeListener?.("notice", listener) };
 }
+function resultList(raw) {
+  if (raw === void 0 || raw === null) return [];
+  return Array.isArray(raw) ? raw : [raw];
+}
+function queryConstructorOf(client) {
+  const own = client.Query;
+  if (typeof own === "function") return own;
+  const ctor = client.constructor;
+  const inherited = ctor?.Query;
+  return typeof inherited === "function" ? inherited : void 0;
+}
+function isTruncationEnvelope(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  return typeof value["$trunc"] === "object" && value["$trunc"] !== null;
+}
 function createExecutionService(options) {
   const { pools, sessions, deps } = options;
   const now = deps.now ?? (() => Date.now());
   const cursorLoader = deps.cursorLoader ?? loadCursorModule;
-  const retained = /* @__PURE__ */ new Map();
-  const retain = (record) => {
-    retained.set(record.executionId, record);
-    while (retained.size > RETAINED_EXECUTIONS) {
-      const oldest = retained.keys().next().value;
+  const cursorIdleTtlMs = deps.cursorIdleTtlMs ?? DEFAULT_CURSOR_IDLE_TTL_MS;
+  const retentionByteLimit = deps.retentionByteLimit ?? DEFAULT_RETENTION_BYTE_LIMIT;
+  const defaultCellByteLimit = deps.cellByteLimit ?? DEFAULT_CELL_BYTE_LIMIT;
+  const executions = /* @__PURE__ */ new Map();
+  const releasedIds = /* @__PURE__ */ new Set();
+  const cursorIdsBySession = /* @__PURE__ */ new Map();
+  const rememberReleased = (executionId) => {
+    releasedIds.add(executionId);
+    while (releasedIds.size > RETAINED_RELEASED_IDS) {
+      const oldest = releasedIds.values().next().value;
       if (oldest === void 0) break;
-      retained.delete(oldest);
+      releasedIds.delete(oldest);
     }
   };
   const leaseFor = async (entryId) => {
@@ -1450,20 +1548,28 @@ function createExecutionService(options) {
     if ("ok" in target) return target;
     return { entryId, target, readOnly: entry.readOnly };
   };
-  const runExtended = async (client, sql, params, rowLimit) => {
-    const Cursor = await cursorLoader();
-    if (Cursor === void 0) throw new PoolError("driver-unavailable", "pg-cursor could not be loaded on the host");
-    const cursor = new Cursor(sql, [...params], { rowMode: "array" });
-    void client.query(cursor);
+  const sinkFor = (record, resultIndex, cellByteLimit) => ({
+    cellByteLimit,
+    truncatedCells: 0,
+    retain: (row, column, value, retainBytes) => {
+      if (record.retainedBytes + retainBytes > retentionByteLimit) return;
+      record.fullCells.set(`${String(resultIndex)}:${String(row)}:${String(column)}`, value);
+      record.retainedBytes += retainBytes;
+    }
+  });
+  const nextPage = async (cursor, rowLimit, record, resultIndex, cellByteLimit) => {
     const page = await readPage(cursor, rowLimit);
     const hasMore = cursor.state !== "done";
-    await closeCursor(cursor);
-    return { result: page.result, rows: page.rows, hasMore };
+    const sink = sinkFor(record, resultIndex, cellByteLimit);
+    const set = toResultSet(page.result, page.rows, rowLimit, hasMore, pools.typeNames(), sink);
+    return { set, hasMore, truncatedCells: sink.truncatedCells };
   };
-  const runSimple = async (client, sql, rowLimit) => {
-    const raw = await client.query({ text: sql, rowMode: "array" });
-    const results = Array.isArray(raw) ? raw : [raw];
-    return results.map((result) => toResultSet(result, result.rows ?? [], rowLimit, false, pools.typeNames()));
+  const openCursor = async (client, request) => {
+    const Cursor = await cursorLoader();
+    if (Cursor === void 0) throw new PoolError("driver-unavailable", "pg-cursor could not be loaded on the host");
+    const cursor = new Cursor(request.sql, [...request.params ?? []], { rowMode: "array" });
+    void client.query(cursor);
+    return cursor;
   };
   const budgetsOf = (request) => ({
     statement: String(request.options?.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS),
@@ -1504,24 +1610,99 @@ function createExecutionService(options) {
       await restore("lock_timeout", previous.lock).catch(() => void 0);
     };
   };
-  const runOwned = async (client, request, rowLimit, notices) => {
+  const applyUserBudgets = async (client, request) => {
+    const wantsStatement = request.options?.statementTimeoutMs !== void 0;
+    const wantsLock = request.options?.lockTimeoutMs !== void 0;
+    if (!wantsStatement && !wantsLock) return void 0;
+    const entries = [];
+    if (wantsStatement) {
+      const value = firstCell(await client.query({ text: "SHOW statement_timeout", rowMode: "array" }));
+      entries.push({ name: "statement_timeout", value, next: String(request.options?.statementTimeoutMs) });
+    }
+    if (wantsLock) {
+      const value = firstCell(await client.query({ text: "SHOW lock_timeout", rowMode: "array" }));
+      entries.push({ name: "lock_timeout", value, next: String(request.options?.lockTimeoutMs) });
+    }
+    for (const entry of entries) {
+      await client.query({ text: `SELECT set_config('${entry.name}', $1, true)`, values: [entry.next] });
+    }
+    return async () => {
+      for (const entry of entries) {
+        if (entry.value === void 0) continue;
+        await client.query({ text: `SELECT set_config('${entry.name}', $1, true)`, values: [entry.value] }).catch(() => void 0);
+      }
+    };
+  };
+  const runSimpleQuery = async (client, sql) => {
+    const QueryClass = queryConstructorOf(client);
+    if (QueryClass === void 0) {
+      try {
+        return { ok: true, results: resultList(await client.query({ text: sql, rowMode: "array" })), partial: [] };
+      } catch (error) {
+        return { ok: false, results: [], partial: [], error };
+      }
+    }
+    const query = new QueryClass({ text: sql, rowMode: "array" });
+    const finished = new Promise((resolve, reject) => {
+      query.on("end", resolve);
+      query.on("error", reject);
+    });
+    void client.query(query);
+    try {
+      const results = resultList(await finished);
+      return { ok: true, results, partial: [] };
+    } catch (error) {
+      const partial = resultList(query._results).filter((result) => typeof result.command === "string");
+      return { ok: false, results: [], partial, error };
+    }
+  };
+  const simpleResults = (record, raw, rowLimit, cellByteLimit) => raw.map((result, index) => toResultSet(result, result.rows ?? [], rowLimit, false, pools.typeNames(), sinkFor(record, index, cellByteLimit)));
+  const cellLimitOf = (request) => request.options?.cellByteLimit ?? defaultCellByteLimit;
+  const runGatewayOwned = async (client, request, rowLimit, record, session, stateless, notices) => {
+    if (session !== void 0) session.gatewayTransaction = true;
     await client.query("BEGIN");
+    let cursor;
     try {
       await applyBudgets(client, request);
-      const single = await runExtendedSingle(client, request, rowLimit);
+      cursor = await openCursor(client, request);
+      const page = await nextPage(cursor, rowLimit, record, 0, cellLimitOf(request));
+      if (page.hasMore) {
+        return {
+          results: [page.set],
+          hasMore: true,
+          cursor: {
+            handle: cursor,
+            client,
+            lease: record.lease,
+            session,
+            ownership: "gateway",
+            stateless,
+            rowLimit,
+            cellByteLimit: cellLimitOf(request),
+            columns: page.set.columns,
+            restoreBudgets: void 0
+          }
+        };
+      }
+      await closeCursor(cursor);
       await client.query("COMMIT");
-      return { results: [single.result], hasMore: single.hasMore };
+      if (session !== void 0) session.gatewayTransaction = false;
+      return { results: [page.set], hasMore: false };
     } catch (error) {
-      const sqlState = sqlStateOf2(error);
+      if (cursor !== void 0) await closeCursor(cursor);
       await client.query("ROLLBACK").catch(() => void 0);
-      if (sqlState === "42601" && request.params === void 0) {
-        notices.push({
-          severity: "NOTICE",
-          message: "the statement contains multiple commands; re-ran it on the simple protocol"
-        });
+      if (session !== void 0) session.gatewayTransaction = false;
+      if (sqlStateOf2(error) === "42601" && request.params === void 0) {
+        notices.push({ severity: "NOTICE", message: "the statement contains multiple commands; re-ran it on the simple protocol" });
         const restore = await applySessionBudgets(client, request);
         try {
-          return { results: await runSimple(client, request.sql, rowLimit), hasMore: false };
+          const simple = await runSimpleQuery(client, request.sql);
+          if (simple.ok) return { results: simpleResults(record, simple.results, rowLimit, cellLimitOf(request)), hasMore: false };
+          return {
+            results: simpleResults(record, simple.partial, rowLimit, cellLimitOf(request)),
+            hasMore: false,
+            failure: simple.error
+          };
         } finally {
           await restore();
         }
@@ -1529,15 +1710,34 @@ function createExecutionService(options) {
       throw error;
     }
   };
-  const runExtendedSingle = async (client, request, rowLimit) => {
-    const page = await runExtended(client, request.sql, request.params ?? [], rowLimit);
-    return { result: toResultSet(page.result, page.rows, rowLimit, page.hasMore, pools.typeNames()), hasMore: page.hasMore };
-  };
-  const runInUserTransaction = async (client, request, rowLimit) => {
+  const runInUserTransaction = async (client, request, rowLimit, record, session) => {
+    const restore = await applyUserBudgets(client, request);
+    let cursor;
     try {
-      const single = await runExtendedSingle(client, request, rowLimit);
-      return { results: [single.result], hasMore: single.hasMore };
+      cursor = await openCursor(client, request);
+      const page = await nextPage(cursor, rowLimit, record, 0, cellLimitOf(request));
+      if (page.hasMore) {
+        return {
+          results: [page.set],
+          hasMore: true,
+          cursor: {
+            handle: cursor,
+            client,
+            lease: record.lease,
+            session,
+            ownership: "user",
+            stateless: false,
+            rowLimit,
+            cellByteLimit: cellLimitOf(request),
+            columns: page.set.columns,
+            restoreBudgets: restore
+          }
+        };
+      }
+      await closeCursor(cursor);
+      return { results: [page.set], hasMore: false };
     } catch (error) {
+      if (cursor !== void 0) await closeCursor(cursor);
       if (sqlStateOf2(error) === "42601" && request.params === void 0) {
         throw Object.assign(new Error("current transaction is aborted, commands ignored until end of transaction block"), {
           code: "25P02",
@@ -1545,9 +1745,148 @@ function createExecutionService(options) {
         });
       }
       throw error;
+    } finally {
+      if (cursor === void 0 || cursor.state === "done" || cursor.state === "error") await restore?.();
     }
   };
+  const retainCursor = (record, cursor) => {
+    record.cursor = cursor;
+    record.client = void 0;
+    if (cursor.session !== void 0) {
+      const set = cursorIdsBySession.get(cursor.session.sqlSessionId) ?? /* @__PURE__ */ new Set();
+      set.add(record.executionId);
+      cursorIdsBySession.set(cursor.session.sqlSessionId, set);
+    }
+    scheduleExpiry(record);
+  };
+  const scheduleExpiry = (record) => {
+    const cursor = record.cursor;
+    if (cursor === void 0) return;
+    if (cursor.timer !== void 0) clearTimeout(cursor.timer);
+    const elapsed = now() - cursor.lastReadAt;
+    const wait = Math.max(0, cursorIdleTtlMs - elapsed);
+    const timer = setTimeout(() => {
+      void expireCursor(record);
+    }, wait);
+    timer.unref?.();
+    cursor.timer = timer;
+  };
+  const runExclusive = async (record, action) => {
+    const previous = record.lock;
+    let release;
+    record.lock = new Promise((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await action();
+    } finally {
+      release();
+    }
+  };
+  const disposeCursorLocked = async (record, options2) => {
+    const cursor = record.cursor;
+    if (cursor === void 0) return;
+    record.cursor = void 0;
+    if (cursor.timer !== void 0) clearTimeout(cursor.timer);
+    if (cursor.session !== void 0) {
+      const set = cursorIdsBySession.get(cursor.session.sqlSessionId);
+      set?.delete(record.executionId);
+      if (set !== void 0 && set.size === 0) cursorIdsBySession.delete(cursor.session.sqlSessionId);
+    }
+    await closeCursor(cursor.handle);
+    if (cursor.stateless) {
+      try {
+        await cursor.client.query(options2.abort === true ? "ROLLBACK" : "COMMIT");
+        cursor.client.release();
+      } catch {
+        cursor.client.release(true);
+      }
+    } else if (cursor.ownership === "gateway") {
+      await cursor.client.query(options2.abort === true ? "ROLLBACK" : "COMMIT").catch(() => void 0);
+      if (cursor.session !== void 0) cursor.session.gatewayTransaction = false;
+    }
+    await cursor.restoreBudgets?.();
+    if (options2.keepResults !== true) {
+      record.results = [];
+      record.fullCells.clear();
+      record.retainedBytes = 0;
+    }
+  };
+  const disposeCursor = async (record, options2) => {
+    await runExclusive(record, async () => disposeCursorLocked(record, options2));
+  };
+  const expireCursor = async (record) => {
+    await runExclusive(record, async () => {
+      const cursor = record.cursor;
+      if (cursor === void 0) return;
+      if (now() - cursor.lastReadAt < cursorIdleTtlMs) {
+        scheduleExpiry(record);
+        return;
+      }
+      await disposeCursorLocked(record, { keepResults: true });
+    });
+  };
+  const closeCursorsForSession = async (sqlSessionId) => {
+    const ids = [...cursorIdsBySession.get(sqlSessionId) ?? []];
+    for (const id of ids) {
+      const record = executions.get(id);
+      if (record !== void 0) await disposeCursor(record, { keepResults: true });
+    }
+  };
+  const forget = async (record, options2) => {
+    await disposeCursor(record, options2);
+    if (record.state === "running") record.releaseRequested = true;
+    record.state = "released";
+    executions.delete(record.executionId);
+    rememberReleased(record.executionId);
+  };
+  const evictIfNeeded = async () => {
+    while (executions.size > RETAINED_EXECUTIONS) {
+      const oldest = [...executions.values()].find((record) => record.state !== "running");
+      if (oldest === void 0) return;
+      await forget(oldest, { abort: true });
+    }
+  };
+  const registerRunning = (request, lease, client, session) => {
+    const record = {
+      executionId: request.executionId,
+      entryId: request.entryId,
+      lease,
+      source: request.source,
+      state: "running",
+      cancelRequested: false,
+      releaseRequested: false,
+      results: [],
+      fullCells: /* @__PURE__ */ new Map(),
+      retainedBytes: 0,
+      cursor: void 0,
+      client,
+      session,
+      lock: Promise.resolve(),
+      createdAt: now(),
+      lastUsedAt: now()
+    };
+    executions.set(record.executionId, record);
+    return record;
+  };
+  const sessionWire = (session) => {
+    const actual = sessions.transactionStatus(session);
+    const status = actual === "T" && session.gatewayTransaction ? "I" : actual;
+    return { sqlSessionId: session.sqlSessionId, transaction: { status } };
+  };
+  const markCanceled = (error, record) => {
+    const envelope = toDomainError(error);
+    if (record.cancelRequested && envelope.error.kind === "pg" && envelope.error.sqlState === "57014") {
+      return { ok: false, error: { ...envelope.error, canceled: true } };
+    }
+    return envelope;
+  };
   return {
+    executionExists(executionId) {
+      const record = executions.get(executionId);
+      return record !== void 0 && record.state !== "released";
+    },
     async execute(request) {
       const lease = await leaseFor(request.entryId);
       if ("ok" in lease) return { ok: false, body: lease };
@@ -1555,7 +1894,6 @@ function createExecutionService(options) {
       const startedAt = now();
       let client;
       let sqlSession;
-      let statelessStatus = "I";
       if (request.source === "data-read") {
         try {
           client = await pools.acquire(lease);
@@ -1577,62 +1915,186 @@ function createExecutionService(options) {
           if (error instanceof PoolError) return { ok: false, body: gatewayError(error.code, error.message) };
           return { ok: false, body: toDomainError(error) };
         }
+        await closeCursorsForSession(sqlSession.sqlSessionId);
         sqlSession.lastUsedAt = now();
         client = sqlSession.client;
       }
+      const previous = executions.get(request.executionId);
+      if (previous !== void 0) await forget(previous, { abort: true });
+      const record = registerRunning(request, lease, client, sqlSession);
       const { notices, stop } = collectNotices(client);
+      let keepClient = false;
       try {
-        const before = sqlSession === void 0 ? statelessStatus : sessions.transactionStatus(sqlSession);
+        const before = sqlSession === void 0 ? "I" : sessions.transactionStatus(sqlSession);
         const inUserTransaction = sqlSession !== void 0 && before !== "I";
-        const outcome = inUserTransaction ? await runInUserTransaction(client, request, rowLimit) : await runOwned(client, request, rowLimit, notices);
+        const outcome = inUserTransaction ? await runInUserTransaction(client, request, rowLimit, record, sqlSession) : await runGatewayOwned(client, request, rowLimit, record, sqlSession, request.source === "data-read", notices);
+        record.state = "retained";
+        record.results = outcome.results;
+        record.client = void 0;
+        record.lastUsedAt = now();
+        if (outcome.cursor !== void 0) {
+          retainCursor(record, { ...outcome.cursor, lastReadAt: now(), timer: void 0 });
+          keepClient = true;
+        }
         const durationMs = Math.max(0, now() - startedAt);
-        statelessStatus = "I";
-        const after = sqlSession === void 0 ? statelessStatus : sessions.transactionStatus(sqlSession);
-        retain({ executionId: request.executionId, entryId: request.entryId, results: outcome.results, createdAt: now() });
+        if (outcome.failure !== void 0) {
+          const failure = {
+            ok: false,
+            error: markCanceled(outcome.failure, record).error,
+            executionId: request.executionId,
+            ...outcome.results.length === 0 ? {} : { results: outcome.results },
+            ...sqlSession === void 0 ? {} : { session: sessionWire(sqlSession) },
+            ...notices.length === 0 ? {} : { notices },
+            durationMs
+          };
+          if (record.releaseRequested) await forget(record, { keepResults: false });
+          else await evictIfNeeded();
+          return { ok: false, body: failure };
+        }
         const body = {
           ok: true,
           executionId: request.executionId,
           results: outcome.results,
           ...outcome.hasMore ? { cursor: { hasMore: true } } : {},
-          ...sqlSession === void 0 ? {} : { session: { sqlSessionId: sqlSession.sqlSessionId, transaction: { status: after } } },
+          ...sqlSession === void 0 ? {} : { session: sessionWire(sqlSession) },
           ...notices.length === 0 ? {} : { notices },
           durationMs
         };
+        if (record.releaseRequested) await forget(record, { keepResults: false });
+        else await evictIfNeeded();
         return { ok: true, body };
       } catch (error) {
-        if (error instanceof PoolError) return { ok: false, body: gatewayError(error.code, error.message) };
-        return { ok: false, body: toDomainError(error) };
+        record.state = "retained";
+        record.results = [];
+        record.client = void 0;
+        record.lastUsedAt = now();
+        if (record.releaseRequested) await forget(record, { keepResults: false });
+        else await evictIfNeeded();
+        const durationMs = Math.max(0, now() - startedAt);
+        if (error instanceof PoolError) {
+          return { ok: false, body: gatewayError(error.code, error.message) };
+        }
+        const envelope = sqlStateOf2(error) === "57014" ? markCanceled(error, record) : toDomainError(error);
+        const failure = {
+          ok: false,
+          error: envelope.error,
+          executionId: request.executionId,
+          ...sqlSession === void 0 ? {} : { session: sessionWire(sqlSession) },
+          ...notices.length === 0 ? {} : { notices },
+          durationMs
+        };
+        return { ok: false, body: failure };
       } finally {
         stop();
-        if (request.source === "data-read") client.release();
+        if (request.source === "data-read" && !keepClient) client.release();
       }
     },
+    async fetch(request) {
+      const record = executions.get(request.executionId);
+      if (record === void 0) {
+        return { ok: false, body: gatewayError("execution-not-found", `no execution ${request.executionId}`) };
+      }
+      const cursor = record.cursor;
+      if (cursor === void 0) {
+        return { ok: false, body: gatewayError("cursor-released", `execution ${request.executionId} has no open cursor`) };
+      }
+      if (now() - cursor.lastReadAt >= cursorIdleTtlMs) {
+        await disposeCursor(record, { keepResults: true });
+        return { ok: false, body: gatewayError("cursor-released", `the cursor for ${request.executionId} expired after ${String(cursorIdleTtlMs)}ms idle`) };
+      }
+      return await runExclusive(record, async () => {
+        const active = record.cursor;
+        if (active === void 0) {
+          return { ok: false, body: gatewayError("cursor-released", `execution ${request.executionId} has no open cursor`) };
+        }
+        try {
+          const page = await nextPage(active.handle, active.rowLimit, record, 0, active.cellByteLimit);
+          active.lastReadAt = now();
+          if (!page.hasMore) {
+            await disposeCursorLocked(record, { keepResults: true });
+          } else {
+            scheduleExpiry(record);
+          }
+          const body = {
+            ok: true,
+            rows: page.set.rows,
+            columns: page.set.columns,
+            hasMore: page.hasMore,
+            ...page.set.truncated === void 0 ? {} : { truncated: page.set.truncated }
+          };
+          return { ok: true, body };
+        } catch (error) {
+          await disposeCursorLocked(record, { abort: true, keepResults: true });
+          return { ok: false, body: markCanceled(error, record) };
+        }
+      });
+    },
     async cell(request) {
-      const record = retained.get(request.executionId);
-      if (record === void 0) return { ok: false, body: gatewayError("execution-not-found", `no execution ${request.executionId}`) };
-      const row = record.results[0]?.rows[request.row];
-      if (row === void 0) return { ok: false, body: gatewayError("execution-not-found", `row ${String(request.row)} is not retained`) };
+      const record = executions.get(request.executionId);
+      if (record === void 0) {
+        if (releasedIds.has(request.executionId)) {
+          return {
+            ok: false,
+            body: gatewayError("cell-not-retained", `execution ${request.executionId} was released`, { reason: "execution-released" })
+          };
+        }
+        return { ok: false, body: gatewayError("execution-not-found", `no execution ${request.executionId}`) };
+      }
+      const resultIndex = request.result ?? 0;
+      const set = record.results[resultIndex];
+      const row = set?.rows[request.row];
+      if (row === void 0) {
+        return { ok: false, body: gatewayError("execution-not-found", `row ${String(request.row)} is not retained`) };
+      }
       if (request.column < 0 || request.column >= row.length) {
         return { ok: false, body: gatewayError("execution-not-found", `column ${String(request.column)} is not in the row`) };
       }
-      const body = { ok: true, value: row[request.column] };
-      return { ok: true, body };
+      const key = `${String(resultIndex)}:${String(request.row)}:${String(request.column)}`;
+      const value = row[request.column];
+      if (isTruncationEnvelope(value)) {
+        if (!record.fullCells.has(key)) {
+          return {
+            ok: false,
+            body: gatewayError("cell-not-retained", "the full value exceeded the retention budget; narrow the query", {
+              reason: "beyond-retention-budget"
+            })
+          };
+        }
+        return { ok: true, body: { ok: true, value: record.fullCells.get(key) } };
+      }
+      return { ok: true, body: { ok: true, value } };
+    },
+    async cancel(request) {
+      const record = executions.get(request.executionId);
+      if (record === void 0 || record.state !== "running" || record.client === void 0) {
+        return { ok: true, accepted: false };
+      }
+      const accepted = await pools.cancel(record.lease, record.client);
+      if (accepted) record.cancelRequested = true;
+      return { ok: true, accepted };
+    },
+    async release(request) {
+      const record = executions.get(request.executionId);
+      if (record === void 0) return { ok: true, alreadyReleased: true };
+      if (record.state === "running") {
+        record.releaseRequested = true;
+        return { ok: true };
+      }
+      await forget(record, { keepResults: false });
+      return { ok: true };
     },
     async releaseEntry(entryId) {
+      const records = [...executions.values()].filter((record) => record.entryId === entryId);
+      for (const record of records) await forget(record, { abort: true, keepResults: false });
       const sqlSessions = await sessions.closeForEntry(entryId);
-      let executions = 0;
-      for (const [executionId, record] of retained) {
-        if (record.entryId === entryId) {
-          retained.delete(executionId);
-          executions += 1;
-        }
-      }
       await pools.release(entryId);
-      return { executions, sqlSessions };
+      return { executions: records.length, sqlSessions };
     },
     async close() {
+      for (const record of [...executions.values()]) {
+        await forget(record, { abort: true, keepResults: false });
+      }
       await sessions.closeAll();
-      retained.clear();
       await pools.closeAll();
     }
   };
@@ -2048,7 +2510,14 @@ function readCell(body) {
   const column = body.column;
   if (typeof row !== "number" || !Number.isInteger(row) || row < 0) return "row must be a non-negative integer";
   if (typeof column !== "number" || !Number.isInteger(column) || column < 0) return "column must be a non-negative integer";
-  return { executionId, row, column };
+  const result = body.result;
+  if (result !== void 0 && (typeof result !== "number" || !Number.isInteger(result) || result < 0)) {
+    return "result must be a non-negative integer";
+  }
+  return { executionId, row, column, ...result === void 0 ? {} : { result } };
+}
+function executionIdOf(body) {
+  return isRecord2(body) ? nonEmptyString(body.executionId) : void 0;
 }
 var SCHEMA_DOMAINS = ["tree", "fk", "completion", "extensions"];
 var DDL_KINDS = [
@@ -2180,7 +2649,17 @@ async function handleRequest(deps, request) {
       if (method !== "POST") return protocol(405, `method ${method} is not allowed on execute`);
       const input = readExecute(request.body);
       if (typeof input === "string") return protocol(400, input);
+      if (deps.executionExists(input.executionId)) {
+        return protocol(400, `executionId ${input.executionId} is already registered`);
+      }
       const answer = await deps.execute(input);
+      return { status: 200, body: answer.body };
+    }
+    if (suffix === "fetch") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on fetch`);
+      const executionId = executionIdOf(request.body);
+      if (executionId === void 0) return protocol(400, "executionId is required");
+      const answer = await deps.fetch({ executionId });
       return { status: 200, body: answer.body };
     }
     if (suffix === "cell") {
@@ -2189,6 +2668,18 @@ async function handleRequest(deps, request) {
       if (typeof input === "string") return protocol(400, input);
       const answer = await deps.cell(input);
       return { status: 200, body: answer.body };
+    }
+    if (suffix === "cancel") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on cancel`);
+      const executionId = executionIdOf(request.body);
+      if (executionId === void 0) return protocol(400, "executionId is required");
+      return { status: 200, body: await deps.cancel({ executionId }) };
+    }
+    if (suffix === "release") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on release`);
+      const executionId = executionIdOf(request.body);
+      if (executionId === void 0) return protocol(400, "executionId is required");
+      return { status: 200, body: await deps.release({ executionId }) };
     }
     if (suffix === "schema") {
       if (method !== "GET") return protocol(405, `method ${method} is not allowed on schema`);
@@ -2376,7 +2867,8 @@ function createSqlSessionRegistry(options) {
         dshSessionId,
         client,
         backendPid: typeof client.processID === "number" ? client.processID : void 0,
-        lastUsedAt: now()
+        lastUsedAt: now(),
+        gatewayTransaction: false
       };
       byKey.set(key, record);
       byId.set(record.sqlSessionId, record);
@@ -2855,7 +3347,11 @@ function apply(ctx) {
         probe: (target, database, options) => probeConnection(target, database, options),
         listDatabases: (target, options) => listDatabases(target, options),
         execute: (request) => execution.execute(request),
+        fetch: (request) => execution.fetch(request),
         cell: (request) => execution.cell(request),
+        cancel: (request) => execution.cancel(request),
+        release: (request) => execution.release(request),
+        executionExists: (executionId) => execution.executionExists(executionId),
         version: HOST_VERSION
       };
       const unregister = registerPgConsoleRoutes(webServer, deps);

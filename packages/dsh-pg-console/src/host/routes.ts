@@ -20,13 +20,18 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type {
   BindingOverrideRequest,
   BindingSetRequest,
+  CancelRequest,
+  CancelResponse,
   CellRequest,
   CellResponse,
+  CursorPageRequest,
+  CursorPageResponse,
   DdlKind,
   DomainErrorResponse,
   EntrySaveRequest,
   EnvCandidateWire,
   EnvCandidatesRequest,
+  ExecuteFailure,
   ExecuteOptions,
 
   ExecuteRequest,
@@ -35,6 +40,8 @@ import type {
   IdRequest,
   InstanceSaveRequest,
   ProtocolErrorResponse,
+  ReleaseRequest,
+  ReleaseResponse,
   SslMode,
   SchemaDomain,
   SchemaScope,
@@ -89,9 +96,19 @@ export interface PgConsoleRouteDeps {
   readonly introspect: IntrospectService;
 
   /** Run one SQL submission (D group). */
-  readonly execute: (request: ExecuteRequest) => Promise<{ readonly ok: boolean; readonly body: ExecuteResponse | DomainErrorResponse }>;
+  readonly execute: (
+    request: ExecuteRequest,
+  ) => Promise<{ readonly ok: boolean; readonly body: ExecuteResponse | ExecuteFailure | DomainErrorResponse }>;
+  /** Take the next page of one retained server-side cursor (D group). */
+  readonly fetch: (request: CursorPageRequest) => Promise<{ readonly ok: boolean; readonly body: CursorPageResponse | DomainErrorResponse }>;
   /** Read one retained cell by position (D group). */
   readonly cell: (request: CellRequest) => Promise<{ readonly ok: boolean; readonly body: CellResponse | DomainErrorResponse }>;
+  /** Ask the server to cancel one running execution (D group). */
+  readonly cancel: (request: CancelRequest) => Promise<CancelResponse>;
+  /** Drop one execution's cursor and retained values (D group). */
+  readonly release: (request: ReleaseRequest) => Promise<ReleaseResponse>;
+  /** Whether an execution id is already registered; a duplicate is a 400. */
+  readonly executionExists: (executionId: string) => boolean;
   /** The package version reported by `GET health`. */
   readonly version: string;
 }
@@ -286,7 +303,16 @@ export function readCell(body: unknown): CellRequest | string {
   const column = body.column;
   if (typeof row !== "number" || !Number.isInteger(row) || row < 0) return "row must be a non-negative integer";
   if (typeof column !== "number" || !Number.isInteger(column) || column < 0) return "column must be a non-negative integer";
-  return { executionId, row, column };
+  const result = body.result;
+  if (result !== undefined && (typeof result !== "number" || !Number.isInteger(result) || result < 0)) {
+    return "result must be a non-negative integer";
+  }
+  return { executionId, row, column, ...(result === undefined ? {} : { result }) };
+}
+
+/** The executionId every lifecycle body carries. */
+function executionIdOf(body: unknown): string | undefined {
+  return isRecord(body) ? nonEmptyString(body.executionId) : undefined;
 }
 
 /** Convert an env failure into the gateway envelope. */
@@ -448,9 +474,22 @@ export async function handleRequest(deps: PgConsoleRouteDeps, request: RouteRequ
       if (method !== "POST") return protocol(405, `method ${method} is not allowed on execute`);
       const input = readExecute(request.body);
       if (typeof input === "string") return protocol(400, input);
+      // The id is the client's handle on a running/retained execution; reusing
+      // one would silently orphan the old record (ticket 11: protocol error).
+      if (deps.executionExists(input.executionId)) {
+        return protocol(400, `executionId ${input.executionId} is already registered`);
+      }
       // Domain answers — including a database error — are HTTP 200 (ticket 11);
       // the envelope, not the status, tells the client what happened.
       const answer = await deps.execute(input);
+      return { status: 200, body: answer.body };
+    }
+
+    if (suffix === "fetch") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on fetch`);
+      const executionId = executionIdOf(request.body);
+      if (executionId === undefined) return protocol(400, "executionId is required");
+      const answer = await deps.fetch({ executionId });
       return { status: 200, body: answer.body };
     }
 
@@ -460,6 +499,20 @@ export async function handleRequest(deps: PgConsoleRouteDeps, request: RouteRequ
       if (typeof input === "string") return protocol(400, input);
       const answer = await deps.cell(input);
       return { status: 200, body: answer.body };
+    }
+
+    if (suffix === "cancel") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on cancel`);
+      const executionId = executionIdOf(request.body);
+      if (executionId === undefined) return protocol(400, "executionId is required");
+      return { status: 200, body: await deps.cancel({ executionId }) };
+    }
+
+    if (suffix === "release") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on release`);
+      const executionId = executionIdOf(request.body);
+      if (executionId === undefined) return protocol(400, "executionId is required");
+      return { status: 200, body: await deps.release({ executionId }) };
     }
 
     if (suffix === "schema") {

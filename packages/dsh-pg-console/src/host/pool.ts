@@ -29,9 +29,19 @@ export interface PoolClientFace {
   /** Runs a string (simple protocol), a config object, or a query object such as a cursor. */
   query(config: unknown): Promise<unknown>;
   release(destroy?: boolean): void;
+  /** The backend key data a CancelRequest needs. */
   readonly processID?: number;
+  readonly secretKey?: number;
   on?(event: string, listener: (value: never) => void): unknown;
   removeListener?(event: string, listener: (value: never) => void): unknown;
+}
+
+/** A bare driver connection, used only to send a CancelRequest. */
+export interface CancelConnectionFace {
+  on(event: string, listener: (...args: never[]) => void): unknown;
+  connect(port: number | string, host?: string): void;
+  cancel(processID: number, secretKey: number): void;
+  end(): void;
 }
 
 /** The pool surface the rest of the host half needs. */
@@ -52,6 +62,12 @@ export interface PoolDriverFace {
     /** `pg-types`' builtin table (UPPER name → OID), used to name result columns. */
     readonly builtins?: BuiltinTypes;
   };
+  /**
+   * `pg.Connection`, used only to open a throwaway socket and send a
+   * CancelRequest. Ticket 11's research pinned the mechanism; pg 8.23's own
+   * `Client.cancel` is an internal helper with a different signature.
+   */
+  readonly Connection?: new (config: Readonly<Record<string, unknown>>) => CancelConnectionFace;
 }
 
 /** Loader seam for the driver, injectable so tests never need a server. */
@@ -91,6 +107,16 @@ export interface PoolStats {
 export interface PoolRegistry {
   /** Get a connection for one entry, creating (or rebuilding) its pool as needed. */
   acquire(lease: PoolLease): Promise<PoolClientFace>;
+  /**
+   * Send a CancelRequest for one running client.
+   *
+   * Opens a throwaway connection (the protocol's own requirement: the cancel
+   * request must not travel on the connection it cancels), writes the backend
+   * key data it carries, and closes. `false` when the driver or the client's
+   * backend key is unavailable, so the caller can report `accepted:false`
+   * rather than claim a request it never sent.
+   */
+  cancel(lease: PoolLease, client: PoolClientFace): Promise<boolean>;
   /** Close one entry's pool and everything idle in it. */
   release(entryId: string): Promise<void>;
   /** Read one entry's counters without creating a pool. */
@@ -234,6 +260,46 @@ export function createPoolRegistry(options: { readonly loadDriver?: PoolDriverLo
         throw error;
       }
       return client;
+    },
+
+    async cancel(lease, client) {
+      const processID = client.processID;
+      const secretKey = client.secretKey;
+      if (typeof processID !== "number" || typeof secretKey !== "number") return false;
+      const loaded = await driver();
+      const Connection = loaded?.Connection;
+      if (typeof Connection !== "function") return false;
+      try {
+        // A CancelRequest is sent on a fresh socket before any startup message;
+        // the server answers nothing and closes. TLS is only needed when the
+        // server refuses plaintext (`require`).
+        const connection = new Connection(lease.target.ssl === "require" ? { ssl: { rejectUnauthorized: false } } : { ssl: false });
+        connection.on("error", () => undefined);
+        connection.on("connect", () => {
+          try {
+            connection.cancel(processID, secretKey);
+          } catch {
+            // Best effort by contract; the execute path reports the outcome.
+          }
+          // Give the request bytes a tick to leave before closing the socket.
+          const timer = setTimeout(() => {
+            try {
+              connection.end();
+            } catch {
+              // Already closed.
+            }
+          }, 50);
+          timer.unref?.();
+        });
+        if (lease.target.host.startsWith("/")) {
+          connection.connect(`${lease.target.host}/.s.PGSQL.${String(lease.target.port)}`);
+        } else {
+          connection.connect(lease.target.port, lease.target.host);
+        }
+        return true;
+      } catch {
+        return false;
+      }
     },
 
     async release(entryId) {

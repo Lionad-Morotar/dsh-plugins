@@ -1,23 +1,29 @@
 /**
  * A scripted driver for the execution suites.
  *
- * The engine's subject is the protocol choice, not PostgreSQL, so the harness
- * replaces three things: the cursor (answers on `read` the way pg-cursor does),
- * the client (moves `_txStatus` on BEGIN/COMMIT/ROLLBACK and records every
- * statement it was asked to run), and the pool (hands out that one client).
+ * The engine's subject is the protocol choice and the lifecycle, not
+ * PostgreSQL, so the harness replaces four things: the cursor (answers on
+ * `read` the way pg-cursor does, and can be told to stay pending so a cancel
+ * can race it), the client (moves `_txStatus` on BEGIN/COMMIT/ROLLBACK and
+ * records every statement it was asked to run), the pool (hands out that one
+ * client and records acquires/releases/cancels), and the clock (so idle TTL is
+ * deterministic).
  * Everything above them — the session registry, the protocol branches, the
  * serialisation — is the real code.
  *
  * This file is not a suite: `vitest.config.ts` includes only `test/**\/*.test.*`.
  */
-import type { ExecuteRequest } from "../../src/shared.ts";
+import type { CursorPageRequest, ExecuteRequest } from "../../src/shared.ts";
 import { createExecutionService, type CursorFace, type DriverResultFace } from "../../src/host/execute.ts";
 import { createTypeNames } from "../../src/host/serialize.ts";
-import type { PoolClientFace, PoolRegistry } from "../../src/host/pool.ts";
+import type { PoolClientFace, PoolLease, PoolRegistry } from "../../src/host/pool.ts";
 import { createSqlSessionRegistry } from "../../src/host/session.ts";
 
-/** One scripted answer for the extended protocol. */
-export type ExtendedAnswer = { readonly rows: readonly unknown[]; readonly fields: readonly unknown[]; readonly command?: string } | Error;
+/** One scripted answer for the extended protocol, or "stay pending". */
+export type ExtendedAnswer =
+  | { readonly rows: readonly unknown[]; readonly fields: readonly unknown[]; readonly command?: string }
+  | Error
+  | "pending";
 
 /** One scripted answer for the simple protocol. */
 export type SimpleAnswer = readonly DriverResultFace[] | Error;
@@ -25,6 +31,8 @@ export type SimpleAnswer = readonly DriverResultFace[] | Error;
 export interface FakeScript {
   extended?: (sql: string) => ExtendedAnswer;
   simple?: (sql: string) => SimpleAnswer;
+  /** What a simple-protocol failure had already produced before it failed. */
+  partial?: (sql: string) => readonly DriverResultFace[];
 }
 
 /** What the engine sent to the driver, in order. */
@@ -32,18 +40,26 @@ export type Sent =
   | { readonly kind: "cursor"; readonly sql: string; readonly values: readonly unknown[]; readonly rowMode?: string }
   | { readonly kind: "text"; readonly sql: string; readonly rowMode?: string };
 
+/** A cursor read the test can settle by hand. */
+interface PendingRead {
+  readonly cursor: { state: string };
+  readonly callback: (error: Error | null, page?: readonly unknown[], result?: DriverResultFace) => void;
+  readonly rows: number;
+  readonly answer: Extract<ExtendedAnswer, { rows: readonly unknown[] }>;
+}
+
 /**
- * A cursor that answers from the script on `read`.
+ * A fake cursor class.
  *
  * `state` follows pg-cursor's vocabulary: `done` once the portal completed,
- * `idle` while suspended, `error` after a Parse refusal.
- * @param script - the answers.
- * @param sent - the record of what was asked.
- * @returns the cursor constructor the engine loads.
+ * `idle` while suspended, `error` after a Parse refusal. `"pending"` script
+ * answers keep the callback until the test settles it, which is how the cancel
+ * suite makes a statement outlive the request that started it.
  */
-export function makeCursorClass(script: FakeScript, sent: Sent[]) {
+export function makeCursorClass(script: FakeScript, sent: Sent[], pending: PendingRead[]) {
   return class FakeCursor implements CursorFace {
     state = "initialized";
+    private offset = 0;
     constructor(
       readonly text: string,
       readonly values: readonly unknown[] = [],
@@ -53,13 +69,18 @@ export function makeCursorClass(script: FakeScript, sent: Sent[]) {
     read(rows: number, callback: (error: Error | null, page?: readonly unknown[], result?: DriverResultFace) => void): void {
       sent.push({ kind: "cursor", sql: this.text, values: this.values, ...(typeof this.config.rowMode === "string" ? { rowMode: this.config.rowMode } : {}) });
       const answer = script.extended?.(this.text) ?? { rows: [], fields: [] };
+      if (answer === "pending") {
+        pending.push({ cursor: this, callback, rows, answer: { rows: [], fields: [] } });
+        return;
+      }
       if (answer instanceof Error) {
         this.state = "error";
         callback(answer);
         return;
       }
-      const page = answer.rows.slice(0, rows);
-      this.state = answer.rows.length > rows ? "idle" : "done";
+      const page = answer.rows.slice(this.offset, this.offset + rows);
+      this.offset += page.length;
+      this.state = this.offset < answer.rows.length ? "idle" : "done";
       callback(null, page, {
         command: answer.command ?? "SELECT",
         rowCount: answer.rows.length,
@@ -79,12 +100,25 @@ export interface FakeClient extends PoolClientFace {
   _txStatus?: string;
 }
 
+/** What the fake pool did, for assertions about lifecycle. */
+export interface PoolTrace {
+  acquires: number;
+  poolReleases: number;
+  cancels: number;
+  clientReleases: number;
+}
+
 /**
  * Build the fake connection.
  * @param options - script, record and backend pid.
  * @returns the client.
  */
-export function makeFakeClient(options: { readonly script: FakeScript; readonly sent: Sent[]; readonly pid?: number }): FakeClient {
+export function makeFakeClient(options: {
+  readonly script: FakeScript;
+  readonly sent: Sent[];
+  readonly trace: PoolTrace;
+  readonly pid?: number;
+}): FakeClient {
   const { script, sent } = options;
   const client: FakeClient = {
     _txStatus: "I",
@@ -125,7 +159,7 @@ export function makeFakeClient(options: { readonly script: FakeScript; readonly 
       return { command: "SELECT", rowCount: 0, fields: [] };
     },
     release(): void {
-      // No pool to return to in these tests.
+      options.trace.clientReleases += 1;
     },
     on(): unknown {
       return client;
@@ -143,36 +177,86 @@ export interface Harness {
   readonly client: FakeClient;
   readonly sent: Sent[];
   readonly sessions: ReturnType<typeof createSqlSessionRegistry>;
+  readonly trace: PoolTrace;
+  /** Settle the oldest pending cursor read with rows or an error. */
+  settlePending(answer: { readonly rows?: readonly unknown[]; readonly error?: Error }): void;
+  /** Advance the injectable clock. */
+  advance(ms: number): void;
 }
 
 /**
  * Assemble the real engine over the scripted driver.
  * @param script - the answers.
- * @param options - entry flags and pid.
+ * @param options - entry flags, pid, clock and lifecycle budgets.
  * @returns the harness.
  */
-export function harness(script: FakeScript, options: { readonly readOnly?: boolean; readonly pid?: number } = {}): Harness {
+export function harness(
+  script: FakeScript,
+  options: {
+    readonly readOnly?: boolean;
+    readonly pid?: number;
+    readonly cursorIdleTtlMs?: number;
+    readonly retentionByteLimit?: number;
+    readonly cellByteLimit?: number;
+  } = {},
+): Harness {
   const sent: Sent[] = [];
-  const client = makeFakeClient({ script, sent, ...(options.pid === undefined ? {} : { pid: options.pid }) });
+  const pendingReads: PendingRead[] = [];
+  const trace: PoolTrace = { acquires: 0, poolReleases: 0, cancels: 0, clientReleases: 0 };
+  const client = makeFakeClient({ script, sent, trace, ...(options.pid === undefined ? {} : { pid: options.pid }) });
+  const clock = { value: 1_000 };
   const pools: PoolRegistry = {
-    acquire: async () => client,
-    release: async () => undefined,
+    acquire: async () => {
+      trace.acquires += 1;
+      return client;
+    },
+    release: async () => {
+      trace.poolReleases += 1;
+    },
+    cancel: async () => {
+      trace.cancels += 1;
+      return true;
+    },
     stats: () => ({ max: 4, total: 1, idle: 1, waiting: 0 }),
     typeNames: () => createTypeNames(),
     closeAll: async () => undefined,
   };
-  const sessions = createSqlSessionRegistry({ pools, newId: () => "sql-1", now: () => 1 });
+  const sessions = createSqlSessionRegistry({ pools, newId: () => "sql-1", now: () => clock.value });
   const service = createExecutionService({
     pools,
     sessions,
     deps: {
       entryRecord: async () => ({ readOnly: options.readOnly ?? false }),
       connectionTarget: async () => ({ host: "db", port: 5432, user: "u", password: "p", database: "d", ssl: "disable" }),
-      cursorLoader: async () => makeCursorClass(script, sent),
-      now: () => 1,
+      cursorLoader: async () => makeCursorClass(script, sent, pendingReads),
+      now: () => clock.value,
+      ...(options.cursorIdleTtlMs === undefined ? {} : { cursorIdleTtlMs: options.cursorIdleTtlMs }),
+      ...(options.retentionByteLimit === undefined ? {} : { retentionByteLimit: options.retentionByteLimit }),
+      ...(options.cellByteLimit === undefined ? {} : { cellByteLimit: options.cellByteLimit }),
     },
   });
-  return { service, client, sent, sessions };
+  return {
+    service,
+    client,
+    sent,
+    sessions,
+    trace,
+    settlePending(answer) {
+      const next = pendingReads.shift();
+      if (next === undefined) throw new Error("no pending cursor read to settle");
+      if (answer.error !== undefined) {
+        next.cursor.state = "error";
+        next.callback(answer.error);
+        return;
+      }
+      const rows = answer.rows ?? [];
+      next.cursor.state = "done";
+      next.callback(null, rows, { command: "SELECT", rowCount: rows.length, fields: [{ name: "n", dataTypeID: 23, type: { name: "int4" } }] });
+    },
+    advance(ms) {
+      clock.value += ms;
+    },
+  };
 }
 
 /** One execute request with the fields these suites never vary. */
@@ -185,6 +269,11 @@ export function request(overrides: Partial<ExecuteRequest> = {}): ExecuteRequest
     source: "repl",
     ...overrides,
   };
+}
+
+/** One fetch request. */
+export function fetchRequest(executionId = "exec-1"): CursorPageRequest {
+  return { executionId };
 }
 
 /** The single int4 column most scripts answer with. */

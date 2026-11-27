@@ -185,7 +185,11 @@ export function apply(ctx: Context): void {
         probe: (target, database, options) => probeConnection(target, database, options),
         listDatabases: (target, options) => listDatabases(target, options),
         execute: request => execution.execute(request),
+        fetch: request => execution.fetch(request),
         cell: request => execution.cell(request),
+        cancel: request => execution.cancel(request),
+        release: request => execution.release(request),
+        executionExists: executionId => execution.executionExists(executionId),
         version: HOST_VERSION,
       };
 

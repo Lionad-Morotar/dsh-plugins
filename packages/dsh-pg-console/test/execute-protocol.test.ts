@@ -154,9 +154,11 @@ describe("pinned connections", () => {
 describe("failures", () => {
   it("names a missing entry instead of dialling", async () => {
     const sent: Sent[] = [];
-    const client = makeFakeClient({ script: {}, sent });
+    const trace = { acquires: 0, poolReleases: 0, cancels: 0, clientReleases: 0 };
+    const client = makeFakeClient({ script: {}, sent, trace });
     const pools: PoolRegistry = {
       acquire: async () => client,
+      cancel: async () => true,
       release: async () => undefined,
       stats: () => ({ max: 4, total: 0, idle: 0, waiting: 0 }),
       typeNames: () => createTypeNames(),
@@ -168,7 +170,7 @@ describe("failures", () => {
       deps: {
         entryRecord: async () => undefined,
         connectionTarget: async () => ({ host: "db", port: 5432, user: "u", password: "p", database: "d", ssl: "disable" }),
-        cursorLoader: async () => makeCursorClass({}, sent),
+        cursorLoader: async () => makeCursorClass({}, sent, []),
       },
     });
     const answer = await service.execute(request());
