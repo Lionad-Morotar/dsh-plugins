@@ -1,6 +1,6 @@
 # 页面与入口清单
 
-<!-- refreshed: 261126 -->
+<!-- refreshed: 261127 -->
 
 数据来源：本仓没有前端路由体系（web 客户端半边以 ModuleLoader 工厂挂载，不是页面路由），页面族不适用；命令族取自根 `package.json` 的 scripts 与各包各自的 scripts，静态提取。另附两张本仓真正对外的入口表：插件挂载入口（profile 里的 Loader row 由哪个 patch 文件提供、带哪份清单）与客户端半边入口（`src/client/entry.ts` 对应哪个产物、注册在哪个 slot，文件面板的地址桥另列两条登记）。市场分发产物（`market/`）单列一节，它是本仓对外承诺安装形态的那一面。
 
@@ -40,7 +40,7 @@
 
 ## 插件挂载入口
 
-本仓的对外入口不是路由也不是子命令，而是 profile 里的一条 Loader row：`cordis.patch.yml` 以 `insert` 方式注入，`id` 为短名、`name` 为包名。没有 Loader row 的有六个，全是源码包：`ascii-rest-scenes` 只被皮肤以 `workspace:*` 依赖（`exports` 指向源码，没有产物）、`dsh-preview-viewers` 被 `dsh-preview-more` 与 `dsh-fs-explorer` 消费、`dsh-fs-address` 被文件面板与右侧栏预览消费、`dsh-resize` 被六个消费包打包、`dsh-text-highlight` 与 `dsh-text-languages` 被文件面板与评审视图打包；它们的产物一律落在消费包的 `lib/` 里。有 Loader row 的是 30 个包（本仓 29 个，加 submodule `dsh-jump` 自带的一条）。
+本仓的对外入口不是路由也不是子命令，而是 profile 里的一条 Loader row：`cordis.patch.yml` 以 `insert` 方式注入，`id` 为短名、`name` 为包名。没有 Loader row 的有六个，全是源码包：`ascii-rest-scenes` 只被皮肤以 `workspace:*` 依赖（`exports` 指向源码，没有产物）、`dsh-preview-viewers` 被 `dsh-preview-more` 与 `dsh-fs-explorer` 消费、`dsh-fs-address` 被文件面板与右侧栏预览消费、`dsh-resize` 被六个消费包打包、`dsh-text-highlight` 与 `dsh-text-languages` 被文件面板与评审视图打包；它们的产物一律落在消费包的 `lib/` 里。有 Loader row 的是 33 个包（本仓 32 份 `cordis.patch.yml`，加 submodule `dsh-jump` 自带的一条）。
 
 | 包 | Loader row `id` | `name` | patch 文件 | 附加清单 |
 | -- | ---------------- | ------ | ---------- | -------- |
@@ -67,6 +67,7 @@
 | `dsh-review-map` | `review-map` | `dsh-review-map` | `packages/dsh-review-map/cordis.patch.yml` | 无；宿主半注册 `/review-map/api` 三条只读路由（`state` 出仓库名、HEAD、范围与变更清单，`diff` 出单文件详情，`index` 出结构索引），`inject = ["subprocess", "sessions", "sessionPersistence"]`，`webServer` 不写进 inject 而是经 `ctx.get` 轮询（250ms、15s 上限），`dsh.client.inject: ["dsh-workbench-core"]`，会话顶栏 `conversation.view` 挂「评审」标签 |
 | `dsh-pr-explorer` | `pr-explorer` | `dsh-pr-explorer` | `packages/dsh-pr-explorer/cordis.patch.yml` | 无；宿主半注册 `/pr-explorer/api` 三条只读路由（`refs` 出分支/远端/tag 清单与默认基线，`compare` 出 pin 住的三点范围加提交列表与变更文件，`diff` 出单文件详情），`inject = ["subprocess", "sessions", "sessionPersistence"]`，`webServer` 经 `ctx.get` 轮询（250ms、15s 上限），`dsh.client.inject: ["dsh-workbench-core"]`，会话顶栏 `conversation.view` 挂「PR」标签 |
 | `dsh-chat-search` | `chat-search` | `dsh-chat-search` | `packages/dsh-chat-search/cordis.patch.yml` | 无；宿主半注册 `/chat-search/api/search` 一条只读路由（全会话正则扫描，双预算与 `stopReason`），软探测 `sessionQuery` 与 `webServer`；客户端半 `dsh.client.inject: []`，面板经快捷键与 `conversation.session.header.utilities` 打开 |
+| `dsh-pg-console` | `pg-console` | `dsh-pg-console` | `packages/dsh-pg-console/cordis.patch.yml` | 无；宿主半注册 `/pg-console/api` 前缀（`handleRequest` 纯函数分派 31 个端点：registry / introspect / execute / session / history / write / perf），`inject = ["sessions", "sessionPersistence"]`，`storageDomain` 与 `webServer` 走软探针；`dsh.client.inject: ["dsh-workbench-core"]`，会话顶栏 `conversation.view` 挂「PG 控制台」标签（order 150） |
 | `dsh-session-activity` | `session-activity` | `dsh-session-activity` | `packages/dsh-session-activity/cordis.patch.yml` | 无；宿主半只注册 `sessionActivity` projection（按提交事件折叠真实最后活动时刻），客户端半按行 CSS 着色，不注册 slot |
 | `dsh-fs-markdown` | `fs-markdown` | `dsh-fs-markdown` | `packages/dsh-fs-markdown/cordis.patch.yml` | 无；`dsh.client.inject: ["dsh-fs-explorer"]`，客户端半向文件面板的渲染器注册表贡献 `markdown` 与 `text-editor` 两条，因此与 Loader 行顺序无关 |
 | `dsh-repo-tasks` | `repo-tasks` | `dsh-repo-tasks` | `packages/dsh-repo-tasks/cordis.patch.yml` | 无；宿主半托管脚本进程并注册五条 `/repo-tasks/api/{scripts,roster,start,stop,output}`，客户端半占会话顶栏 `conversation.session.header.actions`（order 30） |
@@ -77,7 +78,7 @@
 
 ## 客户端半边入口
 
-多数包有客户端半边（`exports["./client"]` 共 28 个，含 submodule `dsh-jump`），产物一律指向 `lib/client.js`，顶层包进 `window.__ModuleLoader__.load({id, factory})`。注册位置是宿主派生的 slot，不是页面路由。
+多数包有客户端半边（本仓 `exports["./client"]` 28 个，加 submodule `dsh-jump` 共 29 个），产物一律指向 `lib/client.js`，顶层包进 `window.__ModuleLoader__.load({id, factory})`。注册位置是宿主派生的 slot，不是页面路由。
 
 | 包 | 源码入口 | 产物 | 注册位置 |
 | -- | -------- | ---- | -------- |
@@ -103,6 +104,7 @@
 | `dsh-review-map` | `src/client/entry.ts` | `lib/client.js` + `lib/client.highlight.js` + 14 个 `lib/client.lang-<block>.js` | `slots.register({ name: "conversation.view", id: "review-map", order: 140 })` 会话标签（测试 130 之后）；`inject = ["slots", "locale", "workbench"]`；启动包 48KB（预算 50KB），语言目录与路由在 `client.highlight.js`（25.4KB raw / 7KB gzip）里、语法按块懒加载（块入口来自 `dsh-text-highlight`）；数据走同源相对的 `/review-map/api/{state,diff,index}`；清单是一个 tab 停靠点（roving tabindex），`Enter`/`Space` 开详情、`Esc` 关、上下键移动选中；diff 行内 span 由共享包的行级 tokenizer 产出 |
 | `dsh-pr-explorer` | `src/client/entry.ts` | `lib/client.js` | `slots.register({ name: "conversation.view", id: "pr-explorer", order: 115 })` 会话标签（Git 110 之后、架构 120 之前）；`inject = ["slots", "locale"]`，`workbench` 走可选读；无懒 chunk，启动包 37KB（预算 48KB）；数据走同源相对的 `/pr-explorer/api/{refs,compare,diff}`；清单是一个 tab 停靠点（roving tabindex），上下键与 PageUp/PageDown 移动、Enter 打开；三向联动经 workbench：消费 `compare:<x>:<y>` focus，用 `path:<path>` 跳文件面板、`commit:<hash>` 跳 Git 面板 |
 | `dsh-chat-search` | `src/client/entry.ts` | `lib/client.js` + `lib/index.js` | 不注册 slot 面板之外的入口：快捷键 `chat-search.open`（六 profile 均 `primary+F`）与会话头 `conversation.session.header.utilities` 触发按钮（order 80）打开面板；正文高亮走 `conversation.chat.flow` 的装饰层而不是插槽行；`inject = ["slots", "locale", "sessions"]`，宿主缺 `/chat-search/api/search` 时不出现 |
+| `dsh-pg-console` | `src/client/entry.ts` | `lib/client.js` + `lib/client.repl.js` / `client.editor.js` / `client.data.js` / `client.perf.js` / `client.schema.js` | `slots.register({ name: "conversation.view", id: "pg-console", order: 150 })`；`inject = ["slots", "locale", "workbench"]`；六页里 REPL / 编辑器 / 数据 / 性能 / 结构关系图各一块懒分块，首次点开才取；focus 支持 `table:<schema>.<name>`（结构图节点跳数据页） |
 | `dsh-session-activity` | `src/client/entry.ts` | `lib/client.js` | 不注册 slot：读 `sessionActivity` 投影后按会话行/工作区行写逐行 CSS（`data-row-key` 上着色、工作区标题加粗），标题文字不动 |
 | `dsh-fs-markdown` | `src/client/entry.ts` | `lib/client.js` + `lib/client.editor.js` + 四个 `lib/client.editor-langs-<block>.js` | 不注册 slot：向文件面板的渲染器注册表贡献 `markdown`（priority 10，`.md` / `.markdown`）与 `text-editor`（priority 5，其余可写文本），经 `dsh.client.inject: ["dsh-fs-explorer"]` 等面板起来再挂；语法块按批量四个懒 chunk，未就绪渲染只读占位 |
 | `dsh-pr-review` | `src/client/entry.ts` | `lib/client.js` | `slots.register({ name: "conversation.view", id: "pr-review" })` 会话标签（自带未读角标）；`inject = ["slots", "locale", "workbench"]`，数据走同源相对的 `/pr-review/api` |

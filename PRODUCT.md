@@ -42,11 +42,12 @@ DSH 客户端插件集合：主面是 web GUI，desktop 应用装的是同一套
 
 ## Capabilities and Constraints
 
-能力面（按包族，31 份包清单）：
+能力面（按包族，32 份包清单）：
 
 - 视觉：ASCII 皮肤与场景逻辑层，34 个场景、亮暗双主题、设置页调参。
 - 键盘：jump 跳跃导航、输入框 Home/End 与半屏翻页修正、命令面板与斜杠命令。
 - 工作台：文件树与预览、Git 变更与提交图、PR 对比、LikeC4 架构图、评审地图、测试看板、终端 dock。
+- 数据库：PostgreSQL 控制台（概览注册表、结构树与 DDL、数据网格与查看器、REPL、查询编辑器、性能与计划），只读条目与可写条目的写路径共用一套钉住会话。
 - 会话治理：计时口径（重试、等待）、中断标记、活跃度、归档落点、空白新会话。
 - 宿主扩展：模型选择与推理等级、MCP 配置、任务运行、外部事件唤醒、仓库 merge 提醒。
 - 基础层：预览渲染器、文本语言目录、场景目录等无 `lib` 的内部源码包。
@@ -56,6 +57,7 @@ DSH 客户端插件集合：主面是 web GUI，desktop 应用装的是同一套
 - 宿主契约优先：slots、`settings.section`、`conversation.view`、`contextMenus`、`webServer` 路由、`webTerminals`、`sessions` 与 `subprocess` 都按实际注入面使用，缺失时静默不挂载。
 - 不写宿主源码与宿主存储；需要持久化时用自己的 localStorage 或宿主 storageDomain，缺失时降级。
 - git 一律只读：子命令走白名单，diff 固定 `--no-ext-diff --no-textconv` 与空 `GIT_EXTERNAL_DIFF`，不做 push。
+- 数据库口令只在宿主进程：所有读响应只报「有无密码」，env 引用只提供密码与缺省库；控制台的 readOnly 是事故护栏，真正的边界是数据库角色。
 - `lib/` 与清单入库；`private` 包不参与市场索引；包内 `files` 白名单控制发布面。
 - 客户端插件依赖宿主版本，老宿主会静默不挂载；宿主半改动需要重启宿主，客户端改动刷新页面即可。
 - 无自动化安装器；安装、升级与回滚都要读者自己动手。

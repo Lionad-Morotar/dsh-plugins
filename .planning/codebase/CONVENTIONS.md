@@ -1,6 +1,6 @@
 # 编码约定（Coding Conventions）
 
-更新: 2026-11-26
+更新: 2026-11-27
 
 ## 命名模式
 
@@ -87,7 +87,7 @@
 
 ## 模块设计
 
-**导出：** 每个有 `package.json` 的包都有自己的 `src/index.ts`（35 个，实测 35 份包清单）；每模块精确命名导出。运行期 default export 46 处：客户端半边入口 `src/client/entry.ts` 25 处（形状是 `{ name, inject, apply }` 的 `clientPlugin`）、宿主半边 `src/index.ts` 10 处（Cordis 插件对象）、其余 11 处在懒分块与宿主辅助模块。构建脚本的工厂以 `module.exports.default ?? module.exports` 取插件对象（`vendor.d.ts` 里的 `export default` 只是外部模块的环境声明，不是本仓导出的模块）。
+**导出：** 每个有 `package.json` 的包都有自己的 `src/index.ts`（38 个，实测 38 份包清单）；每模块精确命名导出。运行期 default export 出现在 55 个源文件：客户端半边入口 `src/client/entry.ts` 26 个（形状是 `{ name, inject, apply }` 的 `clientPlugin`）、宿主半边 `src/index.ts` 11 个（Cordis 插件对象）、其余 18 个在懒分块与宿主辅助模块。构建脚本的工厂以 `module.exports.default ?? module.exports` 取插件对象（`vendor.d.ts` 里的 `export default` 只是外部模块的环境声明，不是本仓导出的模块）。
 **Barrel：** 六个无 `lib/` 的源码包把 `src/index.ts` 当 barrel（`ascii-rest-scenes` 的纯逻辑出口、`dsh-fs-address` 与 `dsh-resize` 的 `export *` 逐模块再导出），同时用 `exports` 暴露逐文件子路径供消费方精确取用；出 `lib/` 的包 `src/index.ts` 是宿主半边入口而不是 barrel，客户端半边另走 `src/client/entry.ts`；`dsh-slash-commands` 单文件 `src/index.ts` 直接导出 `apply` 与供测试用的 `runHelper`。
 **纯逻辑与副作用切分：** 两处新代码把副作用外提成注入参数，同一份逻辑在无浏览器、无终端的环境里可直接跑：
 - `dsh-jump`：`keys.ts` 收纯数据形状的 `KeyEventLike`（不碰 DOM Event），`hints.ts` 把候选查询、可见性判定、矩形全部经参数传入，只有 `app.ts` 与 `overlay.ts` 触 DOM；`createApp` 留 `window` 与 `isVisible` 两个注入点
@@ -99,6 +99,6 @@
 - 跨模块的组合单独成层：`client/runtime.ts` 把 store、监听器与设置行拼在一起，专门为了让「两半必须共享同一个 store」这件事可被直接测试；`entry.ts` 只把真实 Cordis 上下文与 loader 的 `require` 适配上去
 - 测试替身同样按注入点供给：`RuntimeDeps` 留 `store`/`window`/`document` 三个可选注入位（jsdom 里 `globalThis` 既不是 window 也没有 document），`RowReact` 只声明组件真正用到的四个 React API
 
-**宿主平台的依赖走注入而非 import：** React 是宿主种下的平台模块，任何包都不把它写进 `dependencies`（实测 35 份包清单里的 react 只在 devDependencies）。`dsh-jump` 的设置行从 loader 工厂拿到的 `require` 解析出 React，并且只接受四个 API（`createElement`、`useEffect`、`useRef`、`useSyncExternalStore`）——缺一个就当作宿主没提供 React，跳过设置行但保留导航。类型侧同理：皮肤包的 `page.ts` 只 `import type { ReactNode } from "react"`，运行期一次都不 import。
+**宿主平台的依赖走注入而非 import：** React 是宿主种下的平台模块，任何包都不把它写进 `dependencies`（实测 38 份包清单里的 react 只在 devDependencies）。`dsh-jump` 的设置行从 loader 工厂拿到的 `require` 解析出 React，并且只接受四个 API（`createElement`、`useEffect`、`useRef`、`useSyncExternalStore`）——缺一个就当作宿主没提供 React，跳过设置行但保留导航。类型侧同理：皮肤包的 `page.ts` 只 `import type { ReactNode } from "react"`，运行期一次都不 import。
 
 **跨包边界：** 皮肤只 import `ascii-rest-scenes` 包名与 `ascii.rest/pieces/<id>` 子路径（`vendor.d.ts` 提供声明）。内部源码包之间一律经 `workspace:*` 依赖 + `exports` 子路径消费，且都在**构建期**打进消费方自己的 chunk，不发独立运行包：`dsh-resize` 被 6 个消费包引用（`dsh-fs-explorer`、`dsh-fs-markdown`、`dsh-git-explorer`、`dsh-pr-review`、`dsh-term-dock`、`dsh-testboard`）、`dsh-text-highlight` 被 3 个（`dsh-fs-explorer`、`dsh-pr-review`、`dsh-review-map`）、`dsh-text-languages` 被 5 个（`dsh-fs-explorer`、`dsh-fs-markdown`、`dsh-pr-review`、`dsh-review-map`、`dsh-text-highlight`）、`dsh-fs-address` 被 2 个（`dsh-fs-explorer`、`dsh-preview-more`）、`dsh-preview-viewers` 被 3 个（`dsh-command-panel`、`dsh-fs-explorer`、`dsh-preview-more`）。三个最早的 web 类包（`dsh-jump`、`dsh-better-keybindings`、`dsh-slash-commands`）仍互不 import，且都没有运行期依赖（`dsh-jump` 与 `dsh-better-keybindings` 无 `dependencies` 字段，`dsh-slash-commands` 的宿主面只用 Node 内置模块）。

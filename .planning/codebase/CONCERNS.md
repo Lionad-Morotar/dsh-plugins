@@ -1,6 +1,6 @@
 # 代码库关注点（Codebase Concerns）
 
-更新: 2026-11-26
+更新: 2026-11-27
 
 ## 技术债
 
@@ -130,7 +130,7 @@
 
 ## 性能瓶颈
 
-**五包基线测试耗时分布（2026-10-27 夜实测，当时全仓五包依次 `vitest run`，单包 `Duration`）：** `dsh-client-ui-skin-ascii-rest` 4.22s（其中 `test/bundle.test.ts` 4249ms，单用例「scene chunks emit frames…」3818ms）、`dsh-slash-commands` 2.81s（其中 `test/helper.test.ts` 2458ms，单用例「bounds a wedged helper…」2033ms）、`dsh-jump` 1.72s、`dsh-better-keybindings` 825ms、`ascii-rest-scenes` 543ms。当时整轮 `pnpm -r test` 墙钟 13.88s，用例合计 40 文件 529 个全绿。现仓受版本控制的包清单 35 份（另加 submodule `dsh-jump`），35 个包全部带 `test` 目录，规模已远大于这份基线；本轮没有重跑计时，当前计数口径归 `.planning/codebase/TESTING.md`，本条保留的是下面「两处固定大头都可解释」这一结论。皮肤是唯一波动明显的一包：同一份代码连跑两次在 4.2s–6.6s 之间（`bundle.test.ts` 的 34 个分块 vm 执行受首跑冷缓存影响），其余四包的波动在 ±0.2s 内。
+**五包基线测试耗时分布（2026-10-27 夜实测，当时全仓五包依次 `vitest run`，单包 `Duration`）：** `dsh-client-ui-skin-ascii-rest` 4.22s（其中 `test/bundle.test.ts` 4249ms，单用例「scene chunks emit frames…」3818ms）、`dsh-slash-commands` 2.81s（其中 `test/helper.test.ts` 2458ms，单用例「bounds a wedged helper…」2033ms）、`dsh-jump` 1.72s、`dsh-better-keybindings` 825ms、`ascii-rest-scenes` 543ms。当时整轮 `pnpm -r test` 墙钟 13.88s，用例合计 40 文件 529 个全绿。现仓受版本控制的包清单 38 份（另加 submodule `dsh-jump`），37 个包带 `test` 目录，规模已远大于这份基线；本轮没有重跑计时，当前计数口径归 `.planning/codebase/TESTING.md`，本条保留的是下面「两处固定大头都可解释」这一结论。皮肤是唯一波动明显的一包：同一份代码连跑两次在 4.2s–6.6s 之间（`bundle.test.ts` 的 34 个分块 vm 执行受首跑冷缓存影响），其余四包的波动在 ±0.2s 内。
 
 **两处固定大头都可解释：**
 - 皮肤 bundle 用例：34 个分块逐一 vm 执行 + jsdom canvas stub 反复告警。作为构建产物契约测试，当前耗时可接受；要压只能采样化
@@ -140,8 +140,8 @@
 
 ## 脆弱区域
 
-**29 份手写 build 脚本，纪律都靠注释与人记住：**
-- 文件：四份代表性的是 `packages/dsh-client-ui-skin-ascii-rest/scripts/build.mjs`（ESM/CJS 双格式 + 34 分块 + 不可缩进）、`packages/dsh-jump/scripts/build.mjs`（host ESM / client CJS 套 `window.__ModuleLoader__.load`，默认导出要 `module.exports.default ?? module.exports` 解包；`packages/dsh-better-keybindings/scripts/build.mjs` 与它同源，但两份已经分叉：jump 的 `bundle()` 带 `external` 参数并把 react / `react/jsx-runtime` 排除、`wrap()` 多一个 `boot` 交接，better-keybindings 两份都没有，别按「逐字副本、改一处同步另一处」对待）、`packages/dsh-slash-commands/scripts/build.mjs`（双产物：host ESM 不压缩 + client CJS 压缩后套 ModuleLoader 工厂，直接删掉整个 `lib/` 重写）。其余 25 份同构，`git ls-files 'packages/*/scripts/build.mjs' | wc -l` 实测 29 份
+**32 份手写 build 脚本，纪律都靠注释与人记住：**
+- 文件：四份代表性的是 `packages/dsh-client-ui-skin-ascii-rest/scripts/build.mjs`（ESM/CJS 双格式 + 34 分块 + 不可缩进）、`packages/dsh-jump/scripts/build.mjs`（host ESM / client CJS 套 `window.__ModuleLoader__.load`，默认导出要 `module.exports.default ?? module.exports` 解包；`packages/dsh-better-keybindings/scripts/build.mjs` 与它同源，但两份已经分叉：jump 的 `bundle()` 带 `external` 参数并把 react / `react/jsx-runtime` 排除、`wrap()` 多一个 `boot` 交接，better-keybindings 两份都没有，别按「逐字副本、改一处同步另一处」对待）、`packages/dsh-slash-commands/scripts/build.mjs`（双产物：host ESM 不压缩 + client CJS 压缩后套 ModuleLoader 工厂，直接删掉整个 `lib/` 重写）。其余 28 份同构，`git ls-files 'packages/*/scripts/build.mjs' | wc -l` 实测 32 份
 - 脆弱原因：违反任何一条都是启动失败而非警告。`dsh-slash-commands` 现在有 host 与 client 两个产物，两者的打包参数还不一样（前者 ESM/node/不压缩，后者 CJS/browser/压缩 + 包装），任何一边改了入口或参数而忘了 build，坏产物都会静默分发
 - 安全修改：改前先读对应测试。皮肤有 `test/bundle.test.ts` 把 lib/ 形状当契约、真执行分块；dsh-jump 的 `test/bundle.test.ts` 5 用例，其中 3 个用假 `window`/`require` 真跑一遍工厂（版本从 2 个纯文本用例长到这里，见「测试覆盖缺口」）；`dsh-better-keybindings` 的 `test/bundle.test.ts` 4 用例仍是纯文本断言；dsh-slash-commands 现在有 `test/bundle.test.ts`（4 用例，读 `lib/client.js` 断言 loader 注册形状、不碰 node 内置模块、裸 window 里能跑出插件对象），但它只看客户端产物、且是字符串存在性断言，`lib/index.js`（24687 B）与 `lib/client.js`（7047 B）与 `src/` 的语义失同步仍只能靠人肉发现（该包的 `test` 脚本也不跑 `build.mjs --check`）
 
@@ -172,7 +172,7 @@
 - 安全修改：动 keydown 监听或 `matchKey` 时先看 `test/app.test.ts` 的「Cmd+H keydown itself reports defaultPrevented」与 active-mode 吞键用例
 
 **三种清单形态并存，另有一份派生索引，没有单一事实源：**
-- 形态：`dsh-client-ui-skin-ascii-rest` 用 `skin.json`（皮肤管理器读，含展示字段、`bodyAttr`、`order`）；`dsh-slash-commands` 用 `dsh-plugin.json`（Community Draft 0.15，含 facets / requires / permissions / contributes，只覆盖宿主侧命令）+ `package.json#dsh`（`client.platform = "web"`、`bundle.patch`）；其余 27 个包只有 `cordis.patch.yml` + `package.json#dsh`（`client.platform = "web"`、`bundle.patch`），submodule 里的 `dsh-jump` 同形（口径：`git ls-files 'packages/*/cordis.patch.yml' | wc -l` 实测 29 份，减去上面两个包）。`ascii-rest-scenes`、`dsh-preview-viewers`、`dsh-fs-address`、`dsh-resize`、`dsh-text-highlight`、`dsh-text-languages` 作为被依赖的库没有任何 row 或清单
+- 形态：`dsh-client-ui-skin-ascii-rest` 用 `skin.json`（皮肤管理器读，含展示字段、`bodyAttr`、`order`）；`dsh-slash-commands` 用 `dsh-plugin.json`（Community Draft 0.15，含 facets / requires / permissions / contributes，只覆盖宿主侧命令）+ `package.json#dsh`（`client.platform = "web"`、`bundle.patch`）；其余 30 个包只有 `cordis.patch.yml` + `package.json#dsh`（`client.platform = "web"`、`bundle.patch`），submodule 里的 `dsh-jump` 同形（口径：`git ls-files 'packages/*/cordis.patch.yml' | wc -l` 实测 32 份，减去上面两个包）。`ascii-rest-scenes`、`dsh-preview-viewers`、`dsh-fs-address`、`dsh-resize`、`dsh-text-highlight`、`dsh-text-languages` 作为被依赖的库没有任何 row 或清单
 - 脆弱原因：同一件事（这个包是谁、能装到哪、能做什么）分散在三套互不认识的格式里，没有单一事实源；新增包时容易挑错清单，或者两份清单的 id/入口漂移。第四面是生成物而非清单：`market/index.json`（format 1）与 `market/awesome/*.yml` 从上面三套格式派生，它们只读不改，但读的是 `package.json` 的 `version`/`author`/`homepage`/`engines.dsh`/`icon` 与 `locale/*.json` 的两个 meta 键——所以改包元数据等于改对外索引，必须重跑生成器（见技术债前两条）
 - 安全修改：`dsh-slash-commands/test/manifest.test.ts` 钉住「清单里的命令名 = `COPY_COMMAND_NAME` 与 `RENAME_COMMAND_NAME`、scope = 贡献 id、facets.host.entry = package.json 的 main」；皮肤侧目前只有代码约定，没有同等的清单契约测试。`/resume` 不在任何清单里，它的「声明」就是 `package.json` 的 `dsh.client` 与 `exports["./client"]`，加客户端贡献时记得核对这两处而不是去改 `dsh-plugin.json`
 
@@ -198,7 +198,7 @@
 
 **dsh-jump 的标签空间：** 单键 9、两键 81、三键 729，按本轮候选数一次性选定长度（`keysPerLabel`），同轮恒等长；超过 729 进四键。当前没有上限保护，也没有截断到前 N 个候选的逻辑——真出现上千候选时四键 label 会很长，但不会不可达。
 
-**交付物体量：** `lib/` 受版本控制文件 158 个、分布在 29 个包，逐文件求和 37,743,626 B（约 36.0 MiB；口径 `git ls-files 'packages/*/lib/*'` 逐个 `git cat-file -s`）：dsh-fs-explorer 16,227,035 B（24 文件）、dsh-pr-review 5,738,061 B（19）、dsh-review-map 5,718,809 B（17）、dsh-preview-more 4,435,949 B（7）四包合计 32,119,854 B，占约 85%；皮肤 501,063 B（37 文件），其余 24 包合计约 5.1 MB。最大单文件是 `dsh-fs-explorer/lib/client.mermaid.js` 5,378,735 B（整包 mermaid 12 的懒 chunk），其次两个 `client.pdf.js` 1,663,906 B 与 1,656,035 B。另有一笔不在 `lib/` 里的重量：`packages/dsh-testboard/src/client/data/sources.json` 4,282,548 B 以 `src/` 数据文件形态入库。增长压力已经出现：五包时代是 43 文件 531,754 B，现在 158 文件 37.7 MB（约 71 倍），重包都是语法块与渲染引擎 chunk。
+**交付物体量：** `lib/` 受版本控制文件 167 个、分布在 32 个包，逐文件求和 38,840,846 B（约 37.0 MiB；口径 `git ls-files 'packages/*/lib/*'` 逐个 `git cat-file -s`）：dsh-fs-explorer 16,227,035 B（24 文件）、dsh-pr-review 5,738,061 B（19）、dsh-review-map 5,718,809 B（17）、dsh-preview-more 4,435,949 B（7）四包合计 32,119,854 B，占约 85%；皮肤 501,063 B（37 文件），其余 24 包合计约 5.1 MB。最大单文件是 `dsh-fs-explorer/lib/client.mermaid.js` 5,378,735 B（整包 mermaid 12 的懒 chunk），其次两个 `client.pdf.js` 1,663,906 B 与 1,656,035 B。另有一笔不在 `lib/` 里的重量：`packages/dsh-testboard/src/client/data/sources.json` 4,282,548 B 以 `src/` 数据文件形态入库。增长压力已经出现：五包时代是 43 文件 531,754 B，现在 167 文件 38.8 MB（约 71 倍），重包都是语法块与渲染引擎 chunk。
 
 ## 风险依赖
 
@@ -246,7 +246,7 @@
 
 以下疑点已逐条核实，均不成立，后续规划请勿当债务处理：
 
-- **「lib/ 提交入库是忘了 gitignore」**：不成立。29 个包一致：受版本控制的 `lib/` 文件共 158 个、逐文件求和 37,743,626 B（分账见「规模上限 → 交付物体量」）；`ascii-rest-scenes`、`dsh-preview-viewers`、`dsh-fs-address`、`dsh-resize`、`dsh-text-highlight`、`dsh-text-languages` 六个是被依赖的库，`exports` 直指 `src/`，没有 `lib/` 入库。`.gitignore` 反排除 `!packages/*/lib/`，注释说明这是刻意发行模型（profile 安装态不跑 build）；根 `README.md`、`packages/dsh-slash-commands/README.md` 明写「改了 src 就要 build 再提交」，`packages/dsh-jump/README.md` 注明 `lib/` 是 committed build products。唯一瑕疵是 `.gitignore` 注释措辞还停在「for skin packages」，规则本身覆盖全仓。
+- **「lib/ 提交入库是忘了 gitignore」**：不成立。32 个包一致：受版本控制的 `lib/` 文件共 167 个、逐文件求和 38,840,846 B（分账见「规模上限 → 交付物体量」）；`ascii-rest-scenes`、`dsh-preview-viewers`、`dsh-fs-address`、`dsh-resize`、`dsh-text-highlight`、`dsh-text-languages` 六个是被依赖的库，`exports` 直指 `src/`，没有 `lib/` 入库。`.gitignore` 反排除 `!packages/*/lib/`，注释说明这是刻意发行模型（profile 安装态不跑 build）；根 `README.md`、`packages/dsh-slash-commands/README.md` 明写「改了 src 就要 build 再提交」，`packages/dsh-jump/README.md` 注明 `lib/` 是 committed build products。唯一瑕疵是 `.gitignore` 注释措辞还停在「for skin packages」，规则本身覆盖全仓。
 - **「dsh-slash-commands 的宿主半边 `src/index.ts` 空实现是未完成」**：不成立。`src/index.ts` 是 209 行的宿主 apply 本体（inject、延后注册、端别分派、helper 时限），空的是皮肤、`dsh-jump` 与 `dsh-better-keybindings` 的宿主入口，那三处注释都写明「host entry must resolve even though this plugin lives entirely in the client half」。
 - **「dsh-jump 没有 dsh-plugin.json 是漏了清单」**：不成立。它是纯 web 半边，身份由 `package.json#dsh.client`（`platform: "web"`）+ `exports["./client"]` + `cordis.patch.yml` 表达；`dsh-plugin.json` 是 TUI 准入清单，web 半边不走那条通道，也不需要按插件授权的宿主中介能力。
 - **「dsh-jump 的激活键写死是缺陷」**：曾经的 v1 边界，已随可配置组合键落地而失效。现状是三种模式：点击模式出厂绑 `Cmd+H` / `Ctrl+H`，聚焦与引用两个模式默认不绑（`src/client/bindings.ts` 的 `createDefaultBindings` 返回 `focus: null`、`reference: null`，注释写明理由是不替大多数从不打开这两个模式的读者占用宿主的和弦），用户在设置页录制改键，绑定存在 `localStorage` 的 `dsh-jump:bindings:v1`，不写包配置；`config.ts` 只剩设计固定面（候选选择器、首页行九键），`DEFAULT_CONFIG` 不再承载键位。仍成立的部分只有一条：键位不走宿主快捷键注册表（裸 home-row 键会被判无修饰键、默认 Cmd+H 又与保留组合键冲突），监听器因此是插件自有的。
