@@ -31,6 +31,7 @@ import { createPoolRegistry } from "./host/pool.ts";
 import { createRegistryService } from "./host/registry.ts";
 import { registerPgConsoleRoutes, type PgConsoleRouteDeps, type WebServerFace } from "./host/routes.ts";
 import { createSqlSessionRegistry } from "./host/session.ts";
+import { createSessionService } from "./host/session-service.ts";
 import { openRegistryStore, type StorageDomainFace } from "./host/storage.ts";
 import { HOST_VERSION, PACKAGE_NAME } from "./shared.ts";
 
@@ -137,8 +138,16 @@ export function apply(ctx: Context): void {
     void (async () => {
       const opened = await openRegistryStore({ storageDomain });
       const pools = createPoolRegistry();
-      const sqlSessions = createSqlSessionRegistry({ pools });
       let execution: ReturnType<typeof createExecutionService> | undefined;
+      // The pre-close hook is ticket 08's addendum: a cursor may hold a
+      // gateway-owned transaction on this very connection, so the engine gets
+      // to settle its portals before the registry rolls the session back.
+      const sqlSessions = createSqlSessionRegistry({
+        pools,
+        beforeClose: async record => {
+          await execution?.releaseSession(record.sqlSessionId);
+        },
+      });
 
       const registry = createRegistryService({
         store: opened.store,
@@ -150,6 +159,13 @@ export function apply(ctx: Context): void {
           releaseEntry: entryId =>
             execution === undefined ? { executions: 0, sqlSessions: 0 } : execution.releaseEntry(entryId),
         },
+      });
+
+      const sessionService = createSessionService({
+        registry,
+        pools,
+        sessions: sqlSessions,
+        store: opened.store,
       });
 
       execution = createExecutionService({
@@ -174,12 +190,16 @@ export function apply(ctx: Context): void {
             }
             return await registry.connectionTarget(instance, entry.database);
           },
+          // Every pinned session goes through the session service so its saved
+          // defaults are applied (and its degraded flag is honoured) exactly once.
+          openSession: (lease, dshSessionId) => sessionService.openFor(lease, dshSessionId),
         },
       });
 
       const deps: PgConsoleRouteDeps = {
         registry,
         introspect: createIntrospectService({ registry }),
+        session: sessionService,
         envCandidates: readEnvCandidates,
         resolveEnv: resolveEnvReference,
         probe: (target, database, options) => probeConnection(target, database, options),

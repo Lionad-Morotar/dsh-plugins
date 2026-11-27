@@ -160,6 +160,11 @@ function createFakeApi(initial: RegistryResponse): FakeApi {
     cell: async () => ({ ok: true, value: null }),
     cancel: async () => ({ ok: true, accepted: false }),
     release: async () => ({ ok: true, alreadyReleased: true }),
+    openSqlSession: async () => ({ ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } }),
+    sqlSession: async () => ({ ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } }),
+    closeSqlSession: async () => ({ ok: true }),
+    sessionConfig: async () => ({ ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } }),
+    saveSessionConfig: async () => ({ ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } }),
   };
   fake.api = api;
   return fake;

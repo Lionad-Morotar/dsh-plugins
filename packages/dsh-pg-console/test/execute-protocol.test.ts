@@ -90,13 +90,14 @@ describe("42601 fallback", () => {
     expect(texts.map(entry => entry.sql)).toContain("SELECT 1; SELECT 2");
     expect(texts.map(entry => entry.sql)).toContain("ROLLBACK");
     expect(texts.find(entry => entry.sql === "SELECT 1; SELECT 2")?.rowMode).toBe("array");
-    // The rollback cleared the SET LOCAL budgets with the transaction, so the
-    // retry re-applies them at session scope (simple runs outside a transaction)
-    // and restores the reader's previous values afterwards.
-    expect(texts.map(entry => entry.sql)).toContain("SHOW statement_timeout");
-    expect(texts.map(entry => entry.sql)).toContain("SHOW lock_timeout");
-    const sessionBudgetWrites = texts.filter(entry => entry.sql.includes("set_config('statement_timeout', $1, false)"));
-    expect(sessionBudgetWrites.length).toBeGreaterThanOrEqual(2);
+    // No budget was requested, so R14 says the gateway issues no SET at all:
+    // the session's own value (the pinned baseline or the reader's saved
+    // default) governs the retry. A SET LOCAL would have died with the rollback
+    // anyway, and re-applying a built-in default at session scope would have
+    // silently overridden that saved value.
+    expect(texts.map(entry => entry.sql)).not.toContain("SHOW statement_timeout");
+    expect(texts.map(entry => entry.sql)).not.toContain("SHOW lock_timeout");
+    expect(texts.filter(entry => entry.sql.includes("set_config("))).toHaveLength(0);
     expect(answer.body.notices?.some(notice => notice.message.includes("simple protocol"))).toBe(true);
     // The session is idle again after the gateway closed its own transaction.
     expect(answer.body.session?.transaction.status).toBe("I");

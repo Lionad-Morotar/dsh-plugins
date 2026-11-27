@@ -53,10 +53,13 @@ const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-
  * DDL preview, which are core views that need no engine. The ceiling covers
  * those panels and their copy but still refuses a query editor or a graph
  * engine — those belong in lazy chunks and the assertion below fails if one
- * creeps in. The final ceiling is re-pinned in the wrap-up slice, when every
- * tab's weight is known.
+ * creeps in. The session bar added its copy dictionary entries to every boot
+ * (the dictionary is shared by all panels, and splitting it per chunk would
+ * make the translator locale-dependent in a way the host does not model), so
+ * the ceiling moved to 96 KiB. The final ceiling is re-pinned in the wrap-up
+ * slice, when every tab's weight is known.
  */
-const CLIENT_MAX_BYTES = 84 * 1024;
+const CLIENT_MAX_BYTES = 96 * 1024;
 
 /**
  * The REPL chunk's name and budget.
@@ -68,15 +71,18 @@ const CLIENT_MAX_BYTES = 84 * 1024;
  */
 const REPL_CHUNK = "client.repl.js";
 /**
- * 48 KiB: the panel now carries cursor continuation, cancel, the ROLLBACK
- * affordance and the partial-results block on top of the first slice's editor
- * and result panel. The wrap-up slice re-pins every ceiling against the full
- * tab set; until then this is the measured value plus a small margin.
+ * 64 KiB: the panel now carries cursor continuation, cancel, the ROLLBACK
+ * affordance, the partial-results block and the SQL session bar (eight GUC
+ * rows and their copy). The wrap-up slice re-pins every ceiling against the
+ * full tab set; until then this is the measured value plus a small margin.
  */
-const REPL_MAX_BYTES = 48 * 1024;
+const REPL_MAX_BYTES = 64 * 1024;
 
 /** The literal the REPL chunk must carry, and the boot bundle must not. */
 const REPL_MARKER = "data-pgc-sql";
+
+/** The session bar rides the REPL chunk; its row attribute is the proof. */
+const SESSION_MARKER = "data-pgc-guc";
 
 /**
  * The editor chunk's name and budget.
@@ -204,6 +210,9 @@ function assertClientHalf(clientText) {
   if (clientText.includes(EDITOR_MARKER)) {
     throw new Error("lib/client.js contains the editor panel; that work belongs in its lazy chunk");
   }
+  if (clientText.includes(SESSION_MARKER)) {
+    throw new Error("lib/client.js contains the session bar; it belongs with the REPL chunk");
+  }
 }
 
 /**
@@ -214,6 +223,9 @@ function assertClientHalf(clientText) {
 function assertReplChunk(chunkText) {
   if (!chunkText.includes(REPL_MARKER)) {
     throw new Error(`lib/${REPL_CHUNK} lost ${REPL_MARKER}; the fetched chunk would not be the REPL`);
+  }
+  if (!chunkText.includes(SESSION_MARKER)) {
+    throw new Error(`lib/${REPL_CHUNK} lost the session bar (${SESSION_MARKER})`);
   }
   const bytes = Buffer.byteLength(chunkText);
   if (bytes > REPL_MAX_BYTES) {

@@ -3,24 +3,21 @@
 DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台」标签页，浏览结构、
 跑只读查询、看结果。
 
-当前是第五片（查询编辑器）：在第三片的结构面板与第四片的执行链之上，加了「编辑器」页——
-CodeMirror 6 + `@codemirror/lang-sql`，补全直接吃 `GET schema?domain=completion` 的嵌套
-`SQLNamespace`（网关已按 schema → table → columns 分组，客户端零映射），`$n` 位置参数由
-客户端扫描成输入框、经同一执行引擎发送。编辑器与 REPL 各自是懒分块，启动包不为它们付费。
-游标续取、取消、大 cell、SQL 会话面板与其余功能页由后续切片补上。
-当前是第五片（多语句 / 游标 / 取消 / 大 cell）：在前四片的标签页、网关探活、连接注册表、
-结构树与单语句 REPL 之上，执行记录长成一条有生命周期的东西——单语句的大结果由服务端游标
-分页并跨请求续取，多语句经 42601 回退 simple 且中途报错时前序结果照常返回，长查询可取消，
-超大的 cell 走 `$trunc` 信封并可按需取回全值，release 与空闲 TTL 按执行模式收口。
-SQL 会话面板、查询历史、数据网格与其余功能页由后续切片补上。
+当前是第六片（SQL 会话与配置面板）：在前五片的标签页、连接注册表、结构树、REPL 执行链与
+查询编辑器之上，补上执行一直暗含的另一半——执行跑在一条有身份、有事务态、有会话默认的钉住
+连接上。REPL 编辑器上方多出会话条：八项白名单 GUC 可显式保存（`set_config` / `SET ROLE`
+应用，列表 GUC 保留逗号语义），控制台 `SET` 只影响运行态；会话默认应用失败即阻断执行
+（fail-closed），只读条目在取连接前拒绝改读写模式的六形与 `RESET ALL`，事务态 I/T/E 与忙碌态
+在会话条上如实呈现。查询历史、数据网格与其余功能页由后续切片补上。
 
 ## 现在能看到什么
 
 - 会话顶栏多一个「PG 控制台」标签（`conversation.view`，order 150，排在工作台既有视图之后）。
-- 标签页内分「总览 / 结构 / REPL / 编辑器」四页。REPL 与编辑器面板本身是懒分块
+- 标签页内分「概览 / 结构 / REPL / 编辑器」四页。REPL 与编辑器面板本身是懒分块
   （`client.repl.js` / `client.editor.js`），第一次点开才取，启动包不为它们付费。
-- 标签页内分「概览 / 结构 / REPL」三页。REPL 面板本身是懒分块（`client.repl.js`），
-  第一次点开才取，启动包不为它付费。
+- REPL 的编辑器上方是 SQL 会话条：状态与后端进程、八项白名单默认值（只列白名单，没有
+  改只读模式的行）、当前运行态、保存/清除/打开/刷新/关闭。执行过一次查询后会话条自动接上
+  那条钉住的连接并显示事务态；降级会话会指名是哪个默认没应用上。
 - 网关在线后是连接注册表：实例（host/port/用户/凭据来源）按条目（database）分组平铺，
   每条目带只读标记。
 - 新增/编辑实例支持两种凭据来源：直接存密码（编辑时留空即保持原密码），或只读引用
@@ -29,7 +26,7 @@ SQL 会话面板、查询历史、数据网格与其余功能页由后续切片�
   选一条即可一次建好实例与它的首个条目；这个条目默认只读（指向的库已经存在，不能因为一次
   导入就变成可写），需要写权限时再编辑条目取消勾选。
 - 删除实例/条目有内联确认，删除结果如实报告级联：条目数、历史条数、会话默认条数，
-  以及释放的执行与 SQL 会话数（后两者归执行切片，当前为 0）。
+  以及释放的执行与 SQL 会话数。
 - 「测试连接」报告服务器版本；「数据库」列出非模板库数量与维护库。凭据错误（28P01）
   与 env 文件缺失/解析失败都各自成态。
 - 绑定分两层：工作区默认（持久化，键是工作区 realpath）与会话覆盖（宿主内存，重启回落），
@@ -101,7 +98,9 @@ SQL 会话面板、查询历史、数据网格与其余功能页由后续切片�
 - per-execution 预算：`statementTimeoutMs`/`lockTimeoutMs` 在网关自持事务里用
   `set_config(..., is_local=true)`（SET LOCAL 的函数形式），随 COMMIT 自动复位；在读者 T/E
   事务里先 `SHOW` 原值、SET LOCAL 新值，游标关闭时再 SET LOCAL 回原值（事务若已中止则跳过，
-  那些值随事务一起消失）。事务块外不发 SET LOCAL（官方语义是告警且无效）。
+  那些值随事务一起消失）。事务块外不发 SET LOCAL（官方语义是告警且无效）。请求没点名预算时
+  网关一条 SET 都不发（R14）：会话已有的值（连接基线 30s/5s 或读者保存的默认）就是这次执行
+  的预算，不再被内置默认覆盖。
 - 序列化：`bigint`/`numeric` 保持字符串，`timestamptz` 转 ISO 8601 UTC（保留微秒），
   `timestamp` 保留服务器原文，`bytea` 保留 `\x` hex，`vector` 文本解析为数字数组，
   `jsonb`/`json` 原样为对象。三个需要原文的 OID 用 per-client `types` 覆盖，
@@ -115,21 +114,51 @@ SQL 会话面板、查询历史、数据网格与其余功能页由后续切片�
   出来的两个同名列各取各的；`result` 加性指向多语句的第 N 个结果集（默认 0）。执行记录保留
   最近 32 条（更早的按最旧先逐，带游标的会先收口），`POST cell` 对超出范围的位置答
   `execution-not-found`。
-- 本片未实现（后续切片）：SQL 会话面板与 `sql-session/*` 端点（S6）、查询历史与编辑器（S7/S8）、
-  数据网格与写路径（S9/S10）、性能与 explain（S12）。数据网格之前的 fetch 页 cell 不留在网关，
-  只能从当前页重新读取。
-- S6 前置：关闭单个 SQL 会话前必须先经 `ExecutionService` 收口该会话的游标（`release` 或会话级
-  清理），再调 `SqlSessionRegistry.close`。当前 `close` 只做 ROLLBACK 并还池；若连接上仍挂着网关
-  自持的游标事务，ROLLBACK 会落在网关事务上并让后续 `fetch` 在已被别的会话取走的连接上执行。
-  今天不可达（`close` 仅由条目删除与全量关闭调用，二者先释放执行记录），关闭会话的入口出现时
-  必须带上这一步。
+- 本片未实现（后续切片）：查询历史与编辑器（S7/S8）、数据网格与写路径（S9/S10）、性能与
+  explain（S12）。数据网格之前的 fetch 页 cell 不留在网关，只能从当前页重新读取。
+- 连接卫生：每次从池里取到连接先 `RESET ROLE`、`RESET ALL`，再写入两个默认预算
+  （`statement_timeout` 30s、`lock_timeout` 5s），只读条目再加
+  `default_transaction_read_only = on`。`RESET ALL` 管所有运行时 GUC，但当前角色没有
+  `pg_settings` 行，必须单独 `RESET ROLE`；没有这一步，关闭的会话会把 `SET ROLE` 带进下一次取用。
+
+## SQL 会话与默认（第六片）
+
+- 会话默认是八个白名单 GUC（`search_path` / `role` / `statement_timeout` / `lock_timeout` /
+  `idle_in_transaction_session_timeout` / `default_transaction_isolation` / `TimeZone` /
+  `work_mem`），只由面板显式保存，落 `session_config` 表（键 entryId，稀疏 map，空 map 即删除）。
+  控制台里的 `SET` 只影响钉住连接运行态，永不自动保存。保存替换整张 map：被清掉的项会从活动
+  会话上复位（超时回连接基线 30s/5s、其余 `RESET`），只复位网关自己应用过的值，读者自己
+  `SET` 的运行态不动。
+- 应用机制：普通七项走 `SELECT set_config($1, $2, false)`，值以参数直传，`search_path` 的逗号
+  列表原样交给服务器（`"$user", public` 是两个条目，不是一个 schema 名）；`role` 没有
+  `pg_settings` 行，单独 `SET ROLE <quote_ident>` / `RESET ROLE`。优先级
+  `session_config.search_path` > 条目的 `searchPath` > 服务器默认。
+- fail-closed：任一默认应用失败，会话标 degraded，`POST execute` 答 `sql-session-degraded` 并带
+  `failedGuc`，直到面板改正或清除该默认。保存时只对空闲会话即时应用；忙碌或处于事务中的会话
+  不动（不劫持读者事务），界面会说明重开会话后生效。
+- 会话生命周期：`POST sql-session/open` 复用或钉住连接并应用默认；`GET sql-session` 把服务器
+  事务态、忙碌态与降级态合成 `idle|active|in-transaction|failed-transaction|degraded`，空闲时
+  活读八个 GUC，忙碌时返回应用台账并标 `gucsStale`；`POST sql-session/close` 先经引擎收口该会话
+  的游标，再 ROLLBACK 开放事务并还连接，幂等。会话空闲 10 分钟后由 unref 定时器关闭。
+- readOnly 窄守卫：在取连接之前扫描每条执行 SQL（含 `source:data-read`，网关无法分辨生成读与
+  客户端声明的读），先屏蔽字符串、注释与 `$tag$` 块；引号标识符另跑一遍保留视图，使
+  `SET "default_transaction_read_only" = off` 这类等价写法也被拒。拒绝六形与 `RESET ALL`
+  （SET/RESET `default_transaction_read_only`、SET `transaction_read_only`、
+  `SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE`、`SET TRANSACTION READ WRITE`、
+  `BEGIN/START TRANSACTION ... READ WRITE`、`RESET ALL`），答
+  `kind:gateway code:read-only-guard`。这是事故护栏不是安全边界，动态 `EXECUTE` 等残余绕过面
+  仍登记在案。
+- 面板：REPL 编辑器上方的会话条只列白名单八项（没有可改 `default_transaction_read_only` 的行），
+  左列运行态、右列保存默认；清空输入即移除该项，整表清空回落到条目 `searchPath`。保存时若有
+  多个会话应用失败，逐条列出会话 id、GUC 与原因。它随 REPL 懒分块加载，启动包只多出字典键。
 
 ## 查询编辑器（第五片）
 
-- 分块：`client.editor.js`（CodeMirror 6 + `@codemirror/lang-sql`，约 410 KiB 原始 / 134 KiB gzip）
+- 分块：`client.editor.js`（CodeMirror 6 + `@codemirror/lang-sql`，约 410 KiB 原始 / 135 KiB gzip）
   只在第一次点开「编辑器」时取。启动包（`client.js`）与两个 chunk 各有一条体积断言：
-  启动包 84 KiB 上限（当前约 82 KiB，S13 按全量页面重钉），REPL 48 KiB，编辑器 480 KiB。
-  `client.js` 出现 editor marker（`data-pgc-editor-cm`）即构建失败。
+  启动包 96 KiB 上限（当前约 90 KiB，会话条字典键与 S3/S7 的 copy 一起推高，S13 按全量页面
+  重钉），REPL 64 KiB（含会话条），编辑器 480 KiB。`client.js` 出现 editor marker
+  （`data-pgc-editor-cm`）或会话条行属性（`data-pgc-guc`）即构建失败。
 - 补全：`GET schema?domain=completion&scope=all` 的 `data` 就是 lang-sql 的 `SQLNamespace`，
   原样进 `sql({dialect: PostgreSQL, schema: data})`；客户端只决定默认 schema
   （有 `public` 取 `public`，单 schema 取它，多 schema 无 public 时不设默认、要求全限定），
@@ -152,8 +181,9 @@ SQL 会话面板、查询历史、数据网格与其余功能页由后续切片�
   `git status`），缺失时降级 `~/.data/dsh-pg-console/registry.json`（0600 + tmp/rename
   原子写），两者皆不可用则落运行内并在面板上标「仅本次运行」。
 - 域里声明五张表：`instances` / `entries` / `bindings` / `history` / `session_config`。
-  前三个本片读写；后两个是后续切片的记录面，本片只在删除条目/实例时级联清理并在域打开
-  时扫掉无主记录。
+  前四个中除 `history` 外都已读写；`session_config` 带严格值 schema（坏记录由宿主隔离，
+  `~/.data` 降级层宽容读），`history` 仍是后续切片的记录面（本片只在级联删除与域打开扫孤儿时
+  计数与删除它）。
 - `pg` 驱动惰性加载：宿主装缺了驱动时端点答 `driver-unavailable`，其余面板不受影响。
 
 ## 安装（临时 profile 验收）
@@ -215,6 +245,11 @@ pnpm --filter dsh-pg-console preview    # 独立预览页（内存假网关）�
 | `POST cell` | `{executionId,row,column,result?}` → 全值；截断超预算或已释放答 `cell-not-retained` |
 | `POST cancel` | `{executionId}` → `{ok,accepted}`；`accepted:false` 表示没有在途执行或请求没发出去 |
 | `POST release` | `{executionId}` → `{ok,alreadyReleased?}`；幂等 |
+| `POST sql-session/open` | `{entryId,sessionId}` → `{ok,sqlSessionId,gucs,transaction,backendPid?,degraded?}`；新会话应用会话默认 |
+| `GET sql-session` | `?sqlSessionId=` → `{ok,state,gucs,gucsStale?,transaction,backendPid?,idleSince?,degraded?}` |
+| `POST sql-session/close` | `{sqlSessionId}` → `{ok,rolledBack?}`；先收口游标，幂等 |
+| `GET session-config` | `?entryId=` → `{ok,gucs,storage}`；稀疏 map，缺项即服务器默认 |
+| `POST session-config/save` | `{entryId,gucs}` → `{ok,storage,applied:[{sqlSessionId,ok,failedGuc?}]}`；整表替换，`{}` 清除 |
 
 另有客户端探活用的 `GET health`。
 

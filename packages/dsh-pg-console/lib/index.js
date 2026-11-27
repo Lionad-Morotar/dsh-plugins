@@ -1142,6 +1142,17 @@ var DEFAULT_RETENTION_BYTE_LIMIT = 8 * 1024 * 1024;
 var DEFAULT_CURSOR_IDLE_TTL_MS = 6e4;
 var RETAINED_RELEASED_IDS = 64;
 var TRUNC_HEAD_CHARS = 2e3;
+var SESSION_GUC_WHITELIST = [
+  "search_path",
+  "role",
+  "statement_timeout",
+  "lock_timeout",
+  "idle_in_transaction_session_timeout",
+  "default_transaction_isolation",
+  "TimeZone",
+  "work_mem"
+];
+var DEFAULT_SESSION_IDLE_TTL_MS = 10 * 6e4;
 
 // src/host/serialize.ts
 var TIMESTAMPTZ_OID = 1184;
@@ -1327,9 +1338,18 @@ function createPoolRegistry(options = {}) {
     pool.on("error", () => void 0);
     return { fingerprint: poolFingerprint(lease.target, lease.readOnly), pool };
   };
-  const applyGuard = async (client, lease) => {
-    if (!lease.readOnly) return;
-    await client.query("SET default_transaction_read_only = on");
+  const prepareConnection = async (client, lease) => {
+    const statements = [
+      // `RESET ALL` covers the run-time parameters (`search_path`, budgets,
+      // `TimeZone`), but the current role is not one of them: it has no
+      // `pg_settings` row and needs its own reset.
+      "RESET ROLE",
+      "RESET ALL",
+      `SET statement_timeout = ${String(DEFAULT_STATEMENT_TIMEOUT_MS)}`,
+      `SET lock_timeout = ${String(DEFAULT_LOCK_TIMEOUT_MS)}`
+    ];
+    if (lease.readOnly) statements.push("SET default_transaction_read_only = on");
+    await client.query(statements.join("; "));
   };
   return {
     async acquire(lease) {
@@ -1353,7 +1373,7 @@ function createPoolRegistry(options = {}) {
         throw new PoolError("pool-exhausted", message, { entryId: lease.entryId });
       }
       try {
-        await applyGuard(client, lease);
+        await prepareConnection(client, lease);
       } catch (error) {
         client.release(true);
         throw error;
@@ -1418,6 +1438,149 @@ function createPoolRegistry(options = {}) {
       await Promise.all(records.map((record) => record.pool.end().catch(() => void 0)));
     }
   };
+}
+
+// src/host/guard.ts
+function maskSqlLiterals(sql) {
+  return maskSql(sql, true);
+}
+function maskSql(sql, maskIdentifiers) {
+  const out = sql.split("");
+  const blank = (start, end) => {
+    for (let index2 = start; index2 < end; index2 += 1) {
+      if (out[index2] !== "\n" && out[index2] !== "\r") out[index2] = " ";
+    }
+  };
+  let index = 0;
+  while (index < sql.length) {
+    const char = sql[index] ?? "";
+    const next = sql[index + 1] ?? "";
+    if (char === "-" && next === "-") {
+      const start = index;
+      while (index < sql.length && sql[index] !== "\n") index += 1;
+      blank(start, index);
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      const start = index;
+      let depth = 1;
+      index += 2;
+      while (index < sql.length && depth > 0) {
+        if (sql[index] === "/" && sql[index + 1] === "*") {
+          depth += 1;
+          index += 2;
+        } else if (sql[index] === "*" && sql[index + 1] === "/") {
+          depth -= 1;
+          index += 2;
+        } else {
+          index += 1;
+        }
+      }
+      blank(start, index);
+      continue;
+    }
+    if (char === "'") {
+      const escapeString = index > 0 && (sql[index - 1] === "E" || sql[index - 1] === "e");
+      const start = index;
+      index += 1;
+      while (index < sql.length) {
+        const current = sql[index] ?? "";
+        if (escapeString && current === "\\") {
+          index += 2;
+          continue;
+        }
+        if (current === "'") {
+          if (sql[index + 1] === "'") {
+            index += 2;
+            continue;
+          }
+          index += 1;
+          break;
+        }
+        index += 1;
+      }
+      blank(start, index);
+      continue;
+    }
+    if (char === '"') {
+      const start = index;
+      index += 1;
+      while (index < sql.length) {
+        if (sql[index] === '"') {
+          if (sql[index + 1] === '"') {
+            index += 2;
+            continue;
+          }
+          index += 1;
+          break;
+        }
+        index += 1;
+      }
+      if (maskIdentifiers) blank(start, index);
+      continue;
+    }
+    if (char === "$") {
+      const match = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/u.exec(sql.slice(index));
+      if (match !== null) {
+        const tag = match[0];
+        const start = index;
+        const close = sql.indexOf(tag, index + tag.length);
+        index = close < 0 ? sql.length : close + tag.length;
+        blank(start, index);
+        continue;
+      }
+    }
+    index += 1;
+  }
+  return out.join("");
+}
+var GUARD_PATTERNS = [
+  {
+    form: "default_transaction_read_only",
+    pattern: /\b(?:set|reset)\s+(?:(?:session|local)\s+)?default_transaction_read_only\b/iu
+  },
+  {
+    form: "transaction_read_only",
+    pattern: /\bset\s+(?:(?:session|local)\s+)?transaction_read_only\b/iu
+  },
+  {
+    form: "session_characteristics_read_write",
+    pattern: /\bset\s+session\s+characteristics\s+as\s+transaction\s+read\s+write\b/iu
+  },
+  {
+    form: "set_transaction_read_write",
+    pattern: /\bset\s+(?:(?:session|local)\s+)?transaction\s+read\s+write\b/iu
+  },
+  {
+    form: "begin_read_write",
+    pattern: /\b(?:begin|start\s+transaction)\b[^;]*\bread\s+write\b/iu
+  },
+  { form: "reset_all", pattern: /\breset\s+all\b/iu }
+];
+var QUOTED_GUC_PATTERNS = [
+  {
+    form: "default_transaction_read_only",
+    pattern: /\b(?:set|reset)\s+(?:(?:session|local)\s+)?(?:"default_transaction_read_only"|default_transaction_read_only(?!\w))/iu
+  },
+  {
+    form: "transaction_read_only",
+    pattern: /\bset\s+(?:(?:session|local)\s+)?(?:"transaction_read_only"|transaction_read_only(?!\w))/iu
+  }
+];
+function readOnlyGuard(sql) {
+  const masked = maskSqlLiterals(sql);
+  const withIdentifiers = maskSql(sql, false);
+  const hit = (form) => ({
+    form,
+    message: "this connection entry is read-only; the gateway refused a statement that tries to change the read-only mode (readOnly is an accident guard, not a security boundary). Remove the mode change, or register a writable entry."
+  });
+  for (const { form, pattern } of GUARD_PATTERNS) {
+    if (pattern.test(masked)) return hit(form);
+  }
+  for (const { form, pattern } of QUOTED_GUC_PATTERNS) {
+    if (pattern.test(withIdentifiers)) return hit(form);
+  }
+  return void 0;
 }
 
 // src/host/execute.ts
@@ -1599,6 +1762,7 @@ function isTruncationEnvelope(value) {
 function createExecutionService(options) {
   const { pools, sessions, deps } = options;
   const now = deps.now ?? (() => Date.now());
+  const openSession = deps.openSession ?? ((lease, dshSessionId) => sessions.ensure(lease, dshSessionId));
   const cursorLoader = deps.cursorLoader ?? loadCursorModule;
   const cursorIdleTtlMs = deps.cursorIdleTtlMs ?? DEFAULT_CURSOR_IDLE_TTL_MS;
   const retentionByteLimit = deps.retentionByteLimit ?? DEFAULT_RETENTION_BYTE_LIMIT;
@@ -1645,16 +1809,21 @@ function createExecutionService(options) {
     void client.query(cursor);
     return cursor;
   };
-  const budgetsOf = (request) => ({
-    statement: String(request.options?.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS),
-    lock: String(request.options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS)
-  });
+  const budgetEntries = (request) => {
+    const entries = [];
+    if (request.options?.statementTimeoutMs !== void 0) {
+      entries.push({ name: "statement_timeout", value: String(request.options.statementTimeoutMs) });
+    }
+    if (request.options?.lockTimeoutMs !== void 0) {
+      entries.push({ name: "lock_timeout", value: String(request.options.lockTimeoutMs) });
+    }
+    return entries;
+  };
   const applyBudgets = async (client, request) => {
-    const budgets = budgetsOf(request);
-    await client.query({
-      text: "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)",
-      values: [budgets.statement, budgets.lock]
-    });
+    const entries = budgetEntries(request);
+    if (entries.length === 0) return;
+    const parts = entries.map((entry, index) => `set_config('${entry.name}', $${String(index + 1)}, true)`);
+    await client.query({ text: `SELECT ${parts.join(", ")}`, values: entries.map((entry) => entry.value) });
   };
   const firstCell = (result) => {
     const rows = result.rows;
@@ -1663,25 +1832,20 @@ function createExecutionService(options) {
     return Array.isArray(row) && typeof row[0] === "string" ? row[0] : void 0;
   };
   const applySessionBudgets = async (client, request) => {
-    const previous = {
-      statement: firstCell(await client.query({ text: "SHOW statement_timeout", rowMode: "array" })),
-      lock: firstCell(await client.query({ text: "SHOW lock_timeout", rowMode: "array" }))
-    };
-    const budgets = budgetsOf(request);
-    await client.query({
-      text: "SELECT set_config('statement_timeout', $1, false), set_config('lock_timeout', $2, false)",
-      values: [budgets.statement, budgets.lock]
-    });
+    const entries = budgetEntries(request);
+    if (entries.length === 0) return async () => void 0;
+    const previous = /* @__PURE__ */ new Map();
+    for (const entry of entries) {
+      previous.set(entry.name, firstCell(await client.query({ text: `SHOW ${entry.name}`, rowMode: "array" })));
+    }
+    const parts = entries.map((entry, index) => `set_config('${entry.name}', $${String(index + 1)}, false)`);
+    await client.query({ text: `SELECT ${parts.join(", ")}`, values: entries.map((entry) => entry.value) });
     return async () => {
-      const restore = async (name2, value) => {
-        if (value === void 0) {
-          await client.query(`RESET ${name2}`);
-          return;
-        }
-        await client.query({ text: `SELECT set_config('${name2}', $1, false)`, values: [value] });
-      };
-      await restore("statement_timeout", previous.statement).catch(() => void 0);
-      await restore("lock_timeout", previous.lock).catch(() => void 0);
+      for (const entry of entries) {
+        const value = previous.get(entry.name);
+        if (value === void 0) continue;
+        await client.query({ text: `SELECT set_config('${entry.name}', $1, false)`, values: [value] }).catch(() => void 0);
+      }
     };
   };
   const applyUserBudgets = async (client, request) => {
@@ -2005,6 +2169,12 @@ function createExecutionService(options) {
     async execute(request) {
       const lease = await leaseFor(request.entryId);
       if ("ok" in lease) return { ok: false, body: lease };
+      if (lease.readOnly) {
+        const refused = readOnlyGuard(request.sql);
+        if (refused !== void 0) {
+          return { ok: false, body: gatewayError("read-only-guard", refused.message, { form: refused.form }) };
+        }
+      }
       const rowLimit = request.options?.rowLimit ?? DEFAULT_ROW_LIMIT;
       const startedAt = now();
       let client;
@@ -2025,14 +2195,26 @@ function createExecutionService(options) {
           };
         }
         try {
-          sqlSession = explicit ?? await acquireWithRecovery(lease.entryId, () => sessions.ensure(lease, request.sessionId));
+          sqlSession = explicit ?? await acquireWithRecovery(lease.entryId, () => openSession(lease, request.sessionId));
         } catch (error) {
           if (error instanceof PoolError) return { ok: false, body: gatewayError(error.code, error.message) };
           return { ok: false, body: toDomainError(error) };
         }
+        if (sqlSession.degraded !== void 0) {
+          const failed = sqlSession.degraded.failedGuc;
+          return {
+            ok: false,
+            body: gatewayError(
+              "sql-session-degraded",
+              `SQL session ${sqlSession.sqlSessionId} is blocked: the saved default ${failed.name} could not be applied (${failed.message}). Fix or clear that default in the session panel, then reopen the session.`,
+              { failedGuc: failed.name, ...failed.sqlState === void 0 ? {} : { sqlState: failed.sqlState } }
+            )
+          };
+        }
         await closeCursorsForSession(sqlSession.sqlSessionId);
-        sqlSession.lastUsedAt = now();
+        sessions.touch(sqlSession);
         client = sqlSession.client;
+        sqlSession.busy = true;
       }
       const previous = executions.get(request.executionId);
       if (previous !== void 0) await forget(previous, { abort: true });
@@ -2102,6 +2284,10 @@ function createExecutionService(options) {
         return { ok: false, body: failure };
       } finally {
         stop();
+        if (sqlSession !== void 0) {
+          sqlSession.busy = false;
+          sessions.touch(sqlSession);
+        }
         if (request.source === "data-read" && !keepClient) client.release();
       }
     },
@@ -2198,6 +2384,9 @@ function createExecutionService(options) {
       }
       await forget(record, { keepResults: false });
       return { ok: true };
+    },
+    async releaseSession(sqlSessionId) {
+      await closeCursorsForSession(sqlSessionId);
     },
     async releaseEntry(entryId) {
       const records = [...executions.values()].filter((record) => record.entryId === entryId);
@@ -2635,6 +2824,16 @@ function readCell(body) {
 function executionIdOf(body) {
   return isRecord2(body) ? nonEmptyString(body.executionId) : void 0;
 }
+function readGucMap(value) {
+  if (value === void 0) return {};
+  if (!isRecord2(value)) return "gucs must be an object of string values";
+  const gucs = {};
+  for (const [name2, entry] of Object.entries(value)) {
+    if (typeof entry !== "string") return `gucs.${name2} must be a string`;
+    gucs[name2] = entry;
+  }
+  return gucs;
+}
 var SCHEMA_DOMAINS = ["tree", "fk", "completion", "extensions"];
 var DDL_KINDS = [
   "table",
@@ -2797,6 +2996,42 @@ async function handleRequest(deps, request) {
       if (executionId === void 0) return protocol(400, "executionId is required");
       return { status: 200, body: await deps.release({ executionId }) };
     }
+    if (suffix === "sql-session/open") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on sql-session/open`);
+      if (!isRecord2(request.body)) return protocol(400, "body must be an object");
+      const entryId = nonEmptyString(request.body.entryId);
+      const sessionId = nonEmptyString(request.body.sessionId);
+      if (entryId === void 0) return protocol(400, "entryId is required");
+      if (sessionId === void 0) return protocol(400, "sessionId is required");
+      return { status: 200, body: await deps.session.open({ entryId, sessionId }) };
+    }
+    if (suffix === "sql-session") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on sql-session`);
+      const sqlSessionId = nonEmptyString(url.searchParams.get("sqlSessionId"));
+      if (sqlSessionId === void 0) return protocol(400, "sqlSessionId query parameter is required");
+      return { status: 200, body: await deps.session.get(sqlSessionId) };
+    }
+    if (suffix === "sql-session/close") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on sql-session/close`);
+      const sqlSessionId = isRecord2(request.body) ? nonEmptyString(request.body.sqlSessionId) : void 0;
+      if (sqlSessionId === void 0) return protocol(400, "sqlSessionId is required");
+      return { status: 200, body: await deps.session.close(sqlSessionId) };
+    }
+    if (suffix === "session-config") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on session-config`);
+      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      if (entryId === void 0) return protocol(400, "entryId query parameter is required");
+      return { status: 200, body: await deps.session.readConfig(entryId) };
+    }
+    if (suffix === "session-config/save") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on session-config/save`);
+      if (!isRecord2(request.body)) return protocol(400, "body must be an object");
+      const entryId = nonEmptyString(request.body.entryId);
+      if (entryId === void 0) return protocol(400, "entryId is required");
+      const gucs = readGucMap(request.body.gucs);
+      if (typeof gucs === "string") return protocol(400, gucs);
+      return { status: 200, body: await deps.session.saveConfig(entryId, gucs) };
+    }
     if (suffix === "schema") {
       if (method !== "GET") return protocol(405, `method ${method} is not allowed on schema`);
       const entryId = nonEmptyString(url.searchParams.get("entryId"));
@@ -2953,14 +3188,24 @@ function createSqlSessionRegistry(options) {
   const { pools } = options;
   const newId = options.newId ?? (() => `sql-${Math.random().toString(36).slice(2, 10)}`);
   const now = options.now ?? (() => Date.now());
+  const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_SESSION_IDLE_TTL_MS;
   const byKey = /* @__PURE__ */ new Map();
   const byId = /* @__PURE__ */ new Map();
+  const pendingEnsures = /* @__PURE__ */ new Map();
   const forget = (record) => {
     byKey.delete(sessionKey(record.entryId, record.dshSessionId));
     byId.delete(record.sqlSessionId);
+    if (record.idleTimer !== void 0) {
+      clearTimeout(record.idleTimer);
+      record.idleTimer = void 0;
+    }
   };
   const closeRecord = async (record) => {
     forget(record);
+    try {
+      await options.beforeClose?.(record);
+    } catch {
+    }
     const status = readTransactionStatus(record.client);
     try {
       if (status === "T" || status === "E") await record.client.query("ROLLBACK");
@@ -2968,27 +3213,70 @@ function createSqlSessionRegistry(options) {
     }
     record.client.release();
   };
+  const scheduleIdleClose = (record) => {
+    if (record.idleTimer !== void 0) clearTimeout(record.idleTimer);
+    const elapsed = now() - record.lastUsedAt;
+    const wait = Math.max(0, idleTimeoutMs - elapsed);
+    const timer = setTimeout(() => {
+      if (record.busy) {
+        scheduleIdleClose(record);
+        return;
+      }
+      if (now() - record.lastUsedAt < idleTimeoutMs) {
+        scheduleIdleClose(record);
+        return;
+      }
+      void closeRecord(record);
+    }, wait);
+    timer.unref?.();
+    record.idleTimer = timer;
+  };
+  const touch = (record) => {
+    record.lastUsedAt = now();
+    scheduleIdleClose(record);
+  };
   return {
     async ensure(lease, dshSessionId) {
       const key = sessionKey(lease.entryId, dshSessionId);
       const existing = byKey.get(key);
       if (existing !== void 0) {
-        existing.lastUsedAt = now();
-        return existing;
+        if (now() - existing.lastUsedAt < idleTimeoutMs) {
+          touch(existing);
+          return existing;
+        }
+        await closeRecord(existing);
       }
-      const client = await pools.acquire(lease);
-      const record = {
-        sqlSessionId: newId(),
-        entryId: lease.entryId,
-        dshSessionId,
-        client,
-        backendPid: typeof client.processID === "number" ? client.processID : void 0,
-        lastUsedAt: now(),
-        gatewayTransaction: false
-      };
-      byKey.set(key, record);
-      byId.set(record.sqlSessionId, record);
-      return record;
+      const inFlight = pendingEnsures.get(key);
+      if (inFlight !== void 0) return inFlight;
+      const pending = (async () => {
+        const client = await pools.acquire(lease);
+        const record = {
+          sqlSessionId: newId(),
+          entryId: lease.entryId,
+          dshSessionId,
+          client,
+          backendPid: typeof client.processID === "number" ? client.processID : void 0,
+          lastUsedAt: now(),
+          gatewayTransaction: false,
+          busy: false,
+          degraded: void 0,
+          appliedGucs: {}
+        };
+        byKey.set(key, record);
+        byId.set(record.sqlSessionId, record);
+        scheduleIdleClose(record);
+        return record;
+      })().finally(() => {
+        pendingEnsures.delete(key);
+      });
+      pendingEnsures.set(key, pending);
+      return pending;
+    },
+    find(entryId, dshSessionId) {
+      return byKey.get(sessionKey(entryId, dshSessionId));
+    },
+    list(entryId) {
+      return [...byId.values()].filter((record) => record.entryId === entryId);
     },
     byId(sqlSessionId) {
       return byId.get(sqlSessionId);
@@ -2996,6 +3284,7 @@ function createSqlSessionRegistry(options) {
     transactionStatus(record) {
       return readTransactionStatus(record.client) ?? "I";
     },
+    touch,
     async close(sqlSessionId) {
       const record = byId.get(sqlSessionId);
       if (record === void 0) return false;
@@ -3013,6 +3302,360 @@ function createSqlSessionRegistry(options) {
     },
     size() {
       return byId.size;
+    }
+  };
+}
+
+// src/host/guc.ts
+function isSessionGucName(name2) {
+  return SESSION_GUC_WHITELIST.includes(name2);
+}
+function sqlStateOf3(error) {
+  if (typeof error !== "object" || error === null) return void 0;
+  const code = error.code;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/u.test(code) ? code : void 0;
+}
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function rowsOf2(result) {
+  if (typeof result !== "object" || result === null) return [];
+  const rows = result.rows;
+  return Array.isArray(rows) ? rows : [];
+}
+function quoteIdent2(value) {
+  return `"${value.replace(/"/gu, '""')}"`;
+}
+async function loadGucSettings(client, names) {
+  const wanted = names.filter((name2) => name2 !== "role" && isSessionGucName(name2));
+  const settings = /* @__PURE__ */ new Map();
+  if (wanted.length === 0) return settings;
+  const result = await client.query({
+    text: "SELECT name, vartype, unit, enumvals FROM pg_settings WHERE name = ANY($1::text[])",
+    values: [wanted],
+    rowMode: "array"
+  });
+  for (const row of rowsOf2(result)) {
+    const name2 = row[0];
+    if (typeof name2 !== "string") continue;
+    settings.set(name2, {
+      name: name2,
+      vartype: typeof row[1] === "string" ? row[1] : "",
+      ...typeof row[2] === "string" ? { unit: row[2] } : {},
+      ...Array.isArray(row[3]) ? { enumvals: row[3].filter((value) => typeof value === "string") } : {}
+    });
+  }
+  return settings;
+}
+function isBooleanValue(value) {
+  return /^(?:true|false|t|f|yes|no|y|n|on|off|1|0)$/iu.test(value.trim());
+}
+function isNumericValue(value) {
+  return /^[+-]?[0-9]+(?:\.[0-9]+)?\s*[a-zA-Z]{0,6}$/u.test(value.trim());
+}
+async function validateGucs(client, gucs) {
+  for (const name2 of Object.keys(gucs)) {
+    if (!isSessionGucName(name2)) {
+      return { ok: false, name: name2, reason: "not in the session-default whitelist" };
+    }
+  }
+  const settings = await loadGucSettings(client, Object.keys(gucs));
+  for (const [name2, value] of Object.entries(gucs)) {
+    if (name2 === "role") {
+      try {
+        const result = await client.query({
+          text: "SELECT pg_has_role(current_user, $1, 'MEMBER') AS ok",
+          values: [value],
+          rowMode: "array"
+        });
+        const row = rowsOf2(result)[0];
+        if (row?.[0] !== true) {
+          return { ok: false, name: name2, reason: `the login role is not a member of ${value}` };
+        }
+      } catch (error) {
+        return { ok: false, name: name2, reason: messageOf(error) };
+      }
+      continue;
+    }
+    const setting = settings.get(name2);
+    if (setting === void 0) {
+      return { ok: false, name: name2, reason: "unknown parameter" };
+    }
+    const trimmed = value.trim();
+    if (trimmed === "") {
+      return { ok: false, name: name2, reason: "the value is empty; remove the row to clear a default" };
+    }
+    if (setting.vartype === "bool") {
+      if (!isBooleanValue(trimmed)) return { ok: false, name: name2, reason: "not a boolean" };
+      continue;
+    }
+    if (setting.vartype === "enum") {
+      const accepted = (setting.enumvals ?? []).map((entry) => entry.toLowerCase());
+      if (!accepted.includes(trimmed.toLowerCase())) {
+        return { ok: false, name: name2, reason: `must be one of ${(setting.enumvals ?? []).join(", ")}` };
+      }
+      continue;
+    }
+    if (setting.vartype === "integer" || setting.vartype === "real") {
+      if (!isNumericValue(trimmed)) {
+        return { ok: false, name: name2, reason: "not a number (a unit suffix such as ms, s or MB is allowed)" };
+      }
+      continue;
+    }
+  }
+  return { ok: true };
+}
+async function applySessionDefaults(client, defaults) {
+  const applied = {};
+  for (const name2 of SESSION_GUC_WHITELIST) {
+    const value = defaults[name2];
+    if (value === void 0) continue;
+    try {
+      if (name2 === "role") {
+        await client.query(`SET ROLE ${quoteIdent2(value)}`);
+      } else {
+        await client.query({ text: "SELECT set_config($1, $2, false)", values: [name2, value] });
+      }
+      applied[name2] = value;
+    } catch (error) {
+      return {
+        applied,
+        failedGuc: {
+          name: name2,
+          ...sqlStateOf3(error) === void 0 ? {} : { sqlState: sqlStateOf3(error) },
+          message: messageOf(error)
+        }
+      };
+    }
+  }
+  return { applied };
+}
+async function readEffectiveGucs(client) {
+  const columns = SESSION_GUC_WHITELIST.map((name2) => `current_setting('${name2}')`).join(", ");
+  const result = await client.query({ text: `SELECT ${columns}`, rowMode: "array" });
+  const row = rowsOf2(result)[0] ?? [];
+  const gucs = {};
+  SESSION_GUC_WHITELIST.forEach((name2, index) => {
+    const value = row[index];
+    if (value !== void 0 && value !== null) gucs[name2] = String(value);
+  });
+  return gucs;
+}
+
+// src/host/session-service.ts
+function refuse3(code, message, context) {
+  return { ok: false, error: { kind: "gateway", code, message, ...context === void 0 ? {} : { context } } };
+}
+function sqlStateOf4(error) {
+  if (typeof error !== "object" || error === null) return void 0;
+  const code = error.code;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/u.test(code) ? code : void 0;
+}
+function messageOf2(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function domainFailure(error) {
+  if (error instanceof PoolError) return refuse3(error.code, error.message, error.context);
+  const sqlState = sqlStateOf4(error);
+  if (sqlState !== void 0) {
+    return { ok: false, error: { kind: "pg", sqlState, message: messageOf2(error) } };
+  }
+  return refuse3("driver-unavailable", messageOf2(error));
+}
+function readerStatus(sessions, record) {
+  const actual = sessions.transactionStatus(record);
+  return actual === "T" && record.gatewayTransaction ? "I" : actual;
+}
+function createSessionService(deps) {
+  const { registry, pools, sessions, store } = deps;
+  const leaseOf = async (entryId) => {
+    const entry = await registry.entryRecord(entryId);
+    if (entry === void 0) return refuse3("entry-not-found", `no entry ${entryId}`);
+    const instance = await registry.instanceRecord(entry.instanceId);
+    if (instance === void 0) return refuse3("instance-not-found", `no instance ${entry.instanceId}`);
+    const target = await registry.connectionTarget(instance, entry.database);
+    if ("ok" in target) return target;
+    return { entryId, target, readOnly: entry.readOnly };
+  };
+  const defaultsFor = async (entry) => {
+    const record = await store.loadSessionConfig(entry.id);
+    const gucs = { ...record?.gucs ?? {} };
+    if (gucs.search_path === void 0 && entry.searchPath !== void 0) {
+      gucs.search_path = entry.searchPath;
+    }
+    return gucs;
+  };
+  const baselineOf = (name2) => {
+    if (name2 === "statement_timeout") return String(DEFAULT_STATEMENT_TIMEOUT_MS);
+    if (name2 === "lock_timeout") return String(DEFAULT_LOCK_TIMEOUT_MS);
+    return void 0;
+  };
+  const resetRemoved = async (record, defaults) => {
+    for (const name2 of SESSION_GUC_WHITELIST) {
+      if (record.appliedGucs[name2] === void 0 || defaults[name2] !== void 0) continue;
+      try {
+        if (name2 === "role") {
+          await record.client.query("RESET ROLE");
+          continue;
+        }
+        const baseline = baselineOf(name2);
+        if (baseline === void 0) {
+          await record.client.query(`RESET ${name2}`);
+        } else {
+          await record.client.query({ text: "SELECT set_config($1, $2, false)", values: [name2, baseline] });
+        }
+      } catch (error) {
+        return {
+          name: name2,
+          ...sqlStateOf4(error) === void 0 ? {} : { sqlState: sqlStateOf4(error) },
+          message: messageOf2(error)
+        };
+      }
+    }
+    return void 0;
+  };
+  const applyTo = async (record, defaults) => {
+    const outcome = Object.keys(defaults).length === 0 ? { applied: {} } : await applySessionDefaults(record.client, defaults);
+    const failedGuc = outcome.failedGuc ?? await resetRemoved(record, defaults);
+    record.appliedGucs = outcome.applied;
+    if (failedGuc === void 0) {
+      record.degraded = void 0;
+      return { ok: true };
+    }
+    record.degraded = { failedGuc };
+    return { ok: false, failedGuc };
+  };
+  const pendingOpens = /* @__PURE__ */ new Map();
+  const openFor = (lease, dshSessionId) => {
+    const existing = sessions.find(lease.entryId, dshSessionId);
+    if (existing !== void 0) return Promise.resolve(existing);
+    const key = `${lease.entryId}\0${dshSessionId}`;
+    const inFlight = pendingOpens.get(key);
+    if (inFlight !== void 0) return inFlight;
+    const pending = (async () => {
+      const record = await sessions.ensure(lease, dshSessionId);
+      const entry = await registry.entryRecord(lease.entryId);
+      await applyTo(record, entry === void 0 ? {} : await defaultsFor(entry));
+      return record;
+    })().finally(() => {
+      pendingOpens.delete(key);
+    });
+    pendingOpens.set(key, pending);
+    return pending;
+  };
+  return {
+    openFor,
+    async open(request) {
+      const lease = await leaseOf(request.entryId);
+      if ("ok" in lease) return lease;
+      let record;
+      try {
+        record = await openFor(lease, request.sessionId);
+      } catch (error) {
+        return domainFailure(error);
+      }
+      let gucs = record.appliedGucs;
+      if (record.degraded === void 0) {
+        try {
+          gucs = await readEffectiveGucs(record.client);
+        } catch {
+        }
+      }
+      return {
+        ok: true,
+        sqlSessionId: record.sqlSessionId,
+        gucs,
+        transaction: { status: readerStatus(sessions, record) },
+        ...record.backendPid === void 0 ? {} : { backendPid: record.backendPid },
+        ...record.degraded === void 0 ? {} : { degraded: record.degraded }
+      };
+    },
+    async get(sqlSessionId) {
+      const record = sessions.byId(sqlSessionId);
+      if (record === void 0) {
+        return refuse3("sql-session-not-found", `no SQL session ${sqlSessionId}`);
+      }
+      const status = readerStatus(sessions, record);
+      const state = record.degraded !== void 0 ? "degraded" : status === "E" ? "failed-transaction" : status === "T" ? "in-transaction" : record.busy ? "active" : "idle";
+      let gucs = record.appliedGucs;
+      let stale = true;
+      if (!record.busy) {
+        try {
+          gucs = await readEffectiveGucs(record.client);
+          stale = false;
+        } catch {
+        }
+      }
+      return {
+        ok: true,
+        entryId: record.entryId,
+        state,
+        gucs,
+        ...stale ? { gucsStale: true } : {},
+        transaction: { status },
+        ...record.backendPid === void 0 ? {} : { backendPid: record.backendPid },
+        idleSince: record.lastUsedAt,
+        ...record.degraded === void 0 ? {} : { degraded: record.degraded }
+      };
+    },
+    async close(sqlSessionId) {
+      const record = sessions.byId(sqlSessionId);
+      if (record === void 0) return { ok: true };
+      const open = sessions.transactionStatus(record);
+      await sessions.close(sqlSessionId);
+      return open === "T" || open === "E" ? { ok: true, rolledBack: true } : { ok: true };
+    },
+    async readConfig(entryId) {
+      const entry = await registry.entryRecord(entryId);
+      if (entry === void 0) return refuse3("entry-not-found", `no entry ${entryId}`);
+      const record = await store.loadSessionConfig(entryId);
+      return { ok: true, gucs: record?.gucs ?? {}, storage: store.tier };
+    },
+    async saveConfig(entryId, gucs) {
+      const entry = await registry.entryRecord(entryId);
+      if (entry === void 0) return refuse3("entry-not-found", `no entry ${entryId}`);
+      const lease = await leaseOf(entryId);
+      if ("ok" in lease) return lease;
+      let client;
+      try {
+        client = await pools.acquire(lease);
+      } catch (error) {
+        return domainFailure(error);
+      }
+      try {
+        const validation = await validateGucs(client, gucs);
+        if (!validation.ok) {
+          return refuse3("invalid-guc", `${validation.name}: ${validation.reason}`, { name: validation.name, reason: validation.reason });
+        }
+      } catch (error) {
+        return domainFailure(error);
+      } finally {
+        client.release();
+      }
+      if (Object.keys(gucs).length === 0) await store.deleteSessionConfig(entryId);
+      else await store.putSessionConfig(entryId, { version: 1, gucs });
+      const defaults = await defaultsFor(entry);
+      const applied = [];
+      for (const record of sessions.list(entryId)) {
+        if (record.busy || sessions.transactionStatus(record) !== "I") {
+          applied.push({
+            sqlSessionId: record.sqlSessionId,
+            ok: false,
+            failedGuc: {
+              name: "*",
+              message: "the session is busy or in a transaction; the saved defaults apply when it is reopened"
+            }
+          });
+          continue;
+        }
+        const outcome = await applyTo(record, defaults);
+        applied.push({
+          sqlSessionId: record.sqlSessionId,
+          ok: outcome.ok,
+          ...outcome.failedGuc === void 0 ? {} : { failedGuc: outcome.failedGuc }
+        });
+      }
+      return { ok: true, storage: store.tier, applied };
     }
   };
 }
@@ -3052,6 +3695,10 @@ var entrySchema = z.object({
   searchPath: z.string().optional()
 });
 var bindingSchema = z.object({ version: z.literal(1), entryId: z.string() });
+var sessionConfigSchema = z.object({
+  version: z.literal(1),
+  gucs: z.record(z.string(), z.string())
+});
 var PG_CONSOLE_DOMAIN_SPEC = {
   name: PG_CONSOLE_DOMAIN_NAME,
   version: 1,
@@ -3061,7 +3708,7 @@ var PG_CONSOLE_DOMAIN_SPEC = {
     [ENTRY_TABLE]: { valueSchema: entrySchema },
     [BINDING_TABLE]: { valueSchema: bindingSchema },
     [HISTORY_TABLE]: { valueSchema: z.unknown() },
-    [SESSION_CONFIG_TABLE]: { valueSchema: z.unknown() }
+    [SESSION_CONFIG_TABLE]: { valueSchema: sessionConfigSchema }
   }
 };
 function emptyDocument() {
@@ -3076,6 +3723,11 @@ function sessionConfigCount(record) {
   if (typeof record !== "object" || record === null) return 0;
   const gucs = record.gucs;
   return typeof gucs === "object" && gucs !== null && Object.keys(gucs).length > 0 ? 1 : 0;
+}
+function parseSessionConfigRecord(value) {
+  if (value === void 0 || value === null) return void 0;
+  const parsed = sessionConfigSchema.safeParse(value);
+  return parsed.success ? parsed.data : void 0;
 }
 function createQueue() {
   let tail = Promise.resolve();
@@ -3159,6 +3811,14 @@ function createDocumentStore(tier, read, write) {
     },
     async countSessionConfig(entryId) {
       return sessionConfigCount((await load()).sessionConfig[entryId]);
+    },
+    async loadSessionConfig(entryId) {
+      return parseSessionConfigRecord((await load()).sessionConfig[entryId]);
+    },
+    async putSessionConfig(entryId, record) {
+      await mutate((document) => {
+        document.sessionConfig[entryId] = record;
+      });
     },
     async deleteSessionConfig(entryId) {
       await mutate((document) => {
@@ -3324,6 +3984,12 @@ async function openDomainStore(storageDomain) {
     async countSessionConfig(entryId) {
       return sessionConfigCount(sessionConfigTable.get(entryId));
     },
+    async loadSessionConfig(entryId) {
+      return parseSessionConfigRecord(sessionConfigTable.get(entryId));
+    },
+    async putSessionConfig(entryId, record) {
+      await sessionConfigTable.put(entryId, record);
+    },
     async deleteSessionConfig(entryId) {
       await sessionConfigTable.delete(entryId);
     },
@@ -3419,8 +4085,13 @@ function apply(ctx) {
     void (async () => {
       const opened = await openRegistryStore({ storageDomain });
       const pools = createPoolRegistry();
-      const sqlSessions = createSqlSessionRegistry({ pools });
       let execution;
+      const sqlSessions = createSqlSessionRegistry({
+        pools,
+        beforeClose: async (record) => {
+          await execution?.releaseSession(record.sqlSessionId);
+        }
+      });
       const registry = createRegistryService({
         store: opened.store,
         hooks: {
@@ -3430,6 +4101,12 @@ function apply(ctx) {
           // executions that pointed at the entry.
           releaseEntry: (entryId) => execution === void 0 ? { executions: 0, sqlSessions: 0 } : execution.releaseEntry(entryId)
         }
+      });
+      const sessionService = createSessionService({
+        registry,
+        pools,
+        sessions: sqlSessions,
+        store: opened.store
       });
       execution = createExecutionService({
         pools,
@@ -3452,12 +4129,16 @@ function apply(ctx) {
               };
             }
             return await registry.connectionTarget(instance, entry.database);
-          }
+          },
+          // Every pinned session goes through the session service so its saved
+          // defaults are applied (and its degraded flag is honoured) exactly once.
+          openSession: (lease, dshSessionId) => sessionService.openFor(lease, dshSessionId)
         }
       });
       const deps = {
         registry,
         introspect: createIntrospectService({ registry }),
+        session: sessionService,
         envCandidates: readEnvCandidates,
         resolveEnv: resolveEnvReference,
         probe: (target, database, options) => probeConnection(target, database, options),

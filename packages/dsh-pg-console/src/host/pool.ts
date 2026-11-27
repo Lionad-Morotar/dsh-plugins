@@ -22,6 +22,7 @@
  * the SQL-session face and the real boundary in a read-only role.
  */
 import type { ConnectionTarget } from "../shared.ts";
+import { DEFAULT_LOCK_TIMEOUT_MS, DEFAULT_STATEMENT_TIMEOUT_MS } from "../shared.ts";
 import { createTypeNames, createTypeParserTable, type BuiltinTypes, type TypeParserFace } from "./serialize.ts";
 
 /** One connection as this module uses it. */
@@ -217,19 +218,34 @@ export function createPoolRegistry(options: { readonly loadDriver?: PoolDriverLo
   };
 
   /**
-   * Apply the read-only guard on a freshly acquired connection.
+   * Put one freshly acquired connection into a known state.
+   *
+   * `RESET ALL` first: a connection that carried a closed session's applied
+   * `search_path` or `SET ROLE` back into the pool must not hand it to the next
+   * session — a pool is a set of connections, not of clean ones. The two
+   * baseline budgets are then installed so the host's pinned defaults (ticket
+   * 08) exist at session scope; a session default or a per-execution option
+   * overrides them, and neither has to guess what the connection was left with.
    *
    * Done per acquire rather than in `onConnect` because the pool's connect hook
-   * fires outside this package's error handling, and a failure there would
-   * surface as a bare pool error. A connection that fails to take the guard is
-   * destroyed rather than returned, so a writable connection can never be
+   * fires outside this package's error handling. A connection that fails this
+   * is destroyed rather than returned, so a writable connection can never be
    * handed out under a read-only entry.
    * @param client - the freshly acquired connection.
    * @param lease - the entry it was acquired for.
    */
-  const applyGuard = async (client: PoolClientFace, lease: PoolLease): Promise<void> => {
-    if (!lease.readOnly) return;
-    await client.query("SET default_transaction_read_only = on");
+  const prepareConnection = async (client: PoolClientFace, lease: PoolLease): Promise<void> => {
+    const statements = [
+      // `RESET ALL` covers the run-time parameters (`search_path`, budgets,
+      // `TimeZone`), but the current role is not one of them: it has no
+      // `pg_settings` row and needs its own reset.
+      "RESET ROLE",
+      "RESET ALL",
+      `SET statement_timeout = ${String(DEFAULT_STATEMENT_TIMEOUT_MS)}`,
+      `SET lock_timeout = ${String(DEFAULT_LOCK_TIMEOUT_MS)}`,
+    ];
+    if (lease.readOnly) statements.push("SET default_transaction_read_only = on");
+    await client.query(statements.join("; "));
   };
 
   return {
@@ -254,7 +270,7 @@ export function createPoolRegistry(options: { readonly loadDriver?: PoolDriverLo
         throw new PoolError("pool-exhausted", message, { entryId: lease.entryId });
       }
       try {
-        await applyGuard(client, lease);
+        await prepareConnection(client, lease);
       } catch (error) {
         client.release(true);
         throw error;

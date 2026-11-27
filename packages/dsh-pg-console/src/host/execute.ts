@@ -60,15 +60,14 @@ import type {
 import {
   DEFAULT_CELL_BYTE_LIMIT,
   DEFAULT_CURSOR_IDLE_TTL_MS,
-  DEFAULT_LOCK_TIMEOUT_MS,
   DEFAULT_RETENTION_BYTE_LIMIT,
   DEFAULT_ROW_LIMIT,
-  DEFAULT_STATEMENT_TIMEOUT_MS,
   RETAINED_EXECUTIONS,
   RETAINED_RELEASED_IDS,
 } from "../shared.ts";
 import type { PoolClientFace, PoolLease, PoolRegistry } from "./pool.ts";
 import { PoolError } from "./pool.ts";
+import { readOnlyGuard } from "./guard.ts";
 import { createTypeNames, serializeCell, truncateCell, typeNameOf, type FieldFace, type TruncationSink } from "./serialize.ts";
 import type { SqlSessionRecord, SqlSessionRegistry } from "./session.ts";
 
@@ -113,6 +112,15 @@ export interface ExecutionDeps {
   readonly entryRecord: (entryId: string) => Promise<{ readonly readOnly: boolean } | undefined>;
   /** Resolve the entry's instance into connection fields. */
   readonly connectionTarget: (entryId: string) => Promise<PoolLease["target"] | DomainErrorResponse>;
+  /**
+   * Pin (or reuse) the session an execution runs on.
+   *
+   * The session service owns the defaults and the fail-closed flag, and the
+   * engine must not bypass it: a bare `sessions.ensure` would run the reader's
+   * SQL on a connection whose saved `role`/`search_path` never took effect.
+   * The default keeps the protocol suites independent of that service.
+   */
+  readonly openSession?: (lease: PoolLease, dshSessionId: string) => Promise<SqlSessionRecord>;
   /** Optional driver loader override for the pools. */
   readonly cursorLoader?: CursorLoader;
   /** Clock and id generator, injectable for tests. */
@@ -151,6 +159,14 @@ export interface ExecutionService {
   release(request: ReleaseRequest): Promise<ReleaseResponse>;
   /** Whether this id is currently registered (running or retained). */
   executionExists(executionId: string): boolean;
+  /**
+   * Settle every cursor held by one SQL session, without closing the session.
+   *
+   * The session registry's pre-close hook calls this before it rolls a session
+   * back, so a cursor's gateway-owned transaction is never settled behind the
+   * engine's back (ticket 08's addendum).
+   */
+  releaseSession(sqlSessionId: string): Promise<void>;
   /** Release everything pinned to one entry (entry/instance delete cascade). */
   releaseEntry(entryId: string): Promise<{ readonly executions: number; readonly sqlSessions: number }>;
   close(): Promise<void>;
@@ -490,6 +506,7 @@ export function createExecutionService(options: {
 }): ExecutionService {
   const { pools, sessions, deps } = options;
   const now = deps.now ?? ((): number => Date.now());
+  const openSession = deps.openSession ?? ((lease: PoolLease, dshSessionId: string) => sessions.ensure(lease, dshSessionId));
   const cursorLoader = deps.cursorLoader ?? loadCursorModule;
   const cursorIdleTtlMs = deps.cursorIdleTtlMs ?? DEFAULT_CURSOR_IDLE_TTL_MS;
   const retentionByteLimit = deps.retentionByteLimit ?? DEFAULT_RETENTION_BYTE_LIMIT;
@@ -562,19 +579,31 @@ export function createExecutionService(options: {
     return cursor;
   };
 
-  /** The budgets one execution asks for, with the pinned defaults applied. */
-  const budgetsOf = (request: ExecuteRequest): { statement: string; lock: string } => ({
-    statement: String(request.options?.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS),
-    lock: String(request.options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS),
-  });
+  /**
+   * The budgets one execution explicitly asked for.
+   *
+   * Ticket 11 R14: when `options` names neither budget, the gateway issues no
+   * SET at all and the session's own value (the pinned connection baseline, or
+   * the reader's saved default) governs. Applying a built-in default here would
+   * silently override a saved `statement_timeout` on every execution.
+   */
+  const budgetEntries = (request: ExecuteRequest): { name: "statement_timeout" | "lock_timeout"; value: string }[] => {
+    const entries: { name: "statement_timeout" | "lock_timeout"; value: string }[] = [];
+    if (request.options?.statementTimeoutMs !== undefined) {
+      entries.push({ name: "statement_timeout", value: String(request.options.statementTimeoutMs) });
+    }
+    if (request.options?.lockTimeoutMs !== undefined) {
+      entries.push({ name: "lock_timeout", value: String(request.options.lockTimeoutMs) });
+    }
+    return entries;
+  };
 
-  /** Apply the per-execution budgets inside a transaction (SET LOCAL's function form). */
+  /** Apply the asked-for budgets inside a transaction (SET LOCAL's function form). */
   const applyBudgets = async (client: PoolClientFace, request: ExecuteRequest): Promise<void> => {
-    const budgets = budgetsOf(request);
-    await client.query({
-      text: "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)",
-      values: [budgets.statement, budgets.lock],
-    });
+    const entries = budgetEntries(request);
+    if (entries.length === 0) return;
+    const parts = entries.map((entry, index) => `set_config('${entry.name}', $${String(index + 1)}, true)`);
+    await client.query({ text: `SELECT ${parts.join(", ")}`, values: entries.map(entry => entry.value) });
   };
 
   /** Read one SHOW result's single cell (array row mode). */
@@ -586,35 +615,30 @@ export function createExecutionService(options: {
   };
 
   /**
-   * Apply budgets at session scope for the simple fallback.
+   * Apply asked-for budgets at session scope for the simple fallback.
    *
    * The simple-protocol fallback runs outside any transaction (a multi-statement
    * simple query is its own implicit transaction), so `SET LOCAL` has nothing to
-   * attach to. Without a session-scoped budget the retry would run unbounded —
-   * exactly the long, lock-waiting statement the budget exists to cap. The
-   * previous values are read first so the reader's own `SET statement_timeout`
-   * (if any) survives the detour.
+   * attach to. Only an explicitly requested budget moves to session scope here;
+   * with none, the session's own value already governs and the fallback must
+   * not read or write it. The previous values are captured for the ones that do
+   * move, so the reader's own value survives the detour.
    */
   const applySessionBudgets = async (client: PoolClientFace, request: ExecuteRequest): Promise<() => Promise<void>> => {
-    const previous = {
-      statement: firstCell(await client.query({ text: "SHOW statement_timeout", rowMode: "array" })),
-      lock: firstCell(await client.query({ text: "SHOW lock_timeout", rowMode: "array" })),
-    };
-    const budgets = budgetsOf(request);
-    await client.query({
-      text: "SELECT set_config('statement_timeout', $1, false), set_config('lock_timeout', $2, false)",
-      values: [budgets.statement, budgets.lock],
-    });
+    const entries = budgetEntries(request);
+    if (entries.length === 0) return async () => undefined;
+    const previous = new Map<string, string | undefined>();
+    for (const entry of entries) {
+      previous.set(entry.name, firstCell(await client.query({ text: `SHOW ${entry.name}`, rowMode: "array" })));
+    }
+    const parts = entries.map((entry, index) => `set_config('${entry.name}', $${String(index + 1)}, false)`);
+    await client.query({ text: `SELECT ${parts.join(", ")}`, values: entries.map(entry => entry.value) });
     return async () => {
-      const restore = async (name: string, value: string | undefined): Promise<void> => {
-        if (value === undefined) {
-          await client.query(`RESET ${name}`);
-          return;
-        }
-        await client.query({ text: `SELECT set_config('${name}', $1, false)`, values: [value] });
-      };
-      await restore("statement_timeout", previous.statement).catch(() => undefined);
-      await restore("lock_timeout", previous.lock).catch(() => undefined);
+      for (const entry of entries) {
+        const value = previous.get(entry.name);
+        if (value === undefined) continue;
+        await client.query({ text: `SELECT set_config('${entry.name}', $1, false)`, values: [value] }).catch(() => undefined);
+      }
     };
   };
 
@@ -1094,6 +1118,18 @@ export function createExecutionService(options: {
       const lease = await leaseFor(request.entryId);
       if ("ok" in lease) return { ok: false, body: lease };
 
+      // The read-only guard runs before any connection is acquired: a refused
+      // statement must never reach the database (ticket 11's narrow guard).
+      // It scans every source, including `data-read`: the gateway cannot tell a
+      // generated read from a client that declared one, and skipping the scan
+      // there would hand a read-only entry an unscanned SQL face.
+      if (lease.readOnly) {
+        const refused = readOnlyGuard(request.sql);
+        if (refused !== undefined) {
+          return { ok: false, body: gatewayError("read-only-guard", refused.message, { form: refused.form }) };
+        }
+      }
+
       const rowLimit = request.options?.rowLimit ?? DEFAULT_ROW_LIMIT;
       const startedAt = now();
       let client: PoolClientFace;
@@ -1117,16 +1153,31 @@ export function createExecutionService(options: {
           };
         }
         try {
-          sqlSession = explicit ?? (await acquireWithRecovery(lease.entryId, () => sessions.ensure(lease, request.sessionId)));
+          sqlSession = explicit ?? (await acquireWithRecovery(lease.entryId, () => openSession(lease, request.sessionId)));
         } catch (error) {
           if (error instanceof PoolError) return { ok: false, body: gatewayError(error.code, error.message) };
           return { ok: false, body: toDomainError(error) };
         }
+        // Fail-closed: a session whose saved defaults did not apply must not run
+        // the reader's SQL under the wrong role or budget (ticket 09).
+        if (sqlSession.degraded !== undefined) {
+          const failed = sqlSession.degraded.failedGuc;
+          return {
+            ok: false,
+            body: gatewayError(
+              "sql-session-degraded",
+              `SQL session ${sqlSession.sqlSessionId} is blocked: the saved default ${failed.name} could not be applied (${failed.message}). ` +
+                "Fix or clear that default in the session panel, then reopen the session.",
+              { failedGuc: failed.name, ...(failed.sqlState === undefined ? {} : { sqlState: failed.sqlState }) },
+            ),
+          };
+        }
         // The reader moved on: a portal from a previous execution cannot keep
         // the session inside the gateway's own transaction.
         await closeCursorsForSession(sqlSession.sqlSessionId);
-        sqlSession.lastUsedAt = now();
+        sessions.touch(sqlSession);
         client = sqlSession.client;
+        sqlSession.busy = true;
       }
 
       // The route refuses a duplicate id with a protocol error; a direct caller
@@ -1204,6 +1255,10 @@ export function createExecutionService(options: {
         return { ok: false, body: failure };
       } finally {
         stop();
+        if (sqlSession !== undefined) {
+          sqlSession.busy = false;
+          sessions.touch(sqlSession);
+        }
         if (request.source === "data-read" && !keepClient) client.release();
       }
     },
@@ -1305,6 +1360,10 @@ export function createExecutionService(options: {
       }
       await forget(record, { keepResults: false });
       return { ok: true };
+    },
+
+    async releaseSession(sqlSessionId) {
+      await closeCursorsForSession(sqlSessionId);
     },
 
     async releaseEntry(entryId) {

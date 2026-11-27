@@ -98,6 +98,21 @@ const entrySchema = z.object({
 
 const bindingSchema = z.object({ version: z.literal(1), entryId: z.string() });
 
+/**
+ * One entry's saved session defaults.
+ *
+ * Sparse on purpose: an absent name means "server default", so an empty map and
+ * a missing record are the same state (and a save with `{}` deletes the record).
+ * The shape is owned by the session slice (ticket 09 §2).
+ */
+export const sessionConfigSchema = z.object({
+  version: z.literal(1),
+  gucs: z.record(z.string(), z.string()),
+});
+
+/** One entry's persisted defaults. */
+export type SessionConfigRecord = z.infer<typeof sessionConfigSchema>;
+
 /** Both directions assignable, so each schema and its record type cannot drift apart silently. */
 type MirrorOf<T, U> = [T] extends [U] ? ([U] extends [T] ? unknown : never) : never;
 const _instanceMirrors: MirrorOf<z.infer<typeof instanceSchema>, InstanceRecord> = undefined;
@@ -108,10 +123,12 @@ void _entryMirrors;
 /**
  * Domain declaration handed to `storageDomain.open()`.
  *
- * `history` and `session_config` are registered with a tolerant schema: this
- * slice only counts and deletes those records, and their writers own the shape
- * (tickets 09/11). A strict schema here would quarantine records the next
- * slice legitimately wrote — the opposite of the protection it looks like.
+ * `session_config` now carries its real schema: the session slice owns that
+ * record's shape, and the host re-parses every stored record at open, so a
+ * strict schema is what turns a malformed record into a quarantined one instead
+ * of a crash on the first read (see the storage-domain table contract).
+ * `history` stays tolerant until its slice lands; a schema now would quarantine
+ * records the history writer legitimately wrote later.
  */
 export const PG_CONSOLE_DOMAIN_SPEC = {
   name: PG_CONSOLE_DOMAIN_NAME,
@@ -122,7 +139,7 @@ export const PG_CONSOLE_DOMAIN_SPEC = {
     [ENTRY_TABLE]: { valueSchema: entrySchema },
     [BINDING_TABLE]: { valueSchema: bindingSchema },
     [HISTORY_TABLE]: { valueSchema: z.unknown() },
-    [SESSION_CONFIG_TABLE]: { valueSchema: z.unknown() },
+    [SESSION_CONFIG_TABLE]: { valueSchema: sessionConfigSchema },
   },
 } as const;
 
@@ -159,6 +176,9 @@ export interface RegistryStore {
   deleteHistory(entryId: string): Promise<void>;
   /** Whether one entry has a session-default record (0 or 1). */
   countSessionConfig(entryId: string): Promise<number>;
+  /** One entry's saved defaults; undefined when it has none (or the record is bad). */
+  loadSessionConfig(entryId: string): Promise<SessionConfigRecord | undefined>;
+  putSessionConfig(entryId: string, record: SessionConfigRecord): Promise<void>;
   deleteSessionConfig(entryId: string): Promise<void>;
   /** Drop history/session-default records whose entry no longer exists. */
   sweepOrphans(entryIds: readonly string[]): Promise<{ readonly history: number; readonly sessionConfig: number }>;
@@ -191,6 +211,22 @@ function sessionConfigCount(record: unknown): number {
   if (typeof record !== "object" || record === null) return 0;
   const gucs = (record as { gucs?: unknown }).gucs;
   return typeof gucs === "object" && gucs !== null && Object.keys(gucs).length > 0 ? 1 : 0;
+}
+
+/**
+ * Read one stored session-default record the tolerant way.
+ *
+ * The domain tier already quarantines records its schema rejects; the `~/.data`
+ * tier can still meet a hand-edited file. A bad record reads as "no defaults",
+ * which is the same state a record that was never written has — never a fatal
+ * read for the rest of the registry.
+ * @param value - whatever the tier returned.
+ * @returns the parsed record, or undefined.
+ */
+export function parseSessionConfigRecord(value: unknown): SessionConfigRecord | undefined {
+  if (value === undefined || value === null) return undefined;
+  const parsed = sessionConfigSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
 }
 
 /**
@@ -291,6 +327,14 @@ function createDocumentStore(
     },
     async countSessionConfig(entryId) {
       return sessionConfigCount((await load()).sessionConfig[entryId]);
+    },
+    async loadSessionConfig(entryId) {
+      return parseSessionConfigRecord((await load()).sessionConfig[entryId]);
+    },
+    async putSessionConfig(entryId, record) {
+      await mutate(document => {
+        document.sessionConfig[entryId] = record;
+      });
     },
     async deleteSessionConfig(entryId) {
       await mutate(document => {
@@ -485,6 +529,12 @@ export async function openDomainStore(storageDomain: StorageDomainFace): Promise
     },
     async countSessionConfig(entryId) {
       return sessionConfigCount(sessionConfigTable.get(entryId));
+    },
+    async loadSessionConfig(entryId) {
+      return parseSessionConfigRecord(sessionConfigTable.get(entryId));
+    },
+    async putSessionConfig(entryId, record) {
+      await sessionConfigTable.put(entryId, record);
     },
     async deleteSessionConfig(entryId) {
       await sessionConfigTable.delete(entryId);

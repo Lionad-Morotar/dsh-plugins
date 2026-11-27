@@ -223,5 +223,38 @@ export function createDemoApi(): PgConsoleApi {
     cell: async () => ({ ok: true, value: null }),
     cancel: async () => ({ ok: true, accepted: false }),
     release: async () => ({ ok: true, alreadyReleased: true }),
+    sessionConfig: async () => ({ ok: true, gucs: { search_path: "public" }, storage: "memory" }),
+    saveSessionConfig: async () => ({ ok: true, storage: "memory", applied: [] }),
+    openSqlSession: async () => ({
+      ok: true,
+      sqlSessionId: "sql-demo",
+      gucs: demoGucs(),
+      transaction: { status: "I" },
+      backendPid: 4242,
+    }),
+    sqlSession: async () => ({
+      ok: true,
+      entryId: "entry-app",
+      state: "idle",
+      gucs: demoGucs(),
+      transaction: { status: "I" },
+      backendPid: 4242,
+      idleSince: Date.now(),
+    }),
+    closeSqlSession: async () => ({ ok: true }),
+  };
+}
+
+/** The demo session's effective values, so the preview shows a populated grid. */
+function demoGucs(): Record<string, string> {
+  return {
+    search_path: "public",
+    role: "none",
+    statement_timeout: "30s",
+    lock_timeout: "5s",
+    idle_in_transaction_session_timeout: "0",
+    default_transaction_isolation: "read committed",
+    TimeZone: "Asia/Shanghai",
+    work_mem: "4MB",
   };
 }

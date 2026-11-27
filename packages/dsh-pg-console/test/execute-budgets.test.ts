@@ -16,6 +16,17 @@ function textsOf(sent: ReturnType<typeof harness>["sent"]): string[] {
 }
 
 describe("per-execution budgets", () => {
+  it("issues no budget statement when the request names neither budget", async () => {
+    const test = harness({ extended: () => ({ rows: [[1]], fields: intFields }) });
+    const answer = await test.service.execute(request());
+    expect(answer.ok).toBe(true);
+    const budgets = test.sent.filter(
+      (entry): entry is Extract<(typeof test.sent)[number], { kind: "text" }> =>
+        entry.kind === "text" && (entry.sql.includes("set_config(") || entry.sql.startsWith("SHOW ")),
+    );
+    expect(budgets).toHaveLength(0);
+  });
+
   it("applies SET LOCAL inside the gateway's own transaction and lets COMMIT clear it", async () => {
     const test = harness({ extended: () => ({ rows: [[1]], fields: intFields }) });
     const answer = await test.service.execute(request({ options: { statementTimeoutMs: 900, lockTimeoutMs: 250 } }));

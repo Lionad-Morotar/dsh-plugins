@@ -267,6 +267,8 @@ export function harness(
     readonly hangSettle?: boolean;
     /** Connections the fake pool may hand out at once (Infinity when omitted). */
     readonly poolLimit?: number;
+    /** Mark every opened session degraded, as a failed default application would. */
+    readonly degradedFailedGuc?: { readonly name: string; readonly sqlState?: string; readonly message: string };
   } = {},
 ): Harness {
   const sent: Sent[] = [];
@@ -312,6 +314,11 @@ export function harness(
       connectionTarget: async () => ({ host: "db", port: 5432, user: "u", password: "p", database: "d", ssl: "disable" }),
       cursorLoader: async () => makeCursorClass(script, sent, pendingReads),
       now: () => clock.value,
+      openSession: async (lease, dshSessionId) => {
+        const record = await sessions.ensure(lease, dshSessionId);
+        if (options.degradedFailedGuc !== undefined) record.degraded = { failedGuc: options.degradedFailedGuc };
+        return record;
+      },
       ...(options.cursorIdleTtlMs === undefined ? {} : { cursorIdleTtlMs: options.cursorIdleTtlMs }),
       ...(options.retentionByteLimit === undefined ? {} : { retentionByteLimit: options.retentionByteLimit }),
       ...(options.cellByteLimit === undefined ? {} : { cellByteLimit: options.cellByteLimit }),
