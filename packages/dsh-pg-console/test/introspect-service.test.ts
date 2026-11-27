@@ -205,6 +205,15 @@ describe("GET schema?domain=tree", () => {
     expect(answer).not.toHaveProperty("unchanged");
   });
 
+  it("hashes trigger definitions, so a CREATE TRIGGER cannot look unchanged", async () => {
+    const db = new FakeDb().on(FINGERPRINT.needle, FINGERPRINT.rows);
+    await service(db).schema({ entryId: "e1", domain: "tree", scope: "public" });
+    const fingerprintQuery = db.queries.find(query => query.text.includes("with user_ns as"));
+    expect(fingerprintQuery?.text).toContain("from pg_trigger t");
+    expect(fingerprintQuery?.text).toContain("pg_get_triggerdef(t.oid)");
+    expect(fingerprintQuery?.text).toContain("not t.tgisinternal");
+  });
+
   it("re-reads the catalog when the fingerprint moved", async () => {
     const db = treeDb();
     const introspect = service(db);

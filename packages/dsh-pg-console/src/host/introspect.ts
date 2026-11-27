@@ -86,8 +86,10 @@ function scopeSql(scope: SchemaScope, column: string): string {
  * sorted before being combined, so two runs over the same catalog produce the
  * same string (probe: three byte-identical runs, 7.6ms warm on the reference
  * database). Renames, replaced view bodies, default changes, constraint/index
- * changes and comments are all in the hash. Function bodies are not (only the
- * oid and signature are); the DDL preview reads those live.
+ * changes, trigger definitions and comments are all in the hash. Function
+ * bodies are not (only the oid and signature are); the DDL preview reads those
+ * live. A user trigger has no row in any other hashed catalog, so `pg_trigger`
+ * has its own branch: without it a CREATE TRIGGER would look like `unchanged`.
  */
 const FINGERPRINT_SQL = `
 with user_ns as (
@@ -135,6 +137,10 @@ from (
   union all
   select md5('i:'||x.indexrelid||':'||x.indrelid||':'||x.indkey::text||':'||x.indoption::text||':'||x.indcollation::text||':'||x.indisunique||':'||x.indisprimary||':'||x.indisvalid||':'||coalesce(pg_get_expr(x.indexprs, x.indrelid),'')||':'||coalesce(pg_get_expr(x.indpred, x.indrelid),''))
     from pg_index x where x.indrelid in (select oid from user_rel)
+  union all
+  select md5('tg:'||t.oid||':'||t.tgrelid||':'||t.tgname||':'||t.tgfoid||':'||t.tgtype::text||':'||t.tgenabled::text||':'||coalesce(pg_get_triggerdef(t.oid),''))
+    from pg_trigger t
+    where t.tgrelid in (select oid from user_rel) and not t.tgisinternal
   union all
   select md5('cm:'||d.classoid||':'||d.objoid||':'||d.objsubid||':'||d.description)
     from pg_description d where d.objoid in (select oid from user_obj)

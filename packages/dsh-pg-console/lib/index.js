@@ -350,6 +350,10 @@ from (
   select md5('i:'||x.indexrelid||':'||x.indrelid||':'||x.indkey::text||':'||x.indoption::text||':'||x.indcollation::text||':'||x.indisunique||':'||x.indisprimary||':'||x.indisvalid||':'||coalesce(pg_get_expr(x.indexprs, x.indrelid),'')||':'||coalesce(pg_get_expr(x.indpred, x.indrelid),''))
     from pg_index x where x.indrelid in (select oid from user_rel)
   union all
+  select md5('tg:'||t.oid||':'||t.tgrelid||':'||t.tgname||':'||t.tgfoid||':'||t.tgtype::text||':'||t.tgenabled::text||':'||coalesce(pg_get_triggerdef(t.oid),''))
+    from pg_trigger t
+    where t.tgrelid in (select oid from user_rel) and not t.tgisinternal
+  union all
   select md5('cm:'||d.classoid||':'||d.objoid||':'||d.objsubid||':'||d.description)
     from pg_description d where d.objoid in (select oid from user_obj)
 ) parts`;

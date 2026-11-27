@@ -179,6 +179,26 @@ describe.skipIf(!enabled)("sandbox introspection", () => {
     expect(again).toMatchObject({ ok: true, unchanged: true });
   });
 
+  it("notices a CREATE TRIGGER through the fingerprint", async () => {
+    const service = introspect as IntrospectService;
+    const before = await service.schema({ entryId: "sandbox", domain: "tree", scope: "public" });
+    if (before.ok === false) throw new Error(before.error.message);
+    const version = (before as SchemaResponse).version;
+
+    const created = await withPgClient(target as ConnectionTarget, { loadDriver: loadPgModule }, async client => {
+      await client.query(
+        "create trigger sandbox_fingerprint_trigger before update on sandbox_parent for each row execute function sandbox_touch()",
+      );
+      return true;
+    });
+    expect(created.ok).toBe(true);
+
+    const after = await service.schema({ entryId: "sandbox", domain: "tree", scope: "public", knownVersion: version });
+    if (after.ok === false) throw new Error(after.error.message);
+    expect(after).not.toHaveProperty("unchanged");
+    expect(treeOf(after as SchemaResponse).triggers.map(trigger => trigger.name)).toContain("sandbox_fingerprint_trigger");
+  });
+
   it("lists extensions as a library-level domain", async () => {
     const service = introspect as IntrospectService;
     const answer = await service.schema({ entryId: "sandbox", domain: "extensions", scope: "public" });
