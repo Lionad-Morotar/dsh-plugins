@@ -2,7 +2,7 @@
 
 日期：2026-11-27
 切片：S7（锚点 `/Users/lionad/.flow-workflow/devmap/run/261127/gel-ui-pg-port/slices/slice-s7.md`）
-状态：全部断言通过（`ALL PASS`，13 条）
+状态：全部断言通过（`ALL PASS`，15 条；收尾审查修复后复跑）
 
 ## 环境
 
@@ -26,8 +26,10 @@
 | 9 | 敲 `SELECT * FROM agent_tools.` 的候选含 `id/agent_id/tool_id/created_at/deleted_at`（真实列名） | PASS |
 | 10 | 网络层拦截返回新指纹后，「刷新补全」采纳 `stub-version-2` | PASS |
 | 11 | 重配置后的编辑器候选含新表 `agent_stub`（Compartment 真换语言扩展） | PASS |
-| 12 | `$1` 参数被扫描成输入框 | PASS |
-| 13 | 带参数语句经执行引擎返回 `SELECT`（24ms，0 行 1 列） | PASS |
+| 12 | `SELECT 1 AS amount$1`（标识符含 `$1`）不生成参数输入框 | PASS |
+| 13 | 该语句照常执行成功，不出现 08P01 bind 数量不符 | PASS |
+| 14 | `$1` 参数被扫描成输入框 | PASS |
+| 15 | 带参数语句经执行引擎返回 `SELECT`（24ms，0 行 1 列） | PASS |
 
 ## 截图
 
@@ -62,3 +64,6 @@ node zRefs/verify/verify-editor.mjs 'http://127.0.0.1:32605/?token=<token>' docs
   `textArrayOf` 兜底解析 PostgreSQL 数组字面量（含引号与转义），并补单测覆盖两种输入形态。
 - **REPL 子页不可达**（前序合并回归）：6ba629f1 的合并把 `repl` 从 tab 数组里丢了，面板代码
   还在。本片把 tab 条改为显式四页并加 `view-tabs` 测试守住集合与按钮可达性。
+- **标识符里的 `$n` 被误当参数**（收尾代码审查 finding）：`amount$1` 是合法未加引号标识符，
+  扫描器却生成参数，服务端以 08P01 拒绝该语句。扫描器改为按前导字符判定 `$` 归属，补单测与
+  浏览器断言（上表 12/13）。

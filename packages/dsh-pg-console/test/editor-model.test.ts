@@ -61,6 +61,14 @@ describe("extractParameters", () => {
     expect(extractParameters('select "$1" from t')).toEqual([]);
   });
 
+  it("leaves a dollar that continues an unquoted identifier inside that name", () => {
+    // `amount$1` is one legal column name (PostgreSQL identifiers may contain
+    // `$`), so treating it as a parameter would bind a value the statement has
+    // no place for and the server would reject it with 08P01.
+    expect(extractParameters("select amount$1 from measurements")).toEqual([]);
+    expect(extractParameters("select price$2, $1 from t")).toEqual([{ name: "$1", ordinal: 1 }]);
+  });
+
   it("ignores comments, including nested block comments", () => {
     expect(extractParameters("-- $1\nselect $2")).toEqual([{ name: "$2", ordinal: 2 }]);
     expect(extractParameters("/* $1 /* $2 */ $3 */ select $4")).toEqual([{ name: "$4", ordinal: 4 }]);

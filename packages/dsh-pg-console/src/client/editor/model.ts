@@ -42,7 +42,10 @@ const TAG_PART = /[A-Za-z0-9_]/u;
  * collects distinct ordinals and returns them in ascending order. The scanner
  * walks the same lexical regions the server does: single-quoted strings with
  * doubled-quote escapes, double-quoted identifiers, line and block comments
- * (block comments nest in PostgreSQL), and dollar-quoted strings.
+ * (block comments nest in PostgreSQL), and dollar-quoted strings. A `$` that
+ * continues an unquoted identifier belongs to that identifier (`amount$1` is a
+ * legal column name, not parameter 1), which is why every `$` is checked
+ * against the character before it.
  *
  * @param sql - the statement text.
  * @returns the parameters it refers to, ordered by ordinal.
@@ -133,7 +136,11 @@ export function extractParameters(sql: string): SqlParameter[] {
       index = at;
       continue;
     }
-    if (char === "$" && next !== undefined) {
+    // An unquoted identifier may contain `$` after its first character, so a
+    // `$` that follows one is part of that name, never a parameter or a quote.
+    const previous = index === 0 ? "" : (sql[index - 1] ?? "");
+    const continuesIdentifier = /[\p{L}\p{N}_$]/u.test(previous);
+    if (char === "$" && next !== undefined && !continuesIdentifier) {
       if (next >= "0" && next <= "9") {
         let at = index + 1;
         while (at < sql.length) {
