@@ -251,13 +251,13 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
 
 ## 查询编辑器（第五片）
 
-- 分块：`client.editor.js`（CodeMirror 6 + `@codemirror/lang-sql`，约 428 KiB 原始 / 139 KiB gzip）
-  只在第一次点开「编辑器」时取。启动包（`client.js`）与两个 chunk 各有一条体积断言：
-  启动包 104 KiB 上限（当前约 96 KiB，会话条与历史面板的字典键、以及历史面板的样式规则
-  随全站样式表进启动包，收尾切片按全量页面重钉），REPL 80 KiB（含会话条与历史面板），
-  编辑器 480 KiB。`client.js` 出现 editor marker（`data-pgc-editor-cm`）、会话条行属性
-  （`data-pgc-guc`）或历史面板的开关动作（`toggle-history`）即构建失败；两个 chunk 则必须
-  各自带着历史面板。
+- 分块：`client.editor.js`（CodeMirror 6 + `@codemirror/lang-sql`，约 447 KiB 原始 / 143 KiB gzip）
+  只在第一次点开「编辑器」时取。每个产物各有一条体积断言（2026-11-27 收尾切片按实测重钉）：
+  宿主半 `index.js` 256 KiB（246,352 B）、启动包 144 KiB（139,393 B）、REPL 92 KiB（89,386 B）、
+  编辑器 480 KiB（457,425 B）、性能 24 KiB（16,632 B）、数据 48 KiB（40,571 B）、
+  结构关系图 80 KiB（70,151 B）。`client.js` 出现 editor marker（`data-pgc-editor-cm`）、
+  会话条行属性（`data-pgc-guc`）或历史面板的开关动作（`toggle-history`）即构建失败；
+  两个 chunk 则必须各自带着历史面板。
 - 补全：`GET schema?domain=completion&scope=all` 的 `data` 就是 lang-sql 的 `SQLNamespace`，
   原样进 `sql({dialect: PostgreSQL, schema: data})`；客户端只决定默认 schema
   （有 `public` 取 `public`，单 schema 取它，多 schema 无 public 时不设默认、要求全限定），
