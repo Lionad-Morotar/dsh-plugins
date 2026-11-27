@@ -1,4 +1,4 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 /**
  * Vitest does not run the package's esbuild plugin, so a `.scss` import would be
@@ -20,6 +20,9 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["test/**/*.test.ts", "test/**/*.test.tsx"],
+    // The sandbox suite needs a Docker container and lives behind its own opt-in
+    // config; a plain `pnpm test` must not require Docker.
+    exclude: [...configDefaults.exclude, "test/sandbox/**"],
     // The view suite drives jsdom and a probe with fake timers. It passes in a
     // couple of seconds alone, but the same suite also runs as one project of a
     // full monorepo run, where the event loop is shared; 15s keeps a loaded

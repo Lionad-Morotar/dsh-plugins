@@ -29,7 +29,7 @@ export interface PgResultFace {
 /** One connection, as far as this slice uses it. */
 export interface PgClientFace {
   connect(): Promise<void>;
-  query(text: string): Promise<PgResultFace>;
+  query(text: string, params?: readonly unknown[]): Promise<PgResultFace>;
   end(): Promise<void>;
   on(event: "error", listener: (error: Error) => void): unknown;
 }
@@ -182,7 +182,7 @@ function clientConfig(target: ConnectionTarget, ssl: ReturnType<typeof sslOption
 }
 
 /** What one connection attempt yields: the callback's value or a folded failure. */
-type ClientRun<Result> = { readonly ok: true; readonly value: Result } | PgFailure;
+export type ClientRun<Result> = { readonly ok: true; readonly value: Result } | PgFailure;
 
 /**
  * Run a callback on one fresh client and close it.
@@ -201,7 +201,7 @@ type ClientRun<Result> = { readonly ok: true; readonly value: Result } | PgFailu
  * @param run - the queries to run on the connected client.
  * @returns the callback's value, or the failure envelope.
  */
-async function withClient<Result>(
+export async function withPgClient<Result>(
   target: ConnectionTarget,
   options: { readonly connectTimeoutMs?: number; readonly loadDriver?: PgLoader },
   run: (client: PgClientFace) => Promise<Result>,
@@ -262,7 +262,7 @@ export async function probeConnection(
   options: ProbeOptions = {},
 ): Promise<{ readonly ok: true; readonly body: ProbeResponse } | { readonly ok: false; readonly body: DomainErrorResponse }> {
   const connected: ConnectionTarget = { ...target, database: database ?? (target.database !== "" ? target.database : "postgres") };
-  const answer = await withClient(connected, options, async client => {
+  const answer = await withPgClient(connected, options, async client => {
     const version = await client.query("SHOW server_version");
     const row = version.rows[0];
     const serverVersion =
@@ -307,7 +307,7 @@ export async function listDatabases(
   const candidates = ["postgres", "template1"];
   let lastFailure: PgFailure | undefined;
   for (const database of candidates) {
-    const attempt = await withClient({ ...target, database }, options, async client => {
+    const attempt = await withPgClient({ ...target, database }, options, async client => {
       const result = await client.query("SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname");
       return result.rows.map(nameOf).filter((name): name is { name: string } => name !== undefined);
     });

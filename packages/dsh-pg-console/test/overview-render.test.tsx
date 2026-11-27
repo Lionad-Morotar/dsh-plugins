@@ -152,6 +152,8 @@ function createFakeApi(initial: RegistryResponse): FakeApi {
     envCandidates: async () => fake.candidatesAnswer,
     probe: async () => fake.probeAnswer,
     databases: async () => fake.databasesAnswer,
+    schema: async () => ({ ok: true, version: "test", scope: "public", domain: "tree", data: { tables: [], columns: [], constraints: [], indexes: [], functions: [], enums: [], sequences: [], triggers: [], types: [] } }),
+    ddl: async query => ({ ok: true, ddl: `-- ${query.name}`, source: "reconstructed", object: { kind: query.kind, schema: query.schema, name: query.name } }),
   };
   fake.api = api;
   return fake;

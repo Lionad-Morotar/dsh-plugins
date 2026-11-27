@@ -3,9 +3,9 @@
 DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台」标签页，浏览结构、
 跑只读查询、看结果。
 
-当前是第二片（连接注册表与 overview）：标签页、网关探活与降级态、连接注册表的
-增删改查、工作区/会话绑定、env 文件候选导入、探针与非模板库列表。查询执行与其余
-功能页由后续切片补上。
+当前是第三片（内省与 schema 文本面）：在第二片的连接注册表与 overview 之上，
+加了「结构」面板——九类对象的文本树、按 `scope` 收窄的目录快照、指纹缓存，以及
+覆盖 `GET ddl` 全 11 kind 的 DDL 预览。查询执行与其余功能页由后续切片补上。
 
 ## 现在能看到什么
 
@@ -24,6 +24,15 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
 - 绑定分两层：工作区默认（持久化，键是工作区 realpath）与会话覆盖（宿主内存，重启回落），
   覆盖可显式清除。
 - 宿主半完全缺席时仍是 `gateway-unavailable` 降级态：写明探测的端点、失败原因并提供重试。
+- 「结构」面板（视图内第二个标签）：
+  - 连接条目选择器 + `scope` 切换（`public` / 全部 schema）+「刷新结构」。
+  - 文本树按九类分组：表（含列/约束/索引子节点）、视图、物化视图、序列、函数、触发器、
+    枚举、类型、扩展。每类标出对象数；点任一可点节点在右侧看 DDL。
+  - 扩展清单只读：显示名字、版本与所在 schema，不提供安装/删除入口。
+  - 指纹在刷新时短路：目录没变就显示「目录未变化」而不是重画一遍；`CREATE TABLE` 之后
+    再刷新，版本变化、树跟着更新。
+  - DDL 预览标注来源（目录函数 / 目录重建）。聚合与窗口函数、以及基础类型没有可生成的
+    SQL 定义时，面板明说原因，不假装成功；同名约束/触发器/重载会列出候选供选择。
 
 ## 凭据与存储
 
@@ -88,6 +97,8 @@ pnpm --filter dsh-pg-console preview    # 独立预览页（内存假网关）�
 | `POST env/candidates` | env 文件候选（密码只报有无） |
 | `POST probe` | 一次性探针；带 `instanceId` 用已存凭据，带 `instance` 用表单里刚输入的凭据 |
 | `GET databases` | 非模板库列表（维护库 postgres → template1 回落） |
+| `GET schema` | `?entryId=&domain=tree\|fk\|completion\|extensions&scope=public\|all&knownVersion=`；四域形状见下 |
+| `GET ddl` | `?entryId=&kind=<11 kind>&schema=&name=&oid?=&args?=&table?=`；对象身份见下 |
 
 另有客户端探活用的 `GET health`。
 
@@ -97,11 +108,66 @@ pnpm --filter dsh-pg-console preview    # 独立预览页（内存假网关）�
   没有它就无法测试已保存的 inline 实例；`instance` 形式保留给新增表单的即时测试。
 - 网关业务码本片用到：`entry-not-found` / `instance-not-found` / `env-parse-failed` /
   `env-file-not-found` / `maintenance-db-unavailable` / `driver-unavailable` /
-  `connect-failed`（加性码：socket 被拒既不是 PG 错误也不该伪装成 PG 错误）。
+  `connect-failed`（加性码：socket 被拒既不是 PG 错误也不该伪装成 PG 错误）/
+  `ambiguous-object` / `undefined-object` / `ddl-unavailable`。后三个的 `candidates`
+  是 `GatewayErrorWire` 上的加性字段，用来让「同名对象」的拒绝可操作。
 - 客户端注入 `slots`、`locale`；manifest 声明 `dsh-workbench-core`，因为
   `conversation.view` 槽由工作台提供。宿主半 `inject` 声明 `sessions` /
   `sessionPersistence`（绑定要解析工作区），`storageDomain` 与 `webServer` 走软探针。
 - 标签文案随宿主语言切换（`zh` / `en`），字典键集两语言一致由测试守护。
+
+### `GET schema` 四域
+
+`version` 是网关算的目录指纹（对全部用户 schema 的 pg_catalog 行取哈希；与 `scope`
+无关，任一用户 schema 的 DDL 都会让它变）。带 `knownVersion` 且与指纹相等、且该
+entry × domain × scope 上次返回过同一版本时，答 `{ok,version,scope,unchanged:true}`，
+否则跑域查询返回 `{ok,version,scope,domain,data}`。
+
+- `tree`：九个数组 `tables / columns / constraints / indexes / functions / enums /
+  sequences / triggers / types`。`tables` 含 `r|v|m|p`（表/视图/物化视图/分区表，
+  用 `kind` 区分）；`columns.type` 用 `format_type`（`vector(1024)` 保留修饰）；
+  `functions` 里 `def` 仅 `f|p` 有值；`sequences` 来自 `pg_sequences`（无 oid）；
+  `types` 排除枚举（独立数组）、伪类型、自动数组类型与表/视图行类型，保留显式
+  composite 与扩展基础类型。
+- `fk`：`edges[{schema,table,name,cols,refSchema,refTable,refCols}]`，`cols/refCols`
+  是 attnum。
+- `completion`：嵌套 `{schema:{table:[列名]}}`，与 `@codemirror/lang-sql` 的
+  `SQLNamespace` 同形，客户端零映射直喂 `schemaCompletionSource`。
+- `extensions`：库级清单，忽略 `scope`。
+
+`scope=public`（默认）只取 `public` schema；`scope=all` 取全部用户 schema（排除
+`pg_catalog` / `information_schema` / `pg_temp*` / `pg_toast*`）。
+
+### `GET ddl` 对象身份与来源
+
+- `function` / `procedure`：身份是 `oid`（首选）或 `args`（`pg_get_function_identity_
+  arguments` 的签名，如 `double precision[], integer, boolean`）。只有 `schema+name`
+  且存在多个重载时答 `ambiguous-object` + `candidates[{oid,args}]`；找不到答
+  `undefined-object`。聚合/窗口函数答 `ddl-unavailable`（附 `prokind`），因为
+  `pg_get_functiondef` 不适用于它们。
+- `constraint` / `trigger`：名字按表唯一、不是按 schema 唯一。带 `table` 唯一解析；
+  省略 `table` 且跨表多匹配时答 `ambiguous-object` + `candidates[{relid,schema,name,
+  table}]`；无匹配答 `undefined-object`。
+- `table` / `view` / `matview` / `index` / `sequence` / `enum` / `type` 按
+  `schema+name` 解析。
+- `source`：`catalog-function` 表示文本来自 `pg_get_*def`（view/matview/function/
+  procedure/index/constraint/trigger）；`reconstructed` 表示由网关从目录重建
+  （table/sequence/enum/type）。基础/range 类型没有可重建的 SQL 定义，预览给出说明性
+  注释而不是编造 `CREATE TYPE`。
+
+### 沙箱测试
+
+需要 DDL 的验收（物化视图、procedure、trigger、跨表同名约束/触发器、函数重载、
+`CREATE TABLE` 后的指纹刷新）跑一次性容器：
+
+```sh
+pnpm --filter dsh-pg-console run test:sandbox
+```
+
+`scripts/sandbox.mjs` 起 `pgvector/pgvector:pg16`（随机宿主端口、标签
+`dsh-pg-console.sandbox`）、喂种子、跑 `vitest.sandbox.config.ts`、结束时 `docker rm -f`。
+默认 `pnpm test` 不包含该目录，也不需要 Docker。孤儿清扫：
+`docker ps -aq --filter label=dsh-pg-console.sandbox`。
 
 ## 许可
 

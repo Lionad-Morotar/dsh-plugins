@@ -1,0 +1,287 @@
+// The schema tab: view tabs, tree and DDL preview.
+//
+// The tree and the preview each own their scroll so a 900-column catalog cannot
+// push the toolbar away. Row borders keep a transparent left edge in the resting
+// state and only change its colour when selected, so selecting a row does not
+// shift the text by the width of the accent bar.
+
+.pgc-view-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--pgc-border);
+}
+
+.pgc-view-tab {
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--pgc-muted);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+}
+
+.pgc-view-tab:hover {
+  color: var(--pgc-text);
+}
+
+.pgc-view-tab[aria-selected="true"] {
+  color: var(--pgc-accent);
+  border-bottom-color: var(--pgc-accent);
+}
+
+.pgc-view-tab:focus-visible {
+  outline: 2px solid var(--pgc-accent);
+  outline-offset: -2px;
+}
+
+.pgc-schema {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.pgc-schema-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.pgc-schema-toolbar .pgc-button {
+  margin-top: 0;
+}
+
+.pgc-schema-field {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--pgc-muted);
+}
+
+.pgc-schema-field select {
+  padding: 3px 6px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--pgc-text);
+  background: var(--pgc-bg);
+  border: 1px solid var(--pgc-border);
+  border-radius: 6px;
+}
+
+.pgc-schema-scopes {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.pgc-schema-scopes .pgc-button[aria-pressed="true"] {
+  color: var(--pgc-accent);
+  border-color: var(--pgc-accent);
+}
+
+.pgc-schema-version,
+.pgc-schema-notice {
+  font-family: var(--dsh-code-font, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  color: var(--pgc-muted);
+}
+
+.pgc-schema-body {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(260px, 38%) minmax(0, 1fr);
+  gap: 12px;
+  min-height: 0;
+}
+
+.pgc-schema-tree {
+  min-height: 0;
+  padding: 4px;
+  overflow: auto;
+  background: var(--pgc-surface);
+  border: 1px solid var(--pgc-border);
+  border-radius: 8px;
+}
+
+.pgc-schema-section + .pgc-schema-section {
+  margin-top: 2px;
+  border-top: 1px solid var(--pgc-border);
+}
+
+.pgc-schema-section-head {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pgc-text);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+}
+
+.pgc-schema-section-head:hover {
+  background: var(--pgc-row-hover);
+}
+
+.pgc-schema-count {
+  font-family: var(--dsh-code-font, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--pgc-muted);
+}
+
+.pgc-schema-list,
+.pgc-schema-children {
+  margin: 0;
+  padding: 0 0 4px;
+  list-style: none;
+}
+
+.pgc-schema-children {
+  padding-left: 16px;
+}
+
+.pgc-schema-line {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.pgc-schema-expander {
+  flex: none;
+  width: 16px;
+  padding: 0;
+  font-size: 10px;
+  color: var(--pgc-muted);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.pgc-schema-node {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+  padding: 2px 6px;
+  overflow: hidden;
+  font: inherit;
+  font-size: 12px;
+  color: var(--pgc-text);
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-left: 2px solid transparent;
+  border-radius: 0 4px 4px 0;
+}
+
+.pgc-schema-node-static {
+  cursor: default;
+}
+
+.pgc-schema-node:hover {
+  background: var(--pgc-row-hover);
+}
+
+.pgc-schema-node[data-pgc-node-selected="true"] {
+  color: var(--pgc-accent);
+  background: var(--pgc-row-hover);
+  border-left-color: var(--pgc-accent);
+}
+
+.pgc-schema-node:focus-visible {
+  outline: 2px solid var(--pgc-accent);
+  outline-offset: -2px;
+}
+
+.pgc-schema-node-label {
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pgc-schema-node-detail {
+  overflow: hidden;
+  font-family: var(--dsh-code-font, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  color: var(--pgc-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pgc-schema-empty {
+  margin: 0;
+  padding: 2px 8px 6px 24px;
+  font-size: 11px;
+  color: var(--pgc-faint);
+}
+
+.pgc-ddl {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 8px 12px 12px;
+  overflow: auto;
+  background: var(--pgc-surface);
+  border: 1px solid var(--pgc-border);
+  border-radius: 8px;
+}
+
+.pgc-ddl-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--pgc-border);
+}
+
+.pgc-ddl-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pgc-ddl-object {
+  font-family: var(--dsh-code-font, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  color: var(--pgc-muted);
+}
+
+.pgc-ddl-text {
+  margin: 8px 0 0;
+  font-family: var(--dsh-code-font, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--pgc-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.pgc-ddl-failure {
+  margin-top: 8px;
+}
+
+.pgc-ddl-candidates ul {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pgc-ddl-candidates .pgc-button {
+  margin-top: 4px;
+  font-family: var(--dsh-code-font, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+}

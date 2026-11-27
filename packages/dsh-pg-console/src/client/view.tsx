@@ -21,6 +21,10 @@ import { createPgConsoleApi, type PgConsoleApi } from "./api.ts";
 import { bindCopy, type Translate } from "./copy.ts";
 import { probeGateway, type ProbeResult } from "./gateway.ts";
 import { Overview } from "./overview/Overview.tsx";
+import { Schema } from "./schema/Schema.tsx";
+
+/** The two panels the console frame carries so far. */
+type Panel = "overview" | "schema";
 
 /** Props the conversation view slot passes to the component. */
 export interface PgConsoleViewProps {
@@ -95,6 +99,7 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
     const t = bindCopy(options.getLocale());
     const [state, setState] = useState<GatewayState>({ status: "probing" });
     const [attempt, setAttempt] = useState(0);
+    const [panel, setPanel] = useState<Panel>("overview");
 
     useEffect(() => {
       let live = true;
@@ -126,6 +131,23 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
                 : t("pg-console.probing")}
           </span>
         </header>
+        {state.status === "ready" ? (
+          <nav className="pgc-view-tabs" role="tablist" aria-label={t("pg-console.title")}>
+            {(["overview", "schema"] as const).map(id => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                className="pgc-view-tab"
+                aria-selected={panel === id}
+                data-pgc-view-tab={id}
+                onClick={() => setPanel(id)}
+              >
+                {id === "overview" ? t("pg-console.viewOverview") : t("pg-console.viewSchema")}
+              </button>
+            ))}
+          </nav>
+        ) : null}
         <div className="pgc-body">
           {state.status === "probing" ? (
             <p className="pgc-probing" role="status">
@@ -133,7 +155,8 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
             </p>
           ) : null}
           {state.status === "unavailable" ? <GatewayUnavailablePanel state={state} t={t} onRetry={retry} /> : null}
-          {state.status === "ready" ? <Overview api={api} sessionId={sessionId} t={t} /> : null}
+          {state.status === "ready" && panel === "overview" ? <Overview api={api} sessionId={sessionId} t={t} /> : null}
+          {state.status === "ready" && panel === "schema" ? <Schema api={api} sessionId={sessionId} t={t} /> : null}
         </div>
       </div>
     );

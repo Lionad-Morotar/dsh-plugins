@@ -48,12 +48,15 @@ const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-
  * Startup-bundle budget.
  *
  * `client.js` is evaluated on every page boot whether or not the tab is ever
- * opened, so growth here is a cost every user pays. The first slice ships the
- * frame, the probe and the row renderer; the ceiling leaves room for the gateway
- * slices' shared wire types but not for a query editor or a graph engine — those
- * belong in lazy chunks and the assertion below fails if one creeps in.
+ * opened, so growth here is a cost every user pays. The first slice shipped the
+ * frame, the probe and the row renderer; the schema slice adds the tree and the
+ * DDL preview, which are core views that need no engine. The ceiling covers
+ * those panels and their copy but still refuses a query editor or a graph
+ * engine — those belong in lazy chunks and the assertion below fails if one
+ * creeps in. The final ceiling is re-pinned in the wrap-up slice, when every
+ * tab's weight is known.
  */
-const CLIENT_MAX_BYTES = 56 * 1024;
+const CLIENT_MAX_BYTES = 72 * 1024;
 
 /**
  * Literals that must survive bundling.

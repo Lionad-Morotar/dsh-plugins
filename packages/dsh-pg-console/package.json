@@ -43,6 +43,7 @@
     "build": "node scripts/build.mjs",
     "preview": "node scripts/preview.mjs",
     "test": "node scripts/build.mjs --check && vitest run",
+    "test:sandbox": "node scripts/sandbox.mjs",
     "check:lib": "node scripts/build.mjs --check",
     "typecheck": "tsc -p tsconfig.json"
   },
