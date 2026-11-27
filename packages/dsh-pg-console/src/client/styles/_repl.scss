@@ -352,3 +352,22 @@
   font-size: 11px;
   color: var(--pgc-faint);
 }
+
+// Narrow panes: the composer, the run button and the cancel button stack
+// instead of squeezing the textarea into a column three characters wide. The
+// textarea takes the first row alone and the buttons share the second.
+@media (max-width: 900px) {
+  .pgc-repl-editor {
+    flex-wrap: wrap;
+  }
+
+  .pgc-repl-input {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+
+  .pgc-repl-run,
+  .pgc-repl-cancel {
+    align-self: flex-start;
+  }
+}

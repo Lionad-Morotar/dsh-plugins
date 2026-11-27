@@ -671,3 +671,30 @@
   border-bottom: 1px solid var(--pgc-border);
   color: var(--pgc-danger, #d05050);
 }
+
+// Narrow panes: the table list and the grid stack instead of splitting the
+// width in two. The grid keeps its own horizontal scroll (`width: max-content`
+// inside `.pgc-data-grid-scroll`), so a 26-column table scrolls sideways
+// without widening the page.
+@media (max-width: 900px) {
+  .pgc-data {
+    flex-direction: column;
+  }
+
+  .pgc-data-tables {
+    flex: none;
+    max-height: 34vh;
+    padding-right: 0;
+    padding-bottom: 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--pgc-border);
+  }
+
+  .pgc-data-table-list {
+    max-height: 24vh;
+  }
+
+  .pgc-data-grid-scroll {
+    min-height: 200px;
+  }
+}

@@ -64,8 +64,8 @@ const HOST_MAX_BYTES = 256 * 1024;
  * probe, the connection registry, the schema tree and DDL preview, the view tab
  * bar, and every panel's compiled stylesheet: the sheet is one document-wide
  * `<style>`, so a chunk's CSS cannot travel with the chunk. Copy dictionaries
- * are shared by all panels for the same reason. Measured 139,393 B at the
- * wrap-up slice (30.4 KB gzip); the ceiling is that measurement plus 8,063 B,
+ * are shared by all panels for the same reason. Measured 139,936 B at the
+ * wrap-up slice (30.5 KB gzip); the ceiling is that measurement plus 7,520 B,
  * and the assertions below still refuse an editor, a REPL, a data panel, a
  * graph engine or a history panel in this bundle.
  */
