@@ -16,20 +16,23 @@
  */
 import { LOCALE_NAMESPACE, PACKAGE_NAME, VIEW_ID, VIEW_ORDER, VIEW_SLOT } from "../shared.ts";
 import { EN, ZH } from "./copy.ts";
-import { boot as bootReplLoader, loadReplChunk, type LoaderRequire } from "./repl/loader.ts";
+import { loadEditorChunk } from "./editor/loader.ts";
+import { bootLoader, type LoaderRequire } from "./lazy.ts";
+import { loadReplChunk } from "./repl/loader.ts";
 import { ensureStyles } from "./styles.ts";
 import { createPgConsoleView } from "./view.tsx";
 
 /**
- * Capture the loader's `require` for the REPL chunk.
+ * Capture the loader's `require` for the lazy chunks.
  *
  * The build wrapper calls this right after the module body runs: the factory's
  * `require` does not exist while the body is evaluating, and `require.async` is
- * the only way to reach a package-local chunk.
+ * the only way to reach a package-local chunk. One hand-over serves every
+ * chunk this package fetches.
  * @param require - the loader's require.
  */
 export function boot(require: LoaderRequire): void {
-  bootReplLoader(require);
+  bootLoader(require);
 }
 
 /** The slice of the client context this entry uses. */
@@ -84,7 +87,11 @@ export function apply(ctx: PgConsoleClientContext): () => void {
   const offLocale = ctx.locale.register(LOCALE_NAMESPACE, { zh: ZH, en: EN });
   registeredDictionaries = offLocale;
 
-  const View = createPgConsoleView({ getLocale: () => activeLocale(ctx), loadRepl: loadReplChunk });
+  const View = createPgConsoleView({
+    getLocale: () => activeLocale(ctx),
+    loadRepl: loadReplChunk,
+    loadEditor: loadEditorChunk,
+  });
 
   // `inject` is a deferred registration: the factory runs when the slot itself
   // appears, which can be after `apply` returned, so the disposer it hands back

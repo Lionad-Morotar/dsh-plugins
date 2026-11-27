@@ -1,0 +1,138 @@
+// The query editor panel.
+//
+// CodeMirror ships its own structural CSS; everything here either bridges it to
+// the console's tokens or lays out the panel around it. No rule names a colour
+// directly: the editor must inherit the host's light/dark switch the same way
+// every other panel does.
+
+@use "tokens";
+
+.pgc-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pgc-editor-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.pgc-editor-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pgc-editor-input {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pgc-editor-cm {
+  border: 1px solid var(--pgc-border);
+  border-radius: 8px;
+  background: var(--pgc-surface);
+  overflow: hidden;
+
+  .cm-editor {
+    background: transparent;
+    color: var(--pgc-text);
+    font-size: var(--dsh-code-font-size, 12px);
+
+    &.cm-focused {
+      outline: none;
+    }
+  }
+
+  .cm-scroller {
+    min-height: 140px;
+    max-height: 320px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    line-height: 1.55;
+  }
+
+  .cm-content {
+    padding: 8px 0;
+  }
+
+  .cm-gutters {
+    border-right: 1px solid var(--pgc-border);
+    background: transparent;
+    color: var(--pgc-faint);
+  }
+
+  .cm-activeLine {
+    background: var(--pgc-row-hover);
+  }
+
+  .cm-activeLineGutter {
+    background: transparent;
+  }
+
+  // The completion popup is a CodeMirror tooltip, which carries its own light
+  // palette by default; the console owns the surface so the list is legible in
+  // both themes.
+  .cm-tooltip {
+    border: 1px solid var(--pgc-border);
+    border-radius: 6px;
+    background: var(--pgc-bg);
+    color: var(--pgc-text);
+  }
+
+  .cm-tooltip-autocomplete > ul > li[aria-selected] {
+    background: var(--pgc-row-hover);
+    color: var(--pgc-text);
+  }
+}
+
+.pgc-params {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--pgc-border);
+  border-radius: 8px;
+  background: var(--pgc-surface);
+}
+
+.pgc-params-title {
+  flex: none;
+  padding-top: 4px;
+  font-size: 12px;
+  color: var(--pgc-muted);
+}
+
+.pgc-params-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pgc-param {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pgc-param-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--pgc-purple);
+}
+
+.pgc-param-input {
+  width: 12ch;
+  padding: 3px 6px;
+  border: 1px solid var(--pgc-border);
+  border-radius: 4px;
+  background: var(--pgc-bg);
+  color: var(--pgc-text);
+  font: inherit;
+  font-size: 12px;
+}

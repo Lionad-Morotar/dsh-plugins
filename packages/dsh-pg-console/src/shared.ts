@@ -56,6 +56,19 @@ export const REPL_CHUNK = "client.repl.js";
 export const REPL_CHUNK_MARKER = "data-pgc-sql";
 
 /**
+ * The query editor's lazy chunk.
+ *
+ * Same rule as the REPL: the tab registers on every page boot, but CodeMirror
+ * and the SQL language only load when the reader opens the editor. The name
+ * must match the artifact `scripts/build.mjs` writes and the `chunk` field in
+ * the ModuleLoader wrapper.
+ */
+export const EDITOR_CHUNK = "client.editor.js";
+
+/** A literal only the editor chunk carries; the build asserts the two bundles stay apart. */
+export const EDITOR_CHUNK_MARKER = "data-pgc-editor-cm";
+
+/**
  * Why the gateway could not be reached.
  *
  * The three cases are kept apart because they send the reader to different

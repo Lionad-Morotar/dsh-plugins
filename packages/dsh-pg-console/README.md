@@ -3,19 +3,17 @@
 DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台」标签页，浏览结构、
 跑只读查询、看结果。
 
-当前是第三片（内省与 schema 文本面）：在第二片的连接注册表与 overview 之上，
-加了「结构」面板——九类对象的文本树、按 `scope` 收窄的目录快照、指纹缓存，以及
-覆盖 `GET ddl` 全 11 kind 的 DDL 预览。查询执行与其余功能页由后续切片补上。
-当前是第四片（执行引擎与 REPL 单语句）：在前两片的标签页、网关探活、连接注册表与绑定
-之上，加了「总览 / REPL」两个子页与宿主半的执行链——每条目一个连接池、REPL 钉住一条
-SQL 会话、无参数 SQL 先走 extended 单语句再按 42601 回退 simple、精度保全的序列化。
+当前是第五片（查询编辑器）：在第三片的结构面板与第四片的执行链之上，加了「编辑器」页——
+CodeMirror 6 + `@codemirror/lang-sql`，补全直接吃 `GET schema?domain=completion` 的嵌套
+`SQLNamespace`（网关已按 schema → table → columns 分组，客户端零映射），`$n` 位置参数由
+客户端扫描成输入框、经同一执行引擎发送。编辑器与 REPL 各自是懒分块，启动包不为它们付费。
 游标续取、取消、大 cell、SQL 会话面板与其余功能页由后续切片补上。
 
 ## 现在能看到什么
 
 - 会话顶栏多一个「PG 控制台」标签（`conversation.view`，order 150，排在工作台既有视图之后）。
-- 标签页内分「总览」与「REPL」两页。REPL 面板本身是懒分块（`client.repl.js`），
-  第一次点开才取，启动包不为它付费。
+- 标签页内分「总览 / 结构 / REPL / 编辑器」四页。REPL 与编辑器面板本身是懒分块
+  （`client.repl.js` / `client.editor.js`），第一次点开才取，启动包不为它们付费。
 - 网关在线后是连接注册表：实例（host/port/用户/凭据来源）按条目（database）分组平铺，
   每条目带只读标记。
 - 新增/编辑实例支持两种凭据来源：直接存密码（编辑时留空即保持原密码），或只读引用
@@ -33,6 +31,17 @@ SQL 会话、无参数 SQL 先走 extended 单语句再按 42601 回退 simple�
   列名来自服务器返回的列描述符；`bigint`/`numeric` 带 `n` 后缀以区别于文本，`timestamptz`
   以 ISO UTC 显示。错误按 20 态 SQLSTATE 映射给出状态、服务器原文与（语法错时）行/列标记，
   光标同时落到 textarea 的对应位置。
+- 编辑器页（`client.editor.js`，CodeMirror 6）：
+  - 补全数据来自 `GET schema?domain=completion&scope=all`，嵌套形状原样交给
+    `sql({dialect: PostgreSQL, schema: data})`；数据里有 `public` 时它是默认 schema，
+    所以在 `FROM agent_to` 处直接出 `agent_tools`，敲 `agent_tools.` 出它的列。
+  - 「刷新补全」带 `knownVersion` 请求：目录没变走 `unchanged` 短路，版本变了才用
+    CodeMirror `Compartment` 换掉语言扩展，已打开的补全状态不因每次渲染重建。
+  - `$1…$n` 参数由客户端扫描（跳过字符串、引号标识符、注释与 `$tag$` 块）生成输入框，
+    执行时按位置放进 `POST execute` 的 `params`；类型由服务器按上下文推断。
+    空值按空串发送；不提供显式 NULL 标记与命名参数（PostgreSQL 没有命名参数）。
+  - ⌘/Ctrl+Enter 执行；结果与错误卡与 REPL 共用同一套渲染（`results.tsx`），
+    语法错的行内 `^` 标记与光标落位一致。
 - 宿主半完全缺席时仍是 `gateway-unavailable` 降级态：写明探测的端点、失败原因并提供重试。
 - 「结构」面板（视图内第二个标签）：
   - 连接条目选择器 + `scope` 切换（`public` / 全部 schema）+「刷新结构」。
@@ -68,6 +77,26 @@ SQL 会话、无参数 SQL 先走 extended 单语句再按 42601 回退 simple�
 - 本片未实现（后续切片）：`POST fetch` 续取与游标保留、`POST cancel`（其取消台账也是 57014
   取消/超时二分的契约要求，当前按消息文本判别）、`POST release`、per-execution 超时的用户事务分支
   （自持事务内已按 `SET LOCAL` 生效）、cell 级 `$trunc` 与 retention 预算。
+
+## 查询编辑器（第五片）
+
+- 分块：`client.editor.js`（CodeMirror 6 + `@codemirror/lang-sql`，约 410 KiB 原始 / 134 KiB gzip）
+  只在第一次点开「编辑器」时取。启动包（`client.js`）与两个 chunk 各有一条体积断言：
+  启动包 84 KiB 上限（当前约 82 KiB，S13 按全量页面重钉），REPL 48 KiB，编辑器 480 KiB。
+  `client.js` 出现 editor marker（`data-pgc-editor-cm`）即构建失败。
+- 补全：`GET schema?domain=completion&scope=all` 的 `data` 就是 lang-sql 的 `SQLNamespace`，
+  原样进 `sql({dialect: PostgreSQL, schema: data})`；客户端只决定默认 schema
+  （有 `public` 取 `public`，单 schema 取它，多 schema 无 public 时不设默认、要求全限定），
+  不做形状映射。补全候选的真实性由浏览器验收断言（真实目录里的表名与列名），
+  不是「配置被调用」。
+- 版本变化：编辑器保存当前目录指纹；「刷新补全」带 `knownVersion` 请求，`unchanged` 直接
+  保留现有数据，指纹变了才 `Compartment.reconfigure` 替换语言扩展。
+- 参数：`extractParameters` 扫 `$n`（跳过单引号串与 `E''` 转义、双引号标识符、行/块注释、
+  `$tag$` 美元引用），参数输入框按序号排列，执行时生成从 `$1` 到最高序号的位置数组
+  （缺号填 `null`，由服务器 42P18 之类报错）；值按字符串发送，类型由服务器推断。
+  不提供显式 NULL 与命名参数。
+- 执行与渲染：`source: "editor"` 走与 REPL 相同的会话钉住与协议选择；结果、错误与
+  语法错位置标记复用 `results.tsx`，两个面板不各画一套。
 
 ## 凭据与存储
 
@@ -107,9 +136,10 @@ pnpm --filter dsh-pg-console preview    # 独立预览页（内存假网关）�
 ```
 
 `lib/` 是提交入库的构建产物（profile 安装态不跑构建）：`lib/index.js` 是宿主半，
-`lib/client.js` 是浏览器半，ModuleLoader 工厂包装、SCSS 预编译后内联。`pg` 与 `zod`
-都是宿主半的运行时依赖（external，不进 bundle）。`test` 先跑 `build --check`，防止
-`src/` 与已提交的 `lib/` 脱节；`check:lib` 只比较不写盘。
+`lib/client.js` 是浏览器半，`lib/client.repl.js` 与 `lib/client.editor.js` 是两块懒分块；
+四份都是 ModuleLoader 工厂包装、SCSS 预编译后内联进启动包。`pg` 与 `zod`
+都是宿主半的运行时依赖（external，不进 bundle）；CodeMirror 只进编辑器分块。
+`test` 先跑 `build --check`，防止 `src/` 与已提交的 `lib/` 脱节；`check:lib` 只比较不写盘。
 
 样式只有一份源：`src/client/styles/` 下的 SCSS，构建期由 dart-sass 编译为压缩 CSS，
 作为字符串进 `client.js`。颜色全部走 `_tokens.scss` 的 `--pgc-*` 变量：宿主

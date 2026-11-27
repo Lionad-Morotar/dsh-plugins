@@ -182,6 +182,63 @@ function numberArrayOf(row: Row, key: string): number[] {
   return Array.isArray(value) ? value.map(item => Number(item)) : [];
 }
 
+/**
+ * Parse PostgreSQL's array literal, quotes and escapes included.
+ *
+ * Column names may contain commas or quotes, so splitting on `,` would corrupt
+ * exactly the names a reader is least able to guess.
+ */
+function parseArrayLiteral(text: string): string[] {
+  const body = text.startsWith("{") && text.endsWith("}") ? text.slice(1, -1) : text;
+  if (body === "") return [];
+  const out: string[] = [];
+  let current = "";
+  let quoted = false;
+  for (let index = 0; index < body.length; index += 1) {
+    const char = body[index];
+    if (quoted) {
+      if (char === "\\") {
+        current += body[index + 1] ?? "";
+        index += 1;
+      } else if (char === '"') {
+        if (body[index + 1] === '"') {
+          current += '"';
+          index += 1;
+        } else {
+          quoted = false;
+        }
+      } else {
+        current += char ?? "";
+      }
+    } else if (char === '"') {
+      quoted = true;
+    } else if (char === ",") {
+      out.push(current);
+      current = "";
+    } else {
+      current += char ?? "";
+    }
+  }
+  out.push(current);
+  return out;
+}
+
+/**
+ * Read a text array, whether the driver parsed it or handed back its literal.
+ *
+ * `array_agg(a.attname)` is `name[]`, and `pg-types` registers no parser for
+ * that OID, so the value arrives as PostgreSQL's `{a,b}` literal. The query
+ * casts to `text[]` (which is parsed), and this helper still accepts the
+ * literal: a driver or cast change that silently emptied the completion domain
+ * is invisible to a shape test whose fake driver returned a real array.
+ */
+function textArrayOf(row: Row, key: string): string[] {
+  const value = row[key];
+  if (Array.isArray(value)) return value.map(item => String(item));
+  if (typeof value === "string") return parseArrayLiteral(value);
+  return [];
+}
+
 /** Quote one identifier the way PostgreSQL echoes it back. */
 function quoteIdent(name: string): string {
   return `"${name.replace(/"/gu, '""')}"`;
@@ -426,7 +483,7 @@ async function loadCompletion(client: PgClientFace, scope: SchemaScope): Promise
   const ns = scopeSql(scope, "n.nspname");
   const result = await client.query(
     `select n.nspname as "schema", c.relname as "table",
-            array_agg(a.attname order by a.attnum) as "columns"
+            array_agg(a.attname::text order by a.attnum) as "columns"
      from pg_attribute a
      join pg_class c on c.oid = a.attrelid
      join pg_namespace n on n.oid = c.relnamespace
@@ -438,8 +495,7 @@ async function loadCompletion(client: PgClientFace, scope: SchemaScope): Promise
   for (const row of rowsOf(result)) {
     const schema = textOf(row, "schema");
     const table = textOf(row, "table");
-    const columns = Array.isArray(row.columns) ? row.columns.map(column => String(column)) : [];
-    (nested[schema] ??= {})[table] = columns;
+    (nested[schema] ??= {})[table] = textArrayOf(row, "columns");
   }
   return nested;
 }

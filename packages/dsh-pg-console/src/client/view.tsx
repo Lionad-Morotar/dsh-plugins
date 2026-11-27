@@ -19,13 +19,25 @@ import { useCallback, useEffect, useState, type ComponentType } from "react";
 import { HEALTH_PATH, type GatewayState, type GatewayUnavailable } from "../shared.ts";
 import { createPgConsoleApi, type PgConsoleApi } from "./api.ts";
 import { bindCopy, type Translate } from "./copy.ts";
+import type { EditorProps } from "./editor/Editor.tsx";
 import { probeGateway, type ProbeResult } from "./gateway.ts";
 import { Overview } from "./overview/Overview.tsx";
 import { Schema } from "./schema/Schema.tsx";
 import type { ReplProps } from "./repl/Repl.tsx";
 
 /** The panels the console frame carries so far. */
-type Panel = "overview" | "schema" | "repl";
+type Panel = "overview" | "schema" | "repl" | "editor";
+
+/** The tab bar order; each panel is reachable by its own button. */
+const PANELS: readonly Panel[] = ["overview", "schema", "repl", "editor"];
+
+/** The label each tab reads from the dictionary. */
+const PANEL_COPY = {
+  overview: "pg-console.viewOverview",
+  schema: "pg-console.viewSchema",
+  repl: "pg-console.tabRepl",
+  editor: "pg-console.tabEditor",
+} as const satisfies Record<Panel, string>;
 
 /** Props the conversation view slot passes to the component. */
 export interface PgConsoleViewProps {
@@ -49,6 +61,14 @@ export interface PgConsoleViewOptions {
    * loader so the same component can be looked at without a host.
    */
   loadRepl?: () => Promise<{ readonly Repl: ComponentType<ReplProps> }>;
+  /**
+   * Fetch the query editor panel.
+   *
+   * Same rule as the REPL, and the more load-bearing one: CodeMirror and the
+   * SQL language are the largest dependencies in the package, and they must
+   * not be on the boot path whether or not the editor is ever opened.
+   */
+  loadEditor?: () => Promise<{ readonly Editor: ComponentType<EditorProps> }>;
 }
 
 /**
@@ -110,6 +130,9 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
     const [attempt, setAttempt] = useState(0);
     const [panel, setPanel] = useState<Panel>("overview");
     const [repl, setRepl] = useState<{ readonly Component: ComponentType<ReplProps> } | { readonly error: string } | undefined>(undefined);
+    const [editor, setEditor] = useState<
+      { readonly Component: ComponentType<EditorProps> } | { readonly error: string } | undefined
+    >(undefined);
 
     // The REPL chunk is fetched on the first click that needs it, and the
     // failure is kept on screen with a retry rather than swallowed: a chunk
@@ -131,6 +154,22 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
     }, [panel, repl]);
 
     useEffect(() => {
+      if (panel !== "editor" || editor !== undefined || options.loadEditor === undefined) return;
+      let live = true;
+      options
+        .loadEditor()
+        .then(module => {
+          if (live) setEditor({ Component: module.Editor });
+        })
+        .catch((error: unknown) => {
+          if (live) setEditor({ error: error instanceof Error ? error.message : String(error) });
+        });
+      return () => {
+        live = false;
+      };
+    }, [panel, editor, options]);
+
+    useEffect(() => {
       let live = true;
       setState({ status: "probing" });
       void probe().then(result => {
@@ -144,9 +183,10 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
 
     const retry = useCallback(() => setAttempt(count => count + 1), []);
     const sessionId = props.sessionId;
-    // A capitalized binding: JSX treats a lowercase member expression as an
+    // Capitalized bindings: JSX treats a lowercase member expression as an
     // intrinsic element, which would render nothing at all.
     const ReplPanel = repl !== undefined && !("error" in repl) ? repl.Component : undefined;
+    const EditorPanel = editor !== undefined && !("error" in editor) ? editor.Component : undefined;
 
     return (
       <div className="pgc-root" data-pgc-root="" data-pgc-state={state.status}>
@@ -165,7 +205,7 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
         </header>
         {state.status === "ready" ? (
           <nav className="pgc-view-tabs" role="tablist" aria-label={t("pg-console.title")}>
-            {(["overview", "schema"] as const).map(id => (
+            {PANELS.map(id => (
               <button
                 key={id}
                 type="button"
@@ -176,11 +216,7 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
                 data-pgc-tab={id}
                 onClick={() => setPanel(id)}
               >
-                {id === "overview"
-                  ? t("pg-console.viewOverview")
-                  : id === "schema"
-                    ? t("pg-console.viewSchema")
-                    : t("pg-console.tabRepl")}
+                {t(PANEL_COPY[id])}
               </button>
             ))}
           </nav>
@@ -209,6 +245,23 @@ export function createPgConsoleView(options: PgConsoleViewOptions) {
               </section>
             ) : ReplPanel === undefined ? null : (
               <ReplPanel api={api} sessionId={sessionId} t={t} />
+            )
+          ) : null}
+          {state.status === "ready" && panel === "editor" ? (
+            editor === undefined ? (
+              <p className="pgc-probing" role="status" data-pgc-chunk="loading-editor">
+                {t("pg-console.editorLoading")}
+              </p>
+            ) : "error" in editor ? (
+              <section className="pgc-panel pgc-unavailable" data-pgc-chunk="failed-editor" role="alert">
+                <span className="pgc-kicker">{t("pg-console.editorChunkFailed")}</span>
+                <p className="pgc-diagnostic">{editor.error}</p>
+                <button type="button" className="pgc-button" data-pgc-action="reload-editor" onClick={() => setEditor(undefined)}>
+                  {t("pg-console.retry")}
+                </button>
+              </section>
+            ) : EditorPanel === undefined ? null : (
+              <EditorPanel api={api} sessionId={sessionId} t={t} />
             )
           ) : null}
         </div>

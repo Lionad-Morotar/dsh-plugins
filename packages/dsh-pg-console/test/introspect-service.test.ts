@@ -10,7 +10,14 @@
  */
 import { describe, expect, it } from "vitest";
 
-import type { ConnectionTarget, DomainErrorResponse, GatewayErrorWire, SchemaResponse, SchemaTreeWire } from "../src/shared.ts";
+import type {
+  ConnectionTarget,
+  DomainErrorResponse,
+  GatewayErrorWire,
+  SchemaCompletionWire,
+  SchemaResponse,
+  SchemaTreeWire,
+} from "../src/shared.ts";
 import { createIntrospectService } from "../src/host/introspect.ts";
 import type { PgClientFace, PgModuleFace } from "../src/host/pg.ts";
 import type { RegistryService } from "../src/host/registry.ts";
@@ -238,17 +245,25 @@ describe("GET schema fk / completion / extensions", () => {
     });
   });
 
-  it("returns the completion domain already nested as schema → table → columns", async () => {
-    const db = new FakeDb().on(FINGERPRINT.needle, FINGERPRINT.rows).on("array_agg(a.attname order by a.attnum)", [
+  it("returns the completion domain exactly as SchemaCompletionWire nests it", async () => {
+    // The ticket pinned this shape and only this shape: schema → table →
+    // column-name array, with same-named tables in different schemas kept as
+    // separate keys. The client feeds this object straight into lang-sql, so a
+    // flat array or a merged table would silently produce no completion.
+    const db = new FakeDb().on(FINGERPRINT.needle, FINGERPRINT.rows).on("array_agg(a.attname::text order by a.attnum)", [
       { schema: "public", table: "agents", columns: ["id", "name"] },
+      { schema: "drizzle", table: "agents", columns: ["id", "hash"] },
       { schema: "drizzle", table: "__drizzle_migrations", columns: ["id", "hash"] },
+      // `array_agg(a.attname)` is `name[]`; without the cast the driver hands
+      // back PostgreSQL's literal. Both forms must read the same.
+      { schema: "public", table: "odd_names", columns: '{id,"odd,name","said ""hi"""}' },
     ]);
     const answer = await service(db).schema({ entryId: "e1", domain: "completion", scope: "all" });
-    expect(answer).toMatchObject({
-      ok: true,
-      domain: "completion",
-      data: { public: { agents: ["id", "name"] }, drizzle: { __drizzle_migrations: ["id", "hash"] } },
-    });
+    const expected: SchemaCompletionWire = {
+      public: { agents: ["id", "name"], odd_names: ["id", "odd,name", 'said "hi"'] },
+      drizzle: { agents: ["id", "hash"], __drizzle_migrations: ["id", "hash"] },
+    };
+    expect(answer).toEqual({ ok: true, version: "v1", scope: "all", domain: "completion", data: expected });
   });
 
   it("lists extensions and ignores scope", async () => {
