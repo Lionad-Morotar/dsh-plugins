@@ -34,8 +34,9 @@ import { createRegistryService } from "./host/registry.ts";
 import { registerPgConsoleRoutes, type PgConsoleRouteDeps, type WebServerFace } from "./host/routes.ts";
 import { createSqlSessionRegistry } from "./host/session.ts";
 import { createSessionService } from "./host/session-service.ts";
+import { createWriteService } from "./host/write.ts";
 import { openRegistryStore, type StorageDomainFace } from "./host/storage.ts";
-import { HOST_VERSION, PACKAGE_NAME } from "./shared.ts";
+import { HOST_VERSION, PACKAGE_NAME, type ConnectionTarget, type DomainErrorResponse } from "./shared.ts";
 
 export { PACKAGE_NAME };
 
@@ -170,32 +171,38 @@ export function apply(ctx: Context): void {
         store: opened.store,
       });
 
+      // Both the execution engine and the write path resolve entries through the
+      // same two functions, so a write batch lands on exactly the connection the
+      // REPL grid would have used.
+      const entryRecord = async (entryId: string): Promise<{ readonly readOnly: boolean } | undefined> => {
+        const entry = await registry.entryRecord(entryId);
+        return entry === undefined ? undefined : { readOnly: entry.readOnly };
+      };
+      const connectionTarget = async (entryId: string): Promise<ConnectionTarget | DomainErrorResponse> => {
+        const entry = await registry.entryRecord(entryId);
+        if (entry === undefined) {
+          return { ok: false, error: { kind: "gateway", code: "entry-not-found", message: `no entry ${entryId}` } };
+        }
+        const instance = await registry.instanceRecord(entry.instanceId);
+        if (instance === undefined) {
+          return {
+            ok: false,
+            error: { kind: "gateway", code: "instance-not-found", message: `no instance ${entry.instanceId}` },
+          };
+        }
+        return await registry.connectionTarget(instance, entry.database);
+      };
+
       execution = createExecutionService({
         pools,
         sessions: sqlSessions,
         deps: {
-          entryRecord: async entryId => {
-            const entry = await registry.entryRecord(entryId);
-            return entry === undefined ? undefined : { readOnly: entry.readOnly };
-          },
+          entryRecord,
           // The same service that configures pinned sessions hands the data
           // path the same map, so the grid and the REPL see one role and one
           // search_path (ticket 11 rev3).
           sessionDefaults: sessionService,
-          connectionTarget: async entryId => {
-            const entry = await registry.entryRecord(entryId);
-            if (entry === undefined) {
-              return { ok: false, error: { kind: "gateway", code: "entry-not-found", message: `no entry ${entryId}` } };
-            }
-            const instance = await registry.instanceRecord(entry.instanceId);
-            if (instance === undefined) {
-              return {
-                ok: false,
-                error: { kind: "gateway", code: "instance-not-found", message: `no instance ${entry.instanceId}` },
-              };
-            }
-            return await registry.connectionTarget(instance, entry.database);
-          },
+          connectionTarget,
           // Every pinned session goes through the session service so its saved
           // defaults are applied (and its degraded flag is honoured) exactly once.
           openSession: (lease, dshSessionId) => sessionService.openFor(lease, dshSessionId),
@@ -203,6 +210,22 @@ export function apply(ctx: Context): void {
       });
 
       const history = createHistoryRecorder({ store: opened.store });
+      const write = createWriteService({
+        pools,
+        sessions: sqlSessions,
+        history,
+        deps: {
+          entryRecord,
+          connectionTarget,
+          openSession: (lease, dshSessionId) => sessionService.openFor(lease, dshSessionId),
+          // A cursor's gateway-owned transaction is settled before BEGIN; the
+          // execution engine owns that bookkeeping (ticket 08's addendum).
+          settleCursors: async sqlSessionId => {
+            await execution?.releaseSession(sqlSessionId);
+          },
+          workspaceOf: sessionId => sessionWorkspace(sessionId, sessions, persistence),
+        },
+      });
       const perf = createPerfService({
         registry,
         pools,
@@ -228,10 +251,14 @@ export function apply(ctx: Context): void {
         // surface is running it, and the client only knows the id.
         cancel: async request => {
           const answer = await execution.cancel(request);
-          return answer.accepted ? answer : await perf.cancel(request.executionId);
+          if (answer.accepted) return answer;
+          const perfAnswer = await perf.cancel(request.executionId);
+          return perfAnswer.accepted ? perfAnswer : await write.cancel(request);
         },
         release: request => execution.release(request),
-        executionExists: executionId => execution.executionExists(executionId) || perf.executionExists(executionId),
+        executionExists: executionId =>
+          execution.executionExists(executionId) || perf.executionExists(executionId) || write.executionExists(executionId),
+        write,
         version: HOST_VERSION,
       };
 

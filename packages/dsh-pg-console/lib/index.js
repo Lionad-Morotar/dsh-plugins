@@ -3436,6 +3436,882 @@ function createRegistryService(options) {
   return service;
 }
 
+// src/host/write.ts
+var SETTLED_ID_LIMIT = 64;
+function messageOf2(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function sqlStateOf5(error) {
+  if (typeof error !== "object" || error === null) return void 0;
+  const code = error.code;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/u.test(code) ? code : void 0;
+}
+function connectionLost(sqlState) {
+  if (sqlState === void 0) return false;
+  return sqlState.startsWith("08") || ["57P01", "57P02", "57P03", "57P04", "40003"].includes(sqlState);
+}
+function gatewayError2(code, message, context) {
+  return { ok: false, error: { kind: "gateway", code, message, ...context === void 0 ? {} : { context } } };
+}
+function quoteIdent3(name2) {
+  return `"${name2.replace(/"/gu, '""')}"`;
+}
+function tableKey(schema, table) {
+  return `${schema}\0${table}`;
+}
+function isRecord2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function arrayOfNames(value) {
+  if (Array.isArray(value)) return value.map((item) => String(item));
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value);
+      return Array.isArray(parsed) ? parsed.map((item) => String(item)) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+function pgArrayLiteral(values) {
+  const items = values.map((value) => {
+    if (value === null || value === void 0) return "NULL";
+    return `"${String(value).replace(/\\/gu, "\\\\").replace(/"/gu, '\\"')}"`;
+  });
+  return `{${items.join(",")}}`;
+}
+function columnKindOf(typname, typtype, typcategory) {
+  if (typname === "json" || typname === "jsonb") return "json";
+  if (typname === "vector" || typname === "halfvec" || typname === "sparsevec") return "vector";
+  if (typcategory === "A") return "array";
+  if (typname === "bytea") return "bytea";
+  if (typname === "bool") return "bool";
+  if (["int2", "int4", "int8", "float4", "float8", "numeric", "oid"].includes(typname)) return "number";
+  if (typtype === "e") return "enum";
+  return "scalar";
+}
+function castOf(column) {
+  const userType = (name2, typtype, schema) => typtype === "e" || typtype === "c" || typtype === "d" || typtype === "r" ? `${quoteIdent3(schema)}.${quoteIdent3(name2)}` : name2;
+  if (column.typcategory === "A" && column.elemname !== void 0) {
+    const element = userType(column.elemname, column.elemtyptype ?? "", column.elemschema ?? "public");
+    return element === column.elemname ? column.type : `${element}[]`;
+  }
+  if (column.typtype === "e" || column.typtype === "c" || column.typtype === "d" || column.typtype === "r") {
+    return `${quoteIdent3(column.typschema)}.${quoteIdent3(column.typname)}`;
+  }
+  return column.type;
+}
+var RELATION_SQL = `select c.oid::text as oid, c.relkind::text as relkind
+from pg_class c join pg_namespace n on n.oid = c.relnamespace
+where n.nspname = $1 and c.relname = $2`;
+var COLUMN_SQL = `select a.attnum as attnum, a.attname as name,
+       pg_catalog.format_type(a.atttypid, a.atttypmod) as type,
+       t.typname as typname, t.typtype::text as typtype, t.typcategory::text as typcategory,
+       tn.nspname as typschema,
+       et.typname as elemname, et.typtype::text as elemtyptype, etn.nspname as elemschema,
+       a.attnotnull as notnull,
+       pg_get_expr(d.adbin, d.adrelid) as "default",
+       a.attidentity::text as identity, a.attgenerated::text as generated,
+       (select to_json(array_agg(e.enumlabel order by e.enumsortorder))::text from pg_enum e where e.enumtypid = t.oid) as enumlabels
+from pg_attribute a
+join pg_type t on t.oid = a.atttypid
+join pg_namespace tn on tn.oid = t.typnamespace
+left join pg_type et on et.oid = t.typelem and t.typcategory = 'A'
+left join pg_namespace etn on etn.oid = et.typnamespace
+left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped
+order by a.attnum`;
+var UNIQUE_SQL = `select i.indexrelid::text as oid, i.indisprimary as primary_key,
+       i.indpred is null as no_predicate, i.indexprs is null as no_expression,
+       i.indimmediate as immediate,
+       i.indnkeyatts as nkey, to_json(string_to_array(i.indkey::text, ' ')::int2[])::text as indkey
+from pg_index i
+where i.indrelid = $1 and i.indisunique
+order by i.indisprimary desc, i.indexrelid`;
+var FK_SQL = `select k.conname as name,
+       (select to_json(array_agg(a.attname order by u.ord))::text
+          from unnest(k.conkey) with ordinality u(attnum, ord)
+          join pg_attribute a on a.attrelid = k.conrelid and a.attnum = u.attnum) as columns,
+       rn.nspname as refschema, rc.relname as reftable,
+       (select to_json(array_agg(a.attname order by u.ord))::text
+          from unnest(k.confkey) with ordinality u(attnum, ord)
+          join pg_attribute a on a.attrelid = k.confrelid and a.attnum = u.attnum) as refcolumns
+from pg_constraint k
+join pg_class rc on rc.oid = k.confrelid
+join pg_namespace rn on rn.oid = rc.relnamespace
+where k.conrelid = $1 and k.contype = 'f'
+order by k.conname`;
+function rowsOf4(result) {
+  const rows = result.rows;
+  return Array.isArray(rows) ? rows.filter(isRecord2) : [];
+}
+async function loadTableFacts(client, schema, table) {
+  const relation = rowsOf4(await client.query({ text: RELATION_SQL, values: [schema, table] }))[0];
+  if (relation === void 0) return void 0;
+  const oid = String(relation.oid);
+  const relkind = String(relation.relkind);
+  const columns = rowsOf4(await client.query({ text: COLUMN_SQL, values: [oid] })).map((row) => {
+    const typname = String(row.typname);
+    const typtype = String(row.typtype);
+    const typcategory = String(row.typcategory);
+    const kind = columnKindOf(typname, typtype, typcategory);
+    const labels = arrayOfNames(row.enumlabels);
+    return {
+      name: String(row.name),
+      attnum: Number(row.attnum),
+      type: String(row.type),
+      cast: castOf({
+        type: String(row.type),
+        typname,
+        typtype,
+        typcategory,
+        typschema: String(row.typschema),
+        elemname: row.elemname === null || row.elemname === void 0 ? void 0 : String(row.elemname),
+        elemtyptype: row.elemtyptype === null || row.elemtyptype === void 0 ? void 0 : String(row.elemtyptype),
+        elemschema: row.elemschema === null || row.elemschema === void 0 ? void 0 : String(row.elemschema)
+      }),
+      notNull: row.notnull === true,
+      default: row.default === null || row.default === void 0 ? null : String(row.default),
+      identity: String(row.identity ?? "") ?? "",
+      generated: String(row.generated ?? "") ?? "",
+      kind,
+      ...labels.length === 0 ? {} : { enumLabels: labels }
+    };
+  });
+  const byAttnum = new Map(columns.map((column) => [column.attnum, column]));
+  const indexes = rowsOf4(await client.query({ text: UNIQUE_SQL, values: [oid] }));
+  let key = null;
+  for (const index of indexes) {
+    if (key !== null && index.primary_key !== true) break;
+    if (index.no_predicate !== true || index.no_expression !== true || index.immediate !== true) continue;
+    const attnums = arrayOfNames(index.indkey).slice(0, Number(index.nkey)).map(Number);
+    if (attnums.length === 0) continue;
+    const keyColumns = attnums.map((attnum) => byAttnum.get(attnum));
+    if (keyColumns.some((column) => column === void 0 || !column.notNull)) continue;
+    key = { kind: index.primary_key === true ? "primary" : "unique", columns: keyColumns.map((column) => column.name) };
+    if (index.primary_key === true) break;
+  }
+  const foreignKeys = rowsOf4(await client.query({ text: FK_SQL, values: [oid] })).map((row) => ({
+    name: String(row.name),
+    columns: arrayOfNames(row.columns),
+    refSchema: String(row.refschema),
+    refTable: String(row.reftable),
+    refColumns: arrayOfNames(row.refcolumns)
+  }));
+  return { schema, table, relkind, key, columns, foreignKeys };
+}
+function catalogWire(facts) {
+  const columns = facts.columns.map((column) => ({
+    name: column.name,
+    attnum: column.attnum,
+    type: column.type,
+    cast: column.cast,
+    notNull: column.notNull,
+    default: column.default,
+    identity: column.identity,
+    generated: column.generated,
+    ...column.enumLabels === void 0 ? {} : { enumLabels: column.enumLabels }
+  }));
+  const reason = facts.relkind !== "r" ? "relkind" : facts.key === null ? "no-row-identity" : void 0;
+  return {
+    schema: facts.schema,
+    table: facts.table,
+    relkind: facts.relkind,
+    writable: reason === void 0,
+    ...reason === void 0 ? {} : { reason },
+    key: facts.key,
+    columns,
+    foreignKeys: facts.foreignKeys
+  };
+}
+function encodeValue(value, column) {
+  if (value === null) return { ok: true, value: null };
+  switch (column.kind) {
+    case "json":
+      if (typeof value === "string") return { ok: true, value };
+      if (typeof value === "object") return { ok: true, value: JSON.stringify(value) };
+      return { ok: true, value: JSON.stringify(value) };
+    case "bytea":
+      return typeof value === "string" ? { ok: true, value } : { ok: false };
+    case "vector":
+      if (typeof value === "string") return { ok: true, value };
+      if (Array.isArray(value) && value.every((item) => typeof item === "number" && Number.isFinite(item))) {
+        return { ok: true, value: `[${value.map((item) => String(item)).join(",")}]` };
+      }
+      return { ok: false };
+    case "array":
+      if (typeof value === "string") return { ok: true, value };
+      if (Array.isArray(value)) return { ok: true, value: pgArrayLiteral(value) };
+      return { ok: false };
+    case "bool":
+      return typeof value === "boolean" ? { ok: true, value } : { ok: false };
+    case "number":
+      return typeof value === "number" || typeof value === "string" ? { ok: true, value } : { ok: false };
+    case "enum":
+      return typeof value === "string" ? { ok: true, value } : { ok: false };
+    default:
+      return typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? { ok: true, value } : { ok: false };
+  }
+}
+function sameValue(left, right) {
+  if (left === right) return true;
+  if (typeof left === "object" || typeof right === "object") return JSON.stringify(left) === JSON.stringify(right);
+  return String(left) === String(right);
+}
+function columnMap(facts) {
+  return new Map(facts.columns.map((column) => [column.name, column]));
+}
+function sortedKey(key, columns) {
+  return JSON.stringify(columns.map((name2) => [name2, key[name2] ?? null]));
+}
+function writableProblem(facts, intent, index) {
+  if (facts === void 0) {
+    return { reason: "unknown-table", message: `table ${intent.schema}.${intent.table} is not in the catalog`, intentIndex: index };
+  }
+  if (facts.relkind !== "r") {
+    return {
+      reason: "relkind",
+      message: `${intent.schema}.${intent.table} is relkind ${facts.relkind}; only ordinary tables are writable`,
+      intentIndex: index
+    };
+  }
+  if (facts.key === null) {
+    return {
+      reason: "no-row-identity",
+      message: `${intent.schema}.${intent.table} has no primary key and no eligible unique key; rows cannot be identified`,
+      intentIndex: index
+    };
+  }
+  return void 0;
+}
+function planBatch(intents, catalogs) {
+  if (intents.length === 0) return { ok: false, problem: { reason: "empty-intents", message: "a write batch needs at least one intent" } };
+  const seenRows = /* @__PURE__ */ new Map();
+  for (const [index, intent] of intents.entries()) {
+    const facts = catalogs.get(tableKey(intent.schema, intent.table));
+    const basic = writableProblem(facts, intent, index);
+    if (basic !== void 0) return { ok: false, problem: basic };
+    const table = facts;
+    const columns = columnMap(table);
+    const key = table.key;
+    const keyColumns = [...key.columns].sort();
+    const checkColumns = (values) => {
+      for (const name2 of Object.keys(values)) {
+        if (!columns.has(name2)) {
+          return { reason: "unknown-column", message: `${intent.schema}.${intent.table} has no column ${name2}`, intentIndex: index, columns: [name2] };
+        }
+      }
+      return void 0;
+    };
+    const checkValues = (values, allowNull) => {
+      for (const [name2, value] of Object.entries(values)) {
+        const column = columns.get(name2);
+        if (value === null && !allowNull && column.notNull) {
+          return { reason: "null-not-allowed", message: `${name2} is NOT NULL`, intentIndex: index, columns: [name2] };
+        }
+        if (!encodeValue(value, column).ok) {
+          return {
+            reason: "value-shape",
+            message: `${name2} expects a ${column.type} value`,
+            intentIndex: index,
+            columns: [name2]
+          };
+        }
+      }
+      return void 0;
+    };
+    const checkKey = (provided) => {
+      const providedColumns = Object.keys(provided).sort();
+      if (providedColumns.length !== keyColumns.length || providedColumns.some((name2, position) => name2 !== keyColumns[position])) {
+        return {
+          reason: "row-identity",
+          message: `the key must be exactly (${key.columns.join(", ")}) for ${intent.schema}.${intent.table}`,
+          intentIndex: index,
+          columns: key.columns
+        };
+      }
+      return checkValues(provided, false);
+    };
+    const forbiddenWrite = (values) => {
+      for (const name2 of Object.keys(values)) {
+        const column = columns.get(name2);
+        if (column.generated !== "" || column.identity === "a") {
+          return {
+            reason: "generated-column",
+            message: `${name2} is ${column.generated !== "" ? "a generated column" : "GENERATED ALWAYS AS IDENTITY"} and cannot be written`,
+            intentIndex: index,
+            columns: [name2]
+          };
+        }
+      }
+      return void 0;
+    };
+    if (intent.op === "insert") {
+      const problem = checkColumns(intent.values) ?? forbiddenWrite(intent.values) ?? checkValues(intent.values, false);
+      if (problem !== void 0) return { ok: false, problem };
+      const missing = table.columns.filter((column) => column.notNull && column.default === null && column.identity === "" && column.generated === "").map((column) => column.name).filter((name2) => !(name2 in intent.values));
+      if (missing.length > 0) {
+        return {
+          ok: false,
+          problem: {
+            reason: "missing-fields",
+            message: `required columns are missing: ${missing.join(", ")}`,
+            intentIndex: index,
+            columns: missing
+          }
+        };
+      }
+    } else if (intent.op === "update") {
+      const identity = checkKey(intent.key);
+      if (identity !== void 0) return { ok: false, problem: identity };
+      const setColumns = Object.keys(intent.set);
+      if (setColumns.length === 0) {
+        return { ok: false, problem: { reason: "row-identity", message: "an update needs at least one edited column", intentIndex: index } };
+      }
+      const problem = checkColumns(intent.set) ?? forbiddenWrite(intent.set) ?? checkValues(intent.set, false);
+      if (problem !== void 0) return { ok: false, problem };
+      const originalColumns = Object.keys(intent.original).sort();
+      const editedColumns = [...setColumns].sort();
+      if (originalColumns.length !== editedColumns.length || originalColumns.some((name2, position) => name2 !== editedColumns[position])) {
+        return {
+          ok: false,
+          problem: {
+            reason: "guard-missing",
+            message: "every edited column needs its pre-edit value in original",
+            intentIndex: index,
+            columns: editedColumns
+          }
+        };
+      }
+      const guard = checkValues(intent.original, true);
+      if (guard !== void 0) return { ok: false, problem: guard };
+    } else {
+      const identity = checkKey(intent.key);
+      if (identity !== void 0) return { ok: false, problem: identity };
+    }
+    if (intent.op !== "insert") {
+      const rowKey = `${intent.schema}\0${intent.table}\0${sortedKey(intent.key, key.columns)}`;
+      const previous = seenRows.get(rowKey);
+      if (previous !== void 0) {
+        return {
+          ok: false,
+          problem: {
+            reason: "duplicate-row",
+            message: `the batch touches the same row identity twice (${previous.op} at ${String(previous.index)})`,
+            intentIndex: index
+          }
+        };
+      }
+      seenRows.set(rowKey, { op: intent.op, index });
+    }
+  }
+  for (const [index, intent] of intents.entries()) {
+    if (intent.op !== "insert") continue;
+    const facts = catalogs.get(tableKey(intent.schema, intent.table));
+    for (const fk of facts.foreignKeys) {
+      const referenced = fk.columns.map((name2) => intent.values[name2]);
+      if (referenced.some((value) => value === void 0 || value === null)) continue;
+      for (const [otherIndex, other] of intents.entries()) {
+        if (otherIndex === index || other.op !== "insert") continue;
+        if (other.schema !== fk.refSchema || other.table !== fk.refTable) continue;
+        if (!fk.refColumns.every((name2) => name2 in other.values)) continue;
+        if (fk.refColumns.every((name2, position) => sameValue(other.values[name2], referenced[position]))) {
+          return {
+            ok: false,
+            problem: {
+              reason: "cross-staged-fk",
+              message: `${fk.columns.join(", ")} references another row staged in this batch; v1 cannot resolve that dependency`,
+              intentIndex: index,
+              columns: fk.columns
+            }
+          };
+        }
+      }
+    }
+  }
+  const ordered = [
+    ...intents.map((intent, index) => ({ intent, index })).filter((entry) => entry.intent.op === "insert"),
+    ...intents.map((intent, index) => ({ intent, index })).filter((entry) => entry.intent.op === "update"),
+    ...intents.map((intent, index) => ({ intent, index })).filter((entry) => entry.intent.op === "delete")
+  ];
+  const statements = [];
+  for (const { intent, index } of ordered) {
+    const facts = catalogs.get(tableKey(intent.schema, intent.table));
+    const columns = columnMap(facts);
+    const key = facts.key;
+    const target = `${quoteIdent3(intent.schema)}.${quoteIdent3(intent.table)}`;
+    const values = [];
+    const bind = (value, column) => {
+      const encoded = encodeValue(value, column);
+      if (!encoded.ok) throw new Error(`value for ${column.name} was not validated`);
+      values.push(encoded.value);
+      return `$${String(values.length)}::${column.cast}`;
+    };
+    if (intent.op === "insert") {
+      const names = facts.columns.filter((column) => column.name in intent.values).map((column) => column.name);
+      const placeholders = names.map((name2) => bind(intent.values[name2], columns.get(name2)));
+      const head = names.length === 0 ? `INSERT INTO ${target} DEFAULT VALUES` : `INSERT INTO ${target} (${names.map(quoteIdent3).join(", ")}) VALUES (${placeholders.join(", ")})`;
+      const sql = `${head} RETURNING ${key.columns.map(quoteIdent3).join(", ")}`;
+      statements.push({ intentIndex: index, op: "insert", sql, values, returningColumns: key.columns });
+    } else if (intent.op === "update") {
+      const setNames = facts.columns.filter((column) => column.name in intent.set).map((column) => column.name);
+      const assignments = setNames.map((name2) => `${quoteIdent3(name2)} = ${bind(intent.set[name2], columns.get(name2))}`);
+      const conditions = key.columns.map((name2) => `${quoteIdent3(name2)} = ${bind(intent.key[name2], columns.get(name2))}`);
+      for (const name2 of setNames) {
+        conditions.push(`${quoteIdent3(name2)} IS NOT DISTINCT FROM ${bind(intent.original[name2], columns.get(name2))}`);
+      }
+      const sql = `UPDATE ${target} SET ${assignments.join(", ")} WHERE ${conditions.join(" AND ")}`;
+      statements.push({ intentIndex: index, op: "update", sql, values, returningColumns: [] });
+    } else {
+      const conditions = key.columns.map((name2) => `${quoteIdent3(name2)} = ${bind(intent.key[name2], columns.get(name2))}`);
+      const sql = `DELETE FROM ${target} WHERE ${conditions.join(" AND ")}`;
+      statements.push({ intentIndex: index, op: "delete", sql, values, returningColumns: [] });
+    }
+  }
+  return { ok: true, statements };
+}
+function batchText(statements) {
+  return statements.map((statement) => statement.sql).join(";\n");
+}
+function nonEmptyString(value) {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : void 0;
+}
+function readValueMap(value) {
+  if (!isRecord2(value)) return void 0;
+  return value;
+}
+function readOptions(value) {
+  if (value === void 0 || value === null) return void 0;
+  if (!isRecord2(value)) return null;
+  const options = {};
+  for (const name2 of ["statementTimeoutMs", "lockTimeoutMs"]) {
+    const raw = value[name2];
+    if (raw === void 0) continue;
+    if (typeof raw !== "number" || !Number.isInteger(raw) || raw <= 0) return null;
+    options[name2] = raw;
+  }
+  return options;
+}
+function readWriteRequest(body) {
+  if (!isRecord2(body)) return "body must be an object";
+  const entryId = nonEmptyString(body.entryId);
+  if (entryId === void 0) return "entryId is required";
+  const sessionId = nonEmptyString(body.sessionId);
+  if (sessionId === void 0) return "sessionId is required";
+  const executionId = nonEmptyString(body.executionId);
+  if (executionId === void 0) return "executionId is required";
+  const sqlSessionId = body.sqlSessionId === void 0 ? void 0 : body.sqlSessionId;
+  if (sqlSessionId !== void 0 && typeof sqlSessionId !== "string") return "sqlSessionId must be a string";
+  const options = readOptions(body.options);
+  if (options === null) return "options must carry positive integers";
+  if (!Array.isArray(body.intents) || body.intents.length === 0) return "intents must be a non-empty array";
+  const intents = [];
+  for (const [index, raw] of body.intents.entries()) {
+    if (!isRecord2(raw)) return `intents[${String(index)}] must be an object`;
+    const op = raw.op;
+    if (op !== "insert" && op !== "update" && op !== "delete") return `intents[${String(index)}].op must be insert, update or delete`;
+    const schema = nonEmptyString(raw.schema);
+    const table = nonEmptyString(raw.table);
+    if (schema === void 0) return `intents[${String(index)}].schema is required`;
+    if (table === void 0) return `intents[${String(index)}].table is required`;
+    if (op === "insert") {
+      const values = readValueMap(raw.values);
+      if (values === void 0) return `intents[${String(index)}].values must be an object`;
+      intents.push({ op, schema, table, values });
+      continue;
+    }
+    const key = readValueMap(raw.key);
+    if (key === void 0) return `intents[${String(index)}].key must be an object`;
+    if (op === "update") {
+      const set = readValueMap(raw.set);
+      const original = readValueMap(raw.original);
+      if (set === void 0) return `intents[${String(index)}].set must be an object`;
+      if (original === void 0) return `intents[${String(index)}].original must be an object`;
+      intents.push({ op, schema, table, key, set, original });
+      continue;
+    }
+    intents.push({ op, schema, table, key });
+  }
+  return {
+    entryId,
+    sessionId,
+    executionId,
+    ...sqlSessionId === void 0 || sqlSessionId === "" ? {} : { sqlSessionId },
+    intents,
+    ...options === void 0 ? {} : { options }
+  };
+}
+var WriteConflictError = class extends Error {
+  intentIndex;
+  constructor(intentIndex) {
+    super("the row was changed or removed by another session");
+    this.name = "WriteConflictError";
+    this.intentIndex = intentIndex;
+  }
+};
+function collectNotices3(client) {
+  const notices = [];
+  const listener = (value) => {
+    if (!isRecord2(value)) return;
+    const message = typeof value.message === "string" ? value.message : void 0;
+    if (message === void 0) return;
+    notices.push({
+      severity: typeof value.severity === "string" ? value.severity : "NOTICE",
+      message,
+      ...typeof value.code === "string" ? { code: value.code } : {}
+    });
+  };
+  client.on?.("notice", listener);
+  return {
+    notices,
+    stop: () => {
+      client.removeListener?.("notice", listener);
+    }
+  };
+}
+async function settle(client, sql) {
+  let timer;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(false), 5e3);
+    timer.unref?.();
+  });
+  const settled = await Promise.race([client.query(sql).then(() => true).catch(() => false), deadline]);
+  if (timer !== void 0) clearTimeout(timer);
+  return settled;
+}
+function createWriteService(options) {
+  const { pools, sessions, history, deps } = options;
+  const now = deps.now ?? (() => Date.now());
+  const running = /* @__PURE__ */ new Map();
+  const settledIds = /* @__PURE__ */ new Set();
+  const rememberSettled = (executionId) => {
+    settledIds.add(executionId);
+    while (settledIds.size > SETTLED_ID_LIMIT) {
+      const oldest = settledIds.values().next().value;
+      if (oldest === void 0) break;
+      settledIds.delete(oldest);
+    }
+  };
+  const leaseFor = async (entryId) => {
+    const entry = await deps.entryRecord(entryId);
+    if (entry === void 0) return gatewayError2("entry-not-found", `no entry ${entryId}`);
+    const target = await deps.connectionTarget(entryId);
+    if ("ok" in target) return target;
+    return { entryId, target, readOnly: entry.readOnly };
+  };
+  const failureOf = (error, extra) => {
+    const alreadyEnvelope = isRecord2(error) && error.ok === false && isRecord2(error.error);
+    const envelope = alreadyEnvelope ? error : error instanceof WriteConflictError ? gatewayError2("write-conflict", `${error.message}; refresh the grid and resubmit`, { reason: "row-not-matched", intentIndex: String(error.intentIndex) }) : toDomainError(error);
+    return {
+      ...envelope,
+      repository: extra.repository,
+      ...extra.failedIndex === void 0 ? {} : { failedIndex: extra.failedIndex },
+      ...extra.executionId === void 0 ? {} : { executionId: extra.executionId },
+      ...extra.results === void 0 || extra.results.length === 0 ? {} : { results: extra.results },
+      ...extra.session === void 0 ? {} : { session: extra.session },
+      ...extra.notices === void 0 || extra.notices.length === 0 ? {} : { notices: extra.notices },
+      ...extra.durationMs === void 0 ? {} : { durationMs: extra.durationMs },
+      ...extra.historyId === void 0 ? {} : { historyId: extra.historyId }
+    };
+  };
+  const sessionWire = (record) => {
+    const actual = sessions.transactionStatus(record);
+    const status = actual === "T" && record.gatewayTransaction ? "I" : actual;
+    return { sqlSessionId: record.sqlSessionId, transaction: { status } };
+  };
+  const recordHistory = async (input) => {
+    try {
+      const workspace = deps.workspaceOf === void 0 ? void 0 : await deps.workspaceOf(input.sessionId).catch(() => void 0);
+      const record = await history.record({
+        entryId: input.entryId,
+        startedAt: input.startedAt,
+        durationMs: Math.max(0, now() - input.startedAt),
+        sql: input.sql,
+        source: "data-write",
+        status: input.status,
+        statementCount: input.statementCount,
+        parameterized: true,
+        ...input.rowCount === void 0 ? {} : { rowCount: input.rowCount },
+        ...input.sqlState === void 0 ? {} : { sqlState: input.sqlState },
+        ...input.errorMessage === void 0 ? {} : { errorMessage: input.errorMessage },
+        ...workspace === void 0 ? {} : { workspace }
+      });
+      return record.id;
+    } catch {
+      return void 0;
+    }
+  };
+  return {
+    executionExists(executionId) {
+      return running.has(executionId) || settledIds.has(executionId);
+    },
+    async catalog(query) {
+      const lease = await leaseFor(query.entryId);
+      if ("ok" in lease) return lease;
+      let client;
+      try {
+        client = await pools.acquire(lease);
+      } catch (error) {
+        if (error instanceof PoolError) return gatewayError2(error.code, error.message);
+        return toDomainError(error);
+      }
+      try {
+        const facts = await loadTableFacts(client, query.schema, query.table);
+        if (facts === void 0) {
+          return gatewayError2("invalid-write-intent", `table ${query.schema}.${query.table} is not in the catalog`, { reason: "unknown-table" });
+        }
+        return { ok: true, catalog: catalogWire(facts) };
+      } catch (error) {
+        if (error instanceof PoolError) return gatewayError2(error.code, error.message);
+        return toDomainError(error);
+      } finally {
+        client.release();
+      }
+    },
+    async write(request) {
+      const startedAt = now();
+      const lease = await leaseFor(request.entryId);
+      if ("ok" in lease) return { ok: false, body: failureOf(lease, { repository: "unchanged", executionId: request.executionId }) };
+      let session;
+      const explicit = request.sqlSessionId === void 0 ? void 0 : sessions.byId(request.sqlSessionId);
+      if (request.sqlSessionId !== void 0 && (explicit === void 0 || explicit.entryId !== request.entryId)) {
+        return {
+          ok: false,
+          body: failureOf(gatewayError2("sql-session-not-found", `no SQL session ${request.sqlSessionId} on entry ${request.entryId}`), {
+            repository: "unchanged",
+            executionId: request.executionId
+          })
+        };
+      }
+      try {
+        session = explicit ?? await deps.openSession(lease, request.sessionId);
+      } catch (error) {
+        if (error instanceof PoolError) {
+          return { ok: false, body: failureOf(gatewayError2(error.code, error.message), { repository: "unchanged", executionId: request.executionId }) };
+        }
+        return { ok: false, body: failureOf(error, { repository: "unchanged", executionId: request.executionId }) };
+      }
+      if (session.degraded !== void 0) {
+        const failed = session.degraded.failedGuc;
+        return {
+          ok: false,
+          body: failureOf(
+            gatewayError2(
+              "sql-session-degraded",
+              `SQL session ${session.sqlSessionId} is blocked: the saved default ${failed.name} could not be applied (${failed.message}). Fix or clear that default in the session panel, then reopen the session.`,
+              { failedGuc: failed.name, ...failed.sqlState === void 0 ? {} : { sqlState: failed.sqlState } }
+            ),
+            { repository: "unchanged", executionId: request.executionId, session: sessionWire(session) }
+          )
+        };
+      }
+      if (sessions.transactionStatus(session) !== "I") {
+        if (session.gatewayTransaction && deps.settleCursors !== void 0) {
+          await deps.settleCursors(session.sqlSessionId);
+        }
+        if (sessions.transactionStatus(session) !== "I") {
+          return {
+            ok: false,
+            body: failureOf(
+              gatewayError2(
+                "write-requires-idle-session",
+                "the SQL session has an open transaction; COMMIT or ROLLBACK it in the session panel, then submit again",
+                { sqlSessionId: session.sqlSessionId }
+              ),
+              { repository: "unchanged", executionId: request.executionId, session: sessionWire(session) }
+            )
+          };
+        }
+      }
+      const client = session.client;
+      sessions.touch(session);
+      session.busy = true;
+      const { notices, stop } = collectNotices3(client);
+      let executed = [];
+      let statementCount = 0;
+      let batchSql = "";
+      let historyId;
+      const record = { executionId: request.executionId, lease, client, cancelRequested: false };
+      running.set(request.executionId, record);
+      try {
+        const catalogs = /* @__PURE__ */ new Map();
+        const wanted = /* @__PURE__ */ new Map();
+        for (const intent of request.intents) wanted.set(tableKey(intent.schema, intent.table), { schema: intent.schema, table: intent.table });
+        for (const { schema, table } of wanted.values()) {
+          const facts = await loadTableFacts(client, schema, table);
+          if (facts !== void 0) catalogs.set(tableKey(schema, table), facts);
+        }
+        const plan = planBatch(request.intents, catalogs);
+        if (!plan.ok) {
+          const problem = plan.problem;
+          historyId = await recordHistory({
+            entryId: request.entryId,
+            sessionId: request.sessionId,
+            startedAt,
+            sql: "",
+            status: "error",
+            statementCount: 0,
+            errorMessage: problem.message
+          });
+          return {
+            ok: false,
+            body: failureOf(
+              gatewayError2("invalid-write-intent", problem.message, {
+                reason: problem.reason,
+                ...problem.intentIndex === void 0 ? {} : { intentIndex: String(problem.intentIndex) },
+                ...problem.columns === void 0 ? {} : { columns: problem.columns.join(",") }
+              }),
+              {
+                repository: "unchanged",
+                ...problem.intentIndex === void 0 ? {} : { failedIndex: problem.intentIndex },
+                executionId: request.executionId,
+                session: sessionWire(session),
+                durationMs: Math.max(0, now() - startedAt),
+                ...historyId === void 0 ? {} : { historyId }
+              }
+            )
+          };
+        }
+        const statements = plan.statements;
+        batchSql = batchText(statements);
+        session.gatewayTransaction = true;
+        let rollbackConfirmed = true;
+        let failure;
+        let failedIndex;
+        try {
+          await client.query("BEGIN");
+          if (request.options?.statementTimeoutMs !== void 0) {
+            await client.query({ text: "SELECT set_config('statement_timeout', $1, true)", values: [String(request.options.statementTimeoutMs)] });
+          }
+          if (request.options?.lockTimeoutMs !== void 0) {
+            await client.query({ text: "SELECT set_config('lock_timeout', $1, true)", values: [String(request.options.lockTimeoutMs)] });
+          }
+          for (const statement of statements) {
+            const result = await client.query({ text: statement.sql, values: [...statement.values], rowMode: "array" });
+            const rowCount = typeof result.rowCount === "number" ? result.rowCount : null;
+            if (statement.op === "update" && rowCount === 0) throw new WriteConflictError(statement.intentIndex);
+            const returning = statement.returningColumns.length === 0 ? void 0 : returningRow(result, statement.returningColumns);
+            executed = [
+              ...executed,
+              {
+                intentIndex: statement.intentIndex,
+                op: statement.op,
+                command: typeof result.command === "string" ? result.command : statement.op.toUpperCase(),
+                rowCount,
+                ...returning === void 0 ? {} : { returning }
+              }
+            ];
+            statementCount += 1;
+          }
+          await client.query("COMMIT");
+        } catch (error) {
+          failure = error;
+          failedIndex = error instanceof WriteConflictError ? error.intentIndex : statements[statementCount]?.intentIndex;
+          const sqlState2 = sqlStateOf5(error);
+          rollbackConfirmed = connectionLost(sqlState2) ? false : await settle(client, "ROLLBACK");
+        } finally {
+          session.gatewayTransaction = false;
+        }
+        if (failure === void 0) {
+          const rowTotal = executed.reduce((total, result) => total + (result.rowCount ?? 0), 0);
+          historyId = await recordHistory({
+            entryId: request.entryId,
+            sessionId: request.sessionId,
+            startedAt,
+            sql: batchSql,
+            status: "ok",
+            statementCount,
+            rowCount: rowTotal
+          });
+          const body = {
+            ok: true,
+            executionId: request.executionId,
+            results: executed,
+            session: sessionWire(session),
+            ...notices.length === 0 ? {} : { notices },
+            durationMs: Math.max(0, now() - startedAt),
+            historyId: historyId ?? ""
+          };
+          return { ok: true, body };
+        }
+        const canceled = record.cancelRequested && sqlStateOf5(failure) === "57014";
+        const sqlState = sqlStateOf5(failure);
+        historyId = await recordHistory({
+          entryId: request.entryId,
+          sessionId: request.sessionId,
+          startedAt,
+          sql: batchSql,
+          status: canceled ? "canceled" : "error",
+          statementCount,
+          ...sqlState === void 0 ? {} : { sqlState },
+          errorMessage: messageOf2(failure)
+        });
+        const failureEnvelope = failureOf(failure, {
+          repository: rollbackConfirmed ? "unchanged" : "unknown",
+          ...failedIndex === void 0 ? {} : { failedIndex },
+          executionId: request.executionId,
+          results: executed,
+          session: sessionWire(session),
+          notices,
+          durationMs: Math.max(0, now() - startedAt),
+          ...historyId === void 0 ? {} : { historyId }
+        });
+        const marked = canceled && failureEnvelope.error.kind === "pg" ? { ...failureEnvelope, error: { ...failureEnvelope.error, canceled: true } } : failureEnvelope;
+        return { ok: false, body: marked };
+      } catch (error) {
+        if (error instanceof PoolError) {
+          return { ok: false, body: failureOf(gatewayError2(error.code, error.message), { repository: "unchanged", executionId: request.executionId }) };
+        }
+        historyId = historyId ?? await recordHistory({
+          entryId: request.entryId,
+          sessionId: request.sessionId,
+          startedAt,
+          sql: batchSql,
+          status: "error",
+          statementCount,
+          errorMessage: messageOf2(error)
+        });
+        return {
+          ok: false,
+          body: failureOf(error, {
+            repository: "unchanged",
+            executionId: request.executionId,
+            results: executed,
+            session: sessionWire(session),
+            notices,
+            durationMs: Math.max(0, now() - startedAt),
+            ...historyId === void 0 ? {} : { historyId }
+          })
+        };
+      } finally {
+        stop();
+        session.busy = false;
+        sessions.touch(session);
+        running.delete(request.executionId);
+        rememberSettled(request.executionId);
+      }
+    },
+    async cancel(request) {
+      const record = running.get(request.executionId);
+      if (record === void 0) return { ok: true, accepted: false };
+      const accepted = await pools.cancel(record.lease, record.client);
+      if (accepted) record.cancelRequested = true;
+      return { ok: true, accepted };
+    },
+    async close() {
+      running.clear();
+    }
+  };
+}
+function returningRow(result, columns) {
+  const row = result.rows?.[0];
+  if (!Array.isArray(row)) return void 0;
+  const returning = {};
+  for (const [index, name2] of columns.entries()) returning[name2] = row[index];
+  return returning;
+}
+
 // src/host/routes.ts
 var MAX_BODY_BYTES = 1024 * 1024;
 function protocol(status, message) {
@@ -3444,10 +4320,10 @@ function protocol(status, message) {
 function domain(body) {
   return { status: 200, body };
 }
-function isRecord2(value) {
+function isRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function nonEmptyString(value) {
+function nonEmptyString2(value) {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : void 0;
 }
 function optionalString(value) {
@@ -3465,13 +4341,13 @@ function sslOf(value) {
 }
 function credentialOf(value) {
   if (value === void 0 || value === null) return void 0;
-  if (!isRecord2(value)) return null;
+  if (!isRecord3(value)) return null;
   if (value.kind === "inline") {
     if (typeof value.password !== "string") return null;
     return { kind: "inline", password: value.password };
   }
   if (value.kind === "env") {
-    const file = nonEmptyString(value.file);
+    const file = nonEmptyString2(value.file);
     if (file === void 0 || !file.startsWith("/")) return null;
     const key = optionalString(value.key);
     if (key === null) return null;
@@ -3480,14 +4356,14 @@ function credentialOf(value) {
   return null;
 }
 function readInstanceSave(body) {
-  if (!isRecord2(body)) return "body must be an object";
+  if (!isRecord3(body)) return "body must be an object";
   const id = optionalString(body.id);
   if (id === null) return "id must be a string";
-  const label = nonEmptyString(body.label);
+  const label = nonEmptyString2(body.label);
   if (label === void 0) return "label is required";
-  const host = nonEmptyString(body.host);
+  const host = nonEmptyString2(body.host);
   if (host === void 0) return "host is required";
-  const user = nonEmptyString(body.user);
+  const user = nonEmptyString2(body.user);
   if (user === void 0) return "user is required";
   const port = portOf(body.port);
   if (port === null) return "port must be an integer between 1 and 65535";
@@ -3506,12 +4382,12 @@ function readInstanceSave(body) {
   };
 }
 function readEntrySave(body) {
-  if (!isRecord2(body)) return "body must be an object";
+  if (!isRecord3(body)) return "body must be an object";
   const id = optionalString(body.id);
   if (id === null) return "id must be a string";
-  const instanceId = nonEmptyString(body.instanceId);
+  const instanceId = nonEmptyString2(body.instanceId);
   if (instanceId === void 0) return "instanceId is required";
-  const database = nonEmptyString(body.database);
+  const database = nonEmptyString2(body.database);
   if (database === void 0) return "database is required";
   const label = optionalString(body.label);
   if (label === null) return "label must be a string";
@@ -3529,7 +4405,7 @@ function readEntrySave(body) {
   };
 }
 function sessionIdOf(url) {
-  return nonEmptyString(url.searchParams.get("sessionId"));
+  return nonEmptyString2(url.searchParams.get("sessionId"));
 }
 var EXECUTION_SOURCES = ["repl", "editor", "data-read"];
 function positiveIntOf(value) {
@@ -3539,7 +4415,7 @@ function positiveIntOf(value) {
 }
 function optionsOf(value) {
   if (value === void 0 || value === null) return void 0;
-  if (!isRecord2(value)) return null;
+  if (!isRecord3(value)) return null;
   const rowLimit = positiveIntOf(value.rowLimit);
   if (rowLimit === null) return null;
   const cellByteLimit = positiveIntOf(value.cellByteLimit);
@@ -3556,14 +4432,14 @@ function optionsOf(value) {
   };
 }
 function readExecute(body) {
-  if (!isRecord2(body)) return "body must be an object";
-  const entryId = nonEmptyString(body.entryId);
+  if (!isRecord3(body)) return "body must be an object";
+  const entryId = nonEmptyString2(body.entryId);
   if (entryId === void 0) return "entryId is required";
-  const sessionId = nonEmptyString(body.sessionId);
+  const sessionId = nonEmptyString2(body.sessionId);
   if (sessionId === void 0) return "sessionId is required";
-  const executionId = nonEmptyString(body.executionId);
+  const executionId = nonEmptyString2(body.executionId);
   if (executionId === void 0) return "executionId is required";
-  const sql = nonEmptyString(body.sql);
+  const sql = nonEmptyString2(body.sql);
   if (sql === void 0) return "sql is required";
   const source = body.source;
   if (typeof source !== "string" || !EXECUTION_SOURCES.includes(source)) {
@@ -3587,23 +4463,23 @@ function readExecute(body) {
   };
 }
 function readExplain(body) {
-  if (!isRecord2(body)) return "body must be an object";
-  const entryId = nonEmptyString(body.entryId);
+  if (!isRecord3(body)) return "body must be an object";
+  const entryId = nonEmptyString2(body.entryId);
   if (entryId === void 0) return "entryId is required";
   const sessionId = optionalString(body.sessionId);
   if (sessionId === null) return "sessionId must be a string";
-  const executionId = nonEmptyString(body.executionId);
+  const executionId = nonEmptyString2(body.executionId);
   if (executionId === void 0) return "executionId is required";
-  const sql = nonEmptyString(body.sql);
+  const sql = nonEmptyString2(body.sql);
   if (sql === void 0) return "sql is required";
   if (body.source !== "perf") return "source must be perf";
   const analyze = body.analyze;
   if (analyze !== void 0 && typeof analyze !== "boolean") return "analyze must be a boolean";
   const params = body.params;
   if (params !== void 0 && !Array.isArray(params)) return "params must be an array";
-  if (body.options !== void 0 && !isRecord2(body.options)) return "options must be an object";
+  if (body.options !== void 0 && !isRecord3(body.options)) return "options must be an object";
   const options = {};
-  if (isRecord2(body.options)) {
+  if (isRecord3(body.options)) {
     for (const [name2, value] of Object.entries(body.options)) {
       if (!EXPLAIN_OPTION_NAMES.includes(name2)) return `unknown explain option ${name2}`;
       if (typeof value !== "boolean") return `options.${name2} must be a boolean`;
@@ -3622,8 +4498,8 @@ function readExplain(body) {
   };
 }
 function readCell(body) {
-  if (!isRecord2(body)) return "body must be an object";
-  const executionId = nonEmptyString(body.executionId);
+  if (!isRecord3(body)) return "body must be an object";
+  const executionId = nonEmptyString2(body.executionId);
   if (executionId === void 0) return "executionId is required";
   const row = body.row;
   const column = body.column;
@@ -3636,11 +4512,11 @@ function readCell(body) {
   return { executionId, row, column, ...result === void 0 ? {} : { result } };
 }
 function executionIdOf(body) {
-  return isRecord2(body) ? nonEmptyString(body.executionId) : void 0;
+  return isRecord3(body) ? nonEmptyString2(body.executionId) : void 0;
 }
 function readGucMap(value) {
   if (value === void 0) return {};
-  if (!isRecord2(value)) return "gucs must be an object of string values";
+  if (!isRecord3(value)) return "gucs must be an object of string values";
   const gucs = {};
   for (const [name2, entry] of Object.entries(value)) {
     if (typeof entry !== "string") return `gucs.${name2} must be a string`;
@@ -3697,7 +4573,7 @@ async function handleRequest(deps, request) {
     }
     if (suffix === "instance/delete") {
       if (method !== "POST") return protocol(405, `method ${method} is not allowed on instance/delete`);
-      const id = isRecord2(request.body) ? nonEmptyString(request.body.id) : void 0;
+      const id = isRecord3(request.body) ? nonEmptyString2(request.body.id) : void 0;
       if (id === void 0) return protocol(400, "id is required");
       const body = { id };
       return { status: 200, body: await deps.registry.deleteInstance(body.id) };
@@ -3710,7 +4586,7 @@ async function handleRequest(deps, request) {
     }
     if (suffix === "entry/delete") {
       if (method !== "POST") return protocol(405, `method ${method} is not allowed on entry/delete`);
-      const id = isRecord2(request.body) ? nonEmptyString(request.body.id) : void 0;
+      const id = isRecord3(request.body) ? nonEmptyString2(request.body.id) : void 0;
       if (id === void 0) return protocol(400, "id is required");
       return { status: 200, body: await deps.registry.deleteEntry(id) };
     }
@@ -3723,9 +4599,9 @@ async function handleRequest(deps, request) {
     if (suffix === "binding/set") {
       if (method !== "POST") return protocol(405, `method ${method} is not allowed on binding/set`);
       const body = request.body;
-      if (!isRecord2(body)) return protocol(400, "body must be an object");
-      const sessionId = nonEmptyString(body.sessionId);
-      const entryId = nonEmptyString(body.entryId);
+      if (!isRecord3(body)) return protocol(400, "body must be an object");
+      const sessionId = nonEmptyString2(body.sessionId);
+      const entryId = nonEmptyString2(body.entryId);
       if (sessionId === void 0) return protocol(400, "sessionId is required");
       if (entryId === void 0) return protocol(400, "entryId is required");
       const input = { sessionId, entryId };
@@ -3736,19 +4612,19 @@ async function handleRequest(deps, request) {
     if (suffix === "binding/override") {
       if (method !== "POST") return protocol(405, `method ${method} is not allowed on binding/override`);
       const body = request.body;
-      if (!isRecord2(body)) return protocol(400, "body must be an object");
-      const sessionId = nonEmptyString(body.sessionId);
+      if (!isRecord3(body)) return protocol(400, "body must be an object");
+      const sessionId = nonEmptyString2(body.sessionId);
       if (sessionId === void 0) return protocol(400, "sessionId is required");
-      if (body.entryId !== null && nonEmptyString(body.entryId) === void 0) {
+      if (body.entryId !== null && nonEmptyString2(body.entryId) === void 0) {
         return protocol(400, "entryId must be a string or null");
       }
-      const input = { sessionId, entryId: body.entryId === null ? null : nonEmptyString(body.entryId) ?? null };
+      const input = { sessionId, entryId: body.entryId === null ? null : nonEmptyString2(body.entryId) ?? null };
       return { status: 200, body: await deps.registry.setOverride(input.sessionId, input.entryId) };
     }
     if (suffix === "env/candidates") {
       if (method !== "POST") return protocol(405, `method ${method} is not allowed on env/candidates`);
       const body = request.body;
-      const file = isRecord2(body) ? nonEmptyString(body.file) : void 0;
+      const file = isRecord3(body) ? nonEmptyString2(body.file) : void 0;
       if (file === void 0) return protocol(400, "file is required");
       const input = { file };
       try {
@@ -3764,7 +4640,7 @@ async function handleRequest(deps, request) {
     }
     if (suffix === "databases") {
       if (method !== "GET") return protocol(405, `method ${method} is not allowed on databases`);
-      const instanceId = nonEmptyString(url.searchParams.get("instanceId"));
+      const instanceId = nonEmptyString2(url.searchParams.get("instanceId"));
       if (instanceId === void 0) return protocol(400, "instanceId query parameter is required");
       const instance = await deps.registry.instanceRecord(instanceId);
       if (instance === void 0) {
@@ -3776,13 +4652,13 @@ async function handleRequest(deps, request) {
     }
     if (suffix === "status") {
       if (method !== "GET") return protocol(405, `method ${method} is not allowed on status`);
-      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      const entryId = nonEmptyString2(url.searchParams.get("entryId"));
       if (entryId === void 0) return protocol(400, "entryId query parameter is required");
       return { status: 200, body: await deps.perf.status(entryId) };
     }
     if (suffix === "perf-stats") {
       if (method !== "GET") return protocol(405, `method ${method} is not allowed on perf-stats`);
-      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      const entryId = nonEmptyString2(url.searchParams.get("entryId"));
       if (entryId === void 0) return protocol(400, "entryId query parameter is required");
       const sortParam = url.searchParams.get("sort");
       if (sortParam !== null && sortParam !== "" && !isPerfSortColumn(sortParam)) {
@@ -3858,35 +4734,35 @@ async function handleRequest(deps, request) {
     }
     if (suffix === "sql-session/open") {
       if (method !== "POST") return protocol(405, `method ${method} is not allowed on sql-session/open`);
-      if (!isRecord2(request.body)) return protocol(400, "body must be an object");
-      const entryId = nonEmptyString(request.body.entryId);
-      const sessionId = nonEmptyString(request.body.sessionId);
+      if (!isRecord3(request.body)) return protocol(400, "body must be an object");
+      const entryId = nonEmptyString2(request.body.entryId);
+      const sessionId = nonEmptyString2(request.body.sessionId);
       if (entryId === void 0) return protocol(400, "entryId is required");
       if (sessionId === void 0) return protocol(400, "sessionId is required");
       return { status: 200, body: await deps.session.open({ entryId, sessionId }) };
     }
     if (suffix === "sql-session") {
       if (method !== "GET") return protocol(405, `method ${method} is not allowed on sql-session`);
-      const sqlSessionId = nonEmptyString(url.searchParams.get("sqlSessionId"));
+      const sqlSessionId = nonEmptyString2(url.searchParams.get("sqlSessionId"));
       if (sqlSessionId === void 0) return protocol(400, "sqlSessionId query parameter is required");
       return { status: 200, body: await deps.session.get(sqlSessionId) };
     }
     if (suffix === "sql-session/close") {
       if (method !== "POST") return protocol(405, `method ${method} is not allowed on sql-session/close`);
-      const sqlSessionId = isRecord2(request.body) ? nonEmptyString(request.body.sqlSessionId) : void 0;
+      const sqlSessionId = isRecord3(request.body) ? nonEmptyString2(request.body.sqlSessionId) : void 0;
       if (sqlSessionId === void 0) return protocol(400, "sqlSessionId is required");
       return { status: 200, body: await deps.session.close(sqlSessionId) };
     }
     if (suffix === "session-config") {
       if (method !== "GET") return protocol(405, `method ${method} is not allowed on session-config`);
-      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      const entryId = nonEmptyString2(url.searchParams.get("entryId"));
       if (entryId === void 0) return protocol(400, "entryId query parameter is required");
       return { status: 200, body: await deps.session.readConfig(entryId) };
     }
     if (suffix === "session-config/save") {
       if (method !== "POST") return protocol(405, `method ${method} is not allowed on session-config/save`);
-      if (!isRecord2(request.body)) return protocol(400, "body must be an object");
-      const entryId = nonEmptyString(request.body.entryId);
+      if (!isRecord3(request.body)) return protocol(400, "body must be an object");
+      const entryId = nonEmptyString2(request.body.entryId);
       if (entryId === void 0) return protocol(400, "entryId is required");
       const gucs = readGucMap(request.body.gucs);
       if (typeof gucs === "string") return protocol(400, gucs);
@@ -3894,13 +4770,13 @@ async function handleRequest(deps, request) {
     }
     if (suffix === "schema") {
       if (method !== "GET") return protocol(405, `method ${method} is not allowed on schema`);
-      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      const entryId = nonEmptyString2(url.searchParams.get("entryId"));
       if (entryId === void 0) return protocol(400, "entryId query parameter is required");
       const domain2 = schemaDomainOf(url.searchParams.get("domain"));
       if (domain2 === null) return protocol(400, `domain must be one of ${SCHEMA_DOMAINS.join(", ")}`);
       const scope = schemaScopeOf(url.searchParams.get("scope"));
       if (scope === null) return protocol(400, "scope must be public or all");
-      const knownVersion = nonEmptyString(url.searchParams.get("knownVersion"));
+      const knownVersion = nonEmptyString2(url.searchParams.get("knownVersion"));
       return {
         status: 200,
         body: await deps.introspect.schema({
@@ -3913,16 +4789,16 @@ async function handleRequest(deps, request) {
     }
     if (suffix === "ddl") {
       if (method !== "GET") return protocol(405, `method ${method} is not allowed on ddl`);
-      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      const entryId = nonEmptyString2(url.searchParams.get("entryId"));
       if (entryId === void 0) return protocol(400, "entryId query parameter is required");
       const kind = ddlKindOf(url.searchParams.get("kind"));
       if (kind === null) return protocol(400, `kind must be one of ${DDL_KINDS.join(", ")}`);
-      const schema = nonEmptyString(url.searchParams.get("schema"));
+      const schema = nonEmptyString2(url.searchParams.get("schema"));
       if (schema === void 0) return protocol(400, "schema query parameter is required");
-      const name2 = nonEmptyString(url.searchParams.get("name"));
+      const name2 = nonEmptyString2(url.searchParams.get("name"));
       if (name2 === void 0) return protocol(400, "name query parameter is required");
-      const oid = nonEmptyString(url.searchParams.get("oid"));
-      const table = nonEmptyString(url.searchParams.get("table"));
+      const oid = nonEmptyString2(url.searchParams.get("oid"));
+      const table = nonEmptyString2(url.searchParams.get("table"));
       const argsParam = url.searchParams.get("args");
       const args = argsParam === null ? void 0 : argsParam;
       return {
@@ -3938,14 +4814,34 @@ async function handleRequest(deps, request) {
         })
       };
     }
+    if (suffix === "write-catalog") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on write-catalog`);
+      const entryId = nonEmptyString2(url.searchParams.get("entryId"));
+      if (entryId === void 0) return protocol(400, "entryId query parameter is required");
+      const schema = nonEmptyString2(url.searchParams.get("schema"));
+      if (schema === void 0) return protocol(400, "schema query parameter is required");
+      const table = nonEmptyString2(url.searchParams.get("table"));
+      if (table === void 0) return protocol(400, "table query parameter is required");
+      return { status: 200, body: await deps.write.catalog({ entryId, schema, table }) };
+    }
+    if (suffix === "write") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on write`);
+      const input = readWriteRequest(request.body);
+      if (typeof input === "string") return protocol(400, input);
+      if (deps.executionExists(input.executionId)) {
+        return protocol(400, `executionId ${input.executionId} is already registered`);
+      }
+      const answer = await deps.write.write(input);
+      return { status: 200, body: answer.body };
+    }
     return protocol(404, `no pg-console route for ${method} ${url.pathname}`);
   } catch (error) {
     return protocol(500, error instanceof Error ? error.message : String(error));
   }
 }
 async function inlineTarget(deps, instance, database) {
-  const host = nonEmptyString(instance.host);
-  const user = nonEmptyString(instance.user);
+  const host = nonEmptyString2(instance.host);
+  const user = nonEmptyString2(instance.user);
   if (host === void 0 || user === void 0) return { ok: false, error: { kind: "gateway", code: "connect-failed", message: "host and user are required" } };
   const port = portOf(instance.port);
   const ssl = sslOf(instance.ssl) ?? "prefer";
@@ -3965,15 +4861,15 @@ async function inlineTarget(deps, instance, database) {
   }
 }
 async function handleProbe(deps, body) {
-  if (!isRecord2(body)) return protocol(400, "body must be an object");
+  if (!isRecord3(body)) return protocol(400, "body must be an object");
   const database = optionalString(body.database);
   if (database === null) return protocol(400, "database must be a string");
-  const timeout = isRecord2(body.options) ? body.options.connectTimeoutMs : void 0;
+  const timeout = isRecord3(body.options) ? body.options.connectTimeoutMs : void 0;
   if (timeout !== void 0 && (typeof timeout !== "number" || timeout <= 0)) {
     return protocol(400, "options.connectTimeoutMs must be a positive number");
   }
   const options = timeout === void 0 ? {} : { connectTimeoutMs: timeout };
-  const instanceId = nonEmptyString(body.instanceId);
+  const instanceId = nonEmptyString2(body.instanceId);
   if (instanceId !== void 0) {
     const record = await deps.registry.instanceRecord(instanceId);
     if (record === void 0) {
@@ -3984,7 +4880,7 @@ async function handleProbe(deps, body) {
     const answer2 = await deps.probe(target2, database === "" ? void 0 : database, options);
     return { status: 200, body: answer2.body };
   }
-  if (!isRecord2(body.instance)) return protocol(400, "instanceId or instance is required");
+  if (!isRecord3(body.instance)) return protocol(400, "instanceId or instance is required");
   const target = await inlineTarget(deps, body.instance, database === "" ? void 0 : database);
   if ("ok" in target) return domain(target);
   const answer = await deps.probe(target, database === "" ? void 0 : database, options);
@@ -4176,21 +5072,21 @@ function createSqlSessionRegistry(options) {
 function refuse4(code, message, context) {
   return { ok: false, error: { kind: "gateway", code, message, ...context === void 0 ? {} : { context } } };
 }
-function sqlStateOf5(error) {
+function sqlStateOf6(error) {
   if (typeof error !== "object" || error === null) return void 0;
   const code = error.code;
   return typeof code === "string" && /^[0-9A-Z]{5}$/u.test(code) ? code : void 0;
 }
-function messageOf2(error) {
+function messageOf3(error) {
   return error instanceof Error ? error.message : String(error);
 }
 function domainFailure(error) {
   if (error instanceof PoolError) return refuse4(error.code, error.message, error.context);
-  const sqlState = sqlStateOf5(error);
+  const sqlState = sqlStateOf6(error);
   if (sqlState !== void 0) {
-    return { ok: false, error: { kind: "pg", sqlState, message: messageOf2(error) } };
+    return { ok: false, error: { kind: "pg", sqlState, message: messageOf3(error) } };
   }
-  return refuse4("driver-unavailable", messageOf2(error));
+  return refuse4("driver-unavailable", messageOf3(error));
 }
 function readerStatus(sessions, record) {
   const actual = sessions.transactionStatus(record);
@@ -4238,8 +5134,8 @@ function createSessionService(deps) {
       } catch (error) {
         return {
           name: name2,
-          ...sqlStateOf5(error) === void 0 ? {} : { sqlState: sqlStateOf5(error) },
-          message: messageOf2(error)
+          ...sqlStateOf6(error) === void 0 ? {} : { sqlState: sqlStateOf6(error) },
+          message: messageOf3(error)
         };
       }
     }
@@ -4885,38 +5781,56 @@ function apply(ctx) {
         sessions: sqlSessions,
         store: opened.store
       });
+      const entryRecord = async (entryId) => {
+        const entry = await registry.entryRecord(entryId);
+        return entry === void 0 ? void 0 : { readOnly: entry.readOnly };
+      };
+      const connectionTarget = async (entryId) => {
+        const entry = await registry.entryRecord(entryId);
+        if (entry === void 0) {
+          return { ok: false, error: { kind: "gateway", code: "entry-not-found", message: `no entry ${entryId}` } };
+        }
+        const instance = await registry.instanceRecord(entry.instanceId);
+        if (instance === void 0) {
+          return {
+            ok: false,
+            error: { kind: "gateway", code: "instance-not-found", message: `no instance ${entry.instanceId}` }
+          };
+        }
+        return await registry.connectionTarget(instance, entry.database);
+      };
       execution = createExecutionService({
         pools,
         sessions: sqlSessions,
         deps: {
-          entryRecord: async (entryId) => {
-            const entry = await registry.entryRecord(entryId);
-            return entry === void 0 ? void 0 : { readOnly: entry.readOnly };
-          },
+          entryRecord,
           // The same service that configures pinned sessions hands the data
           // path the same map, so the grid and the REPL see one role and one
           // search_path (ticket 11 rev3).
           sessionDefaults: sessionService,
-          connectionTarget: async (entryId) => {
-            const entry = await registry.entryRecord(entryId);
-            if (entry === void 0) {
-              return { ok: false, error: { kind: "gateway", code: "entry-not-found", message: `no entry ${entryId}` } };
-            }
-            const instance = await registry.instanceRecord(entry.instanceId);
-            if (instance === void 0) {
-              return {
-                ok: false,
-                error: { kind: "gateway", code: "instance-not-found", message: `no instance ${entry.instanceId}` }
-              };
-            }
-            return await registry.connectionTarget(instance, entry.database);
-          },
+          connectionTarget,
           // Every pinned session goes through the session service so its saved
           // defaults are applied (and its degraded flag is honoured) exactly once.
           openSession: (lease, dshSessionId) => sessionService.openFor(lease, dshSessionId)
         }
       });
       const history = createHistoryRecorder({ store: opened.store });
+      const write = createWriteService({
+        pools,
+        sessions: sqlSessions,
+        history,
+        deps: {
+          entryRecord,
+          connectionTarget,
+          openSession: (lease, dshSessionId) => sessionService.openFor(lease, dshSessionId),
+          // A cursor's gateway-owned transaction is settled before BEGIN; the
+          // execution engine owns that bookkeeping (ticket 08's addendum).
+          settleCursors: async (sqlSessionId) => {
+            await execution?.releaseSession(sqlSessionId);
+          },
+          workspaceOf: (sessionId) => sessionWorkspace(sessionId, sessions, persistence)
+        }
+      });
       const perf = createPerfService({
         registry,
         pools,
@@ -4941,10 +5855,13 @@ function apply(ctx) {
         // surface is running it, and the client only knows the id.
         cancel: async (request) => {
           const answer = await execution.cancel(request);
-          return answer.accepted ? answer : await perf.cancel(request.executionId);
+          if (answer.accepted) return answer;
+          const perfAnswer = await perf.cancel(request.executionId);
+          return perfAnswer.accepted ? perfAnswer : await write.cancel(request);
         },
         release: (request) => execution.release(request),
-        executionExists: (executionId) => execution.executionExists(executionId) || perf.executionExists(executionId),
+        executionExists: (executionId) => execution.executionExists(executionId) || perf.executionExists(executionId) || write.executionExists(executionId),
+        write,
         version: HOST_VERSION
       };
       const unregister = registerPgConsoleRoutes(webServer, deps);

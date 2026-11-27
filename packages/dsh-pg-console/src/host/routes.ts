@@ -57,6 +57,7 @@ import { EnvError, type ResolvedEnv } from "./env.ts";
 import type { RegistryService } from "./registry.ts";
 import type { SessionService } from "./session-service.ts";
 import type { ProbeOptions as PgProbeOptions } from "./pg.ts";
+import { readWriteRequest, type WriteService } from "./write.ts";
 
 /** Structural slice of the webServer service. */
 export interface WebServerFace {
@@ -121,6 +122,8 @@ export interface PgConsoleRouteDeps {
   readonly release: (request: ReleaseRequest) => Promise<ReleaseResponse>;
   /** Whether an execution id is already registered; a duplicate is a 400. */
   readonly executionExists: (executionId: string) => boolean;
+  /** The write path (G group) and the metadata its review panel reads. */
+  readonly write: WriteService;
   /** The package version reported by `GET health`. */
   readonly version: string;
 }
@@ -733,6 +736,28 @@ export async function handleRequest(deps: PgConsoleRouteDeps, request: RouteRequ
           ...(table === undefined ? {} : { table }),
         }),
       };
+    }
+
+    if (suffix === "write-catalog") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on write-catalog`);
+      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      if (entryId === undefined) return protocol(400, "entryId query parameter is required");
+      const schema = nonEmptyString(url.searchParams.get("schema"));
+      if (schema === undefined) return protocol(400, "schema query parameter is required");
+      const table = nonEmptyString(url.searchParams.get("table"));
+      if (table === undefined) return protocol(400, "table query parameter is required");
+      return { status: 200, body: await deps.write.catalog({ entryId, schema, table }) };
+    }
+
+    if (suffix === "write") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on write`);
+      const input = readWriteRequest(request.body);
+      if (typeof input === "string") return protocol(400, input);
+      if (deps.executionExists(input.executionId)) {
+        return protocol(400, `executionId ${input.executionId} is already registered`);
+      }
+      const answer = await deps.write.write(input);
+      return { status: 200, body: answer.body };
     }
 
     return protocol(404, `no pg-console route for ${method} ${url.pathname}`);

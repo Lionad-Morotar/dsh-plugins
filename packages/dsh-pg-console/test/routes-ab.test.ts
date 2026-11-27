@@ -27,6 +27,7 @@ import {
 import { createMemoryStore } from "../src/host/storage.ts";
 import { unusedPerfService } from "./support/perf-stub.ts";
 import { unusedSessionService } from "./support/session-stub.ts";
+import { unusedWriteService } from "./support/write-stub.ts";
 
 let root: string;
 
@@ -100,6 +101,7 @@ function createHarness(): Harness {
     cancel: async () => ({ ok: true, accepted: false }),
     release: async () => ({ ok: true, alreadyReleased: true }),
     executionExists: () => false,
+    write: unusedWriteService(),
     version: "0.1.0",
   };
   return { deps, probe, listDatabases };

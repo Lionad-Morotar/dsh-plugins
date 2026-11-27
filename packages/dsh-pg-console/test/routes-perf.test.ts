@@ -12,6 +12,7 @@ import { handleRequest, type PgConsoleRouteDeps } from "../src/host/routes.ts";
 import type { PerfService } from "../src/host/perf.ts";
 import { unusedPerfService } from "./support/perf-stub.ts";
 import { unusedSessionService } from "./support/session-stub.ts";
+import { unusedWriteService } from "./support/write-stub.ts";
 import type { RegistryService } from "../src/host/registry.ts";
 
 function deps(perf: Partial<PerfService> = {}, executionExists = false): PgConsoleRouteDeps {
@@ -30,6 +31,7 @@ function deps(perf: Partial<PerfService> = {}, executionExists = false): PgConso
     cancel: async () => ({ ok: true, accepted: false }),
     release: async () => ({ ok: true }),
     executionExists: () => executionExists,
+    write: unusedWriteService(),
     version: "0.1.0",
   };
 }

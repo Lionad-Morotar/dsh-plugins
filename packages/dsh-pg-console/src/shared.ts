@@ -1244,3 +1244,184 @@ export interface ExplainFailure extends DomainErrorResponse {
   readonly historyId?: string;
   readonly notices?: readonly NoticeWire[];
 }
+
+/**
+ * The three write operations, as a closed union.
+ *
+ * Ticket 10's first decision: the client stages structured intents and the host
+ * generates the parameterised SQL. There is deliberately no `sql` member, no
+ * table-expression member and no free-form predicate member — a client can
+ * choose an operation and fill its fields, but cannot smuggle SQL text into the
+ * batch. The union is the whole contract.
+ */
+export type WriteIntentOp = "insert" | "update" | "delete";
+
+/** One row to insert; columns with server defaults are omitted, never sent as null. */
+export interface WriteIntentInsert {
+  readonly op: "insert";
+  readonly schema: string;
+  readonly table: string;
+  readonly values: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * One row edit. `key` is the row identity (primary key, or an eligible unique
+ * key); `set` carries the edited columns and `original` their pre-edit values,
+ * which the host turns into the `IS NOT DISTINCT FROM` guard.
+ */
+export interface WriteIntentUpdate {
+  readonly op: "update";
+  readonly schema: string;
+  readonly table: string;
+  readonly key: Readonly<Record<string, unknown>>;
+  readonly set: Readonly<Record<string, unknown>>;
+  readonly original: Readonly<Record<string, unknown>>;
+}
+
+/** One row deletion; the identity is the whole predicate (v1 has no value guard). */
+export interface WriteIntentDelete {
+  readonly op: "delete";
+  readonly schema: string;
+  readonly table: string;
+  readonly key: Readonly<Record<string, unknown>>;
+}
+
+/** A staged write intent, as the browser sends it. */
+export type WriteIntent = WriteIntentInsert | WriteIntentUpdate | WriteIntentDelete;
+
+/** Per-batch budgets; absent means the session's own values govern. */
+export interface WriteOptions {
+  readonly statementTimeoutMs?: number;
+  readonly lockTimeoutMs?: number;
+}
+
+/** `POST write`. */
+export interface WriteRequest {
+  readonly entryId: string;
+  readonly sessionId: string;
+  readonly executionId: string;
+  readonly sqlSessionId?: string;
+  readonly intents: readonly WriteIntent[];
+  readonly options?: WriteOptions;
+}
+
+/** One executed statement's outcome, keyed back to the request's intent index. */
+export interface WriteResultWire {
+  readonly intentIndex: number;
+  readonly op: WriteIntentOp;
+  /** The server's command tag (`INSERT 0 1`). */
+  readonly command: string;
+  readonly rowCount: number | null;
+  /** The row identity an INSERT got back, when the table has one. */
+  readonly returning?: Readonly<Record<string, unknown>>;
+}
+
+/** `POST write` success. */
+export interface WriteResponse {
+  readonly ok: true;
+  readonly executionId: string;
+  readonly results: readonly WriteResultWire[];
+  readonly session: SqlSessionWire;
+  readonly notices?: readonly NoticeWire[];
+  readonly durationMs: number;
+  readonly historyId: string;
+}
+
+/**
+ * `POST write` failure.
+ *
+ * `repository` borrows the git-explorer vocabulary: after a rolled-back batch
+ * the target database is provably untouched (`unchanged`, retry after fixing
+ * the staged rows); when the connection died mid-batch the outcome is not known
+ * (`unknown`, reload before retrying). `failedIndex` points into the request's
+ * `intents` array.
+ */
+export interface WriteFailure extends DomainErrorResponse {
+  readonly repository: "unchanged" | "unknown";
+  readonly failedIndex?: number;
+  readonly executionId?: string;
+  readonly results?: readonly WriteResultWire[];
+  readonly session?: SqlSessionWire;
+  readonly notices?: readonly NoticeWire[];
+  readonly durationMs?: number;
+  readonly historyId?: string;
+}
+
+/** One column, as the write path and the review panel need it. */
+export interface WriteCatalogColumnWire {
+  readonly name: string;
+  /** 1-based attribute number; foreign-key edges carry these. */
+  readonly attnum: number;
+  /** `format_type` spelling for display (`vector(1024)`). */
+  readonly type: string;
+  /** The cast target the host appends to a parameter (`"public"."chat_role"[]`). */
+  readonly cast: string;
+  readonly notNull: boolean;
+  readonly default: string | null;
+  /** `a` = GENERATED ALWAYS AS IDENTITY, `d` = BY DEFAULT, `""` = none. */
+  readonly identity: "" | "a" | "d";
+  /** `s` = STORED generated column, `""` = none. */
+  readonly generated: "" | "s";
+  /** Labels of an enum column, when the type is one. */
+  readonly enumLabels?: readonly string[];
+}
+
+/** The row identity the gateway resolved for one table. */
+export interface WriteCatalogKeyWire {
+  readonly kind: "primary" | "unique";
+  readonly columns: readonly string[];
+}
+
+/** One foreign-key edge, by column names (the attnum view lives in the fk domain). */
+export interface WriteCatalogFkWire {
+  readonly name: string;
+  readonly columns: readonly string[];
+  readonly refSchema: string;
+  readonly refTable: string;
+  readonly refColumns: readonly string[];
+}
+
+/** Why a table cannot be written even though it exists. */
+export type WriteForbiddenReason = "no-row-identity" | "relkind";
+
+/** The catalog facts one table's write path needs. */
+export interface WriteCatalogWire {
+  readonly schema: string;
+  readonly table: string;
+  readonly relkind: string;
+  readonly writable: boolean;
+  readonly reason?: WriteForbiddenReason;
+  readonly key: WriteCatalogKeyWire | null;
+  readonly columns: readonly WriteCatalogColumnWire[];
+  readonly foreignKeys: readonly WriteCatalogFkWire[];
+}
+
+/** `GET write-catalog`. */
+export interface WriteCatalogResponse {
+  readonly ok: true;
+  readonly catalog: WriteCatalogWire;
+}
+
+/** Every source a history record can carry (ticket 11 rev3's closed enum). */
+export type HistorySource = "repl" | "editor" | "data-read" | "data-write" | "perf";
+
+/** The two facts that decide whether a history record may be loaded or re-run. */
+export interface HistoryLoadableFacts {
+  readonly source: HistorySource;
+  readonly parameterized?: boolean;
+}
+
+/**
+ * Whether the history panel may offer load/re-run for one record.
+ *
+ * Ticket 09's rule, tightened by 11 rev3: only a complete, executable text is
+ * loadable, so `parameterized: true` never is. A write batch is audit-only
+ * regardless — its `$n` text has no parameter values behind it, so re-running
+ * it must fail, and offering the affordance would be pretending it could work.
+ * @param item - the record's source and parameterized flag.
+ * @returns true when load/re-run is honest.
+ */
+export function isHistoryLoadable(item: HistoryLoadableFacts): boolean {
+  if (item.source === "data-write") return false;
+  return item.parameterized !== true;
+}

@@ -14,6 +14,7 @@ import { createRegistryService } from "../src/host/registry.ts";
 import { createMemoryStore } from "../src/host/storage.ts";
 import { unusedPerfService } from "./support/perf-stub.ts";
 import { unusedSessionService } from "./support/session-stub.ts";
+import { unusedWriteService } from "./support/write-stub.ts";
 
 function deps(overrides: Partial<PgConsoleRouteDeps> = {}): PgConsoleRouteDeps {
   const registry = createRegistryService({
@@ -43,6 +44,7 @@ function deps(overrides: Partial<PgConsoleRouteDeps> = {}): PgConsoleRouteDeps {
     cancel: async () => ({ ok: true, accepted: true }),
     release: async () => ({ ok: true }),
     executionExists: () => false,
+    write: unusedWriteService(),
     version: "0.1.0",
     ...overrides,
   };

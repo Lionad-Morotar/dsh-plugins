@@ -14,6 +14,7 @@ import { handleRequest, type PgConsoleRouteDeps, type RouteRequest } from "../sr
 import type { RegistryService } from "../src/host/registry.ts";
 import { unusedPerfService } from "./support/perf-stub.ts";
 import { unusedSessionService } from "./support/session-stub.ts";
+import { unusedWriteService } from "./support/write-stub.ts";
 
 interface Harness {
   readonly deps: PgConsoleRouteDeps;
@@ -52,6 +53,7 @@ function createHarness(): Harness {
     },
     probe: async () => ({ ok: true, body: {} }),
     listDatabases: async () => ({ ok: true, body: {} }),
+    write: unusedWriteService(),
     version: "0.1.0",
   };
   return { deps, schema, ddl };
