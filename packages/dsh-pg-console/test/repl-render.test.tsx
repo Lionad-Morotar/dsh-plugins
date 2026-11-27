@@ -80,6 +80,11 @@ function fakeApi(state: FakeState): PgConsoleApi {
       return { ok: true, accepted: true };
     },
     release: async () => ({ ok: true }),
+    openSqlSession: unused,
+    sqlSession: unused,
+    closeSqlSession: unused,
+    sessionConfig: unused,
+    saveSessionConfig: unused,
   };
 }
 

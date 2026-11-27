@@ -215,3 +215,140 @@
   display: flex;
   gap: 8px;
 }
+
+// The SQL session bar: saved defaults on the left of the ledger, runtime on the
+// right. It sits above the editor because that is where the reader chooses the
+// context their statement will run in.
+
+.pgc-session {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--pgc-border);
+  border-radius: 8px;
+  background: var(--pgc-surface);
+}
+
+.pgc-session-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pgc-session-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.pgc-session-name {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pgc-session-state,
+.pgc-session-pid,
+.pgc-session-storage,
+.pgc-session-stale {
+  font-size: 11px;
+  color: var(--pgc-muted);
+  border: 1px solid var(--pgc-border);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.pgc-session-stale {
+  border-style: dashed;
+}
+
+.pgc-session[data-pgc-session-state="degraded"] .pgc-session-state,
+.pgc-session[data-pgc-session-state="failed-transaction"] .pgc-session-state {
+  color: var(--pgc-red);
+  border-color: currentColor;
+}
+
+.pgc-session-actions {
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
+
+.pgc-session-degraded {
+  margin: 0;
+  font-size: 12px;
+  color: var(--pgc-red);
+}
+
+.pgc-session-grid {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+
+  th {
+    text-align: left;
+    font-weight: 600;
+    color: var(--pgc-muted);
+    padding: 4px 6px;
+  }
+
+  td {
+    padding: 3px 6px;
+    border-top: 1px solid var(--pgc-border);
+    vertical-align: middle;
+  }
+
+  code {
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+}
+
+.pgc-session-current {
+  color: var(--pgc-text);
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pgc-session-input {
+  width: 100%;
+  min-width: 12ch;
+  box-sizing: border-box;
+  border: 1px solid var(--pgc-border);
+  border-radius: 5px;
+  background: var(--pgc-bg);
+  color: var(--pgc-text);
+  font: inherit;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  padding: 4px 6px;
+}
+
+.pgc-session-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pgc-session-note {
+  font-size: 12px;
+
+  &[data-pgc-session-note="error"] {
+    color: var(--pgc-red);
+  }
+}
+
+.pgc-session-hint {
+  margin: 0;
+  flex-basis: 100%;
+  font-size: 11px;
+  color: var(--pgc-faint);
+}

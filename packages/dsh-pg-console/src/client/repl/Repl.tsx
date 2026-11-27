@@ -30,6 +30,7 @@ import type { PgConsoleApi } from "../api.ts";
 import type { CopyKey, Translate } from "../copy.ts";
 import { Inspector } from "../inspector/render.tsx";
 import { buildResult } from "../inspector/items.ts";
+import { SessionBar } from "../session/SessionBar.tsx";
 import { uiStateOf, type SqlStateUi } from "../sqlstate.ts";
 import {
   caretLine,
@@ -159,6 +160,8 @@ export function Repl({ api, sessionId, t }: ReplProps) {
   const [outcome, setOutcome] = useState<Outcome | undefined>(undefined);
   const [page, setPage] = useState<PageState | undefined>(undefined);
   const [durationMs, setDurationMs] = useState<number | undefined>(undefined);
+  /** The pinned session the last execution ran on, so the session bar can read it. */
+  const [sqlSessionId, setSqlSessionId] = useState<string | undefined>(undefined);
   const textarea = useRef<HTMLTextAreaElement | null>(null);
   const activeExecution = useRef<string | undefined>(undefined);
 
@@ -208,6 +211,7 @@ export function Repl({ api, sessionId, t }: ReplProps) {
         if (answer.ok) {
           setOutcome({ kind: "ok", response: answer });
           setDurationMs(answer.durationMs);
+          if (answer.session !== undefined) setSqlSessionId(answer.session.sqlSessionId);
           if (answer.cursor?.hasMore === true) setPage({ executionId, hasMore: true, loading: false });
         } else {
           const position = answer.error.kind === "pg" ? positionInfo(text, answer.error.position) : undefined;
@@ -218,6 +222,7 @@ export function Repl({ api, sessionId, t }: ReplProps) {
             ...(position === undefined ? {} : { position }),
             ...("results" in answer && answer.results !== undefined ? { results: answer.results } : {}),
           });
+          if ("session" in answer && answer.session !== undefined) setSqlSessionId(answer.session.sqlSessionId);
           if (position !== undefined && textarea.current !== null) {
             // Put the caret where the server pointed. The server's position is a
             // character offset into the whole text, so it works on any line; the
@@ -319,6 +324,7 @@ export function Repl({ api, sessionId, t }: ReplProps) {
             : t("pg-console.replNoBinding")}
         </span>
       </header>
+      <SessionBar api={api} sessionId={sessionId} entryId={entryId} sessionHint={sqlSessionId} t={t} />
       <div className="pgc-repl-editor">
         <textarea
           ref={textarea}

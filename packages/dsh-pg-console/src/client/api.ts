@@ -44,6 +44,12 @@ import {
   type SchemaResponse,
   type SchemaScope,
   type SchemaUnchangedResponse,
+  type SessionConfigResponse,
+  type SessionConfigSaveResponse,
+  type SqlSessionCloseResponse,
+  type SqlSessionGetResponse,
+  type SqlSessionOpenRequest,
+  type SqlSessionOpenResponse,
 } from "../shared.ts";
 
 /** A protocol failure: the request never reached the contract. */
@@ -96,6 +102,11 @@ export interface PgConsoleApi {
   cell(request: CellRequest): Promise<CellResponse | DomainErrorResponse>;
   cancel(request: CancelRequest): Promise<CancelResponse>;
   release(request: ReleaseRequest): Promise<ReleaseResponse>;
+  openSqlSession(request: SqlSessionOpenRequest): Promise<SqlSessionOpenResponse | DomainErrorResponse>;
+  sqlSession(sqlSessionId: string): Promise<SqlSessionGetResponse | DomainErrorResponse>;
+  closeSqlSession(sqlSessionId: string): Promise<SqlSessionCloseResponse>;
+  sessionConfig(entryId: string): Promise<SessionConfigResponse | DomainErrorResponse>;
+  saveSessionConfig(entryId: string, gucs: Record<string, string>): Promise<SessionConfigSaveResponse | DomainErrorResponse>;
 }
 
 /** What a call needs from its environment. */
@@ -180,5 +191,13 @@ export function createPgConsoleApi(options: ApiOptions = {}): PgConsoleApi {
     cell: request => call<CellResponse | DomainErrorResponse>("cell", { method: "POST", body: request }),
     cancel: request => call<CancelResponse>("cancel", { method: "POST", body: request }),
     release: request => call<ReleaseResponse>("release", { method: "POST", body: request }),
+    openSqlSession: request => call<SqlSessionOpenResponse | DomainErrorResponse>("sql-session/open", { method: "POST", body: request }),
+    sqlSession: sqlSessionId =>
+      call<SqlSessionGetResponse | DomainErrorResponse>(`sql-session?sqlSessionId=${encodeURIComponent(sqlSessionId)}`),
+    closeSqlSession: sqlSessionId =>
+      call<SqlSessionCloseResponse>("sql-session/close", { method: "POST", body: { sqlSessionId } }),
+    sessionConfig: entryId => call<SessionConfigResponse | DomainErrorResponse>(`session-config?entryId=${encodeURIComponent(entryId)}`),
+    saveSessionConfig: (entryId, gucs) =>
+      call<SessionConfigSaveResponse | DomainErrorResponse>("session-config/save", { method: "POST", body: { entryId, gucs } }),
   };
 }
