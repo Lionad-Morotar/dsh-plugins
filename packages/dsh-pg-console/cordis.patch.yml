@@ -1,6 +1,6 @@
-# PostgreSQL console Loader row. The host half has no routes yet (the gateway
-# arrives with the registry slice), but the Loader mounts both halves by package
-# name, so this row keeps the pair resolvable from the first slice on.
+# PostgreSQL console Loader row. The Loader mounts both halves by package name
+# (host routes under /pg-console/api, the conversation.view tab in the client),
+# so this one row is the whole installation surface.
 - insert:
     - id: pg-console
       name: 'dsh-pg-console'
