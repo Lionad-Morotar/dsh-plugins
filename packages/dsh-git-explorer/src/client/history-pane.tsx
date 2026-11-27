@@ -26,6 +26,7 @@ import {
 } from "./commit-menu.ts";
 import { useRowHeight } from "./font-scale.ts";
 import { truncateRefName } from "./ref-label.ts";
+import { refTone } from "./ref-tone.ts";
 import { ScopePicker } from "./scope-picker.tsx";
 import type { GitCommitNode, GitRef } from "../host/types.ts";
 import { GraphSvg } from "./graph.tsx";
@@ -320,13 +321,15 @@ function CommitRow({
             // The row is one button, and a button's own title wins over a child's,
             // so the chip carries its full name in a hover label instead. The
             // same full name rides `data-ref-name`, which is what the row's
-            // contextmenu reads; `data-kind` is what the stylesheet colours by.
+            // contextmenu reads; `data-tone` is what the stylesheet colours by,
+            // while `data-kind` keeps the raw git fact the tone abstracts away.
             <span
               key={`${ref.kind}:${ref.name}`}
               className="gx-ref"
               data-kind={ref.kind}
               data-ref-kind={ref.kind}
               data-ref-name={ref.name}
+              data-tone={refTone(ref.kind, ref.name)}
             >
               <span className="gx-ref-name">{truncateRefName(ref.name)}</span>
               <span className="gx-ref-tip" role="tooltip">{ref.name}</span>
