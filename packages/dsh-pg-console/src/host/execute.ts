@@ -1120,8 +1120,10 @@ export function createExecutionService(options: {
 
       // The read-only guard runs before any connection is acquired: a refused
       // statement must never reach the database (ticket 11's narrow guard).
-      // Gateway-generated data reads are not the reader's text and are exempt.
-      if (lease.readOnly && request.source !== "data-read") {
+      // It scans every source, including `data-read`: the gateway cannot tell a
+      // generated read from a client that declared one, and skipping the scan
+      // there would hand a read-only entry an unscanned SQL face.
+      if (lease.readOnly) {
         const refused = readOnlyGuard(request.sql);
         if (refused !== undefined) {
           return { ok: false, body: gatewayError("read-only-guard", refused.message, { form: refused.form }) };

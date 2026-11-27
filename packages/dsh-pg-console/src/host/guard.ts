@@ -35,6 +35,23 @@ export interface ReadOnlyGuardHit {
  * @returns the same text with masked characters replaced by spaces.
  */
 export function maskSqlLiterals(sql: string): string {
+  return maskSql(sql, true);
+}
+
+/**
+ * The same mask, optionally leaving double-quoted identifiers intact.
+ *
+ * The read-only guard needs both views: masking identifiers protects the main
+ * patterns from a column literally named `SET TRANSACTION READ WRITE`, while
+ * keeping them visible is the only way to catch `SET "default_transaction_read_only"
+ * = off`, which is valid SQL and the same parameter. Single-quoted strings,
+ * comments and dollar bodies are masked in both views (they are data, never a
+ * statement).
+ * @param sql - the submitted text.
+ * @param maskIdentifiers - whether double-quoted regions are blanked too.
+ * @returns the masked text, same length as the input.
+ */
+function maskSql(sql: string, maskIdentifiers: boolean): string {
   const out = sql.split("");
   const blank = (start: number, end: number): void => {
     for (let index = start; index < end; index += 1) {
@@ -111,7 +128,7 @@ export function maskSqlLiterals(sql: string): string {
         }
         index += 1;
       }
-      blank(start, index);
+      if (maskIdentifiers) blank(start, index);
       continue;
     }
 
@@ -169,6 +186,26 @@ const GUARD_PATTERNS: readonly GuardPattern[] = [
 ];
 
 /**
+ * The same two GUC names, allowing the name itself to be double-quoted.
+ *
+ * `SET "default_transaction_read_only" = off` names the same parameter as the
+ * unquoted form; the main patterns run on text whose quoted identifiers are
+ * blanked, so this second view keeps them visible. Only the GUC-name position
+ * accepts quotes, which is why the other four shapes need no variant: their
+ * keywords are syntax, not identifiers.
+ */
+const QUOTED_GUC_PATTERNS: readonly GuardPattern[] = [
+  {
+    form: "default_transaction_read_only",
+    pattern: /\b(?:set|reset)\s+(?:(?:session|local)\s+)?(?:"default_transaction_read_only"|default_transaction_read_only(?!\w))/iu,
+  },
+  {
+    form: "transaction_read_only",
+    pattern: /\bset\s+(?:(?:session|local)\s+)?(?:"transaction_read_only"|transaction_read_only(?!\w))/iu,
+  },
+];
+
+/**
  * Refuse a statement that would turn a read-only entry writable.
  *
  * Runs before any connection is acquired, so a refused statement never reaches
@@ -180,14 +217,18 @@ const GUARD_PATTERNS: readonly GuardPattern[] = [
  */
 export function readOnlyGuard(sql: string): ReadOnlyGuardHit | undefined {
   const masked = maskSqlLiterals(sql);
+  const withIdentifiers = maskSql(sql, false);
+  const hit = (form: string): ReadOnlyGuardHit => ({
+    form,
+    message:
+      "this connection entry is read-only; the gateway refused a statement that tries to change the read-only mode " +
+      "(readOnly is an accident guard, not a security boundary). Remove the mode change, or register a writable entry.",
+  });
   for (const { form, pattern } of GUARD_PATTERNS) {
-    if (!pattern.test(masked)) continue;
-    return {
-      form,
-      message:
-        "this connection entry is read-only; the gateway refused a statement that tries to change the read-only mode " +
-        "(readOnly is an accident guard, not a security boundary). Remove the mode change, or register a writable entry.",
-    };
+    if (pattern.test(masked)) return hit(form);
+  }
+  for (const { form, pattern } of QUOTED_GUC_PATTERNS) {
+    if (pattern.test(withIdentifiers)) return hit(form);
   }
   return undefined;
 }

@@ -2,7 +2,7 @@
 
 日期：2026-11-27
 切片：S6（锚点 `/Users/lionad/.flow-workflow/devmap/run/261127/gel-ui-pg-port/slices/slice-s6.md`）
-状态：浏览器断言 15 条 `ALL PASS`；沙箱 11 条与既有 17 条合计 28 条全绿。
+状态：浏览器断言 16 条 `ALL PASS`（收尾审查修复后复跑）；沙箱 12 条与既有 17 条合计 29 条全绿。
 
 ## 环境
 
@@ -30,6 +30,7 @@
 | 13 | 控制台改读写模式被网关拒绝（`read-only-guard`） | PASS |
 | 14 | 拒绝后会话仍为 idle（语句没有到达数据库） | PASS |
 | 15 | 面板没有 `default_transaction_read_only` 输入框 | PASS |
+| 16 | 非法值被保存端点拒绝（`statement_timeout: not a number`，校验只读 `pg_settings`，未发 SET） | PASS |
 
 ## 截图
 
@@ -40,14 +41,16 @@
 | `03-session-bar-rows.png` | 会话条本体裁图，八行 GUC 与「控制台 SET 只影响当前连接」说明 |
 | `04-guard-refusal.png` | 「此条目只读」错误卡裁图：网关 `read-only-guard` 的完整信息 |
 | `04-guard-refusal-page.png` | 同一时刻的整页视角（REPL 输入、错误卡与会话条同框） |
+| `05-invalid-guc.png` | 在默认值输入框填 `soon` 后保存，会话条报 `statement_timeout: not a number` |
 
-## 沙箱断言（`test/sandbox/session-sandbox.test.ts`，11 条）
+## 沙箱断言（`test/sandbox/session-sandbox.test.ts`，12 条）
 
 - 两个 `search_path` 值 `"$user", public` 与 `public, drizzle` 保存后 `SHOW search_path` 逐字回读一致，`current_schemas(false)::text` 分别为 `{public}` 与 `{public,drizzle}`（列表未被当成单个 schema 名、多 schema 真生效）。
 - `role` 经 `SET ROLE` 应用、`current_user`/`SHOW role` 回读一致；清除默认后 `RESET ROLE` 回到登录角色。
 - 保存的 role 被 DROP 后，新会话应用失败即 degraded，执行答 `sql-session-degraded`；清除默认后恢复。
 - `statement_timeout` 默认 5s 生效；带 200ms 的 per-execution 执行超时后，`GET sql-session` 与钉住连接上的 `SHOW` 都仍是 5s（不污染会话 GUC）。
 - 控制台 `SET statement_timeout='2s'` 只改运行态，`session_config` 仍为空（只运行态，不持久化）。
+- 清除默认后，先前应用过的 `work_mem` 回到连接基线、`statement_timeout` 回到 30s（不会把已清掉的默认留在连接上）。
 - 关闭带默认的会话后重开，连接不残留 `SET ROLE` 或 `search_path`（连接池卫生）。
 - 只读条目：六形 + `RESET ALL` 全部被网关拒绝（`read-only-guard`），且一次都没有钉住会话；普通 `SET search_path` 仍可执行。
 - 事务态走 I → T → E → I（BEGIN、错句、ROLLBACK），`GET sql-session` 的 state 同步变化。
@@ -79,6 +82,15 @@ node zRefs/verify/verify-session.mjs \
 
 - **默认预算覆盖会话默认（R14）**：执行引擎原先在每次执行都 `SET LOCAL statement_timeout = 30s`/`lock_timeout = 5s`，即便请求没点名预算。结果读者保存的 `statement_timeout` 永远被 30s 盖住（沙箱首轮实测 `SHOW` 回 30s 而不是 5s）。修法按 R14：请求没点名就一条 SET 都不发；30s/5s 改为连接基线，在池取到连接时安装，会话默认在其上覆盖。
 - **连接池残留 GUC**：关闭的会话把 `SET ROLE` 与 `search_path` 留在连接上，下一次取用会继承。`RESET ALL` 不重置当前角色（角色没有 `pg_settings` 行），必须单独 `RESET ROLE`；现在每次取连接先 `RESET ROLE`、`RESET ALL` 再装基线，沙箱的泄漏用例守住这条。
+
+## 收尾审查后修复
+
+- 清除默认时不复位已移除的 GUC（代码审查 P1）：保存 `{work_mem}` 后再清空，活动会话仍带着 `work_mem`。现在按 `appliedGucs` 逐个复位未再出现的项，超时回连接基线、其余 `RESET`，reader 自己 SET 的值不动。
+- 并发首次打开可能钉两条连接（代码审查 P1）：`openFor` 与注册表 `ensure` 都加了 per-key 在途共享，默认只应用一次。
+- 只读守卫可被带引号的 GUC 名或伪造 `source:data-read` 绕过（需求对账 partial）：守卫增加「保留双引号标识符」的第二遍扫描，并对所有 source 生效（含 data-read）。
+- 事务态用例缺 COMMIT（需求对账 partial）：沙箱补 BEGIN → COMMIT → I，再 BEGIN → E → ROLLBACK → I。
+- 多会话应用失败只显示第一条（需求对账 partial）：会话条现在列出每个失败会话的 id、GUC 与原因。
+- 浏览器缺 invalid-guc 断言（需求对账 partial）：新增第 16 条，非法值经真实保存端点被拒，校验只读 `pg_settings`，ai86 未收到 SET。
 
 ## 未修但已登记
 

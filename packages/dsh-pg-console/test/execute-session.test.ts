@@ -34,6 +34,15 @@ describe("read-only guard in the engine", () => {
     expect(answer.ok).toBe(true);
     expect(h.trace.acquires).toBe(1);
   });
+
+  it("scans data-read as well, so a declared source cannot smuggle the mode change", async () => {
+    const h = harness({ extended: () => ({ rows: [[1]], fields: intFields }) }, { readOnly: true });
+    const answer = await h.service.execute(request({ sql: "SET default_transaction_read_only = off", source: "data-read" }));
+    expect(answer.ok).toBe(false);
+    if (answer.ok) return;
+    expect(answer.body.error).toMatchObject({ kind: "gateway", code: "read-only-guard" });
+    expect(h.trace.acquires).toBe(0);
+  });
 });
 
 describe("fail-closed sessions", () => {

@@ -232,6 +232,22 @@ describe.skipIf(!enabled)("sandbox session defaults", () => {
     expect((shown as { rows: unknown[][] }).rows[0]?.[0]).toBe("5s");
   });
 
+  it("stops applying a cleared default and returns the session to the connection baseline", async () => {
+    const stack = makeStack();
+    const opened = await stack.service.open({ entryId: ENTRY_ID, sessionId: "clear-1" });
+    if (!opened.ok) throw new Error("open refused");
+    const baselineWorkMem = cell(await run(stack, "SHOW work_mem", { session: "clear-1" }));
+
+    await stack.service.saveConfig(ENTRY_ID, { work_mem: "16MB", statement_timeout: "7s" });
+    expect(cell(await run(stack, "SHOW work_mem", { session: "clear-1" }))).toBe("16MB");
+    expect(cell(await run(stack, "SHOW statement_timeout", { session: "clear-1" }))).toBe("7s");
+
+    await stack.service.saveConfig(ENTRY_ID, {});
+    expect(cell(await run(stack, "SHOW work_mem", { session: "clear-1" }))).toBe(baselineWorkMem);
+    const status = await stack.service.get(opened.sqlSessionId);
+    expect(status.ok && status.gucs.statement_timeout).toBe("30s");
+  });
+
   it("keeps a console SET in the runtime and never writes it to the saved map", async () => {
     const stack = makeStack();
     const opened = await stack.service.open({ entryId: ENTRY_ID, sessionId: "runtime-1" });
@@ -299,7 +315,10 @@ describe.skipIf(!enabled)("sandbox session state", () => {
 
     expect((await run(stack, "BEGIN", { session: "tx-1" })).ok).toBe(true);
     expect(await stack.service.get(opened.sqlSessionId)).toMatchObject({ state: "in-transaction", transaction: { status: "T" } });
+    expect((await run(stack, "COMMIT", { session: "tx-1" })).ok).toBe(true);
+    expect(await stack.service.get(opened.sqlSessionId)).toMatchObject({ state: "idle", transaction: { status: "I" } });
 
+    expect((await run(stack, "BEGIN", { session: "tx-1" })).ok).toBe(true);
     const failed = await run(stack, "SELECT 1/0", { session: "tx-1" });
     expect(failed.ok).toBe(false);
     expect(await stack.service.get(opened.sqlSessionId)).toMatchObject({ state: "failed-transaction", transaction: { status: "E" } });

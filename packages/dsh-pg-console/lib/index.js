@@ -1442,6 +1442,9 @@ function createPoolRegistry(options = {}) {
 
 // src/host/guard.ts
 function maskSqlLiterals(sql) {
+  return maskSql(sql, true);
+}
+function maskSql(sql, maskIdentifiers) {
   const out = sql.split("");
   const blank = (start, end) => {
     for (let index2 = start; index2 < end; index2 += 1) {
@@ -1513,7 +1516,7 @@ function maskSqlLiterals(sql) {
         }
         index += 1;
       }
-      blank(start, index);
+      if (maskIdentifiers) blank(start, index);
       continue;
     }
     if (char === "$") {
@@ -1554,14 +1557,28 @@ var GUARD_PATTERNS = [
   },
   { form: "reset_all", pattern: /\breset\s+all\b/iu }
 ];
+var QUOTED_GUC_PATTERNS = [
+  {
+    form: "default_transaction_read_only",
+    pattern: /\b(?:set|reset)\s+(?:(?:session|local)\s+)?(?:"default_transaction_read_only"|default_transaction_read_only(?!\w))/iu
+  },
+  {
+    form: "transaction_read_only",
+    pattern: /\bset\s+(?:(?:session|local)\s+)?(?:"transaction_read_only"|transaction_read_only(?!\w))/iu
+  }
+];
 function readOnlyGuard(sql) {
   const masked = maskSqlLiterals(sql);
+  const withIdentifiers = maskSql(sql, false);
+  const hit = (form) => ({
+    form,
+    message: "this connection entry is read-only; the gateway refused a statement that tries to change the read-only mode (readOnly is an accident guard, not a security boundary). Remove the mode change, or register a writable entry."
+  });
   for (const { form, pattern } of GUARD_PATTERNS) {
-    if (!pattern.test(masked)) continue;
-    return {
-      form,
-      message: "this connection entry is read-only; the gateway refused a statement that tries to change the read-only mode (readOnly is an accident guard, not a security boundary). Remove the mode change, or register a writable entry."
-    };
+    if (pattern.test(masked)) return hit(form);
+  }
+  for (const { form, pattern } of QUOTED_GUC_PATTERNS) {
+    if (pattern.test(withIdentifiers)) return hit(form);
   }
   return void 0;
 }
@@ -2152,7 +2169,7 @@ function createExecutionService(options) {
     async execute(request) {
       const lease = await leaseFor(request.entryId);
       if ("ok" in lease) return { ok: false, body: lease };
-      if (lease.readOnly && request.source !== "data-read") {
+      if (lease.readOnly) {
         const refused = readOnlyGuard(request.sql);
         if (refused !== void 0) {
           return { ok: false, body: gatewayError("read-only-guard", refused.message, { form: refused.form }) };
@@ -3174,6 +3191,7 @@ function createSqlSessionRegistry(options) {
   const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_SESSION_IDLE_TTL_MS;
   const byKey = /* @__PURE__ */ new Map();
   const byId = /* @__PURE__ */ new Map();
+  const pendingEnsures = /* @__PURE__ */ new Map();
   const forget = (record) => {
     byKey.delete(sessionKey(record.entryId, record.dshSessionId));
     byId.delete(record.sqlSessionId);
@@ -3228,23 +3246,31 @@ function createSqlSessionRegistry(options) {
         }
         await closeRecord(existing);
       }
-      const client = await pools.acquire(lease);
-      const record = {
-        sqlSessionId: newId(),
-        entryId: lease.entryId,
-        dshSessionId,
-        client,
-        backendPid: typeof client.processID === "number" ? client.processID : void 0,
-        lastUsedAt: now(),
-        gatewayTransaction: false,
-        busy: false,
-        degraded: void 0,
-        appliedGucs: {}
-      };
-      byKey.set(key, record);
-      byId.set(record.sqlSessionId, record);
-      scheduleIdleClose(record);
-      return record;
+      const inFlight = pendingEnsures.get(key);
+      if (inFlight !== void 0) return inFlight;
+      const pending = (async () => {
+        const client = await pools.acquire(lease);
+        const record = {
+          sqlSessionId: newId(),
+          entryId: lease.entryId,
+          dshSessionId,
+          client,
+          backendPid: typeof client.processID === "number" ? client.processID : void 0,
+          lastUsedAt: now(),
+          gatewayTransaction: false,
+          busy: false,
+          degraded: void 0,
+          appliedGucs: {}
+        };
+        byKey.set(key, record);
+        byId.set(record.sqlSessionId, record);
+        scheduleIdleClose(record);
+        return record;
+      })().finally(() => {
+        pendingEnsures.delete(key);
+      });
+      pendingEnsures.set(key, pending);
+      return pending;
     },
     find(entryId, dshSessionId) {
       return byKey.get(sessionKey(entryId, dshSessionId));
@@ -3459,22 +3485,38 @@ function createSessionService(deps) {
     }
     return gucs;
   };
-  const resetRoleIfNeeded = async (record, defaults) => {
-    if (record.appliedGucs.role === void 0 || defaults.role !== void 0) return void 0;
-    try {
-      await record.client.query("RESET ROLE");
-      return void 0;
-    } catch (error) {
-      return {
-        name: "role",
-        ...sqlStateOf4(error) === void 0 ? {} : { sqlState: sqlStateOf4(error) },
-        message: messageOf2(error)
-      };
+  const baselineOf = (name2) => {
+    if (name2 === "statement_timeout") return String(DEFAULT_STATEMENT_TIMEOUT_MS);
+    if (name2 === "lock_timeout") return String(DEFAULT_LOCK_TIMEOUT_MS);
+    return void 0;
+  };
+  const resetRemoved = async (record, defaults) => {
+    for (const name2 of SESSION_GUC_WHITELIST) {
+      if (record.appliedGucs[name2] === void 0 || defaults[name2] !== void 0) continue;
+      try {
+        if (name2 === "role") {
+          await record.client.query("RESET ROLE");
+          continue;
+        }
+        const baseline = baselineOf(name2);
+        if (baseline === void 0) {
+          await record.client.query(`RESET ${name2}`);
+        } else {
+          await record.client.query({ text: "SELECT set_config($1, $2, false)", values: [name2, baseline] });
+        }
+      } catch (error) {
+        return {
+          name: name2,
+          ...sqlStateOf4(error) === void 0 ? {} : { sqlState: sqlStateOf4(error) },
+          message: messageOf2(error)
+        };
+      }
     }
+    return void 0;
   };
   const applyTo = async (record, defaults) => {
     const outcome = Object.keys(defaults).length === 0 ? { applied: {} } : await applySessionDefaults(record.client, defaults);
-    const failedGuc = outcome.failedGuc ?? await resetRoleIfNeeded(record, defaults);
+    const failedGuc = outcome.failedGuc ?? await resetRemoved(record, defaults);
     record.appliedGucs = outcome.applied;
     if (failedGuc === void 0) {
       record.degraded = void 0;
@@ -3483,13 +3525,23 @@ function createSessionService(deps) {
     record.degraded = { failedGuc };
     return { ok: false, failedGuc };
   };
-  const openFor = async (lease, dshSessionId) => {
+  const pendingOpens = /* @__PURE__ */ new Map();
+  const openFor = (lease, dshSessionId) => {
     const existing = sessions.find(lease.entryId, dshSessionId);
-    if (existing !== void 0) return existing;
-    const record = await sessions.ensure(lease, dshSessionId);
-    const entry = await registry.entryRecord(lease.entryId);
-    await applyTo(record, entry === void 0 ? {} : await defaultsFor(entry));
-    return record;
+    if (existing !== void 0) return Promise.resolve(existing);
+    const key = `${lease.entryId}\0${dshSessionId}`;
+    const inFlight = pendingOpens.get(key);
+    if (inFlight !== void 0) return inFlight;
+    const pending = (async () => {
+      const record = await sessions.ensure(lease, dshSessionId);
+      const entry = await registry.entryRecord(lease.entryId);
+      await applyTo(record, entry === void 0 ? {} : await defaultsFor(entry));
+      return record;
+    })().finally(() => {
+      pendingOpens.delete(key);
+    });
+    pendingOpens.set(key, pending);
+    return pending;
   };
   return {
     openFor,

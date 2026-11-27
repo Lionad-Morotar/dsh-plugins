@@ -118,6 +118,8 @@ export function createSqlSessionRegistry(options: {
   const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_SESSION_IDLE_TTL_MS;
   const byKey = new Map<string, SqlSessionRecord>();
   const byId = new Map<string, SqlSessionRecord>();
+  /** One connection attempt per (entry, DSH session); concurrent callers share it. */
+  const pendingEnsures = new Map<string, Promise<SqlSessionRecord>>();
 
   const forget = (record: SqlSessionRecord): void => {
     byKey.delete(sessionKey(record.entryId, record.dshSessionId));
@@ -189,23 +191,33 @@ export function createSqlSessionRegistry(options: {
         // may have moved past it without firing timers, so check here too.
         await closeRecord(existing);
       }
-      const client = await pools.acquire(lease);
-      const record: SqlSessionRecord = {
-        sqlSessionId: newId(),
-        entryId: lease.entryId,
-        dshSessionId,
-        client,
-        backendPid: typeof client.processID === "number" ? client.processID : undefined,
-        lastUsedAt: now(),
-        gatewayTransaction: false,
-        busy: false,
-        degraded: undefined,
-        appliedGucs: {},
-      };
-      byKey.set(key, record);
-      byId.set(record.sqlSessionId, record);
-      scheduleIdleClose(record);
-      return record;
+      // `pools.acquire` yields; a second caller arriving in that window must
+      // wait for the same attempt instead of pinning a second connection.
+      const inFlight = pendingEnsures.get(key);
+      if (inFlight !== undefined) return inFlight;
+      const pending = (async (): Promise<SqlSessionRecord> => {
+        const client = await pools.acquire(lease);
+        const record: SqlSessionRecord = {
+          sqlSessionId: newId(),
+          entryId: lease.entryId,
+          dshSessionId,
+          client,
+          backendPid: typeof client.processID === "number" ? client.processID : undefined,
+          lastUsedAt: now(),
+          gatewayTransaction: false,
+          busy: false,
+          degraded: undefined,
+          appliedGucs: {},
+        };
+        byKey.set(key, record);
+        byId.set(record.sqlSessionId, record);
+        scheduleIdleClose(record);
+        return record;
+      })().finally(() => {
+        pendingEnsures.delete(key);
+      });
+      pendingEnsures.set(key, pending);
+      return pending;
     },
 
     find(entryId, dshSessionId) {

@@ -126,7 +126,9 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
 - 会话默认是八个白名单 GUC（`search_path` / `role` / `statement_timeout` / `lock_timeout` /
   `idle_in_transaction_session_timeout` / `default_transaction_isolation` / `TimeZone` /
   `work_mem`），只由面板显式保存，落 `session_config` 表（键 entryId，稀疏 map，空 map 即删除）。
-  控制台里的 `SET` 只影响钉住连接运行态，永不自动保存。
+  控制台里的 `SET` 只影响钉住连接运行态，永不自动保存。保存替换整张 map：被清掉的项会从活动
+  会话上复位（超时回连接基线 30s/5s、其余 `RESET`），只复位网关自己应用过的值，读者自己
+  `SET` 的运行态不动。
 - 应用机制：普通七项走 `SELECT set_config($1, $2, false)`，值以参数直传，`search_path` 的逗号
   列表原样交给服务器（`"$user", public` 是两个条目，不是一个 schema 名）；`role` 没有
   `pg_settings` 行，单独 `SET ROLE <quote_ident>` / `RESET ROLE`。优先级
@@ -138,14 +140,17 @@ DeepSeek Harness 的 PostgreSQL 控制台：在会话里开一个「PG 控制台
   事务态、忙碌态与降级态合成 `idle|active|in-transaction|failed-transaction|degraded`，空闲时
   活读八个 GUC，忙碌时返回应用台账并标 `gucsStale`；`POST sql-session/close` 先经引擎收口该会话
   的游标，再 ROLLBACK 开放事务并还连接，幂等。会话空闲 10 分钟后由 unref 定时器关闭。
-- readOnly 窄守卫：在取连接之前扫描读者 SQL（先屏蔽字符串、引号标识符、注释与 `$tag$` 块），
-  拒绝六形与 `RESET ALL`（SET/RESET `default_transaction_read_only`、SET `transaction_read_only`、
+- readOnly 窄守卫：在取连接之前扫描每条执行 SQL（含 `source:data-read`，网关无法分辨生成读与
+  客户端声明的读），先屏蔽字符串、注释与 `$tag$` 块；引号标识符另跑一遍保留视图，使
+  `SET "default_transaction_read_only" = off` 这类等价写法也被拒。拒绝六形与 `RESET ALL`
+  （SET/RESET `default_transaction_read_only`、SET `transaction_read_only`、
   `SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE`、`SET TRANSACTION READ WRITE`、
-  `BEGIN/START TRANSACTION ... READ WRITE`、`RESET ALL`），答 `kind:gateway code:read-only-guard`。
-  这是事故护栏不是安全边界，动态 `EXECUTE` 等残余绕过面仍登记在案。
+  `BEGIN/START TRANSACTION ... READ WRITE`、`RESET ALL`），答
+  `kind:gateway code:read-only-guard`。这是事故护栏不是安全边界，动态 `EXECUTE` 等残余绕过面
+  仍登记在案。
 - 面板：REPL 编辑器上方的会话条只列白名单八项（没有可改 `default_transaction_read_only` 的行），
-  左列运行态、右列保存默认；清空输入即移除该项，整表清空回落到条目 `searchPath`。它随 REPL
-  懒分块加载，启动包只多出字典键。
+  左列运行态、右列保存默认；清空输入即移除该项，整表清空回落到条目 `searchPath`。保存时若有
+  多个会话应用失败，逐条列出会话 id、GUC 与原因。它随 REPL 懒分块加载，启动包只多出字典键。
 
 ## 查询编辑器（第五片）
 

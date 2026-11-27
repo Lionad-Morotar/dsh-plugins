@@ -15,9 +15,12 @@ describe("read-only guard", () => {
   const refused: readonly (readonly [string, string])[] = [
     ["SET default_transaction_read_only = off", "default_transaction_read_only"],
     ["set default_transaction_read_only=off", "default_transaction_read_only"],
+    ['SET "default_transaction_read_only" = off', "default_transaction_read_only"],
+    ['RESET "default_transaction_read_only"', "default_transaction_read_only"],
     ["RESET default_transaction_read_only", "default_transaction_read_only"],
     ["SET SESSION default_transaction_read_only TO off", "default_transaction_read_only"],
     ["SET transaction_read_only = off", "transaction_read_only"],
+    ['SET "transaction_read_only" = off', "transaction_read_only"],
     ["SET SESSION transaction_read_only TO on", "transaction_read_only"],
     ["SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE", "session_characteristics_read_write"],
     ["SET TRANSACTION READ WRITE", "set_transaction_read_write"],
@@ -47,6 +50,7 @@ describe("read-only guard", () => {
     "SELECT $$ SET default_transaction_read_only = off $$",
     "SELECT $tag$ BEGIN READ WRITE $tag$",
     "SELECT \"SET TRANSACTION READ WRITE\" FROM t",
+    "SELECT 'SET \"default_transaction_read_only\" = off' AS text",
     "SELECT $1",
   ];
 

@@ -13,7 +13,7 @@ import { SESSION_GUC_WHITELIST, type ConnectionTarget } from "../src/shared.ts";
 import type { PoolClientFace, PoolLease, PoolRegistry } from "../src/host/pool.ts";
 import type { RegistryService } from "../src/host/registry.ts";
 import { createSessionService } from "../src/host/session-service.ts";
-import { createSqlSessionRegistry, type SqlSessionRecord } from "../src/host/session.ts";
+import { createSqlSessionRegistry } from "../src/host/session.ts";
 import { createMemoryStore, type EntryRecord, type InstanceRecord, type RegistryStore } from "../src/host/storage.ts";
 
 const entry: EntryRecord = { id: "entry-1", instanceId: "inst-1", database: "appdb", readOnly: false, searchPath: "legacy_path" };
@@ -61,8 +61,10 @@ function makeClient(options: { readonly failRole?: Error; readonly pid?: number 
           values.role = config.slice("SET ROLE ".length).replace(/^"|"$/gu, "");
           return { command: "SET", rowCount: null, rows: [], fields: [] };
         }
-        if (config === "RESET ROLE") {
-          values.role = "none";
+        if (config.startsWith("RESET ")) {
+          const name = config.slice("RESET ".length);
+          if (name === "ROLE") values.role = "none";
+          else values[name] = name === "work_mem" ? "4MB" : name === "search_path" ? '"$user", public' : values[name] ?? "";
           return { command: "RESET", rowCount: null, rows: [], fields: [] };
         }
         if (config === "ROLLBACK") {
@@ -119,7 +121,7 @@ interface Harness {
   readonly closeOrder: string[];
 }
 
-function harness(options: { readonly failRole?: Error; readonly beforeClose?: (record: SqlSessionRecord) => Promise<void> } = {}): Harness {
+function harness(options: { readonly failRole?: Error; readonly acquireDelayMs?: number } = {}): Harness {
   const store = createMemoryStore();
   const clients: ReturnType<typeof makeClient>[] = [];
   const acquired: PoolLease[] = [];
@@ -127,6 +129,7 @@ function harness(options: { readonly failRole?: Error; readonly beforeClose?: (r
   const pools: PoolRegistry = {
     async acquire(lease) {
       acquired.push(lease);
+      if (options.acquireDelayMs !== undefined) await new Promise(resolve => setTimeout(resolve, options.acquireDelayMs));
       const next = makeClient(options.failRole === undefined ? {} : { failRole: options.failRole });
       clients.push(next);
       return next.client;
@@ -139,9 +142,8 @@ function harness(options: { readonly failRole?: Error; readonly beforeClose?: (r
   };
   const sessions = createSqlSessionRegistry({
     pools,
-    beforeClose: async record => {
+    beforeClose: async () => {
       closeOrder.push("cursors");
-      await options.beforeClose?.(record);
     },
   });
   const registry = {
@@ -197,6 +199,18 @@ describe("opening a SQL session", () => {
     expect(h.sessions.size()).toBe(1);
     const writesAfter = h.clients[0]?.sent.filter(query => query.sql === "SELECT set_config($1, $2, false)").length;
     expect(writesAfter).toBe(writesBefore);
+  });
+
+  it("shares one in-flight open between concurrent first calls", async () => {
+    const h = harness({ acquireDelayMs: 20 });
+    const [first, second] = await Promise.all([
+      h.service.open({ entryId: entry.id, sessionId: "chat-1" }),
+      h.service.open({ entryId: entry.id, sessionId: "chat-1" }),
+    ]);
+    expect(first.ok && second.ok).toBe(true);
+    if (!first.ok || !second.ok) return;
+    expect(second.sqlSessionId).toBe(first.sqlSessionId);
+    expect(h.clients).toHaveLength(1);
   });
 
   it("degrades a session whose role default cannot be applied", async () => {
@@ -272,6 +286,33 @@ describe("saving defaults", () => {
     expect(await h.store.loadSessionConfig(entry.id)).toBeUndefined();
     const status = await h.service.get(opened.sqlSessionId);
     expect(status.ok && status.gucs.search_path).toBe("legacy_path");
+  });
+
+  it("resets every applied default that the new map no longer names", async () => {
+    const h = harness();
+    const opened = await h.service.open({ entryId: entry.id, sessionId: "chat-1" });
+    if (!opened.ok) throw new Error("open refused");
+    await h.service.saveConfig(entry.id, { work_mem: "16MB", statement_timeout: "7s", search_path: "drizzle" });
+    expect(h.clients[0]?.values.work_mem).toBe("16MB");
+    expect(h.clients[0]?.values.statement_timeout).toBe("7s");
+
+    // Only statement_timeout remains; work_mem must stop applying and the
+    // cleared search_path falls back to the entry's own searchPath.
+    await h.service.saveConfig(entry.id, { statement_timeout: "7s" });
+    expect(h.clients[0]?.values.work_mem).toBe("4MB");
+    expect(h.clients[0]?.values.search_path).toBe("legacy_path");
+    expect(h.clients[0]?.sent.map(query => query.sql)).toContain("RESET work_mem");
+    const status = await h.service.get(opened.sqlSessionId);
+    expect(status.ok && status.gucs.work_mem).toBe("4MB");
+  });
+
+  it("returns a cleared timeout to the connection baseline rather than the server default", async () => {
+    const h = harness();
+    await h.service.open({ entryId: entry.id, sessionId: "chat-1" });
+    await h.service.saveConfig(entry.id, { statement_timeout: "7s" });
+    await h.service.saveConfig(entry.id, {});
+    const write = h.clients[0]?.sent.find(query => query.values?.[0] === "statement_timeout" && query.values?.[1] === "30000");
+    expect(write).toBeDefined();
   });
 
   it("resets a gateway-applied role when the map no longer names one", async () => {

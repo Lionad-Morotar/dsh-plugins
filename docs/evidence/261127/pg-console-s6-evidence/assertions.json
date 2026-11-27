@@ -59,7 +59,7 @@
     {
       "name": "backend pid is shown",
       "ok": true,
-      "detail": "261320"
+      "detail": "262036"
     },
     {
       "name": "console mode-change is refused by the read-only guard",
@@ -75,8 +75,13 @@
       "name": "panel has no default_transaction_read_only input",
       "ok": true,
       "detail": ""
+    },
+    {
+      "name": "an invalid value is refused by the save endpoint",
+      "ok": true,
+      "detail": "操作失败：statement_timeout: not a number (a unit suffix such as ms, s or MB is allowed)"
     }
   ],
   "consoleErrors": [],
-  "at": "2026-11-27T04:04:15.426Z"
+  "at": "2026-11-27T04:17:57.110Z"
 }

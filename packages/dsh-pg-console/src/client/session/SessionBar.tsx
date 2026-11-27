@@ -185,16 +185,15 @@ export function SessionBar({ api, sessionId, entryId, sessionHint, t }: SessionB
         setDraft(draftFromGucs(map));
         const failed = answer.applied.filter(entry => !entry.ok);
         const applied = answer.applied.length - failed.length;
-        const firstFailure = failed[0]?.failedGuc;
+        const details = failed
+          .map(entry => `${entry.sqlSessionId.slice(0, 8)} ${entry.failedGuc?.name ?? "?"} (${entry.failedGuc?.message ?? ""})`)
+          .join("; ");
         const text =
           answer.applied.length === 0
             ? t("pg-console.sessionSavedNoSessions")
             : failed.length === 0
               ? t("pg-console.sessionAppliedLine", { ok: applied, failed: 0 })
-              : t("pg-console.sessionApplyFailed", {
-                  name: firstFailure?.name ?? "?",
-                  message: firstFailure?.message ?? "",
-                });
+              : t("pg-console.sessionApplyFailedMany", { ok: applied, failed: failed.length, details });
         setNote({ kind: failed.length === 0 ? "ok" : "error", text });
         setTick(current => current + 1);
       } catch (error) {

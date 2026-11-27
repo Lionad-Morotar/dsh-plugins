@@ -32,7 +32,12 @@ import type {
   SqlSessionState,
   TransactionStatus,
 } from "../shared.ts";
-import { DEFAULT_SESSION_IDLE_TTL_MS } from "../shared.ts";
+import {
+  DEFAULT_LOCK_TIMEOUT_MS,
+  DEFAULT_SESSION_IDLE_TTL_MS,
+  DEFAULT_STATEMENT_TIMEOUT_MS,
+  SESSION_GUC_WHITELIST,
+} from "../shared.ts";
 import { applySessionDefaults, readEffectiveGucs, validateGucs } from "./guc.ts";
 import { PoolError, type PoolClientFace, type PoolLease, type PoolRegistry } from "./pool.ts";
 import type { RegistryService } from "./registry.ts";
@@ -120,32 +125,55 @@ export function createSessionService(deps: SessionServiceDeps): SessionService {
     return gucs;
   };
 
+  /** The connection baseline a cleared timeout default returns to. */
+  const baselineOf = (name: string): string | undefined => {
+    if (name === "statement_timeout") return String(DEFAULT_STATEMENT_TIMEOUT_MS);
+    if (name === "lock_timeout") return String(DEFAULT_LOCK_TIMEOUT_MS);
+    return undefined;
+  };
+
   /**
-   * Put a gateway-applied role back when the new default map has none.
+   * Undo the defaults this gateway applied but the new map no longer names.
    *
-   * Only a role this gateway set is reset: a reader's own `SET ROLE` in the
-   * console is runtime state the panel must not silently undo. `RESET ROLE`
-   * is the other half of ticket 09's "role 单独 SET ROLE/RESET ROLE".
+   * A save replaces the whole map, so a name that disappeared (the reader
+   * cleared that row) must stop affecting the live session; leaving it would
+   * make the panel say "cleared" while the connection still runs with it. Only
+   * names in `appliedGucs` are touched: a reader's own console `SET` is runtime
+   * state the panel must never silently undo. Timeouts return to the connection
+   * baseline rather than the server default, because the baseline is the host's
+   * guardrail (ticket 08); `role` gets its own statement since it is not a
+   * run-time parameter.
    */
-  const resetRoleIfNeeded = async (record: SqlSessionRecord, defaults: GucMap): Promise<FailedGucWire | undefined> => {
-    if (record.appliedGucs.role === undefined || defaults.role !== undefined) return undefined;
-    try {
-      await record.client.query("RESET ROLE");
-      return undefined;
-    } catch (error) {
-      return {
-        name: "role",
-        ...(sqlStateOf(error) === undefined ? {} : { sqlState: sqlStateOf(error) as string }),
-        message: messageOf(error),
-      };
+  const resetRemoved = async (record: SqlSessionRecord, defaults: GucMap): Promise<FailedGucWire | undefined> => {
+    for (const name of SESSION_GUC_WHITELIST) {
+      if (record.appliedGucs[name] === undefined || defaults[name] !== undefined) continue;
+      try {
+        if (name === "role") {
+          await record.client.query("RESET ROLE");
+          continue;
+        }
+        const baseline = baselineOf(name);
+        if (baseline === undefined) {
+          await record.client.query(`RESET ${name}`);
+        } else {
+          await record.client.query({ text: "SELECT set_config($1, $2, false)", values: [name, baseline] });
+        }
+      } catch (error) {
+        return {
+          name,
+          ...(sqlStateOf(error) === undefined ? {} : { sqlState: sqlStateOf(error) as string }),
+          message: messageOf(error),
+        };
+      }
     }
+    return undefined;
   };
 
   /** Apply defaults to one session and record the outcome on it. */
   const applyTo = async (record: SqlSessionRecord, defaults: GucMap): Promise<{ ok: boolean; failedGuc?: FailedGucWire }> => {
     const outcome =
       Object.keys(defaults).length === 0 ? { applied: {} as Readonly<Record<string, string>> } : await applySessionDefaults(record.client, defaults);
-    const failedGuc = outcome.failedGuc ?? (await resetRoleIfNeeded(record, defaults));
+    const failedGuc = outcome.failedGuc ?? (await resetRemoved(record, defaults));
     record.appliedGucs = outcome.applied;
     if (failedGuc === undefined) {
       record.degraded = undefined;
@@ -155,20 +183,38 @@ export function createSessionService(deps: SessionServiceDeps): SessionService {
     return { ok: false, failedGuc };
   };
 
+  /** One in-flight open per (entry, DSH session), so two first calls share it. */
+  const pendingOpens = new Map<string, Promise<SqlSessionRecord>>();
+
   /**
    * Reuse the pinned session or pin one and apply defaults.
    *
    * Only a new session takes defaults: re-applying them every time the panel
    * opens would silently undo a `SET` the reader ran in the console, and
    * ticket 09 keeps runtime state exactly that — runtime.
+   *
+   * The in-flight map matters because the REPL can execute while the panel's
+   * "open" button is pressed: both would find no session, both would wait for a
+   * pooled connection, and the entry would end up with two pinned connections
+   * and one of them invisible to the panel. Sharing the promise also means the
+   * defaults are applied exactly once.
    */
-  const openFor = async (lease: PoolLease, dshSessionId: string): Promise<SqlSessionRecord> => {
+  const openFor = (lease: PoolLease, dshSessionId: string): Promise<SqlSessionRecord> => {
     const existing = sessions.find(lease.entryId, dshSessionId);
-    if (existing !== undefined) return existing;
-    const record = await sessions.ensure(lease, dshSessionId);
-    const entry = await registry.entryRecord(lease.entryId);
-    await applyTo(record, entry === undefined ? {} : await defaultsFor(entry));
-    return record;
+    if (existing !== undefined) return Promise.resolve(existing);
+    const key = `${lease.entryId}\u0000${dshSessionId}`;
+    const inFlight = pendingOpens.get(key);
+    if (inFlight !== undefined) return inFlight;
+    const pending = (async (): Promise<SqlSessionRecord> => {
+      const record = await sessions.ensure(lease, dshSessionId);
+      const entry = await registry.entryRecord(lease.entryId);
+      await applyTo(record, entry === undefined ? {} : await defaultsFor(entry));
+      return record;
+    })().finally(() => {
+      pendingOpens.delete(key);
+    });
+    pendingOpens.set(key, pending);
+    return pending;
   };
 
   return {

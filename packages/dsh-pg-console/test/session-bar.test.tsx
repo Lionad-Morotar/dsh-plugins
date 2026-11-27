@@ -199,14 +199,26 @@ describe("saving defaults", () => {
   });
 
   it("clears the whole map and reports the per-session outcome", async () => {
-    const fake = state({ save: { ok: true, storage: "domain", applied: [{ sqlSessionId: "sql-1", ok: false, failedGuc: { name: "*", message: "session is busy" } }] } });
+    const fake = state({
+      save: {
+        ok: true,
+        storage: "domain",
+        applied: [
+          { sqlSessionId: "sql-1", ok: false, failedGuc: { name: "role", message: "permission denied" } },
+          { sqlSessionId: "sql-2", ok: false, failedGuc: { name: "work_mem", message: "invalid value" } },
+        ],
+      },
+    });
     await render(fake);
     act(() => button("session-clear").click());
     await flush();
     expect(fake.saved).toEqual([{}]);
     const note = container.querySelector("[data-pgc-session-note]");
     expect(note?.getAttribute("data-pgc-session-note")).toBe("error");
-    expect(note?.textContent).toContain("*");
+    // Every failed session is named, not only the first one.
+    expect(note?.textContent).toContain("2 个未应用");
+    expect(note?.textContent).toContain("role");
+    expect(note?.textContent).toContain("work_mem");
   });
 
   it("shows the gateway refusal when a save is rejected", async () => {
