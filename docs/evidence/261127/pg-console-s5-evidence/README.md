@@ -2,7 +2,7 @@
 
 日期：2026-11-27
 切片：S5（锚点 `/Users/lionad/.flow-workflow/devmap/run/261127/gel-ui-pg-port/slices/slice-s5.md`）
-状态：浏览器断言全部通过（`RESULT ALL PASS`，17 条）；ai86 真实语料与沙箱测试同批通过
+状态：浏览器断言全部通过（`RESULT ALL PASS`，17 条）；ai86 真实语料与沙箱测试同批通过。收尾审查修复后在最终构建 `b043adf8` 上复跑同一脚本，17 条仍全部通过，截图已按该构建刷新。
 
 ## 环境
 
