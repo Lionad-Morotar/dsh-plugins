@@ -116,6 +116,20 @@ describe("the committed build products", () => {
     expect(chunk).toContain('chunk: "client.repl.js"');
   });
 
+  it("ships the editor as its own lazy chunk with CodeMirror inside it", () => {
+    // The editor is the heaviest dependency in the package; putting it on the
+    // boot path would cost every reader who never opens the tab. The marker
+    // proves the panel stayed out of the boot bundle (its stylesheet does ride
+    // along, because every panel's styles are inlined there), and CodeMirror's
+    // own DOM class proves the chunk really bundled the library.
+    const entry = product("lib/client.js");
+    const chunk = product("lib/client.editor.js");
+    expect(entry).not.toContain("data-pgc-editor-cm");
+    expect(chunk).toContain("data-pgc-editor-cm");
+    expect(chunk).toContain("cm-editor");
+    expect(chunk).toContain('chunk: "client.editor.js"');
+  });
+
   it("exports a host half the Loader can mount", async () => {
     const module = (await import(pathToFileURL(join(packageRoot, "lib/index.js")).href)) as {
       name?: unknown;

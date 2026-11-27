@@ -191,6 +191,20 @@ export const ZH = {
   "pg-console.replSqlState": "SQLSTATE {state}",
   "pg-console.replLoading": "正在加载 REPL…",
   "pg-console.replChunkFailed": "REPL 分块没有加载成功",
+  "pg-console.tabEditor": "编辑器",
+  "pg-console.editorTitle": "查询编辑器",
+  "pg-console.editorHint": "补全来自目录内省；$1…$n 参数按位置发送，类型由服务器推断。",
+  "pg-console.editorPlaceholder": "SELECT * FROM …",
+  "pg-console.editorRun": "执行",
+  "pg-console.editorRunning": "执行中…",
+  "pg-console.editorEmpty": "还没有执行过语句。",
+  "pg-console.editorNoBinding": "当前会话没有绑定条目，先在总览里选一个。",
+  "pg-console.editorBinding": "{entryId}",
+  "pg-console.editorParams": "参数",
+  "pg-console.editorRefresh": "刷新补全",
+  "pg-console.editorRefreshing": "刷新中…",
+  "pg-console.editorLoading": "正在加载编辑器…",
+  "pg-console.editorChunkFailed": "编辑器分块没有加载成功",
 } as const;
 
 export const EN = {
@@ -369,6 +383,20 @@ export const EN = {
   "pg-console.replSqlState": "SQLSTATE {state}",
   "pg-console.replLoading": "Loading the REPL…",
   "pg-console.replChunkFailed": "The REPL chunk did not load",
+  "pg-console.tabEditor": "Editor",
+  "pg-console.editorTitle": "Query editor",
+  "pg-console.editorHint": "Completion comes from catalog introspection; $1…$n parameters are sent positionally and the server infers their types.",
+  "pg-console.editorPlaceholder": "SELECT * FROM …",
+  "pg-console.editorRun": "Run",
+  "pg-console.editorRunning": "Running…",
+  "pg-console.editorEmpty": "Nothing has been executed yet.",
+  "pg-console.editorNoBinding": "This session has no bound entry; pick one in the overview first.",
+  "pg-console.editorBinding": "{entryId}",
+  "pg-console.editorParams": "Parameters",
+  "pg-console.editorRefresh": "Refresh completion",
+  "pg-console.editorRefreshing": "Refreshing…",
+  "pg-console.editorLoading": "Loading the editor…",
+  "pg-console.editorChunkFailed": "The editor chunk did not load",
 } as const;
 
 /** Every key the panel may ask for. */

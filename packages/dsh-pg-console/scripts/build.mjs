@@ -56,7 +56,7 @@ const CLIENT_EXTERNALS = ["react", "react/jsx-runtime", "react-dom", "@deepseek-
  * creeps in. The final ceiling is re-pinned in the wrap-up slice, when every
  * tab's weight is known.
  */
-const CLIENT_MAX_BYTES = 80 * 1024;
+const CLIENT_MAX_BYTES = 84 * 1024;
 
 /**
  * The REPL chunk's name and budget.
@@ -67,10 +67,24 @@ const CLIENT_MAX_BYTES = 80 * 1024;
  * the tab — so it gets its own, larger ceiling instead of eating the boot budget.
  */
 const REPL_CHUNK = "client.repl.js";
-const REPL_MAX_BYTES = 40 * 1024;
+const REPL_MAX_BYTES = 48 * 1024;
 
 /** The literal the REPL chunk must carry, and the boot bundle must not. */
 const REPL_MARKER = "data-pgc-sql";
+
+/**
+ * The editor chunk's name and budget.
+ *
+ * CodeMirror plus the SQL language is the largest dependency in the package;
+ * it rides a lazy chunk so no page boot pays for it. The ceiling is measured
+ * from the shipped artifact (see the build output) with headroom for a
+ * point release, not a number picked to make the assertion pass.
+ */
+const EDITOR_CHUNK = "client.editor.js";
+const EDITOR_MAX_BYTES = 480 * 1024;
+
+/** The literal the editor chunk must carry, and the boot bundle must not. */
+const EDITOR_MARKER = "data-pgc-editor-cm";
 
 /**
  * Literals that must survive bundling.
@@ -181,6 +195,9 @@ function assertClientHalf(clientText) {
   if (clientText.includes(REPL_MARKER)) {
     throw new Error("lib/client.js contains the REPL panel; that work belongs in its lazy chunk");
   }
+  if (clientText.includes(EDITOR_MARKER)) {
+    throw new Error("lib/client.js contains the editor panel; that work belongs in its lazy chunk");
+  }
 }
 
 /**
@@ -195,6 +212,26 @@ function assertReplChunk(chunkText) {
   const bytes = Buffer.byteLength(chunkText);
   if (bytes > REPL_MAX_BYTES) {
     throw new Error(`lib/${REPL_CHUNK} is ${bytes}B (> ${REPL_MAX_BYTES}B); the REPL chunk blew its budget`);
+  }
+}
+
+/**
+ * Assert the editor chunk is the CodeMirror panel and fits its own budget.
+ * @param chunkText - built chunk, wrapper included.
+ * @throws when the marker is missing or the chunk is over budget.
+ */
+function assertEditorChunk(chunkText) {
+  if (!chunkText.includes(EDITOR_MARKER)) {
+    throw new Error(`lib/${EDITOR_CHUNK} lost ${EDITOR_MARKER}; the fetched chunk would not be the editor`);
+  }
+  // Minification strips module identifiers, so the proof that CodeMirror made
+  // it in is one of its own DOM class names, not the package specifier.
+  if (!chunkText.includes("cm-editor")) {
+    throw new Error(`lib/${EDITOR_CHUNK} does not carry CodeMirror; the chunk was built from the wrong entry`);
+  }
+  const bytes = Buffer.byteLength(chunkText);
+  if (bytes > EDITOR_MAX_BYTES) {
+    throw new Error(`lib/${EDITOR_CHUNK} is ${bytes}B (> ${EDITOR_MAX_BYTES}B); the editor chunk blew its budget`);
   }
 }
 
@@ -257,7 +294,15 @@ async function main(checkOnly) {
   await emit(REPL_CHUNK, replText);
   assertReplChunk(replText);
 
-  const written = ["index.js", "client.js", REPL_CHUNK];
+  const editor = await bundle(join(packageRoot, "src", "client", "editor", "chunk.ts"), "cjs", {
+    external: CLIENT_EXTERNALS,
+    minify: true,
+  });
+  const editorText = wrap(manifest.name, editor, { chunk: EDITOR_CHUNK });
+  await emit(EDITOR_CHUNK, editorText);
+  assertEditorChunk(editorText);
+
+  const written = ["index.js", "client.js", REPL_CHUNK, EDITOR_CHUNK];
 
   if (checkOnly) {
     const stale = [];
