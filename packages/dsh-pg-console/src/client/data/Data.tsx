@@ -22,10 +22,37 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { ColumnDescriptor, ExecuteResponse, GatewayErrorWire, PgErrorWire, Row, SchemaResponse, SchemaScope, SchemaTreeWire, WireEntry } from "../../shared.ts";
+import type {
+  ColumnDescriptor,
+  ExecuteResponse,
+  GatewayErrorWire,
+  PgErrorWire,
+  Row,
+  SchemaResponse,
+  SchemaScope,
+  SchemaTreeWire,
+  WireEntry,
+  WriteCatalogResponse,
+  WriteFailure,
+  WriteResponse,
+} from "../../shared.ts";
 import type { PgConsoleApi } from "../api.ts";
 import type { Translate } from "../copy.ts";
 import { executionIdOf } from "../repl/model.ts";
+import {
+  EMPTY_STAGING,
+  buildPlanView,
+  editableColumns,
+  formatForInput,
+  stagedCount,
+  withCellEdit,
+  withDraft,
+  withDraftValue,
+  withRowDeleted,
+  withoutDraft,
+  type Staging,
+  type WritePlanView,
+} from "./edit.ts";
 import {
   classifyCell,
   columnMeta,
@@ -116,8 +143,28 @@ export function Data({ api, sessionId, t }: DataProps) {
   const [pageError, setPageError] = useState<string>();
   const [drawer, setDrawer] = useState<DrawerState>();
   const [epoch, setEpoch] = useState(0);
+  /**
+   * Grid-only refresh counter.
+   *
+   * `epoch` re-reads the tree and therefore drops the selected table; after a
+   * write batch the reader must land back on the same table with fresh rows, so
+   * the write path bumps this one instead.
+   */
+  const [gridEpoch, setGridEpoch] = useState(0);
   /** Keeps a late table answer from writing into a table the reader left. */
   const sequence = useRef(0);
+  const [catalog, setCatalog] = useState<WriteCatalogResponse["catalog"]>();
+  const [catalogError, setCatalogError] = useState<string>();
+  const [editMode, setEditMode] = useState(false);
+  const [staging, setStaging] = useState<Staging>(EMPTY_STAGING);
+  const [draftForm, setDraftForm] = useState<string>();
+  const [draftValues, setDraftValues] = useState<Record<string, string>>({});
+  const [drawerEdit, setDrawerEdit] = useState<string>();
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [writeResult, setWriteResult] = useState<WriteResponse>();
+  const [writeError, setWriteError] = useState<WriteFailure>();
+  const draftSequence = useRef(0);
 
   useEffect(() => {
     let live = true;
@@ -163,6 +210,40 @@ export function Data({ api, sessionId, t }: DataProps) {
       live = false;
     };
   }, [api, entryId, epoch, scope]);
+
+  // The write catalog is what decides whether the grid may offer editing at all
+  // (row identity, generated columns, foreign keys). Leaving the table drops
+  // the staging with it: those edits describe rows the reader can no longer see.
+  useEffect(() => {
+    setCatalog(undefined);
+    setCatalogError(undefined);
+    setEditMode(false);
+    setStaging(EMPTY_STAGING);
+    setDraftForm(undefined);
+    setDraftValues({});
+    setDrawerEdit(undefined);
+    setReviewOpen(false);
+    setWriteResult(undefined);
+    setWriteError(undefined);
+    if (entryId === undefined || selected === undefined) return;
+    let live = true;
+    api
+      .writeCatalog({ entryId, schema: selected.schema, table: selected.name })
+      .then(answer => {
+        if (!live) return;
+        if (answer.ok === false) {
+          setCatalogError(answer.error.message);
+          return;
+        }
+        setCatalog(answer.catalog);
+      })
+      .catch(error => {
+        if (live) setCatalogError(messageOf(error));
+      });
+    return () => {
+      live = false;
+    };
+  }, [api, entryId, selected]);
 
   useEffect(() => {
     if (entryId === undefined || selected === undefined) return;
@@ -224,7 +305,7 @@ export function Data({ api, sessionId, t }: DataProps) {
       // already gone rejects instead of answering; nothing is left to clean.
       void api.release({ executionId }).catch(() => undefined);
     };
-  }, [api, entryId, selected, sessionId, tree, epoch]);
+  }, [api, entryId, selected, sessionId, tree, epoch, gridEpoch]);
 
   const loadMore = useCallback(async () => {
     if (grid === undefined || !grid.hasMore || pageLoading) return;
@@ -266,7 +347,9 @@ export function Data({ api, sessionId, t }: DataProps) {
       if (grid === undefined) return;
       const meta = grid.metas[column];
       if (meta === undefined) return;
-      setDrawer({ row, column, value: grid.rows[row]?.[column], meta });
+      const value = grid.rows[row]?.[column];
+      setDrawer({ row, column, value, meta });
+      setDrawerEdit(formatForInput(value));
     },
     [grid],
   );
@@ -295,6 +378,76 @@ export function Data({ api, sessionId, t }: DataProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [drawer]);
 
+  const readOnlyEntry = entries.find(entry => entry.id === entryId)?.readOnly === true;
+  const mayEdit = readOnlyEntry === false && catalog?.writable === true;
+
+  const plan = useMemo<WritePlanView>(() => {
+    if (catalog === undefined || catalog.writable !== true || catalog.key === null || grid === undefined || selected === undefined) {
+      return { intents: [], previews: [], blocked: false };
+    }
+    return buildPlanView({
+      schema: selected.schema,
+      table: selected.name,
+      catalog: { key: catalog.key, columns: catalog.columns, foreignKeys: catalog.foreignKeys },
+      descriptors: grid.columns,
+      rows: grid.rows,
+      staging,
+    });
+  }, [catalog, grid, selected, staging]);
+
+  /** Reload the page's rows and drop staging: the staged originals are stale. */
+  const reload = useCallback(() => {
+    setStaging(EMPTY_STAGING);
+    setReviewOpen(false);
+    setWriteError(undefined);
+    setWriteResult(undefined);
+    setDrawer(undefined);
+    setDrawerEdit(undefined);
+    setGridEpoch(value => value + 1);
+    setEpoch(value => value + 1);
+  }, []);
+
+  const submitStaged = useCallback(async () => {
+    if (entryId === undefined || plan.intents.length === 0 || plan.blocked || submitting) return;
+    setSubmitting(true);
+    setWriteError(undefined);
+    setWriteResult(undefined);
+    try {
+      const answer = await api.write({
+        entryId,
+        sessionId: sessionId === undefined || sessionId === "" ? "pg-console-data" : sessionId,
+        executionId: executionIdOf(),
+        intents: plan.intents,
+      });
+      if (answer.ok) {
+        setWriteResult(answer);
+        setStaging(EMPTY_STAGING);
+        setReviewOpen(false);
+        setGridEpoch(value => value + 1);
+      } else {
+        setWriteError(answer);
+      }
+    } catch (error) {
+      setWriteError({
+        ok: false,
+        error: { kind: "gateway", code: "connect-failed", message: messageOf(error) },
+        repository: "unchanged",
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  }, [api, entryId, plan, sessionId, submitting]);
+
+  const saveCellEdit = useCallback(
+    (cell: string | null) => {
+      if (drawer === undefined) return;
+      setStaging(current => withCellEdit(current, drawer.row, drawer.meta.name, cell));
+      setDrawer(undefined);
+      setDrawerEdit(undefined);
+    },
+    [drawer],
+  );
+
   const tables = useMemo(() => {
     if (tree === undefined) return [];
     const needle = filter.trim().toLowerCase();
@@ -313,6 +466,9 @@ export function Data({ api, sessionId, t }: DataProps) {
   const drawerRetained = grid !== undefined && drawer !== undefined && drawer.row < grid.retainedRows;
   const drawerViewer = drawer === undefined ? undefined : viewerFor(classifyCell(drawer.full ?? drawer.value, drawer.meta));
   const drawerValue = drawer === undefined ? undefined : drawer.full !== undefined ? drawer.full : drawer.value;
+  const drawerColumn = catalog?.columns.find(column => column.name === drawer?.meta.name);
+  const drawerEditable =
+    mayEdit && editMode && drawerColumn !== undefined && drawerColumn.generated === "" && drawerColumn.identity !== "a";
 
   if (entries.length === 0) {
     return (
@@ -415,17 +571,111 @@ export function Data({ api, sessionId, t }: DataProps) {
             <p className="pgc-panel-body">{t("pg-console.dataHint")}</p>
           </div>
           {selected === undefined ? null : (
-            <button type="button" className="pgc-button" data-pgc-action="data-reload" onClick={() => setEpoch(value => value + 1)}>
+            <button type="button" className="pgc-button" data-pgc-action="data-reload" onClick={reload}>
               {t("pg-console.dataReload")}
             </button>
           )}
+          {mayEdit ? (
+            <button
+              type="button"
+              className="pgc-button"
+              data-pgc-action="data-edit-toggle"
+              aria-pressed={editMode}
+              onClick={() => {
+                setEditMode(value => !value);
+                setDrawer(undefined);
+                setDrawerEdit(undefined);
+              }}
+            >
+              {editMode ? t("pg-console.dataEditExit") : t("pg-console.dataEditEnter")}
+            </button>
+          ) : null}
           {grid === undefined ? null : (
             <span className="pgc-data-readout" data-pgc-grid-readout="">
               <span data-pgc-loaded-rows={String(grid.rows.length)}>{t("pg-console.dataRowsCount", { rows: grid.rows.length })}</span>
               <span data-pgc-loaded-columns={String(grid.columns.length)}>{t("pg-console.dataColumnsCount", { columns: grid.columns.length })}</span>
             </span>
           )}
+          {readOnlyEntry ? (
+            <span className="pgc-data-readout" data-pgc-readonly-note="">
+              {t("pg-console.dataReadOnlyNote")}
+            </span>
+          ) : null}
+          {!readOnlyEntry && catalog !== undefined && catalog.writable !== true ? (
+            <span className="pgc-data-readout" data-pgc-catalog-reason={catalog.reason ?? ""}>
+              {catalog.reason === "no-row-identity" ? t("pg-console.dataNoRowIdentity") : t("pg-console.dataRelkindNotWritable")}
+            </span>
+          ) : null}
+          {catalogError === undefined ? null : (
+            <span className="pgc-diagnostic" data-pgc-catalog-error="">
+              {t("pg-console.dataCatalogError", { message: catalogError })}
+            </span>
+          )}
         </header>
+
+        {mayEdit && editMode ? (
+          <div className="pgc-data-editbar" data-pgc-editbar="">
+            <button
+              type="button"
+              className="pgc-button"
+              data-pgc-action="data-add-row"
+              onClick={() => {
+                draftSequence.current += 1;
+                setDraftForm(`draft-${String(draftSequence.current)}`);
+                setDraftValues({});
+              }}
+            >
+              {t("pg-console.dataAddRow")}
+            </button>
+            <span className="pgc-data-readout" data-pgc-staged-count={String(stagedCount(staging))}>
+              {t("pg-console.dataStagedCount", { count: stagedCount(staging) })}
+            </span>
+            <button
+              type="button"
+              className="pgc-button"
+              data-pgc-action="data-review"
+              disabled={stagedCount(staging) === 0}
+              onClick={() => setReviewOpen(value => !value)}
+            >
+              {t("pg-console.dataReview")}
+            </button>
+            <button
+              type="button"
+              className="pgc-button"
+              data-pgc-action="data-discard"
+              disabled={stagedCount(staging) === 0}
+              onClick={() => {
+                setStaging(EMPTY_STAGING);
+                setReviewOpen(false);
+              }}
+            >
+              {t("pg-console.dataDiscard")}
+            </button>
+          </div>
+        ) : null}
+
+        {writeResult === undefined ? null : (
+          <p className="pgc-write-ok" data-pgc-write-result="" role="status">
+            {t("pg-console.dataWriteOk", {
+              statements: writeResult.results.length,
+              rows: writeResult.results.reduce((total, result) => total + (result.rowCount ?? 0), 0),
+            })}
+          </p>
+        )}
+        {writeError === undefined ? null : (
+          <div className="pgc-write-error" data-pgc-write-error={failureCode(writeError.error)} role="alert">
+            <span>{failureText(writeError.error, t)}</span>
+            {writeError.failedIndex === undefined ? null : (
+              <span data-pgc-write-failed={String(writeError.failedIndex)}>
+                {t("pg-console.dataWriteFailedIndex", { index: writeError.failedIndex })}
+              </span>
+            )}
+            {writeError.repository === "unknown" ? <span>{t("pg-console.dataWriteUnknown")}</span> : null}
+            <button type="button" className="pgc-button" data-pgc-action="data-reload" onClick={reload}>
+              {t("pg-console.dataReload")}
+            </button>
+          </div>
+        )}
 
         {selected === undefined ? (
           <p className="pgc-empty" data-pgc-data-pick="">
@@ -445,6 +695,7 @@ export function Data({ api, sessionId, t }: DataProps) {
               <table className="pgc-data-grid" data-pgc-grid-table={`${selected.schema}.${selected.name}`}>
                 <thead>
                   <tr>
+                    {mayEdit && editMode ? <th className="pgc-data-actions-col" data-pgc-actions-col="" aria-label={t("pg-console.dataRowActions")} /> : null}
                     {grid.columns.map((column, index) => (
                       <th key={`${String(index)}-${column.name}`} data-pgc-col={String(index)} data-pgc-col-name={column.name}>
                         <span className="pgc-data-col-name">{column.name}</span>
@@ -456,35 +707,64 @@ export function Data({ api, sessionId, t }: DataProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {grid.rows.map((row, rowIndex) => (
-                    <tr key={String(rowIndex)} data-pgc-row={String(rowIndex)}>
-                      {grid.columns.map((column, columnIndex) => {
-                        const meta = grid.metas[columnIndex] ?? { name: column.name, typeName: column.typeName };
-                        const raw = row[columnIndex];
-                        const summary = summarizeCell(raw, meta);
-                        const SummaryView = viewerFor(summary.viewer).Summary;
-                        return (
-                          <td
-                            key={`${String(rowIndex)}:${String(columnIndex)}`}
-                            data-pgc-cell={`${String(rowIndex)}:${String(columnIndex)}`}
-                            data-pgc-cell-viewer={summary.viewer}
-                            className="pgc-data-cell"
-                          >
-                            <button type="button" className="pgc-cell-button" title={summary.text} onClick={() => openCell(rowIndex, columnIndex)}>
-                              <span className="pgc-cell-main">
-                                {isTruncationEnvelope(raw) ? <span className="pgc-cell-text">{summary.text}</span> : <SummaryView value={raw} column={meta} t={t} />}
-                              </span>
-                              {summary.badge === undefined ? null : (
-                                <span className="pgc-cell-badge" data-pgc-cell-badge="">
-                                  {summary.badge}
-                                </span>
-                              )}
+                  {grid.rows.map((row, rowIndex) => {
+                    const rowDeleted = staging.deleted.includes(rowIndex);
+                    return (
+                      <tr key={String(rowIndex)} data-pgc-row={String(rowIndex)} data-pgc-row-deleted={rowDeleted ? "" : undefined}>
+                        {mayEdit && editMode ? (
+                          <td className="pgc-data-actions-cell">
+                            <button
+                              type="button"
+                              className="pgc-button pgc-button-small"
+                              data-pgc-row-delete={String(rowIndex)}
+                              aria-pressed={rowDeleted}
+                              onClick={() => setStaging(current => withRowDeleted(current, rowIndex))}
+                            >
+                              {rowDeleted ? t("pg-console.dataRowUndelete") : t("pg-console.dataRowDelete")}
                             </button>
                           </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
+                        ) : null}
+                        {grid.columns.map((column, columnIndex) => {
+                          const meta = grid.metas[columnIndex] ?? { name: column.name, typeName: column.typeName };
+                          const raw = row[columnIndex];
+                          const summary = summarizeCell(raw, meta);
+                          const SummaryView = viewerFor(summary.viewer).Summary;
+                          const stagedCell = staging.edits[rowIndex]?.[column.name];
+                          const staged = stagedCell !== undefined;
+                          return (
+                            <td
+                              key={`${String(rowIndex)}:${String(columnIndex)}`}
+                              data-pgc-cell={`${String(rowIndex)}:${String(columnIndex)}`}
+                              data-pgc-cell-viewer={summary.viewer}
+                              data-pgc-cell-staged={staged ? "" : undefined}
+                              className="pgc-data-cell"
+                            >
+                              <button type="button" className="pgc-cell-button" title={summary.text} onClick={() => openCell(rowIndex, columnIndex)}>
+                                <span className="pgc-cell-main">
+                                  {staged ? (
+                                    <span className="pgc-cell-text pgc-cell-staged-text">{stagedCell === null ? "NULL" : stagedCell}</span>
+                                  ) : isTruncationEnvelope(raw) ? (
+                                    <span className="pgc-cell-text">{summary.text}</span>
+                                  ) : (
+                                    <SummaryView value={raw} column={meta} t={t} />
+                                  )}
+                                </span>
+                                {staged ? (
+                                  <span className="pgc-cell-badge" data-pgc-cell-badge="">
+                                    {t("pg-console.dataStagedBadge")}
+                                  </span>
+                                ) : summary.badge === undefined ? null : (
+                                  <span className="pgc-cell-badge" data-pgc-cell-badge="">
+                                    {summary.badge}
+                                  </span>
+                                )}
+                              </button>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
               {grid.rows.length === 0 ? (
@@ -510,6 +790,96 @@ export function Data({ api, sessionId, t }: DataProps) {
                 </span>
               )}
             </div>
+
+            {mayEdit && editMode && staging.drafts.length > 0 ? (
+              <div className="pgc-draft-list" data-pgc-drafts="">
+                {staging.drafts.map(draft => (
+                  <div key={draft.id} className="pgc-draft-row" data-pgc-draft={draft.id}>
+                    <span className="pgc-draft-id">{draft.id}</span>
+                    <span className="pgc-draft-values">
+                      {Object.entries(draft.values)
+                        .filter(([, value]) => value !== "")
+                        .map(([name, value]) => `${name}=${value}`)
+                        .join(", ") || t("pg-console.dataDraftEmpty")}
+                    </span>
+                    <button
+                      type="button"
+                      className="pgc-button pgc-button-small"
+                      data-pgc-action="data-draft-remove"
+                      onClick={() => setStaging(current => withoutDraft(current, draft.id))}
+                    >
+                      {t("pg-console.dataDraftRemove")}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {reviewOpen ? (
+              <aside className="pgc-review" data-pgc-review="" aria-label={t("pg-console.dataReviewTitle")}>
+                <header className="pgc-review-head">
+                  <span className="pgc-kicker">{t("pg-console.dataReviewTitle")}</span>
+                  <span className="pgc-data-readout" data-pgc-review-count={String(plan.previews.length)}>
+                    {t("pg-console.dataReviewCount", { count: plan.previews.length })}
+                  </span>
+                  <button type="button" className="pgc-button" data-pgc-action="data-review-close" onClick={() => setReviewOpen(false)}>
+                    {t("pg-console.dataReviewClose")}
+                  </button>
+                </header>
+                <ol className="pgc-review-list">
+                  {plan.previews.map(preview => (
+                    <li
+                      key={String(preview.intentIndex)}
+                      className="pgc-review-item"
+                      data-pgc-intent={preview.op}
+                      data-pgc-intent-index={String(preview.intentIndex ?? "")}
+                      data-pgc-intent-blocked={preview.problems.length > 0 ? "" : undefined}
+                      data-pgc-intent-failed={writeError?.failedIndex === preview.intentIndex ? "" : undefined}
+                    >
+                      <span className="pgc-review-label" data-pgc-intent-label="">
+                        {preview.label}
+                      </span>
+                      {preview.statement === undefined ? null : (
+                        <code className="pgc-review-sql" data-pgc-intent-sql="">
+                          {preview.statement}
+                        </code>
+                      )}
+                      {preview.missingFields.length === 0 ? null : (
+                        <span className="pgc-diagnostic" data-pgc-missing-fields={preview.missingFields.join(",")}>
+                          {t("pg-console.dataMissingFields", { fields: preview.missingFields.join(", ") })}
+                        </span>
+                      )}
+                      {preview.invalidFields.length === 0 ? null : (
+                        <span className="pgc-diagnostic" data-pgc-invalid-fields={preview.invalidFields.join(",")}>
+                          {t("pg-console.dataInvalidFields", { fields: preview.invalidFields.join(", ") })}
+                        </span>
+                      )}
+                      {preview.problems.map(problem => (
+                        <span key={problem} className="pgc-diagnostic" data-pgc-problem="">
+                          {problem}
+                        </span>
+                      ))}
+                    </li>
+                  ))}
+                </ol>
+                <footer className="pgc-review-foot">
+                  <button
+                    type="button"
+                    className="pgc-button pgc-button-primary"
+                    data-pgc-action="data-submit"
+                    disabled={plan.blocked || submitting || plan.intents.length === 0}
+                    onClick={() => void submitStaged()}
+                  >
+                    {submitting ? t("pg-console.dataSubmitting") : t("pg-console.dataSubmit")}
+                  </button>
+                  {plan.blocked ? (
+                    <span className="pgc-diagnostic" data-pgc-submit-blocked="">
+                      {t("pg-console.dataSubmitBlocked", { count: plan.previews.filter(preview => preview.problems.length > 0).length })}
+                    </span>
+                  ) : null}
+                </footer>
+              </aside>
+            ) : null}
           </>
         )}
       </section>
@@ -530,6 +900,31 @@ export function Data({ api, sessionId, t }: DataProps) {
               {t("pg-console.dataDrawerClose")}
             </button>
           </header>
+          {drawerEditable ? (
+            <div className="pgc-drawer-edit" data-pgc-drawer-edit="">
+              <label className="pgc-data-field">
+                <span>{t("pg-console.dataCellEditLabel", { type: drawerColumn?.type ?? drawer.meta.typeName })}</span>
+                <textarea
+                  className="pgc-drawer-input"
+                  data-pgc-cell-input=""
+                  rows={4}
+                  value={drawerEdit ?? ""}
+                  onChange={event => setDrawerEdit(event.target.value)}
+                />
+              </label>
+              <div className="pgc-drawer-edit-actions">
+                <button type="button" className="pgc-button" data-pgc-action="data-cell-save" onClick={() => saveCellEdit(drawerEdit ?? "")}>
+                  {t("pg-console.dataCellSave")}
+                </button>
+                {drawerColumn?.notNull === true ? null : (
+                  <button type="button" className="pgc-button" data-pgc-action="data-cell-null" onClick={() => saveCellEdit(null)}>
+                    {t("pg-console.dataCellNull")}
+                  </button>
+                )}
+              </div>
+              <p className="pgc-panel-body">{t("pg-console.dataCellEditHint")}</p>
+            </div>
+          ) : null}
           {isTruncationEnvelope(drawer.value) && drawer.full === undefined ? (
             <div className="pgc-drawer-truncated" data-pgc-drawer-truncated="">
               <p className="pgc-diagnostic">
@@ -558,6 +953,68 @@ export function Data({ api, sessionId, t }: DataProps) {
               <drawerViewer.Detail value={drawerValue} column={drawer.meta} t={t} />
             </div>
           )}
+        </aside>
+      )}
+
+      {draftForm === undefined ? null : (
+        <aside className="pgc-drawer" data-pgc-draft-form="" role="dialog" aria-label={t("pg-console.dataDraftTitle")}>
+          <header className="pgc-drawer-head">
+            <div>
+              <span className="pgc-kicker">{t("pg-console.dataDraftTitle")}</span>
+              <h4 className="pgc-drawer-title">{draftForm}</h4>
+            </div>
+            <button
+              type="button"
+              className="pgc-button"
+              data-pgc-action="data-draft-cancel"
+              onClick={() => {
+                setDraftForm(undefined);
+                setDraftValues({});
+              }}
+            >
+              {t("pg-console.dataDraftCancel")}
+            </button>
+          </header>
+          <div className="pgc-draft-fields">
+            {editableColumns(catalog?.columns ?? []).map(column => (
+              <label key={column.name} className="pgc-data-field">
+                <span>
+                  {column.name}
+                  <em className="pgc-draft-type" data-pgc-draft-type={column.type}>
+                    {column.type}
+                    {column.notNull && column.default === null ? ` · ${t("pg-console.dataRequired")}` : ""}
+                  </em>
+                </span>
+                <input
+                  className="pgc-drawer-input"
+                  data-pgc-draft-field={column.name}
+                  value={draftValues[column.name] ?? ""}
+                  onChange={event => setDraftValues(current => ({ ...current, [column.name]: event.target.value }))}
+                />
+              </label>
+            ))}
+          </div>
+          <div className="pgc-drawer-edit-actions">
+            <button
+              type="button"
+              className="pgc-button pgc-button-primary"
+              data-pgc-action="data-draft-save"
+              onClick={() => {
+                const id = draftForm;
+                setStaging(current => {
+                  let next = withDraft(current, id);
+                  for (const [name, text] of Object.entries(draftValues)) {
+                    if (text !== "") next = withDraftValue(next, id, name, text);
+                  }
+                  return next;
+                });
+                setDraftForm(undefined);
+                setDraftValues({});
+              }}
+            >
+              {t("pg-console.dataDraftSave")}
+            </button>
+          </div>
         </aside>
       )}
     </section>

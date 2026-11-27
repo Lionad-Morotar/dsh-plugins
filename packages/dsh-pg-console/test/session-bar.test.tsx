@@ -72,6 +72,8 @@ function fakeApi(state: FakeState): PgConsoleApi {
     },
     perfStats: unused,
     explain: unused,
+    writeCatalog: unused,
+    write: unused,
     openSqlSession: async request => {
       state.opened.push(request);
       return state.open;

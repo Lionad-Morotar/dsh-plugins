@@ -167,6 +167,8 @@ function createFakeApi(initial: RegistryResponse): FakeApi {
     saveSessionConfig: async () => ({ ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } }),
     perfStats: async () => ({ ok: true, rows: [], total: 0 }),
     explain: async () => ({ ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } }),
+    writeCatalog: async () => ({ ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } }),
+    write: async () => ({ ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" }, repository: "unchanged" }),
   };
   fake.api = api;
   return fake;

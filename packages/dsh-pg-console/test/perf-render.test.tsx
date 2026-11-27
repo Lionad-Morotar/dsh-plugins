@@ -155,6 +155,8 @@ function fakeApi(state: FakeState): PgConsoleApi {
       state.explainCalls.push(request);
       return state.explainAnswer;
     },
+    writeCatalog: unused,
+    write: unused,
   };
 }
 

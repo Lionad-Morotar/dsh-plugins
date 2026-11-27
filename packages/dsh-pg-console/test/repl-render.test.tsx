@@ -87,6 +87,8 @@ function fakeApi(state: FakeState): PgConsoleApi {
     saveSessionConfig: unused,
     perfStats: unused,
     explain: unused,
+    writeCatalog: unused,
+    write: unused,
   };
 }
 

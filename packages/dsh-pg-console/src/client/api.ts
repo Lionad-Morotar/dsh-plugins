@@ -56,6 +56,10 @@ import {
   type SqlSessionGetResponse,
   type SqlSessionOpenRequest,
   type SqlSessionOpenResponse,
+  type WriteCatalogResponse,
+  type WriteFailure,
+  type WriteRequest,
+  type WriteResponse,
 } from "../shared.ts";
 
 /** A protocol failure: the request never reached the contract. */
@@ -123,6 +127,9 @@ export interface PgConsoleApi {
   saveSessionConfig(entryId: string, gucs: Record<string, string>): Promise<SessionConfigSaveResponse | DomainErrorResponse>;
   perfStats(query: PerfStatsApiQuery): Promise<PerfStatsResponse | DomainErrorResponse>;
   explain(request: ExplainRequest): Promise<ExplainResponse | ExplainFailure>;
+  /** The row identity, columns and foreign keys one table's write path needs. */
+  writeCatalog(query: { readonly entryId: string; readonly schema: string; readonly table: string }): Promise<WriteCatalogResponse | DomainErrorResponse>;
+  write(request: WriteRequest): Promise<WriteResponse | WriteFailure>;
 }
 
 /** What a call needs from its environment. */
@@ -223,5 +230,10 @@ export function createPgConsoleApi(options: ApiOptions = {}): PgConsoleApi {
       return call<PerfStatsResponse | DomainErrorResponse>(`perf-stats?${params.toString()}`);
     },
     explain: request => call<ExplainResponse | ExplainFailure>("explain", { method: "POST", body: request }),
+    writeCatalog: query => {
+      const params = new URLSearchParams({ entryId: query.entryId, schema: query.schema, table: query.table });
+      return call<WriteCatalogResponse | DomainErrorResponse>(`write-catalog?${params.toString()}`);
+    },
+    write: request => call<WriteResponse | WriteFailure>("write", { method: "POST", body: request }),
   };
 }
