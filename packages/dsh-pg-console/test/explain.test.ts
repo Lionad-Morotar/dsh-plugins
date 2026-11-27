@@ -130,7 +130,10 @@ describe("POST explain", () => {
     expect(answer.ok).toBe(true);
     expect(sessionClient.queries.every(query => !query.text.startsWith("EXPLAIN"))).toBe(true);
     expect(dedicated.queries.some(query => query.text === "SELECT set_config($1, $2, false)" && query.values?.[0] === "search_path")).toBe(true);
-    expect(history.items[0]?.workspace).toBe("/workspace/project");
+    // Workspace provenance now belongs to the history service (it resolves the
+    // session itself); the perf surface only settles the facts.
+    expect(history.items[0]?.source).toBe("perf");
+    expect(history.items[0]?.id).toBe(answer.historyId);
   });
 
   it("never turns the live session's inactive role into SET ROLE on the copy", async () => {

@@ -67,6 +67,7 @@ import {
   RETAINED_EXECUTIONS,
   RETAINED_RELEASED_IDS,
 } from "../shared.ts";
+import type { HistorySink } from "./history.ts";
 import type { PoolClientFace, PoolLease, PoolRegistry } from "./pool.ts";
 import { PoolError } from "./pool.ts";
 import { readOnlyGuard } from "./guard.ts";
@@ -133,6 +134,13 @@ export interface ExecutionDeps {
    * service (the protocol suites) simply has no defaults on stateless reads.
    */
   readonly sessionDefaults?: SessionDefaultsSeam;
+  /**
+   * Where settled executions are recorded (ticket 09 §7).
+   * The gateway is the recorder because only it knows duration, SQLSTATE,
+   * rowCount and truncation at settlement time. Absent means "no history",
+   * which is what a host without the service degrades to.
+   */
+  readonly history?: HistorySink | undefined;
   /** Optional driver loader override for the pools. */
   readonly cursorLoader?: CursorLoader;
   /** Clock and id generator, injectable for tests. */
@@ -235,8 +243,25 @@ interface RunOutcome {
   readonly hasMore: boolean;
   /** Set when the simple fallback stopped mid-batch; results stay populated. */
   readonly failure?: unknown;
+  /**
+   * The submission was known to contain more than one command.
+   *
+   * Only the Parse refusal (42601) establishes this. It matters for history: a
+   * batch that failed before answering anything ran zero statements, and "zero"
+   * is a different fact from "a single statement" (which the panel reads as
+   * one). Without the flag the record could not tell them apart.
+   */
+  readonly multiStatement?: boolean;
   /** The portal to retain when `hasMore` is true. */
   readonly cursor?: Omit<CursorRecord, "lastReadAt" | "timer">;
+}
+
+/** The property that carries {@link RunOutcome.multiStatement} through a throw. */
+const MULTI_STATEMENT = "multiStatement";
+
+/** Whether a thrown failure came from a submission already known to be a batch. */
+function wasMultiStatement(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as Record<string, unknown>)[MULTI_STATEMENT] === true;
 }
 
 /** How long the cursor close may block before the engine gives up on it. */
@@ -816,11 +841,14 @@ export function createExecutionService(options: {
     const restore = await applySessionBudgets(client, request);
     try {
       const simple = await runSimpleQuery(client, request.sql);
-      if (simple.ok) return { results: simpleResults(record, simple.results, rowLimit, cellLimitOf(request)), hasMore: false };
+      if (simple.ok) {
+        return { results: simpleResults(record, simple.results, rowLimit, cellLimitOf(request)), hasMore: false, multiStatement: true };
+      }
       return {
         results: simpleResults(record, simple.partial, rowLimit, cellLimitOf(request)),
         hasMore: false,
         failure: simple.error,
+        multiStatement: true,
       };
     } finally {
       await restore();
@@ -955,10 +983,12 @@ export function createExecutionService(options: {
       if (sqlStateOf(error) === "42601" && request.params === undefined) {
         // The Parse failure moved the user's transaction to E. Answering 25P02
         // (the state the server is now in) is the honest report; the reader
-        // decides whether to ROLLBACK.
+        // decides whether to ROLLBACK. The marker keeps the batch fact for
+        // history: nothing in this submission executed.
         throw Object.assign(new Error("current transaction is aborted, commands ignored until end of transaction block"), {
           code: "25P02",
           severity: "ERROR",
+          [MULTI_STATEMENT]: true,
         });
       }
       throw error;
@@ -1188,6 +1218,60 @@ export function createExecutionService(options: {
     return envelope;
   };
 
+  /**
+   * Record one settlement, best effort.
+   *
+   * Only executions that reached a terminal state are recorded: a request
+   * refused before it ran (read-only guard, degraded session, missing entry)
+   * has no duration, no SQLSTATE and no row count — the facts this record is
+   * made of — so it leaves no history entry.
+   *
+   * The facts are derived from what the client will see: the result sets that
+   * were returned, the server's own error fields, and the parameterised flag
+   * (an empty parameter array still leaves the text runnable on its own).
+   * @returns the stored item id, or undefined when nothing was stored.
+   */
+  const settleHistory = async (
+    request: ExecuteRequest,
+    startedAt: number,
+    outcome: {
+      readonly status: "ok" | "error" | "canceled";
+      readonly error?: DomainErrorResponse["error"];
+      readonly results: readonly ResultSet[];
+      readonly durationMs: number;
+      /** The submission was known to hold several commands (see {@link RunOutcome}). */
+      readonly multiStatement?: boolean;
+    },
+  ): Promise<string | undefined> => {
+    if (deps.history === undefined) return undefined;
+    const rowCounts = outcome.results.map(result => result.rowCount).filter((count): count is number => typeof count === "number");
+    const sqlState = outcome.error?.kind === "pg" ? outcome.error.sqlState : undefined;
+    try {
+      return await deps.history.record({
+        entryId: request.entryId,
+        dshSessionId: request.sessionId,
+        sql: request.sql,
+        source: request.source,
+        status: outcome.status,
+        startedAt,
+        durationMs: outcome.durationMs,
+        // A batch carries the number of statements that produced a result,
+        // zero included: a batch that failed on its first command ran none,
+        // and omission would read as a single statement.
+        ...(outcome.multiStatement === true ? { statementCount: outcome.results.length } : {}),
+        ...(rowCounts.length === 0 ? {} : { rowCount: rowCounts.reduce((sum, count) => sum + count, 0) }),
+        ...(outcome.results.some(result => result.truncated !== undefined) ? { resultTruncated: true } : {}),
+        ...((request.params?.length ?? 0) > 0 ? { parameterized: true } : {}),
+        ...(sqlState === undefined ? {} : { sqlState }),
+        ...(outcome.error === undefined ? {} : { errorMessage: outcome.error.message }),
+      });
+    } catch {
+      // The writer is expected to swallow its own failures; this guard covers a
+      // direct caller that does not. Losing recall never fails an execution.
+      return undefined;
+    }
+  };
+
   return {
     executionExists(executionId) {
       const record = executions.get(executionId);
@@ -1305,10 +1389,19 @@ export function createExecutionService(options: {
         }
         const durationMs = Math.max(0, now() - startedAt);
         if (outcome.failure !== undefined) {
+          const envelope = markCanceled(outcome.failure, record);
+          const historyId = await settleHistory(request, startedAt, {
+            status: envelope.error.kind === "pg" && envelope.error.canceled === true ? "canceled" : "error",
+            error: envelope.error,
+            results: outcome.results,
+            durationMs,
+            ...(outcome.multiStatement === true ? { multiStatement: true } : {}),
+          });
           const failure: ExecuteFailure = {
             ok: false,
-            error: markCanceled(outcome.failure, record).error,
+            error: envelope.error,
             executionId: request.executionId,
+            ...(historyId === undefined ? {} : { historyId }),
             ...(outcome.results.length === 0 ? {} : { results: outcome.results }),
             ...(sqlSession === undefined ? {} : { session: sessionWire(sqlSession) }),
             ...(notices.length === 0 ? {} : { notices }),
@@ -1318,6 +1411,12 @@ export function createExecutionService(options: {
           else await evictIfNeeded();
           return { ok: false, body: failure };
         }
+        const historyId = await settleHistory(request, startedAt, {
+          status: "ok",
+          results: outcome.results,
+          durationMs,
+          ...(outcome.multiStatement === true ? { multiStatement: true } : {}),
+        });
         const body: ExecuteResponse = {
           ok: true,
           executionId: request.executionId,
@@ -1326,6 +1425,7 @@ export function createExecutionService(options: {
           ...(sqlSession === undefined ? {} : { session: sessionWire(sqlSession) }),
           ...(notices.length === 0 ? {} : { notices }),
           durationMs,
+          ...(historyId === undefined ? {} : { historyId }),
         };
         if (record.releaseRequested) await forget(record, { keepResults: false });
         else await evictIfNeeded();
@@ -1342,10 +1442,18 @@ export function createExecutionService(options: {
           return { ok: false, body: gatewayError(error.code, error.message) };
         }
         const envelope = sqlStateOf(error) === "57014" ? markCanceled(error, record) : toDomainError(error);
+        const historyId = await settleHistory(request, startedAt, {
+          status: envelope.error.kind === "pg" && envelope.error.canceled === true ? "canceled" : "error",
+          error: envelope.error,
+          results: [],
+          durationMs,
+          ...(wasMultiStatement(error) ? { multiStatement: true } : {}),
+        });
         const failure: ExecuteFailure = {
           ok: false,
           error: envelope.error,
           executionId: request.executionId,
+          ...(historyId === undefined ? {} : { historyId }),
           ...(sqlSession === undefined ? {} : { session: sessionWire(sqlSession) }),
           ...(notices.length === 0 ? {} : { notices }),
           durationMs,

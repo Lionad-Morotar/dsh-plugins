@@ -648,6 +648,8 @@ export interface CellResponse {
  */
 export interface ExecuteFailure extends DomainErrorResponse {
   readonly executionId?: string;
+  /** The history record written for this run, when the settlement could be stored. */
+  readonly historyId?: string;
   readonly results?: readonly ResultSet[];
   readonly session?: SqlSessionWire;
   readonly notices?: readonly NoticeWire[];
@@ -1233,8 +1235,8 @@ export interface ExplainResponse {
   readonly analyzed: boolean;
   readonly durationMs: number;
   readonly notices?: readonly NoticeWire[];
-  /** The history record written for this run; present on success and failure. */
-  readonly historyId: string;
+  /** The history record written for this run; absent when the store refused the write. */
+  readonly historyId?: string;
 }
 
 /** A refused `POST explain`; the history record still exists and its id travels. */
@@ -1243,4 +1245,122 @@ export interface ExplainFailure extends DomainErrorResponse {
   readonly durationMs?: number;
   readonly historyId?: string;
   readonly notices?: readonly NoticeWire[];
+}
+
+/**
+ * Where one settled submission came from.
+ *
+ * `data-read` is the data grid's gateway-generated read (stateless), and
+ * `data-write` is the write path's reviewed parameterised batch: they are kept
+ * apart because the loadability rule is about the text, not about reading
+ * versus writing (`data-write` never loads, `data-read` loads when the text is
+ * complete). `perf` is a reader-issued EXPLAIN, which is recallable even though
+ * `GET perf-stats`' internal query is not recorded at all.
+ */
+export type HistorySource = "repl" | "editor" | "data-read" | "data-write" | "perf";
+
+/** How one submission ended. A cancel is its own state, not an error. */
+export type HistoryStatus = "ok" | "error" | "canceled";
+
+/**
+ * The cap on one stored SQL text.
+ *
+ * Pasted dumps are not recallable queries; cutting them keeps a pathological
+ * paste from eating an entry's whole byte budget. The original size is recorded
+ * beside the cut so the panel can say the text is partial.
+ */
+export const HISTORY_SQL_MAX_BYTES = 32 * 1024;
+
+/** The cap on one stored error message; a stack-trace-sized message is noise. */
+export const HISTORY_ERROR_MAX_BYTES = 2 * 1024;
+
+/** How many entries one connection entry keeps; the oldest is evicted first. */
+export const HISTORY_MAX_ITEMS = 500;
+
+/** How many bytes one entry's whole history record may occupy (JSON, UTF-8). */
+export const HISTORY_MAX_BYTES = 1024 * 1024;
+
+/** How many items one page returns when the caller names no size. */
+export const HISTORY_PAGE_SIZE = 50;
+
+/** How many items one page may return at most. */
+export const HISTORY_MAX_PAGE_SIZE = 500;
+
+/** The marker that says the stored SQL is a prefix of what was submitted. */
+export interface HistorySqlTruncation {
+  readonly originalBytes: number;
+}
+
+/**
+ * One settled submission as history keeps it.
+ *
+ * Text plus metadata only: no result rows and no parameter values. Result rows
+ * are a stale snapshot of data that may have changed, and parameter values are
+ * row-level data that is both large and sensitive; recall needs the statement's
+ * shape, and a re-run is the reader's explicit act.
+ */
+export interface HistoryItem {
+  /** Opaque and stable within one entry's record. */
+  readonly id: string;
+  /** Epoch milliseconds when the submission started. */
+  readonly startedAt: number;
+  readonly durationMs: number;
+  readonly sql: string;
+  readonly source: HistorySource;
+  readonly status: HistoryStatus;
+  readonly sqlState?: string;
+  /** The server's message, or the gateway's refusal text; capped at 2 KiB. */
+  readonly errorMessage?: string;
+  /** Rows affected, summed over the result sets that reported one. */
+  readonly rowCount?: number | null;
+  /** At least one result set was cut by the page or cell budget. */
+  readonly resultTruncated?: boolean;
+  /** The submission carried parameter values, so its text cannot run alone. */
+  readonly parameterized?: boolean;
+  /** The session's workspace realpath at execution time, for provenance only. */
+  readonly workspace?: string;
+  /** Present when the stored text is a prefix; says how large the original was. */
+  readonly sqlTruncated?: HistorySqlTruncation;
+  /**
+   * How many statements produced a result.
+   *
+   * Absent for a single statement (the read side understands absence as 1).
+   * A multi-statement batch that stopped mid-way counts what ran: the failing
+   * statement and everything after it did not execute.
+   */
+  readonly statementCount?: number;
+}
+
+/** `GET history`. */
+export interface HistoryResponse {
+  readonly ok: true;
+  readonly items: readonly HistoryItem[];
+  readonly total: number;
+  readonly hasMore: boolean;
+  readonly storage: StorageTier;
+}
+
+/** `GET history`'s query, as the route layer parses it. */
+export interface HistoryQuery {
+  readonly entryId: string;
+  readonly limit?: number;
+  /** The id of the last item of the previous page; keyset pagination. */
+  readonly before?: string;
+}
+
+/** `POST history/delete`. */
+export interface HistoryDeleteRequest {
+  readonly entryId: string;
+  readonly id: string;
+}
+
+/** `POST history/delete` answer. */
+export interface HistoryDeleteResponse {
+  readonly ok: true;
+}
+
+/** `POST history/clear` answer; `deleted` is what the confirmation promised. */
+export interface HistoryClearResponse {
+  readonly ok: true;
+  readonly deleted: number;
 }

@@ -13,6 +13,7 @@ import { handleRequest, readCell, readExecute, type PgConsoleRouteDeps } from ".
 import { createRegistryService } from "../src/host/registry.ts";
 import { createMemoryStore } from "../src/host/storage.ts";
 import { unusedPerfService } from "./support/perf-stub.ts";
+import { unusedHistoryService } from "./support/history-stub.ts";
 import { unusedSessionService } from "./support/session-stub.ts";
 
 function deps(overrides: Partial<PgConsoleRouteDeps> = {}): PgConsoleRouteDeps {
@@ -24,6 +25,7 @@ function deps(overrides: Partial<PgConsoleRouteDeps> = {}): PgConsoleRouteDeps {
     registry,
     perf: unusedPerfService(),
     session: unusedSessionService(),
+    history: unusedHistoryService(),
     introspect: {
       schema: async () => ({ ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } }),
       ddl: async () => ({ ok: false, error: { kind: "gateway", code: "driver-unavailable", message: "not used" } }),

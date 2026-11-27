@@ -454,9 +454,11 @@ export function Perf({ api, sessionId, t }: PerfProps) {
               <span className="pgc-perf-plan-meta" data-pgc-plan-nodes={String(flat.size)}>
                 {t("pg-console.perfPlanMeta", { nodes: flat.size, duration: explain.answer.durationMs })}
               </span>
-              <span className="pgc-perf-history" data-pgc-perf-history={explain.answer.historyId}>
-                {t("pg-console.perfHistory", { id: explain.answer.historyId })}
-              </span>
+              {explain.answer.historyId === undefined ? null : (
+                <span className="pgc-perf-history" data-pgc-perf-history={explain.answer.historyId}>
+                  {t("pg-console.perfHistory", { id: explain.answer.historyId })}
+                </span>
+              )}
               {explain.answer.analyzed ? <span className="pgc-perf-badge">{t("pg-console.perfAnalyzed")}</span> : null}
             </div>
             <div className="pgc-perf-plan-body">

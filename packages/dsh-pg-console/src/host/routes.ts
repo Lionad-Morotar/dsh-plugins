@@ -39,6 +39,7 @@ import type {
   ExecutionSource,
   ExplainOptions,
   ExplainRequest,
+  HistoryQuery,
   IdRequest,
   InstanceSaveRequest,
   ProtocolErrorResponse,
@@ -49,6 +50,7 @@ import type {
   SchemaScope,
 } from "../shared.ts";
 import { EXPLAIN_OPTION_NAMES, PERF_MAX_LIMIT, PERF_SORT_COLUMNS } from "../shared.ts";
+import type { HistoryService } from "./history.ts";
 import type { IntrospectService } from "./introspect.ts";
 import type { PerfService } from "./perf.ts";
 import { isPerfSortColumn } from "./perf.ts";
@@ -106,6 +108,9 @@ export interface PgConsoleRouteDeps {
 
   /** SQL session and session defaults (E group). */
   readonly session: SessionService;
+
+  /** Query history (F group): read, delete one, clear one entry. */
+  readonly history: HistoryService;
 
   /** Run one SQL submission (D group). */
   readonly execute: (
@@ -244,6 +249,23 @@ export function readEntrySave(body: unknown): EntrySaveRequest | string {
 /** Read the `sessionId` query parameter. */
 function sessionIdOf(url: URL): string | undefined {
   return nonEmptyString(url.searchParams.get("sessionId"));
+}
+
+/**
+ * Read a positive-integer query parameter.
+ *
+ * A present-but-malformed value is the client's request being wrong (null),
+ * which the route answers 400; an absent one is undefined and the service's
+ * default applies. `Number("1e3")` would accept forms the contract does not, so
+ * the digits are checked before the conversion.
+ */
+function positiveIntParam(url: URL, name: string): number | undefined | null {
+  const raw = url.searchParams.get(name);
+  if (raw === null || raw === "") return undefined;
+  if (!/^[0-9]+$/u.test(raw)) return null;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) return null;
+  return value;
 }
 
 const EXECUTION_SOURCES: readonly ExecutionSource[] = ["repl", "editor", "data-read"];
@@ -682,6 +704,41 @@ export async function handleRequest(deps: PgConsoleRouteDeps, request: RouteRequ
       const gucs = readGucMap(request.body.gucs);
       if (typeof gucs === "string") return protocol(400, gucs);
       return { status: 200, body: await deps.session.saveConfig(entryId, gucs) };
+    }
+
+    if (suffix === "history") {
+      if (method !== "GET") return protocol(405, `method ${method} is not allowed on history`);
+      const entryId = nonEmptyString(url.searchParams.get("entryId"));
+      if (entryId === undefined) return protocol(400, "entryId query parameter is required");
+      const limit = positiveIntParam(url, "limit");
+      if (limit === null) return protocol(400, "limit must be a positive integer");
+      // `before` is an opaque id, so an empty string means "no cursor" rather
+      // than an id that cannot match.
+      const before = nonEmptyString(url.searchParams.get("before"));
+      const query: HistoryQuery = {
+        entryId,
+        ...(limit === undefined ? {} : { limit }),
+        ...(before === undefined ? {} : { before }),
+      };
+      return { status: 200, body: await deps.history.read(query) };
+    }
+
+    if (suffix === "history/delete") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on history/delete`);
+      const body = request.body;
+      if (!isRecord(body)) return protocol(400, "body must be an object");
+      const entryId = nonEmptyString(body.entryId);
+      const id = nonEmptyString(body.id);
+      if (entryId === undefined) return protocol(400, "entryId is required");
+      if (id === undefined) return protocol(400, "id is required");
+      return { status: 200, body: await deps.history.delete({ entryId, id }) };
+    }
+
+    if (suffix === "history/clear") {
+      if (method !== "POST") return protocol(405, `method ${method} is not allowed on history/clear`);
+      const entryId = isRecord(request.body) ? nonEmptyString(request.body.entryId) : undefined;
+      if (entryId === undefined) return protocol(400, "entryId is required");
+      return { status: 200, body: await deps.history.clear(entryId) };
     }
 
     if (suffix === "schema") {

@@ -1,0 +1,136 @@
+// The query-history panel, shared by the REPL and the editor.
+//
+// Rows are scanned, not read: one dense metadata line, the statement below it,
+// and the actions to the right of the metadata so a long statement never pushes
+// them out of reach. Colours come from the console tokens only.
+
+.pgc-history {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--pgc-border);
+  padding-top: 8px;
+}
+
+.pgc-history-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pgc-history-storage {
+  color: var(--pgc-faint);
+  font-size: 11px;
+}
+
+.pgc-history-clear {
+  margin-left: auto;
+}
+
+.pgc-history-clear[data-pgc-history-confirm="true"] {
+  border-color: var(--pgc-red);
+  color: var(--pgc-red);
+}
+
+.pgc-history-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pgc-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pgc-history-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--pgc-surface);
+}
+
+.pgc-history-row:hover {
+  background: var(--pgc-row-hover);
+}
+
+// The located entry keeps a visible frame; the border stays reserved (transparent
+// above) so highlighting never shifts the list.
+.pgc-history-row[data-pgc-history-focus="true"] {
+  border-color: var(--pgc-accent);
+}
+
+.pgc-history-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  color: var(--pgc-muted);
+  font-size: 11px;
+}
+
+.pgc-history-time {
+  font-variant-numeric: tabular-nums;
+  color: var(--pgc-faint);
+}
+
+.pgc-history-source {
+  color: var(--pgc-text);
+  font-weight: 600;
+}
+
+.pgc-history-row[data-pgc-history-status="error"] .pgc-history-status {
+  color: var(--pgc-red);
+}
+
+.pgc-history-row[data-pgc-history-status="canceled"] .pgc-history-status {
+  color: var(--pgc-orange);
+}
+
+.pgc-history-row[data-pgc-history-source="data-write"] .pgc-history-source {
+  color: var(--pgc-purple);
+}
+
+.pgc-history-row[data-pgc-history-source="perf"] .pgc-history-source {
+  color: var(--pgc-green);
+}
+
+.pgc-history-flag {
+  color: var(--pgc-orange);
+}
+
+.pgc-history-sql {
+  margin: 0;
+  max-height: 3.6em;
+  overflow: hidden;
+  color: var(--pgc-text);
+  font-family: var(--dsh-code-font, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.pgc-history-message,
+.pgc-history-note,
+.pgc-history-notice {
+  margin: 0;
+  color: var(--pgc-muted);
+  font-size: 11px;
+}
+
+.pgc-history-message {
+  color: var(--pgc-red);
+}
+
+.pgc-history-actions {
+  display: flex;
+  gap: 6px;
+}

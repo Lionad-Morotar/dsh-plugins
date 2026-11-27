@@ -151,6 +151,9 @@ function fakeApi(state: FakeState): PgConsoleApi {
       state.statsCalls.push({ ...(query.sort === undefined ? {} : { sort: query.sort }), ...(query.order === undefined ? {} : { order: query.order }) });
       return state.stats;
     },
+    history: unused,
+    deleteHistory: unused,
+    clearHistory: unused,
     explain: async request => {
       state.explainCalls.push(request);
       return state.explainAnswer;

@@ -12,7 +12,7 @@ import type { HistoryItemRecord, HistoryRecord, RegistryStore } from "../../src/
 import type { PoolClientFace, PoolRegistry, PoolStats } from "../../src/host/pool.ts";
 import type { RegistryService } from "../../src/host/registry.ts";
 import type { SqlSessionRecord, SqlSessionRegistry } from "../../src/host/session.ts";
-import type { HistoryRecorderFace } from "../../src/host/history-recorder.ts";
+import type { HistorySink } from "../../src/host/history.ts";
 
 /** One statement a fake client was asked to run. */
 export interface FakeQuery {
@@ -168,7 +168,7 @@ export function fakeSession(client: PoolClientFace, options: { readonly entryId?
 }
 
 /** A history recorder that keeps what it was handed. */
-export function fakeHistory(): HistoryRecorderFace & { readonly items: HistoryItemRecord[] } {
+export function fakeHistory(): HistorySink & { readonly items: HistoryItemRecord[] } {
   const items: HistoryItemRecord[] = [];
   let counter = 0;
   return {
@@ -185,14 +185,11 @@ export function fakeHistory(): HistoryRecorderFace & { readonly items: HistoryIt
         ...(input.errorMessage === undefined ? {} : { errorMessage: input.errorMessage }),
         ...(input.sqlState === undefined ? {} : { sqlState: input.sqlState }),
         ...(input.parameterized === undefined ? {} : { parameterized: input.parameterized }),
-        ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
       };
       items.unshift(item);
-      return item;
+      return item.id;
     },
-    async read() {
-      return items;
-    },
+
   };
 }
 

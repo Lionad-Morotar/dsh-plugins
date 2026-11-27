@@ -17,13 +17,15 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   createMemoryStore,
+  HISTORY_TABLE,
   openFileStore,
   openRegistryStore,
+  PG_CONSOLE_DOMAIN_SPEC,
   type InstanceRecord,
   type RegistryStore,
   type StorageDomainFace,
-  type StorageTableFace,
 } from "../src/host/storage.ts";
+import { createFakeStorageDomain } from "./support/fake-storage-domain.ts";
 
 let root: string;
 
@@ -34,40 +36,6 @@ beforeEach(async () => {
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
-
-/** A storageDomain stand-in: per-table maps, exactly the four methods the store uses. */
-export function createFakeStorageDomain(): { domain: StorageDomainFace; tables: Map<string, Map<string, unknown>> } {
-  const tables = new Map<string, Map<string, unknown>>();
-  const tableFace = (map: Map<string, unknown>): StorageTableFace => ({
-    get: key => map.get(key),
-    put: async (key, value) => {
-      map.set(key, value);
-    },
-    delete: async key => {
-      map.delete(key);
-    },
-    entries: () => map.entries(),
-  });
-  return {
-    tables,
-    domain: {
-      async open() {
-        return {
-          table(name: string) {
-            const existing = tables.get(name);
-            if (existing !== undefined) return tableFace(existing);
-            const created = new Map<string, unknown>();
-            tables.set(name, created);
-            return tableFace(created);
-          },
-          async close() {
-            // nothing to close in the fake
-          },
-        };
-      },
-    },
-  };
-}
 
 const instance: InstanceRecord = {
   id: "inst-1",
@@ -148,21 +116,24 @@ describe("the entry cascade", () => {
     await store.putEntry({ id: "entry-2", instanceId: "inst-1", database: "other", readOnly: false });
   };
 
+  /** One stored item, exactly the shape the history writer stores (ticket 09 §3). */
+  const historyItem = (id: string) => ({ id, startedAt: 1, durationMs: 1, sql: "SELECT 1", source: "repl", status: "ok" });
+
   it("counts and deletes history and session defaults with the entry, and drops its bindings", async () => {
     const store = await openFileStore(join(root, "registry.json"));
     await seed(store);
     await store.putBinding("/work", "entry-1");
-    // The writers arrive in later slices; the storage shape is ticket 09's.
     const document = JSON.parse(await readFile(join(root, "registry.json"), "utf8")) as {
       history: Record<string, unknown>;
       sessionConfig: Record<string, unknown>;
     };
-    document.history["entry-1"] = { version: 1, items: [{ id: "h1" }, { id: "h2" }] };
+    document.history["entry-1"] = { version: 1, items: [historyItem("h1"), historyItem("h2")] };
     document.sessionConfig["entry-1"] = { version: 1, gucs: { search_path: "public" } };
     await writeFile(join(root, "registry.json"), JSON.stringify(document), "utf8");
 
     const reread = await openFileStore(join(root, "registry.json"));
     expect(await reread.countHistory("entry-1")).toBe(2);
+    expect((await reread.loadHistory("entry-1"))?.items.map(item => item.id)).toEqual(["h1", "h2"]);
     expect(await reread.countSessionConfig("entry-1")).toBe(1);
     await reread.deleteEntry("entry-1");
     expect(await reread.countHistory("entry-1")).toBe(0);
@@ -207,12 +178,22 @@ describe("the entry cascade", () => {
     const { domain, tables } = createFakeStorageDomain();
     const opened = await openRegistryStore({ storageDomain: domain });
     await seed(opened.store);
-    tables.get("history")?.set("entry-1", { version: 1, items: [{ id: "a" }, { id: "b" }, { id: "c" }] });
+    tables.get("history")?.set("entry-1", { version: 1, items: [historyItem("a"), historyItem("b"), historyItem("c")] });
     tables.get("session_config")?.set("entry-1", { version: 1, gucs: { role: "x" } });
     expect(await opened.store.countHistory("entry-1")).toBe(3);
+    expect((await opened.store.loadHistory("entry-1"))?.items).toHaveLength(3);
     await opened.store.deleteEntry("entry-1");
     expect(tables.get("history")?.has("entry-1")).toBe(false);
     expect(tables.get("session_config")?.has("entry-1")).toBe(false);
+  });
+
+  it("declares a real valueSchema for history, so the host quarantines a bad record", () => {
+    // The host's open() re-parses every stored record with this schema; a bare
+    // `z.unknown()` would let a malformed record survive until the first read.
+    const schema = PG_CONSOLE_DOMAIN_SPEC.tables[HISTORY_TABLE].valueSchema;
+    expect(schema.safeParse({ version: 1, items: [historyItem("a")] }).success).toBe(true);
+    expect(schema.safeParse({ version: 1, items: [{ id: "a" }] }).success).toBe(false);
+    expect(schema.safeParse({ version: 1 }).success).toBe(false);
   });
 
   it("keeps the memory tier working for the same operations", async () => {

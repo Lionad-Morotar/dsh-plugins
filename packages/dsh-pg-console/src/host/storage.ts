@@ -150,7 +150,6 @@ export const historyRecordSchema = z.object({
 
 /** One entry's persisted history. */
 export type HistoryRecord = z.infer<typeof historyRecordSchema>;
-
 /** Both directions assignable, so each schema and its record type cannot drift apart silently. */
 type MirrorOf<T, U> = [T] extends [U] ? ([U] extends [T] ? unknown : never) : never;
 const _instanceMirrors: MirrorOf<z.infer<typeof instanceSchema>, InstanceRecord> = undefined;
@@ -167,6 +166,13 @@ void _entryMirrors;
  * (see the storage-domain table contract). The history shape is ticket 09's
  * locked field set; the perf slice is its first writer, and the history slice
  * owns the read/delete endpoints that consume the same record.
+ * Both records now carry their real schemas: the session slice owns
+ * `session_config`, this one owns `history`, and the host re-parses every
+ * stored record at open, so a strict schema is what turns a malformed record
+ * into a quarantined one (`invalidRecords: "backup-and-skip"`) instead of a
+ * crash on the first read (see the storage-domain table contract). The
+ * fallback tiers keep reading tolerantly, because a hand-edited file can still
+ * meet the looser path.
  */
 export const PG_CONSOLE_DOMAIN_SPEC = {
   name: PG_CONSOLE_DOMAIN_NAME,
@@ -210,6 +216,7 @@ export interface RegistryStore {
   putBinding(workspacePath: string, entryId: string): Promise<void>;
   deleteBinding(workspacePath: string): Promise<void>;
   /** One entry's history ring; undefined when it has none (or the record is bad). */
+  /** One entry's history record; undefined when it has none (or the record is bad). */
   loadHistory(entryId: string): Promise<HistoryRecord | undefined>;
   putHistory(entryId: string, record: HistoryRecord): Promise<void>;
   /** How many history records one entry holds (0 when there is no record). */
@@ -284,6 +291,8 @@ export function parseHistoryRecord(value: unknown): HistoryRecord | undefined {
   const parsed = historyRecordSchema.safeParse(value);
   return parsed.success ? parsed.data : undefined;
 }
+
+/**
 
 /**
  * Serialize document mutations.
@@ -590,6 +599,8 @@ export async function openDomainStore(storageDomain: StorageDomainFace): Promise
     },
     async putHistory(entryId, record) {
       await historyTable.put(entryId, record);
+      await enqueue(async () => {
+      });
     },
     async countHistory(entryId) {
       return historyCount(historyTable.get(entryId));

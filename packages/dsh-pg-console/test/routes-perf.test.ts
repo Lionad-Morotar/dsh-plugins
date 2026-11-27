@@ -14,10 +14,18 @@ import { unusedPerfService } from "./support/perf-stub.ts";
 import { unusedSessionService } from "./support/session-stub.ts";
 import type { RegistryService } from "../src/host/registry.ts";
 
+const notUsed = { ok: false as const, error: { kind: "gateway" as const, code: "driver-unavailable" as const, message: "not used" } };
+
 function deps(perf: Partial<PerfService> = {}, executionExists = false): PgConsoleRouteDeps {
   return {
     registry: {} as unknown as RegistryService,
     introspect: {} as never,
+    history: {
+      record: async () => undefined,
+      read: async () => notUsed,
+      delete: async () => notUsed,
+      clear: async () => notUsed,
+    },
     perf: { ...unusedPerfService(), ...perf },
     session: unusedSessionService(),
     envCandidates: async () => [],

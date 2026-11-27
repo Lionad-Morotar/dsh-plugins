@@ -35,6 +35,9 @@ import {
   type ExplainFailure,
   type ExplainRequest,
   type ExplainResponse,
+  type HistoryClearResponse,
+  type HistoryDeleteResponse,
+  type HistoryResponse,
   type InstanceDeleteResponse,
   type InstanceSaveRequest,
   type InstanceSaveResponse,
@@ -75,6 +78,13 @@ export interface SchemaApiQuery {
   readonly domain: SchemaDomain;
   readonly scope: SchemaScope;
   readonly knownVersion?: string;
+}
+
+/** One `GET history` call; `before` is the previous page's last id. */
+export interface HistoryApiQuery {
+  readonly entryId: string;
+  readonly limit?: number;
+  readonly before?: string;
 }
 
 /** One `GET ddl` call. */
@@ -123,6 +133,9 @@ export interface PgConsoleApi {
   saveSessionConfig(entryId: string, gucs: Record<string, string>): Promise<SessionConfigSaveResponse | DomainErrorResponse>;
   perfStats(query: PerfStatsApiQuery): Promise<PerfStatsResponse | DomainErrorResponse>;
   explain(request: ExplainRequest): Promise<ExplainResponse | ExplainFailure>;
+  history(query: HistoryApiQuery): Promise<HistoryResponse | DomainErrorResponse>;
+  deleteHistory(entryId: string, id: string): Promise<HistoryDeleteResponse | DomainErrorResponse>;
+  clearHistory(entryId: string): Promise<HistoryClearResponse | DomainErrorResponse>;
 }
 
 /** What a call needs from its environment. */
@@ -223,5 +236,13 @@ export function createPgConsoleApi(options: ApiOptions = {}): PgConsoleApi {
       return call<PerfStatsResponse | DomainErrorResponse>(`perf-stats?${params.toString()}`);
     },
     explain: request => call<ExplainResponse | ExplainFailure>("explain", { method: "POST", body: request }),
+    history: query => {
+      const params = new URLSearchParams({ entryId: query.entryId });
+      if (query.limit !== undefined) params.set("limit", String(query.limit));
+      if (query.before !== undefined) params.set("before", query.before);
+      return call<HistoryResponse | DomainErrorResponse>(`history?${params.toString()}`);
+    },
+    deleteHistory: (entryId, id) => call<HistoryDeleteResponse | DomainErrorResponse>("history/delete", { method: "POST", body: { entryId, id } }),
+    clearHistory: entryId => call<HistoryClearResponse | DomainErrorResponse>("history/clear", { method: "POST", body: { entryId } }),
   };
 }

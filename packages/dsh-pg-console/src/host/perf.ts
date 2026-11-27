@@ -49,7 +49,7 @@ import {
 } from "../shared.ts";
 import { toDomainError } from "./execute.ts";
 import { applySessionDefaults, readEffectiveGucs } from "./guc.ts";
-import type { HistoryRecorderFace } from "./history-recorder.ts";
+import type { HistorySink } from "./history.ts";
 import type { PoolClientFace, PoolLease, PoolRegistry } from "./pool.ts";
 import { PoolError } from "./pool.ts";
 import type { RegistryService } from "./registry.ts";
@@ -84,7 +84,7 @@ export interface PerfServiceDeps {
   readonly sessionDefaults: (entryId: string) => Promise<GucMap>;
   /** Resolve a DSH session to its workspace realpath, when the host knows it. */
   readonly workspaceOf?: (sessionId: string) => Promise<string | undefined>;
-  readonly history: HistoryRecorderFace;
+  readonly history: HistorySink;
   /** Clock, injectable for deterministic tests. */
   readonly now?: () => number;
 }
@@ -309,12 +309,14 @@ export function createPerfService(deps: PerfServiceDeps): PerfService {
     readonly error?: DomainErrorResponse["error"];
     readonly parameterized?: boolean;
     readonly sessionId?: string;
-  }): Promise<string> => {
-    const workspace =
-      input.sessionId === undefined || deps.workspaceOf === undefined ? undefined : await deps.workspaceOf(input.sessionId).catch(() => undefined);
+  }): Promise<string | undefined> => {
     const error = input.error;
-    const item = await history.record({
+    // The history service is the one writer (ticket 09 §7): it resolves the
+    // workspace from the DSH session itself, so the perf surface only supplies
+    // the settlement facts.
+    return await history.record({
       entryId: input.entryId,
+      dshSessionId: input.sessionId ?? "",
       startedAt: input.startedAt,
       durationMs: input.durationMs,
       sql: input.sql,
@@ -323,9 +325,7 @@ export function createPerfService(deps: PerfServiceDeps): PerfService {
       ...(error !== undefined && error.kind === "pg" && error.sqlState !== undefined ? { sqlState: error.sqlState } : {}),
       ...(error === undefined ? {} : { errorMessage: error.message }),
       ...(input.parameterized === undefined ? {} : { parameterized: input.parameterized }),
-      ...(workspace === undefined ? {} : { workspace }),
     });
-    return item.id;
   };
 
   /**

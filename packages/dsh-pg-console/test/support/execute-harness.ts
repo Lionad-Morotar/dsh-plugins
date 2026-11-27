@@ -14,6 +14,7 @@
  * This file is not a suite: `vitest.config.ts` includes only `test/**\/*.test.*`.
  */
 import type { CursorPageRequest, ExecuteRequest, GucMap } from "../../src/shared.ts";
+import type { HistorySettlement } from "../../src/host/history.ts";
 import { createExecutionService, type CursorFace, type DriverResultFace } from "../../src/host/execute.ts";
 import { createTypeNames } from "../../src/host/serialize.ts";
 import { PoolError, type PoolClientFace, type PoolRegistry } from "../../src/host/pool.ts";
@@ -297,6 +298,10 @@ export function harness(
     readonly failSetting?: (name: string, value: string) => Error | undefined;
     /** Mark every opened session degraded, as a failed default application would. */
     readonly degradedFailedGuc?: { readonly name: string; readonly sqlState?: string; readonly message: string };
+    /** Where settled executions are recorded; the array is the assertion surface. */
+    readonly history?: HistorySettlement[];
+    /** Make the history writer fail, the way a full disk would. */
+    readonly historyFails?: boolean;
   } = {},
 ): Harness {
   const sent: Sent[] = [];
@@ -358,6 +363,19 @@ export function harness(
         if (options.degradedFailedGuc !== undefined) record.degraded = { failedGuc: options.degradedFailedGuc };
         return record;
       },
+      ...(options.history === undefined
+        ? {}
+        : {
+            history: {
+              // A failing writer is a writer whose answer is "no id"; the engine
+              // must still settle the execution.
+              record: async (settlement: HistorySettlement) => {
+                if (options.historyFails === true) throw new Error("disk full");
+                options.history?.push(settlement);
+                return `h-${String(options.history?.length ?? 0)}`;
+              },
+            },
+          }),
       ...(options.cursorIdleTtlMs === undefined ? {} : { cursorIdleTtlMs: options.cursorIdleTtlMs }),
       ...(options.retentionByteLimit === undefined ? {} : { retentionByteLimit: options.retentionByteLimit }),
       ...(options.totalRetentionByteLimit === undefined ? {} : { totalRetentionByteLimit: options.totalRetentionByteLimit }),

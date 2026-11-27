@@ -25,6 +25,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BindingResolveResponse, ExecuteRequest, SchemaCompletionWire } from "../../shared.ts";
 import type { PgConsoleApi } from "../api.ts";
 import type { Translate } from "../copy.ts";
+import { History, type HistoryFocus } from "../history/History.tsx";
 import { ErrorPanel, ResultPanel, type Outcome } from "../results.tsx";
 import { uiStateOf } from "../sqlstate.ts";
 import { executionIdOf, positionInfo } from "../repl/model.ts";
@@ -48,6 +49,8 @@ export interface EditorProps {
   readonly api: PgConsoleApi;
   readonly sessionId?: string;
   readonly t: Translate;
+  /** A history entry to locate; see {@link HistoryFocus}. */
+  readonly historyFocus?: HistoryFocus | undefined;
 }
 
 /** The key that runs the statement, matching the terminal habits of the host. */
@@ -58,7 +61,7 @@ const RUN_KEY = "Mod-Enter";
  * @param props - api, bound session and translator.
  * @returns the panel.
  */
-export function Editor({ api, sessionId, t }: EditorProps) {
+export function Editor({ api, sessionId, t, historyFocus }: EditorProps) {
   const [binding, setBinding] = useState<BindingState>({ status: "loading" });
   const [completion, setCompletion] = useState<Completion | undefined>(undefined);
   const [completionError, setCompletionError] = useState<string | undefined>(undefined);
@@ -67,6 +70,8 @@ export function Editor({ api, sessionId, t }: EditorProps) {
   const [values, setValues] = useState<Record<number, string>>({});
   const [running, setRunning] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | undefined>(undefined);
+  /** Bumped after every settlement so an open history panel refetches. */
+  const [historyRefresh, setHistoryRefresh] = useState(0);
 
   const host = useRef<HTMLDivElement | null>(null);
   const view = useRef<EditorView | null>(null);
@@ -246,8 +251,23 @@ export function Editor({ api, sessionId, t }: EditorProps) {
       });
     } finally {
       setRunning(false);
+      setHistoryRefresh(count => count + 1);
     }
   }, [api, entryId, parameters, running, sessionId, sql, values]);
+
+  /**
+   * Replace the editor's document with one history entry's text.
+   *
+   * The document is the draft; loading never runs it. Going through the view
+   * keeps CodeMirror's own state (undo history, caret) consistent with the text
+   * the reader now sees.
+   */
+  const loadFromHistory = useCallback((text: string) => {
+    const instance = view.current;
+    if (instance === null) return;
+    instance.dispatch({ changes: { from: 0, to: instance.state.doc.length, insert: text } });
+    instance.focus();
+  }, []);
 
   // The CodeMirror keymap is created once; it reaches the current run through
   // this ref so a stale closure cannot execute the previous binding's text.
@@ -315,6 +335,15 @@ export function Editor({ api, sessionId, t }: EditorProps) {
           </div>
         </div>
       )}
+      <History
+        api={api}
+        entryId={entryId}
+        t={t}
+        slot="editor"
+        onLoad={loadFromHistory}
+        refreshKey={historyRefresh}
+        focus={historyFocus}
+      />
       {outcome === undefined ? <p className="pgc-empty">{t("pg-console.editorEmpty")}</p> : null}
       {outcome?.kind === "error" ? <ErrorPanel outcome={outcome} t={t} /> : null}
       {outcome?.kind === "ok" ? (

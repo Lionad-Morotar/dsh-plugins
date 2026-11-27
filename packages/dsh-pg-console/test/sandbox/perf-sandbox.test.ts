@@ -13,7 +13,7 @@
 import { afterAll, describe, expect, it } from "vitest";
 
 import type { ConnectionTarget, ExplainFailure, ExplainResponse, PerfStatsResponse, StatusResponse } from "../../src/shared.ts";
-import { createHistoryRecorder, type HistoryRecorderFace } from "../../src/host/history-recorder.ts";
+import { createHistoryService, type HistoryService } from "../../src/host/history.ts";
 import { createPerfService, type PerfService } from "../../src/host/perf.ts";
 import { createPoolRegistry, type PoolRegistry } from "../../src/host/pool.ts";
 import type { RegistryService } from "../../src/host/registry.ts";
@@ -39,7 +39,7 @@ interface Stack {
   readonly service: PerfService;
   readonly pools: PoolRegistry;
   readonly sessions: SqlSessionRegistry;
-  readonly history: HistoryRecorderFace;
+  readonly history: HistoryService;
   readonly target: ConnectionTarget;
 }
 
@@ -71,7 +71,8 @@ function makeStack(options: { readonly defaults?: () => Promise<Record<string, s
     },
   } as unknown as RegistryService;
 
-  const history = createHistoryRecorder({ store: createMemoryStore() });
+  const store = createMemoryStore();
+  const history = createHistoryService({ store, entryExists: async () => true });
   const service = createPerfService({
     registry,
     pools,
@@ -168,7 +169,8 @@ describe.skipIf(!enabled)("the performance surface", () => {
     const nodes = planNodes(answer.plan);
     expect(nodes.length).toBeGreaterThan(0);
     expect(nodes.every(node => node["Actual Total Time"] === undefined)).toBe(true);
-    const items = await history.read("sandbox");
+    const page = await history.read({ entryId: "sandbox" });
+    const items = "ok" in page && page.ok ? page.items : [];
     expect(items[0]).toMatchObject({
       id: answer.historyId,
       source: "perf",
@@ -254,7 +256,8 @@ describe.skipIf(!enabled)("the performance surface", () => {
     expect(answer.ok).toBe(false);
     expect(answer.error).toMatchObject({ kind: "pg", sqlState: "42P01" });
     expect(answer.historyId).toBeDefined();
-    const items = await history.read("sandbox");
+    const page = await history.read({ entryId: "sandbox" });
+    const items = "ok" in page && page.ok ? page.items : [];
     expect(items[0]).toMatchObject({
       id: answer.historyId,
       source: "perf",
@@ -275,7 +278,8 @@ describe.skipIf(!enabled)("the performance surface", () => {
     })) as ExplainFailure;
     expect(answer.ok).toBe(false);
     expect(answer.error).toMatchObject({ kind: "gateway", code: "defaults-apply-failed" });
-    const items = await history.read("sandbox");
+    const page = await history.read({ entryId: "sandbox" });
+    const items = "ok" in page && page.ok ? page.items : [];
     expect(items[0]?.status).toBe("error");
   });
 
