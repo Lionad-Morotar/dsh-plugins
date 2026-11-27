@@ -111,6 +111,13 @@ export function makeFakeClient(options: { readonly script: FakeScript; readonly 
         // A parameterised config object is the gateway's own bookkeeping
         // (`set_config`), not a statement under test.
         if (record.values !== undefined) return { command: "SELECT", rowCount: 1, rows: [{}], fields: [] };
+        // `SHOW` answers the session's current budget, as a server would; the
+        // gateway reads it before overriding so it can restore it afterwards.
+        if (record.text.startsWith("SHOW ")) {
+          const name = record.text.slice(5).trim();
+          const value = name === "statement_timeout" ? "30s" : "5s";
+          return { command: "SHOW", rowCount: 1, rows: [[value]], fields: [] };
+        }
         const answer = script.simple?.(record.text);
         if (answer instanceof Error) throw answer;
         return answer ?? { command: "SELECT", rowCount: 1, rows: [{}], fields: [] };

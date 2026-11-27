@@ -123,4 +123,21 @@ describe("scalarText", () => {
   it("renders bytes as a PostgreSQL hex literal", () => {
     expect(scalarText(scalar("bytes", new Uint8Array([0xde, 0xad])))).toBe("\\xdead");
   });
+
+  it("shows a timestamptz in the reader's own zone, not as the wire's UTC", () => {
+    const wire = "2026-11-27T00:20:35.000Z";
+    const shown = scalarText(scalar("temporal", wire));
+    const local = new Date(wire);
+    // The value is the same instant, spelled with local components; the
+    // expectation is computed from the same Date so the assertion holds in any
+    // timezone the suite runs in.
+    expect(shown).toBe(
+      `${String(local.getFullYear())}-${String(local.getMonth() + 1).padStart(2, "0")}-${String(local.getDate()).padStart(2, "0")} ${String(local.getHours()).padStart(2, "0")}:${String(local.getMinutes()).padStart(2, "0")}:${String(local.getSeconds()).padStart(2, "0")}`,
+    );
+    expect(shown.endsWith("Z")).toBe(false);
+  });
+
+  it("passes a zone-less timestamp through untouched", () => {
+    expect(scalarText(scalar("temporal", "2026-11-27 08:20:35"))).toBe("2026-11-27 08:20:35");
+  });
 });

@@ -58,6 +58,32 @@ function bytesText(value: unknown): string {
   return text.length > SCALAR_LIMIT ? `${text.slice(0, SCALAR_LIMIT)}…` : text;
 }
 
+/** The wire's timestamptz spelling: ISO 8601, UTC, seconds plus optional fraction. */
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u;
+
+const pad = (value: number, width = 2): string => String(value).padStart(width, "0");
+
+/**
+ * Render a temporal value for the reader's own clock.
+ *
+ * The wire carries `timestamptz` as ISO 8601 UTC (ticket 03: the instant is
+ * preserved, not the server's local spelling), so the panel is where it becomes
+ * local again: the browser knows the reader's zone and the host does not. A
+ * `timestamp` (no zone) arrives as PostgreSQL printed it and is passed through
+ * untouched, because re-reading it as a local Date would shift it.
+ * @param value - the cell value.
+ * @returns the display text.
+ */
+export function temporalText(value: unknown): string {
+  const text = String(value);
+  if (!ISO_UTC.test(text)) return text;
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) return text;
+  const millis = date.getMilliseconds();
+  const fraction = millis === 0 ? "" : `.${pad(millis, 3)}`;
+  return `${String(date.getFullYear())}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${fraction}`;
+}
+
 /**
  * The text a scalar row shows.
  *
@@ -80,6 +106,7 @@ export function scalarText(item: ScalarItem): string {
     case "string":
       return `'${quote(String(item.value))}'`;
     case "temporal":
+      return temporalText(item.value);
     case "numeric":
     case "number":
     case "vector":

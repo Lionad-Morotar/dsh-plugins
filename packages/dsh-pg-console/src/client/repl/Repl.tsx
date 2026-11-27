@@ -176,9 +176,10 @@ export function Repl({ api, sessionId, t }: ReplProps) {
         const position = answer.error.kind === "pg" ? positionInfo(text, answer.error.position) : undefined;
         setOutcome({ kind: "error", state: uiStateOf(answer.error), error: answer.error, ...(position === undefined ? {} : { position }) });
         if (position !== undefined && textarea.current !== null) {
-          // Put the caret where the server pointed, so the reader does not have
-          // to count characters from the marked snippet.
-          const offset = Math.max(0, Math.min(text.length, position.line === 1 ? position.column - 1 : text.length - 1));
+          // Put the caret where the server pointed. The server's position is a
+          // character offset into the whole text, so it works on any line; the
+          // line/column pair is only for the human-readable marker.
+          const offset = Math.max(0, Math.min(text.length, position.offset - 1));
           textarea.current.focus();
           textarea.current.setSelectionRange(offset, offset);
         }

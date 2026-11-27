@@ -345,16 +345,67 @@ export function createExecutionService(options: {
     return results.map(result => toResultSet(result, result.rows ?? [], rowLimit, false, pools.typeNames()));
   };
 
+  /** The budgets one execution asks for, with the pinned defaults applied. */
+  const budgetsOf = (request: ExecuteRequest): { statement: string; lock: string } => ({
+    statement: String(request.options?.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS),
+    lock: String(request.options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS),
+  });
+
   /** Apply the per-execution budgets inside the gateway's own transaction. */
   const applyBudgets = async (client: PoolClientFace, request: ExecuteRequest): Promise<void> => {
-    const statementTimeout = request.options?.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS;
-    const lockTimeout = request.options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
+    const budgets = budgetsOf(request);
     // set_config(name, value, is_local=true) is SET LOCAL's function form; it
     // takes parameters, so a caller-supplied number never becomes SQL text.
     await client.query({
       text: "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)",
-      values: [String(statementTimeout), String(lockTimeout)],
+      values: [budgets.statement, budgets.lock],
     });
+  };
+
+  /** Read one SHOW result's single cell (array row mode). */
+  const firstCell = (result: unknown): string | undefined => {
+    const rows = (result as { readonly rows?: unknown }).rows;
+    if (!Array.isArray(rows) || rows.length === 0) return undefined;
+    const row: unknown = rows[0];
+    return Array.isArray(row) && typeof row[0] === "string" ? row[0] : undefined;
+  };
+
+  /**
+   * Apply budgets at session scope and hand back the restore.
+   *
+   * The simple-protocol fallback runs outside any transaction (a multi-statement
+   * simple query is its own implicit transaction), so `SET LOCAL` has nothing to
+   * attach to. Without a session-scoped budget the retry would run unbounded —
+   * exactly the long, lock-waiting statement the budget exists to cap. The
+   * previous values are read first so the reader's own `SET statement_timeout`
+   * (if any) survives the detour.
+   * @param client - the pinned connection.
+   * @param request - the execution whose budgets apply.
+   * @returns the restore function, to be called in a `finally`.
+   */
+  const applySessionBudgets = async (client: PoolClientFace, request: ExecuteRequest): Promise<() => Promise<void>> => {
+    const previous = {
+      statement: firstCell(await client.query({ text: "SHOW statement_timeout", rowMode: "array" })),
+      lock: firstCell(await client.query({ text: "SHOW lock_timeout", rowMode: "array" })),
+    };
+    const budgets = budgetsOf(request);
+    await client.query({
+      text: "SELECT set_config('statement_timeout', $1, false), set_config('lock_timeout', $2, false)",
+      values: [budgets.statement, budgets.lock],
+    });
+    return async () => {
+      // A missing previous value falls back to RESET, which restores the role
+      // or server default rather than inventing a number.
+      const restore = async (name: string, value: string | undefined): Promise<void> => {
+        if (value === undefined) {
+          await client.query(`RESET ${name}`);
+          return;
+        }
+        await client.query({ text: `SELECT set_config('${name}', $1, false)`, values: [value] });
+      };
+      await restore("statement_timeout", previous.statement).catch(() => undefined);
+      await restore("lock_timeout", previous.lock).catch(() => undefined);
+    };
   };
 
   /**
@@ -388,7 +439,15 @@ export function createExecutionService(options: {
           severity: "NOTICE",
           message: "the statement contains multiple commands; re-ran it on the simple protocol",
         });
-        return { results: await runSimple(client, request.sql, rowLimit), hasMore: false };
+        // The rollback that just ran cleared the SET LOCAL budgets with the
+        // transaction; the retry happens outside one, so the budget moves to
+        // session scope and is restored afterwards.
+        const restore = await applySessionBudgets(client, request);
+        try {
+          return { results: await runSimple(client, request.sql, rowLimit), hasMore: false };
+        } finally {
+          await restore();
+        }
       }
       throw error;
     }

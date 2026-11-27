@@ -123,16 +123,17 @@ export class PoolError extends Error {
 /**
  * Identify the connection a pool was built for.
  *
- * The credential is deliberately not part of the fingerprint: an env-referenced
- * password can rotate inside the same pool, and tearing the pool down on every
- * rotation would drop pinned sessions for no gain. Everything that changes
- * *which* server or database is dialled is included.
+ * The password is part of the fingerprint. It costs a pool rebuild when an env
+ * file's credential rotates, and that is the point: a pool keeps its creation
+ * config, so a rotated password that did not change the fingerprint would keep
+ * dialling with the old one until something else forced a rebuild. The string
+ * is only ever compared in memory and never logged.
  * @param target - the resolved connection fields.
  * @param readOnly - the entry's guard flag, which is applied on connect.
  * @returns the fingerprint string.
  */
 export function poolFingerprint(target: ConnectionTarget, readOnly: boolean): string {
-  return [target.host, String(target.port), target.user, target.database, target.ssl, readOnly ? "ro" : "rw"].join("\u0000");
+  return [target.host, String(target.port), target.user, target.database, target.ssl, target.password, readOnly ? "ro" : "rw"].join("\u0000");
 }
 
 /**

@@ -81,6 +81,8 @@ export interface PositionInfo {
   readonly column: number;
   /** The text of that line, for the marked snippet. */
   readonly snippet: string;
+  /** 1-based character offset into the whole submitted text (the server's own units). */
+  readonly offset: number;
 }
 
 /**
@@ -104,7 +106,7 @@ export function positionInfo(sql: string, position: string | undefined): Positio
   const line = newlines.length;
   const column = (newlines[newlines.length - 1] ?? "").length + 1;
   const snippet = sql.split("\n")[line - 1] ?? "";
-  return { line, column, snippet };
+  return { line, column, snippet, offset: bounded };
 }
 
 /** The caret line drawn under a marked snippet. */

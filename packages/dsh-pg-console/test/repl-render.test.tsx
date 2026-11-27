@@ -148,8 +148,12 @@ describe("REPL", () => {
     // Precision: the bigint keeps its digits and carries the suffix that tells
     // it apart from text at a glance.
     expect(container.textContent).toContain("9223372036854775807n");
-    // The timestamptz arrives as an ISO UTC string and is shown as one.
-    expect(container.textContent).toContain("2026-11-27T00:20:35.000Z");
+    // The timestamptz crosses the wire as ISO UTC and is shown in the reader's
+    // own zone: same instant, local spelling, no trailing Z.
+    const local = new Date("2026-11-27T00:20:35.000Z");
+    const localText = `${String(local.getFullYear())}-${String(local.getMonth() + 1).padStart(2, "0")}-${String(local.getDate()).padStart(2, "0")} ${String(local.getHours()).padStart(2, "0")}:${String(local.getMinutes()).padStart(2, "0")}:${String(local.getSeconds()).padStart(2, "0")}`;
+    expect(container.textContent).toContain(localText);
+    expect(container.textContent).not.toContain("2026-11-27T00:20:35.000Z");
     expect(container.querySelector("[data-pgc-result]")).not.toBeNull();
     expect(container.querySelector("[data-pgc-transaction]")?.getAttribute("data-pgc-transaction")).toBe("I");
   });
@@ -184,6 +188,34 @@ describe("REPL", () => {
     expect(position?.textContent).toContain("^");
     // No retry affordance: the SQL has to change first.
     expect(container.querySelector("[data-pgc-action='retry']")).toBeNull();
+  });
+
+  it("puts the caret on the reported character, not at the end of a multi-line statement", async () => {
+    const sql = "SELECT 1;\nSELECT * FROM";
+    const state: FakeState = {
+      bindingEntry: "entry-1",
+      answer: {
+        ok: false,
+        error: {
+          kind: "pg",
+          sqlState: "42601",
+          message: "syntax error at end of input",
+          // PostgreSQL counts characters from the start of the submitted text.
+          position: String(sql.length + 1),
+        },
+      },
+      requests: [],
+    };
+    await mount(state);
+    await type(sql);
+    await run();
+    const area = container.querySelector<HTMLTextAreaElement>("[data-pgc-sql]");
+    expect(area).not.toBeNull();
+    // The offset is clamped to the text; the point is that it is NOT 0 and not
+    // the "second line" shortcut a line-based guess would produce.
+    expect(area?.selectionStart).toBe(sql.length);
+    // The marker still names the second line, because that is where the offset is.
+    expect(container.querySelector("[data-pgc-position]")?.getAttribute("data-pgc-position")).toBe("2:14");
   });
 
   it("classifies a missing table as undefined-object and points at the schema cache", async () => {

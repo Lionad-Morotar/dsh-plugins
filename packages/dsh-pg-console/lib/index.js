@@ -258,7 +258,7 @@ var PoolError = class extends Error {
   }
 };
 function poolFingerprint(target, readOnly) {
-  return [target.host, String(target.port), target.user, target.database, target.ssl, readOnly ? "ro" : "rw"].join("\0");
+  return [target.host, String(target.port), target.user, target.database, target.ssl, target.password, readOnly ? "ro" : "rw"].join("\0");
 }
 function createPoolRegistry(options = {}) {
   const pools = /* @__PURE__ */ new Map();
@@ -517,13 +517,44 @@ function createExecutionService(options) {
     const results = Array.isArray(raw) ? raw : [raw];
     return results.map((result) => toResultSet(result, result.rows ?? [], rowLimit, false, pools.typeNames()));
   };
+  const budgetsOf = (request) => ({
+    statement: String(request.options?.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS),
+    lock: String(request.options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS)
+  });
   const applyBudgets = async (client, request) => {
-    const statementTimeout = request.options?.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS;
-    const lockTimeout = request.options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
+    const budgets = budgetsOf(request);
     await client.query({
       text: "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)",
-      values: [String(statementTimeout), String(lockTimeout)]
+      values: [budgets.statement, budgets.lock]
     });
+  };
+  const firstCell = (result) => {
+    const rows = result.rows;
+    if (!Array.isArray(rows) || rows.length === 0) return void 0;
+    const row = rows[0];
+    return Array.isArray(row) && typeof row[0] === "string" ? row[0] : void 0;
+  };
+  const applySessionBudgets = async (client, request) => {
+    const previous = {
+      statement: firstCell(await client.query({ text: "SHOW statement_timeout", rowMode: "array" })),
+      lock: firstCell(await client.query({ text: "SHOW lock_timeout", rowMode: "array" }))
+    };
+    const budgets = budgetsOf(request);
+    await client.query({
+      text: "SELECT set_config('statement_timeout', $1, false), set_config('lock_timeout', $2, false)",
+      values: [budgets.statement, budgets.lock]
+    });
+    return async () => {
+      const restore = async (name2, value) => {
+        if (value === void 0) {
+          await client.query(`RESET ${name2}`);
+          return;
+        }
+        await client.query({ text: `SELECT set_config('${name2}', $1, false)`, values: [value] });
+      };
+      await restore("statement_timeout", previous.statement).catch(() => void 0);
+      await restore("lock_timeout", previous.lock).catch(() => void 0);
+    };
   };
   const runOwned = async (client, request, rowLimit, notices) => {
     await client.query("BEGIN");
@@ -540,7 +571,12 @@ function createExecutionService(options) {
           severity: "NOTICE",
           message: "the statement contains multiple commands; re-ran it on the simple protocol"
         });
-        return { results: await runSimple(client, request.sql, rowLimit), hasMore: false };
+        const restore = await applySessionBudgets(client, request);
+        try {
+          return { results: await runSimple(client, request.sql, rowLimit), hasMore: false };
+        } finally {
+          await restore();
+        }
       }
       throw error;
     }

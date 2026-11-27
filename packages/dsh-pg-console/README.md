@@ -36,13 +36,16 @@ SQL 会话、无参数 SQL 先走 extended 单语句再按 42601 回退 simple�
 
 - 每条目一个 `pg.Pool`（max 4、idle 30s、连接超时 5s），readOnly 条目在取到连接的当场
   `SET default_transaction_read_only = on`（事故护栏，不是安全边界：GUC 是 `context=user`，
-  会话内可关；真正的边界是只读角色）。
+  会话内可关；真正的边界是只读角色）。池指纹含 host/port/user/database/ssl 与密码：
+  env 文件里的密码轮换后旧池会被重建，而不是继续用创建时的旧密码拨号。
 - `source=repl|editor` 的会话钉一条连接（键 `entryId × DSH sessionId`），事务状态取自服务器
   自己的 ReadyForQuery 指示；`source=data-read` 走无状态「取连接→执行→归还」。
 - 协议选择：无参数 SQL 先走 extended（pg-cursor，`rowLimit` 由 Execute 行数限制，默认 500），
   Parse 报 42601 且会话在 I 态时网关内部消费该错误、`ROLLBACK` 自己开的事务（不是用户的）
   并改走 simple；T/E 态不回落也不自动 rollback，返回 25P02 信封由读者决定；带参数永远 extended。
-  网关不解析 SQL 数语句。
+  网关不解析 SQL 数语句。回退发生在事务之外，`SET LOCAL` 的预算随 ROLLBACK 失效，因此回退前把
+  执行/锁超时改设到会话级（先 `SHOW` 记原值，执行后复位）；simple 路径没有服务端行上限，
+  多语句的大结果会整段进宿主内存后再按 `rowLimit` 截断（游标分页只覆盖 extended 单语句）。
 - 序列化：`bigint`/`numeric` 保持字符串，`timestamptz` 转 ISO 8601 UTC（保留微秒），
   `timestamp` 保留服务器原文，`bytea` 保留 `\x` hex，`vector` 文本解析为数字数组，
   `jsonb`/`json` 原样为对象。三个需要原文的 OID 用 per-client `types` 覆盖，
@@ -50,9 +53,9 @@ SQL 会话、无参数 SQL 先走 extended 单语句再按 42601 回退 simple�
 - `POST cell {executionId,row,column}` 里 `row`/`column` 是 `rows` 数组下标，因此 JOIN 出来的
   两个同名列各取各的。执行记录保留最近 32 条（更早的按最旧先逐），`POST cell` 对超出范围的
   位置答 `execution-not-found`。
-- 本片未实现（后续切片）：`POST fetch` 续取与游标保留、`POST cancel`、`POST release`、
-  per-execution 超时的用户事务分支（自持事务内已按 `SET LOCAL` 生效）、cell 级 `$trunc`
-  与 retention 预算。
+- 本片未实现（后续切片）：`POST fetch` 续取与游标保留、`POST cancel`（其取消台账也是 57014
+  取消/超时二分的契约要求，当前按消息文本判别）、`POST release`、per-execution 超时的用户事务分支
+  （自持事务内已按 `SET LOCAL` 生效）、cell 级 `$trunc` 与 retention 预算。
 
 ## 凭据与存储
 
