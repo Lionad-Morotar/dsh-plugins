@@ -85,11 +85,13 @@ export function fakePools(options: {
   readonly stats?: Partial<PoolStats>;
   readonly cancelResult?: boolean;
   readonly acquireError?: Error;
-}): PoolRegistry & { readonly cancels: () => number } {
+}): PoolRegistry & { readonly cancels: () => number; readonly acquires: () => number } {
   let index = 0;
   let cancels = 0;
+  let acquires = 0;
   return {
     async acquire() {
+      acquires += 1;
       if (options.acquireError !== undefined) throw options.acquireError;
       const client = options.clients[Math.min(index, options.clients.length - 1)];
       index += 1;
@@ -112,6 +114,7 @@ export function fakePools(options: {
       return undefined;
     },
     cancels: () => cancels,
+    acquires: () => acquires,
   };
 }
 

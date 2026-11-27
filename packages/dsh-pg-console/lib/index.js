@@ -2868,6 +2868,14 @@ limit $1`;
       if (invalid !== void 0) return refuse2("invalid-explain-options", invalid);
       const lease = await leaseOf(request.entryId);
       if ("ok" in lease) return lease;
+      const degraded = pinnedSession(request.entryId, request.sessionId)?.degraded;
+      if (degraded !== void 0) {
+        return refuse2(
+          "sql-session-degraded",
+          `SQL session is blocked: the saved default ${degraded.failedGuc.name} could not be applied (${degraded.failedGuc.message})`,
+          { failedGuc: degraded.failedGuc.name, ...degraded.failedGuc.sqlState === void 0 ? {} : { sqlState: degraded.failedGuc.sqlState } }
+        );
+      }
       const envelope = explainEnvelope(request.sql, analyze, options);
       const parameterized = request.params !== void 0 && request.params.length > 0;
       const startedAt = now();

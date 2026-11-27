@@ -217,6 +217,24 @@ describe("POST explain", () => {
     expect(answer.historyId).toBeUndefined();
   });
 
+  it("refuses a degraded session before acquiring a connection", async () => {
+    const session = fakeSession(fakeClient(() => ({ rows: [] })).client);
+    session.record.degraded = { failedGuc: { name: "role", message: "role missing" } };
+    const pools = fakePools({ clients: [fakeClient(() => ({ rows: [] })).client] });
+    const service = createPerfService({
+      registry: fakeRegistry(),
+      pools,
+      sessions: session.registry,
+      sessionDefaults: async () => ({}),
+      history: fakeHistory(),
+    });
+    const answer = (await service.explain(request({ analyze: true, sessionId: "session-1" }))) as ExplainFailure;
+    expect(answer.ok).toBe(false);
+    expect(answer.error).toMatchObject({ kind: "gateway", code: "sql-session-degraded" });
+    expect(pools.acquires()).toBe(0);
+    expect(answer.historyId).toBeUndefined();
+  });
+
   it("cancels a running explain through the shared ledger", async () => {
     let rejectExplain: ((error: Error) => void) | undefined;
     const dedicated = fakeClient(query => {

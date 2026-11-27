@@ -91,7 +91,15 @@ export interface PerfServiceDeps {
 
 /** A gateway refusal in the ticket-11 envelope. */
 function refuse(
-  code: "entry-not-found" | "instance-not-found" | "pool-exhausted" | "driver-unavailable" | "defaults-apply-failed" | "invalid-explain-options" | "read-only-guard",
+  code:
+    | "entry-not-found"
+    | "instance-not-found"
+    | "pool-exhausted"
+    | "driver-unavailable"
+    | "defaults-apply-failed"
+    | "sql-session-degraded"
+    | "invalid-explain-options"
+    | "read-only-guard",
   message: string,
   context?: Record<string, string>,
 ): DomainErrorResponse {
@@ -431,6 +439,20 @@ limit $1`;
 
       const lease = await leaseOf(request.entryId);
       if ("ok" in lease) return lease;
+
+      // A degraded session has a saved default that did not apply. Its effective
+      // GUCs are exactly the values the console cannot trust, so copying them
+      // onto the ANALYZE connection would produce a plan under the wrong
+      // context. Refuse before acquiring anything, the same fail-closed rule the
+      // execution engine applies to the reader's SQL.
+      const degraded = pinnedSession(request.entryId, request.sessionId)?.degraded;
+      if (degraded !== undefined) {
+        return refuse(
+          "sql-session-degraded",
+          `SQL session is blocked: the saved default ${degraded.failedGuc.name} could not be applied (${degraded.failedGuc.message})`,
+          { failedGuc: degraded.failedGuc.name, ...(degraded.failedGuc.sqlState === undefined ? {} : { sqlState: degraded.failedGuc.sqlState }) },
+        );
+      }
 
       const envelope = explainEnvelope(request.sql, analyze, options);
       const parameterized = request.params !== undefined && request.params.length > 0;
