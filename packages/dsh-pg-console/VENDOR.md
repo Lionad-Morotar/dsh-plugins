@@ -23,6 +23,8 @@
 | `shared/inspector/index.tsx` | `src/client/inspector/render.tsx`（`Inspector`） | `mobx-react-lite` 的 `observer` 与 `react-window` 虚拟列表移除，展开集合改用 React `useState`；键盘导航与复制/扩展查看动作留给后续切片 |
 | `shared/inspector/inspector.module.scss` | `src/client/styles/_inspector.scss` | CSS Modules 改为 BEM 类名；`.dark-theme` 选择器改为宿主写入的 `body[data-ds-dark-theme]`；颜色全部改走 `--pgc-*` token 桥（`_tokens.scss`） |
 | `shared/common/mixins.scss` | 未直接复制 | 仅参考其断点与滚动条写法；本包暂不需要断点 |
+| `shared/studio/components/explainVis/treemapLayout.tsx` | `src/client/perf/plan.ts`（`computeLayout`）与 `src/client/perf/Treemap.tsx` | 只 vendor squarified 布局算法（保持子矩形接近方形、面积严格按权重），保留原注释所述的贪心分行策略；React 渲染骨架重写为 hooks，去掉 MobX/`mobx-react-lite` 与过渡动画；计划解析不沿用源实现的 EdgeDB `coarse_grained` 模型，按 PostgreSQL `EXPLAIN (FORMAT JSON)` 重写（`Actual Total Time × Actual Loops`） |
+| `shared/studio/components/explainVis/index.tsx` | `src/client/perf/Perf.tsx`（细节卡） | 参考「悬停/选中节点出细节」的交互与字段选择；flamegraph 与代码上下文高亮未移植，v1 只做 treemap |
 
 未移植：`shared/inspector/state.ts`（mobx-keystone 模型）、`context.ts`（React context
 注入 store）、`buildScalar.tsx` 的 Gel 运行时值类型（`Range`/`MultiRange`/`Geometry`/

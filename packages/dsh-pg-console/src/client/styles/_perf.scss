@@ -88,7 +88,9 @@
   overflow-wrap: anywhere;
 }
 
-.pgc-num {
+// The table's own `td { text-align: left }` rule is more specific than a bare
+// class, so the numeric alignment has to name the cell it applies to.
+.pgc-perf-table td.pgc-num {
   text-align: right;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -238,6 +240,8 @@
 }
 
 .pgc-perf-plan-label {
+  position: absolute;
+  box-sizing: border-box;
   display: block;
   padding: 2px 3px;
   font-size: 10px;

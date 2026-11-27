@@ -112,9 +112,25 @@ function TreemapNode({ node, rect, area, aspect, mode, hoveredId, onHover, label
       onMouseEnter={() => onHover(node.id)}
       title={`${node.name}${node.totalTime === null ? "" : ` · ${formatMs(node.totalTime)} ms`}`}
     >
-      {area >= LABEL_AREA ? <span className="pgc-perf-plan-label">{label(node.id)}</span> : null}
       {children.map(child =>
-        child.node === null ? null : (
+        child.node === null ? (
+          // The parent's own share carries its label, the way gel-ui does it:
+          // a label on the whole node would sit under every child's label.
+          area * child.area >= LABEL_AREA ? (
+            <span
+              key="self"
+              className="pgc-perf-plan-label"
+              style={{
+                top: `${String(child.rect.top * 100)}%`,
+                left: `${String(child.rect.left * 100)}%`,
+                width: `${String(child.rect.width * 100)}%`,
+                height: `${String(child.rect.height * 100)}%`,
+              }}
+            >
+              {label(node.id)}
+            </span>
+          ) : null
+        ) : (
           <TreemapNode
             key={child.node.id}
             node={child.node}
