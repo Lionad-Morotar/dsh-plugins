@@ -101,6 +101,22 @@ export function parseRepoInput(text: string): { readonly owner: string; readonly
 }
 
 /**
+ * The pull's page on Gitee: what a browser tab addresses.
+ *
+ * The repository halves come from the loaded repository, never from the
+ * input's current draft: a reader may have typed a new owner/repo without
+ * loading it, and opening or copying a link for the old list must still name
+ * the pull they are looking at.
+ * @param owner - the repository owner.
+ * @param repo - the repository name.
+ * @param number - the pull number.
+ * @returns the absolute URL.
+ */
+export function pullWebUrl(owner: string, repo: string, number: number): string {
+  return `https://gitee.com/${owner}/${repo}/pulls/${String(number)}`;
+}
+
+/**
  * Fill the named placeholders in one template.
  *
  * A missing value leaves its placeholder in place rather than printing

@@ -26,6 +26,7 @@ import {
   TAB_MENU_ACTION,
   buildContextMenu,
   buildTabMenu,
+  openRemoteActionId,
   parentDirectory,
   type ContextMenuAnchor,
   type ContextMenuEntry,
@@ -2467,6 +2468,27 @@ export function createFsExplorerView({
               ok ? "ok" : "error",
             );
           });
+          return;
+        }
+
+        // The open rows carry the same remote names as the copy rows but a
+        // different prefix. The URL is read from the link the menu was built
+        // from, never rebuilt here, so the two rows always point at the same
+        // page.
+        if (id.startsWith(`${MENU_ACTION.openRemote}.`)) {
+          const link = remoteLinks.find(candidate => openRemoteActionId(candidate) === id);
+          if (link === undefined) return;
+          // Called in the click's own tick: a deferred open would lose the
+          // gesture and the popup blocker would refuse a call the reader did
+          // make. Only a throw is that refusal; a noopener tab answers null
+          // even when it opens, so null carries no signal.
+          let refused = false;
+          try {
+            window.open(link.url, "_blank", "noopener,noreferrer");
+          } catch {
+            refused = true;
+          }
+          if (refused) announce(t("notice.openRemoteBlocked"), "error");
           return;
         }
 

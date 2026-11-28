@@ -28,6 +28,8 @@ const STRINGS = {
 const META_STRINGS = {
   draft: "草稿",
   quotePull: "引用",
+  openInBrowser: "在浏览器中打开",
+  openBlocked: "新标签可能被浏览器拦截，请允许本站弹出窗口后重试",
   assigneesLabel: "评审人",
   testersLabel: "测试人",
   mergeableConflict: "存在冲突",
@@ -192,7 +194,7 @@ describe("the pull description", () => {
   /** Render the header for one body. */
   async function renderMeta(body: string) {
     await act(async () => {
-      root.render(createElement(MetaHeader, { pull: makePull({ body }), strings: META_STRINGS, onQuote: () => {} }));
+      root.render(createElement(MetaHeader, { pull: makePull({ body }), strings: META_STRINGS, onQuote: () => {}, openUrl: "https://gitee.com/acme/widget/pulls/51", onNotice: () => {} }));
     });
   }
 

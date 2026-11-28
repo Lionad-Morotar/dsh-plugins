@@ -1768,6 +1768,157 @@ describe("tree verbs", () => {
   });
 });
 
+describe("row verbs", () => {
+  const ONE = {
+    key: "fav:one",
+    label: "docs/one.md",
+    kind: "file",
+    origin: "filesystem",
+    action: { kind: "insert-path", absolutePath: `${SESSION_A.cwd}/docs/one.md` },
+  } as const;
+  const TWO = {
+    key: "fav:two",
+    label: "docs/two.md",
+    kind: "file",
+    origin: "filesystem",
+    action: { kind: "insert-path", absolutePath: `${SESSION_A.cwd}/docs/two.md` },
+  } as const;
+
+  /** A two-file contributed mode: enough rows to point the cursor at one and act on the other. */
+  async function withFiles(h: Harness): Promise<void> {
+    commandPanel(h).registerMode({
+      id: "fav",
+      prefix: "fav ",
+      label: "收藏",
+      placeholder: "搜索收藏",
+      empty: "没有收藏",
+      interaction: "paths",
+      load: () => ({ rows: [ONE, TWO], status: "ready" }),
+    });
+    expect(commandPanel(h).open("fav")).toBe(true);
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows).toHaveLength(2));
+  }
+
+  it("reveals the row it was given instead of the highlighted one", async () => {
+    const h = harness();
+    await withFiles(h);
+    h.verbs.highlight(0);
+
+    h.verbs.revealRow(TWO);
+
+    expect(h.workbench.viewFocus.request).toHaveBeenCalledWith("fs-explorer", "path:docs/two.md");
+    expect(h.workbench.openViewOrSwitch).toHaveBeenCalledWith("fs-explorer", "path:docs/two.md");
+    expect(h.store.getSnapshot().open).toBe(false);
+    h.runtime.dispose();
+  });
+
+  it("puts the named row in the right column instead of the highlighted one", async () => {
+    const h = harness();
+    await withFiles(h);
+    h.verbs.highlight(0);
+
+    h.verbs.openRowInSidebar(TWO);
+
+    await vi.waitFor(() =>
+      expect(h.sidebar.openResource).toHaveBeenCalledWith(
+        `dsh-resource://file/session/${SESSION_A.id}/docs/two.md`,
+        { kind: "text" },
+      ),
+    );
+    h.runtime.dispose();
+  });
+
+  it("keeps the row verbs independent of the path-mode gate", async () => {
+    const h = harness();
+    await withFiles(h);
+    h.verbs.switchMode("command");
+    expect(h.verbs.treeActive()).toBe(false);
+
+    h.verbs.revealRow(TWO);
+
+    expect(h.workbench.openViewOrSwitch).toHaveBeenCalledWith("fs-explorer", "path:docs/two.md");
+    h.runtime.dispose();
+  });
+
+  it("enters the directory the row names instead of the highlighted one", async () => {
+    const h = harness();
+    const alpha = {
+      key: "fav:alpha",
+      label: "alpha/",
+      kind: "directory",
+      origin: "filesystem",
+      action: { kind: "insert-path", absolutePath: `${SESSION_A.cwd}/alpha/` },
+    } as const;
+    const beta = {
+      key: "fav:beta",
+      label: "beta/",
+      kind: "directory",
+      origin: "filesystem",
+      action: { kind: "insert-path", absolutePath: `${SESSION_A.cwd}/beta/` },
+    } as const;
+    commandPanel(h).registerMode({
+      id: "fav",
+      prefix: "fav ",
+      label: "收藏",
+      placeholder: "搜索收藏",
+      empty: "没有收藏",
+      interaction: "paths",
+      load: request => ({ rows: request.query === "beta/" ? [beta] : [alpha, beta], status: "ready" }),
+    });
+    expect(commandPanel(h).open("fav")).toBe(true);
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows).toHaveLength(2));
+    h.verbs.highlight(0);
+
+    h.verbs.enterRow(beta);
+
+    expect(h.store.getSnapshot().model.query).toBe("beta/");
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows.map(row => row.key)).toEqual([beta.key]));
+    h.runtime.dispose();
+  });
+
+  it("copies the row's absolute path and reports a refused clipboard", async () => {
+    const h = harness();
+    const detailed = {
+      key: "fav:detailed",
+      label: "docs/detailed.md",
+      detail: "/abs/detailed.md",
+      kind: "file",
+      origin: "filesystem",
+      action: { kind: "insert-path", absolutePath: "/abs/action.md" },
+    } as const;
+    commandPanel(h).registerMode({
+      id: "fav",
+      prefix: "fav ",
+      label: "收藏",
+      placeholder: "搜索收藏",
+      empty: "没有收藏",
+      load: () => ({ rows: [detailed], status: "ready" }),
+    });
+    expect(commandPanel(h).open("fav")).toBe(true);
+    await vi.waitFor(() => expect(h.store.getSnapshot().rows).toHaveLength(1));
+
+    try {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      h.verbs.copyRowPath(detailed);
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("/abs/detailed.md"));
+
+      // The row without an absolute detail falls back to the action's payload.
+      h.verbs.copyRowPath(ONE);
+      await vi.waitFor(() => expect(writeText).toHaveBeenLastCalledWith(`${SESSION_A.cwd}/docs/one.md`));
+
+      vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
+      h.verbs.copyRowPath(detailed);
+      await vi.waitFor(() => expect(h.store.getSnapshot().notice).toBe(copyFor("zh").noticeCopyFailed));
+      expect(h.store.getSnapshot().noticeTone).toBe("error");
+      expect(h.store.getSnapshot().open).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    h.runtime.dispose();
+  });
+});
+
 describe("file reveal", () => {
   it("queues the target, switches the view and closes the panel", async () => {
     const h = harness({ openViewResult: { opened: true, focused: false } });

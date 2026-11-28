@@ -5,7 +5,9 @@
  * parsed on every page boot, and the detail's rows, palette and comment cards
  * are weight a reader who never selects a pull should not pay. The chunk is
  * fetched when a pull is selected — before the network answers with its files
- * — so in practice it is ready by the time there is anything to draw.
+ * — so in practice it is ready by the time there is anything to draw. It is
+ * also what draws the row menus: the first right-click before any selection
+ * fetches it, and the card appears once it lands.
  *
  * A failed load is a stated state, not silence: the diff is the detail's
  * substance, and a pane that drew nothing would read as an empty change. The
@@ -15,7 +17,7 @@
 import type { LoaderRequire } from "dsh-text-highlight/contract.ts";
 
 import type { CommentIndex, CommentThread, PrFocusTarget } from "./model.ts";
-import type { DiffBodyProps, DiffLineRange, MetaHeaderPull, MetaHeaderStrings, QuoteDeps } from "./detail-chunk.tsx";
+import type { DiffBodyProps, DiffLineRange, MetaHeaderPull, MetaHeaderStrings, QuoteDeps, RowMenuLabels } from "./detail-chunk.tsx";
 import type { PrInsertionDeps, PrInsertionResult, PrReferencePayload } from "./interop.ts";
 import type { PrComment } from "../shared.ts";
 import { PACKAGE_NAME } from "../shared.ts";
@@ -29,12 +31,33 @@ export interface DetailModule {
   readonly renderer: "detail";
   readonly DiffBody: ComponentType<DiffBodyProps>;
   readonly ThreadList: ComponentType<{ readonly threads: readonly CommentThread[] }>;
-  /** The selected pull's identity header and its quote gesture. */
-  readonly MetaHeader: ComponentType<{ readonly pull: MetaHeaderPull; readonly strings: MetaHeaderStrings; readonly onQuote: () => void }>;
+  /** The selected pull's identity header, its quote and its browser action. */
+  readonly MetaHeader: ComponentType<{
+    readonly pull: MetaHeaderPull;
+    readonly strings: MetaHeaderStrings;
+    readonly onQuote: () => void;
+    readonly openUrl?: string;
+    readonly onNotice: (text: string | undefined) => void;
+  }>;
   /** The diff pane's selection readout and quote-lines gesture. */
   readonly DiffToolbar: ComponentType<{ readonly selection?: DiffLineRange; readonly onQuote: () => void; readonly strings: { readonly quoteLines: string } }>;
   /** The focus intake: parse a buffered arrival and hand the target to the view. */
   readonly FocusIntake: ComponentType<{ readonly rawFocus?: string; readonly onFocusTarget: (target: PrFocusTarget) => void; readonly onConsumed: () => void }>;
+  /** The row context menu: a pull or file target plus its actions. */
+  readonly RowMenu: ComponentType<{
+    readonly x: number;
+    readonly y: number;
+    readonly kind: "pull" | "file";
+    readonly owner: string;
+    readonly repo: string;
+    readonly number: number;
+    readonly path?: string;
+    readonly trigger: HTMLElement;
+    readonly labels: RowMenuLabels;
+    readonly quoteDeps: QuoteDeps;
+    readonly onClose: () => void;
+    readonly onNotice: (text: string | undefined) => void;
+  }>;
   /** Aggregate and place a pull's flat comments in one step. */
   indexComments(comments: readonly PrComment[]): CommentIndex;
   /** Build the three spellings of one quote; rides here to spare startup bytes. */
@@ -90,6 +113,7 @@ function loadDetailChunk(): Promise<DetailModule> {
       typeof chunk.MetaHeader !== "function" ||
       typeof chunk.DiffToolbar !== "function" ||
       typeof chunk.FocusIntake !== "function" ||
+      typeof chunk.RowMenu !== "function" ||
       typeof chunk.indexComments !== "function" ||
       typeof chunk.prReferencePayload !== "function" ||
       typeof chunk.insertReference !== "function" ||

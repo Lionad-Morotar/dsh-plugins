@@ -105,6 +105,20 @@ const STYLESHEET = `/* Header: identity, the credential badge, the repository in
   cursor: default;
 }
 
+/* A refused copy or a possibly blocked tab: a stated line under the header,
+   never a silent gesture. */
+[data-testid="pr-review"] [data-rm="notice"] {
+  flex: none;
+  margin: 8px 2px 0;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--rm-warn) 40%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--rm-warn) 8%, transparent);
+  color: var(--rm-warn);
+  font-family: var(--rm-mono);
+  font-size: var(--rm-code);
+}
+
 /* The one-line reading above the split: how many, and whether it is the whole. */
 [data-testid="pr-review"] [data-rm="summary"] {
   flex: none;
@@ -119,6 +133,14 @@ const STYLESHEET = `/* Header: identity, the credential badge, the repository in
 
 [data-testid="pr-review"] [data-rm="truncated"] {
   color: var(--rm-warn);
+}
+
+/* Identity chips and the summary readouts are one word each; a narrow review
+   pane ellipsizes the elastic tracks instead of folding a label onto two lines. */
+[data-testid="pr-review"] [data-rm="summary"] > span,
+[data-testid="pr-review"] [data-rm="meta"] > span,
+[data-testid="pr-review"] [data-rm="label"] {
+  white-space: nowrap;
 }
 
 /* The split: the queue on the left, the review surface on the right, and the

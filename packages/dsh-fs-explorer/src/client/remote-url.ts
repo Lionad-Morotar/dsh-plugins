@@ -16,9 +16,11 @@
 import type { FsGitHead } from "./status.ts";
 import type { FsGitRemote } from "./wire.ts";
 
-/** One copyable link: a remote, the provider it belongs to, and the URL. */
+/** One remote's browser link: the remote, the provider it belongs to, and the URL. */
 export interface RemoteLink {
   readonly id: string;
+  /** The remote's own name, which the open action addresses. */
+  readonly name: string;
   readonly label: string;
   readonly url: string;
 }
@@ -271,6 +273,7 @@ export function buildRemoteLinks(input: RemoteLinkInput): readonly RemoteLink[] 
     const tail = encoded === "" ? "" : `/${encoded}`;
     links.push({
       id: `copy.remote.${remote.name}`,
+      name: remote.name,
       label: `${remote.name} · ${PROVIDER_LABEL[provider]}`,
       url: `${parsed.base}/${route}/${ref}${tail}`,
     });

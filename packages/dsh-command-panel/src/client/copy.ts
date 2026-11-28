@@ -61,6 +61,15 @@ export interface Copy {
   readonly modeNames: Record<BuiltinPanelMode, string>;
   readonly modeDescriptions: Record<BuiltinPanelMode, string>;
   readonly footer: FooterHint;
+  /** The actions a file or directory result row's context menu offers. */
+  readonly rowMenu: {
+    readonly title: string;
+    readonly insertPath: string;
+    readonly reveal: string;
+    readonly sidebar: string;
+    readonly copyPath: string;
+    readonly enterDirectory: string;
+  };
   readonly noticeRevealUnfocused: string;
   readonly noticeOpenedBySystem: string;
   readonly noticeOpenUnavailable: string;
@@ -74,6 +83,8 @@ export interface Copy {
   readonly noticeGitPanelMissing: string;
   readonly noticeNoSession: string;
   readonly noticeInsertFailed: string;
+  /** The copy row's only failure: the browser refused or has no clipboard. */
+  readonly noticeCopyFailed: string;
   readonly noticeExecuted: (name: string, text: string | undefined) => string;
   readonly noticeExecuteFailed: (name: string, text: string | undefined) => string;
   readonly noticeWorkspaceEmpty: string;
@@ -169,6 +180,14 @@ const ZH: Copy = {
     sidebar: "⇧↵ 侧边栏",
     first: "⌘↵ 首个会话",
   },
+  rowMenu: {
+    title: "行操作",
+    insertPath: "插入路径到输入框",
+    reveal: "打开文件面板",
+    sidebar: "右侧栏预览",
+    copyPath: "复制路径",
+    enterDirectory: "进入目录",
+  },
   noticeRevealUnfocused: "已切到文件面板；这个宿主没把定位能力交给插件，请手动打开该文件",
   noticeOpenedBySystem: "已用系统默认应用打开",
   noticeOpenUnavailable: "文件面板不可用，用系统默认应用打开也失败了",
@@ -180,6 +199,7 @@ const ZH: Copy = {
   noticeGitPanelMissing: "Git 面板未安装，无法查看提交详情",
   noticeNoSession: "当前没有打开的会话，无法写入输入框",
   noticeInsertFailed: "输入框正忙，稍后重试",
+  noticeCopyFailed: "复制路径失败，剪贴板不可用",
   noticeExecuted: (name, text) => (text === undefined || text === "" ? `已执行 /${name}` : `/${name}：${text}`),
   noticeExecuteFailed: (name, text) => `/${name} 执行失败${text === undefined || text === "" ? "" : `：${text}`}`,
   noticeWorkspaceEmpty: "这个工作区还没有会话",
@@ -296,6 +316,14 @@ const EN: Copy = {
     sidebar: "⇧↵ sidebar",
     first: "⌘↵ newest session",
   },
+  rowMenu: {
+    title: "Row actions",
+    insertPath: "Insert path into the composer",
+    reveal: "Open in the file panel",
+    sidebar: "Preview in the right column",
+    copyPath: "Copy path",
+    enterDirectory: "Enter directory",
+  },
   noticeRevealUnfocused: "Switched to the file panel; this host hands out no focus capability, so open the file there",
   noticeOpenedBySystem: "Opened with the system default application",
   noticeOpenUnavailable: "No file panel, and the system application failed to open it",
@@ -307,6 +335,7 @@ const EN: Copy = {
   noticeGitPanelMissing: "The Git panel is not installed, so the commit cannot be shown",
   noticeNoSession: "No open session, so there is no composer to write to",
   noticeInsertFailed: "The composer is busy; try again",
+  noticeCopyFailed: "Could not copy the path; the clipboard is unavailable",
   noticeExecuted: (name, text) => (text === undefined || text === "" ? `Ran /${name}` : `/${name}: ${text}`),
   noticeExecuteFailed: (name, text) => `/${name} failed${text === undefined || text === "" ? "" : `: ${text}`}`,
   noticeWorkspaceEmpty: "This workspace has no sessions yet",

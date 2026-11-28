@@ -21,6 +21,7 @@ import { entryDirectory, fileMarkOf, isWorkspaceRow } from "./entry-mark.ts";
 import { highlightOf, type PanelMode, type PanelModel } from "./panel-state.ts";
 import type { PanelDomSlice, PanelPrimitives, ReactSlice } from "./react.ts";
 import type { PanelRow } from "./rows.ts";
+import { rowMenuItems, type RowMenuItemId } from "./row-menu.ts";
 import { ROOT_ATTR } from "./styles.ts";
 import type { PanelStore } from "./store.ts";
 
@@ -64,6 +65,17 @@ export interface PanelVerbs {
   readonly revealActive: () => void;
   /** Open the highlighted file as a tab of the right column. */
   readonly openInSidebar: () => void;
+  /**
+   * Hand one named row to the file workbench. Separate from `revealActive`
+   * because a menu acts on the row the gesture named, never on the cursor.
+   */
+  readonly revealRow: (row: PanelRow) => void;
+  /** Open one named row as a tab of the right column. */
+  readonly openRowInSidebar: (row: PanelRow) => void;
+  /** Enter one named directory, as the right arrow does for the highlighted row. */
+  readonly enterRow: (row: PanelRow) => void;
+  /** Write one named row's path to the clipboard. */
+  readonly copyRowPath: (row: PanelRow) => void;
   /** Whether the arrows currently belong to the tree rather than to the caret. */
   readonly treeActive: () => boolean;
   readonly accept: (row: PanelRow) => void;
@@ -156,6 +168,50 @@ const OWNED_KEYS = new Set([
   "Backspace",
 ]);
 
+/** The context menu a gesture opened: which row, where, and which item is armed. */
+interface RowMenuState {
+  readonly row: PanelRow;
+  readonly x: number;
+  readonly y: number;
+  readonly active: number;
+}
+
+/** The menu for one row, or null when that row is not a file or directory. */
+function rowMenuState(row: PanelRow, copy: Copy, x: number, y: number): RowMenuState | null {
+  if (rowMenuItems(row, copy).length === 0) return null;
+  return { row, x, y, active: 0 };
+}
+
+/**
+ * Whether a keydown asks for the context menu.
+ *
+ * Shift+F10 and the ContextMenu key are the platform equivalents. Any other
+ * modifier belongs to a host chord, and an event another handler already
+ * claimed stays claimed.
+ */
+function menuGesture(event: KeyboardEvent): boolean {
+  if (event.defaultPrevented) return false;
+  if (event.altKey || event.ctrlKey || event.metaKey) return false;
+  if (event.key === "ContextMenu") return !event.shiftKey;
+  return event.key === "F10" && event.shiftKey;
+}
+
+/** What one key means while a menu is open; undefined means "not the menu's". */
+function menuIntent(event: KeyboardEvent): "close" | "previous" | "next" | "run" | undefined {
+  switch (event.key) {
+    case "Escape":
+      return "close";
+    case "ArrowUp":
+      return "previous";
+    case "ArrowDown":
+      return "next";
+    case "Enter":
+      return "run";
+    default:
+      return undefined;
+  }
+}
+
 /**
  * Build the React component bound to the runtime's actions.
  *
@@ -174,10 +230,16 @@ export function createPanelView(deps: PanelViewDeps): (props: unknown) => unknow
     );
     const rootRef = React.useRef<HTMLElement | null>(null);
     const inputRef = React.useRef<HTMLInputElement | null>(null);
+    const [menu, setMenu] = React.useState<RowMenuState | null>(null);
     const composition = React.useMemo(() => deps.primitives.observeComposition(dom), []);
     const open = snapshot.open;
 
     React.useEffect(() => () => composition.dispose(), [composition]);
+
+    // Closing the panel must not leave a menu behind for the next open.
+    React.useEffect(() => {
+      if (!open) setMenu(null);
+    }, [open]);
 
     deps.primitives.useModalLayer(rootRef, open, deps.dismiss);
 
@@ -194,6 +256,43 @@ export function createPanelView(deps: PanelViewDeps): (props: unknown) => unknow
       }
     }, [open, snapshot.model.highlight, snapshot.rows]);
 
+    const clampMenu = (x: number, y: number): { readonly x: number; readonly y: number } => {
+      const width = dom.defaultView?.innerWidth ?? 0;
+      const height = dom.defaultView?.innerHeight ?? 0;
+      return {
+        x: width > 0 ? Math.min(x, Math.max(8, width - 200)) : x,
+        y: height > 0 ? Math.min(y, Math.max(8, height - 160)) : y,
+      };
+    };
+
+    const rowAnchor = (): { readonly x: number; readonly y: number } => {
+      const active = rootRef.current?.querySelector('[data-dcp-row][data-active="true"]');
+      if (active === null || active === undefined) return { x: 16, y: 64 };
+      const rect = active.getBoundingClientRect();
+      return { x: rect.left + 12, y: rect.bottom + 4 };
+    };
+
+    const runMenuItem = (row: PanelRow, id: RowMenuItemId): void => {
+      setMenu(null);
+      switch (id) {
+        case "insert-path":
+          deps.accept(row);
+          return;
+        case "reveal":
+          deps.revealRow(row);
+          return;
+        case "sidebar":
+          deps.openRowInSidebar(row);
+          return;
+        case "enter-directory":
+          deps.enterRow(row);
+          return;
+        case "copy-path":
+          deps.copyRowPath(row);
+          return;
+      }
+    };
+
     /**
      * Own the navigation keys while the panel is open.
      *
@@ -208,6 +307,45 @@ export function createPanelView(deps: PanelViewDeps): (props: unknown) => unknow
       if (target === undefined) return undefined;
 
       const onKeyDown = (event: KeyboardEvent): void => {
+        // An open menu owns its four keys before the panel reads any of them;
+        // otherwise Escape would go a level up instead of closing the menu.
+        if (menu !== null) {
+          const intent = menuIntent(event);
+          if (intent !== undefined) {
+            const items = rowMenuItems(menu.row, copy);
+            event.preventDefault();
+            event.stopPropagation();
+            if (intent === "close") {
+              setMenu(null);
+              inputRef.current?.focus();
+              return;
+            }
+            if (intent === "run") {
+              const item = items[menu.active];
+              if (item !== undefined) runMenuItem(menu.row, item.id);
+              return;
+            }
+            const delta = intent === "next" ? 1 : -1;
+            const active = items.length === 0 ? 0 : (menu.active + delta + items.length) % items.length;
+            setMenu({ ...menu, active });
+            return;
+          }
+          // Any other key dismisses the menu and keeps its panel meaning.
+          setMenu(null);
+        }
+        if (menuGesture(event)) {
+          const snapshot = store.getSnapshot();
+          const row = snapshot.rows[highlightOf(snapshot.model, snapshot.rows.length)];
+          if (row === undefined) return;
+          const anchor = rowAnchor();
+          const placed = clampMenu(anchor.x, anchor.y);
+          const next = rowMenuState(row, copy, placed.x, placed.y);
+          if (next === null) return;
+          event.preventDefault();
+          event.stopPropagation();
+          setMenu(next);
+          return;
+        }
         if (!OWNED_KEYS.has(event.key)) {
           // A chord a row declares belongs to that row's command, but the host's
           // modal gate eats it before the command runs. The panel is the only
@@ -275,7 +413,7 @@ export function createPanelView(deps: PanelViewDeps): (props: unknown) => unknow
 
       target.addEventListener("keydown", onKeyDown, true);
       return () => target.removeEventListener("keydown", onKeyDown, true);
-    }, [open, composition]);
+    }, [open, composition, menu]);
 
     if (!open) return null;
     const body = dom.body;
@@ -312,8 +450,24 @@ export function createPanelView(deps: PanelViewDeps): (props: unknown) => unknow
             role: "option",
             "aria-selected": index === active,
             title: fileMark !== undefined ? row.label : workspace ? row.alias : undefined,
-            onMouseMove: () => deps.highlight(index),
+            onMouseMove: () => {
+              // The menu holds the row it named; the list cursor behind it
+              // must not drift under the pointer.
+              if (menu === null) deps.highlight(index);
+            },
             onClick: () => deps.accept(row),
+            onContextMenu: (event: Event) => {
+              // The mouse gesture is the row's own, modifiers included: on
+              // macOS Ctrl+click is a right click, and refusing it would leave
+              // those readers with the browser's menu instead.
+              const pointer = event as MouseEvent;
+              const placed = clampMenu(pointer.clientX, pointer.clientY);
+              const next = rowMenuState(row, copy, placed.x, placed.y);
+              if (next === null) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setMenu(next);
+            },
           },
           fileMark !== undefined ? h(EntryMark, { name: fileMark.name, kind: fileMark.kind }) : null,
           workspace ? workspaceFolder(h, deps.primitives.IconFolderCloseRegular, row.label) : null,
@@ -338,6 +492,42 @@ export function createPanelView(deps: PanelViewDeps): (props: unknown) => unknow
     const crumb = deps.crumbLabel();
     const modeText = deps.modeText();
     const status = statusLine(snapshot.status, snapshot.message, rows.length, model, copy, modeText.empty);
+
+    const menuNode =
+      menu === null
+        ? null
+        : h(
+            "div",
+            {
+              "data-dcp-menu": "",
+              role: "menu",
+              "aria-label": copy.rowMenu.title,
+              style: { left: `${String(menu.x)}px`, top: `${String(menu.y)}px` },
+              onContextMenu: (event: Event) => event.preventDefault(),
+            },
+            ...rowMenuItems(menu.row, copy).map((item, index) =>
+              h(
+                "button",
+                {
+                  key: item.id,
+                  type: "button",
+                  role: "menuitem",
+                  tabIndex: -1,
+                  "data-dcp-menu-item": "",
+                  "data-active": index === menu.active ? "true" : undefined,
+                  // The field keeps focus while the menu is open, so every
+                  // announcement still comes from the combobox pointer.
+                  onMouseDown: (event: Event) => event.preventDefault(),
+                  onMouseMove: () =>
+                    setMenu(previous =>
+                      previous === null || previous.active === index ? previous : { ...previous, active: index },
+                    ),
+                  onClick: () => runMenuItem(menu.row, item.id),
+                },
+                item.label,
+              ),
+            ),
+          );
 
     const card = h(
       "div",
@@ -424,8 +614,13 @@ export function createPanelView(deps: PanelViewDeps): (props: unknown) => unknow
           "aria-label": copy.title,
           tabIndex: -1,
         },
-        h("div", { "data-dcp-mask": "", "aria-hidden": "true", onClick: () => deps.dismiss() }),
+        h("div", {
+          "data-dcp-mask": "",
+          "aria-hidden": "true",
+          onClick: () => (menu === null ? deps.dismiss() : setMenu(null)),
+        }),
         card,
+        menuNode,
       ),
       body,
     );

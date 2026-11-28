@@ -66,6 +66,7 @@ describe("buildContextMenu", () => {
       MENU_ACTION.reveal,
       "menu.copy",
       MENU_ACTION.copyRemote,
+      MENU_ACTION.openRemote,
       MENU_ACTION.reference,
       MENU_ACTION.addBookmark,
     ]);
@@ -77,7 +78,10 @@ describe("buildContextMenu", () => {
     // reports no remote channel and no bookmark target; the rows this test is
     // about are the reveal and copy ones.
     const scoped = entries.filter(
-      entry => entry.id !== MENU_ACTION.copyRemote && entry.id !== MENU_ACTION.addBookmark,
+      entry =>
+        entry.id !== MENU_ACTION.copyRemote &&
+        entry.id !== MENU_ACTION.openRemote &&
+        entry.id !== MENU_ACTION.addBookmark,
     );
     expect(scoped.every(entry => entry.disabled !== true)).toBe(true);
   });
@@ -204,6 +208,7 @@ describe("buildContextMenu", () => {
       copyAbsolute: "copy.absolute",
       copyRelative: "copy.relative",
       copyRemote: "copy.remote",
+      openRemote: "open.remote",
       addBookmark: "add.bookmark",
       reference: "reference.input",
       revokeExternal: "revoke.external",

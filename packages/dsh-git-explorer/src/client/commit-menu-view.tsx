@@ -1,5 +1,5 @@
 /**
- * The commit menu's rendering layer.
+ * The row menu's rendering layer.
  *
  * Two renderings, one data shape. When the host seeds its primitive kit the menu
  * is the shell's own `Menu`: `contextual` positions it at the pointer, `portal`
@@ -7,6 +7,11 @@
  * rules and the focus hand-back come with it. When the kit is absent the same
  * entries render as this package's own card, so right-click stays usable on a
  * host that ships no primitives at all.
+ *
+ * The commit, ref and file rows share this component. Their builders decide the
+ * rows and this layer only paints them, which is why the entry type is generic
+ * and the test id is a prop: a second menu implementation would drift on the
+ * dismissal and focus rules that are the expensive part.
  *
  * The fallback is deliberately small: a flat list, arrow keys and Escape. It
  * exists so the feature degrades, not so it can grow into a second menu
@@ -21,18 +26,26 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 
-import type { CommitMenuAnchor, CommitMenuEntry } from "./commit-menu.ts";
+import type { CommitMenuAnchor, MenuEntry } from "./commit-menu.ts";
 import { resolveBranchKit, type HostMenuEntry } from "./platform.ts";
 
-/** Props for one commit context menu. */
-export interface CommitMenuProps {
-  readonly entries: readonly CommitMenuEntry[];
+/** Props for one row context menu. */
+export interface RowMenuProps {
+  readonly entries: readonly MenuEntry[];
   readonly anchor: CommitMenuAnchor;
   readonly onSelect: (id: string) => void;
   readonly onClose: () => void;
   /** The control the keyboard goes back to when the menu closes. */
   readonly returnFocus: () => HTMLElement | null;
+  /**
+   * The fallback card's test id. The item id is derived from it, so every menu
+   * keeps its own handle without a second naming table.
+   */
+  readonly testId?: string;
 }
+
+/** The default test id the commit and ref menus shipped under. */
+const DEFAULT_TEST_ID = "gx-commit-menu";
 
 /**
  * One entry in the host primitive's own data shape.
@@ -42,16 +55,16 @@ export interface CommitMenuProps {
  * @param entry - one menu row.
  * @returns the host's entry shape.
  */
-function toHostEntry(entry: CommitMenuEntry): HostMenuEntry {
+function toHostEntry(entry: MenuEntry): HostMenuEntry {
   return { id: entry.id, label: entry.label, ...(entry.disabled === true ? { disabled: true } : {}) };
 }
 
 /**
- * Render the history row's context menu.
- * @param props - the rows, where to open, and the two gestures.
+ * Render one row's context menu.
+ * @param props - the rows, where to open, the two gestures and the test id.
  * @returns the host menu, or this package's own card when the kit is absent.
  */
-export function CommitMenu({ entries, anchor, onSelect, onClose, returnFocus }: CommitMenuProps) {
+export function RowMenu({ entries, anchor, onSelect, onClose, returnFocus, testId }: RowMenuProps) {
   const kit = resolveBranchKit();
   // Read through a ref in the unmount cleanup below: the host may close the menu
   // on its own schedule, and the callback belongs to that render, not to
@@ -99,7 +112,15 @@ export function CommitMenu({ entries, anchor, onSelect, onClose, returnFocus }: 
       />
     );
   }
-  return <FallbackCommitMenu entries={entries} anchor={anchor} onSelect={choose} onClose={onClose} />;
+  return (
+    <FallbackCommitMenu
+      entries={entries}
+      anchor={anchor}
+      onSelect={choose}
+      onClose={onClose}
+      {...(testId === undefined ? {} : { testId })}
+    />
+  );
 }
 
 /**
@@ -181,10 +202,11 @@ const REASON: CSSProperties = {
 
 /** Props for the no-primitives card. */
 interface FallbackCommitMenuProps {
-  readonly entries: readonly CommitMenuEntry[];
+  readonly entries: readonly MenuEntry[];
   readonly anchor: CommitMenuAnchor;
   readonly onSelect: (id: string) => void;
   readonly onClose: () => void;
+  readonly testId?: string;
 }
 
 /**
@@ -198,8 +220,9 @@ interface FallbackCommitMenuProps {
  * @param props - entries, anchor and gestures.
  * @returns the card, portalled to the body when the host has a portal.
  */
-function FallbackCommitMenu({ entries, anchor, onSelect, onClose }: FallbackCommitMenuProps) {
+function FallbackCommitMenu({ entries, anchor, onSelect, onClose, testId }: FallbackCommitMenuProps) {
   const card = useRef<HTMLDivElement>(null);
+  const id = testId ?? DEFAULT_TEST_ID;
   const [hovered, setHovered] = useState<string | null>(null);
   const [position, setPosition] = useState<CSSProperties>({ left: anchor.x, top: anchor.y });
 
@@ -266,7 +289,7 @@ function FallbackCommitMenu({ entries, anchor, onSelect, onClose }: FallbackComm
       ref={card}
       className="gx-commit-menu"
       role="menu"
-      data-testid="gx-commit-menu"
+      data-testid={id}
       style={{ ...MENU_SKIN, ...CARD, ...position }}
       onKeyDown={move}
       onContextMenu={event => event.preventDefault()}
@@ -277,7 +300,7 @@ function FallbackCommitMenu({ entries, anchor, onSelect, onClose }: FallbackComm
           type="button"
           role="menuitem"
           className="gx-commit-menu-item"
-          data-testid="gx-commit-menu-item"
+          data-testid={`${id}-item`}
           data-action={entry.id}
           disabled={entry.disabled === true}
           title={entry.reason}

@@ -919,6 +919,24 @@ body.dsh-resize-dragging.dsh-resize-y { cursor: row-resize; }
   text-align: center;
 }
 .gx-empty strong { color: var(--gx-text); font-size: calc(var(--gx-fs) * 0.9286); font-weight: 600; }
+/* A menu row can fail without a form to show it in (clipboard refused, composer
+   gone); one floating sentence names the failure without moving the layout. */
+.gx-notice {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--dsh-composer-height, 140px) + 20px);
+  transform: translateX(-50%);
+  z-index: 70;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--gx-border);
+  border-radius: 8px;
+  background: rgb(from var(--gx-panel-2) r g b / 1);
+  color: var(--gx-text);
+  box-shadow: 0 8px 20px color-mix(in srgb, var(--gx-text) 18%, transparent);
+  font-size: calc(var(--gx-fs) * 0.7857);
+  pointer-events: none;
+}
 .gx-empty span { color: var(--gx-caption); font-size: calc(var(--gx-fs) * 0.7857); max-width: 46ch; }
 .gx-empty .gx-btn { margin-top: 4px; border-color: var(--gx-border); }
 .gx-empty-inline { min-height: 80px; margin: 8px; padding: 10px; }

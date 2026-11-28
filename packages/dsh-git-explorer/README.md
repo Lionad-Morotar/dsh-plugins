@@ -34,7 +34,7 @@
 - 仓库快照：仓库根、当前分支与 HEAD（含游离 HEAD、领先 / 落后）、按 hash 分组的引用、工作区变更、逐文件增删行数、首页提交与泳道、原始 `git status --porcelain=v2 -z` 文本（供文件树着色复用）。快照还带 `remotes`：`git remote -v` 的远端清单，每个名字一条、按名字字典序，同时有 fetch 与 push 时取 fetch URL，只有 push 时用 push URL；URL 原样保留不做归一化（归一化与 provider 识别在客户端），所以 `git@host:owner/repo.git` 与 `https://host/owner/repo` 在这里是两个不同的字符串。
 - 提交查询：`git log --topo-order --parents`，多取一条判断 `hasMore` 后丢掉。查询端点支持 `skip` / `limit`、`--grep` 与 `--author`（面板本身只用分页）；ref 只接受分支、标签或提交名，带修订语法或 `..` 的一律拒绝。
 - 泳道布局：单次扫描加最小堆复用泳道，线性历史同泳道、分叉换道、同层不撞道；父提交不在本页时只留悬空边，不占道。3000 commit 的解析与泳道分配在本机是 5ms 量级，判据门槛是 300ms。
-- 两栏视图：左侧变更按目录分组，状态字母（A/M/D/R/C/T/U/!）加每文件 `+n −n`；点非目录文件会跳到文件面板并打开对应行。右侧提交图只渲染视口内的行，选中提交在下方展开父提交、说明与变更文件清单。左栏可整栏收起：过滤框同一行右端的「«」收起，原位留下一条窄轨放「»」展开；收起与否按工作区记在 `localStorage`（`dsh-git-explorer.sidebar-collapsed.<仓库根绝对路径>`，取自快照的 `root`），另一个仓库的变更栏不受影响。
+- 两栏视图：左侧变更按目录分组，状态字母（A/M/D/R/C/T/U/!）加每文件 `+n −n`；点非目录文件会跳到文件面板并打开对应行，右键任一变更行列打开文件行菜单（见「文件行右键菜单」）。右侧提交图只渲染视口内的行，选中提交在下方展开父提交、说明与变更文件清单。左栏可整栏收起：过滤框同一行右端的「«」收起，原位留下一条窄轨放「»」展开；收起与否按工作区记在 `localStorage`（`dsh-git-explorer.sidebar-collapsed.<仓库根绝对路径>`，取自快照的 `root`），另一个仓库的变更栏不受影响。
 - 历史栏是分栏表格，列序固定为 Graph | Description | Date | Author | Commit。refs chips 并入描述列、位于提交正文之前：独立成列时大部分行这一列是空白，分支名长短差异又大（`origin/codex/feature/fullstack-migration-design`），把它并进弹性列让空白变成描述空间，chips 挤不下时按 flex 收缩先截自己再让描述截尾。chips 按分支家族与 tag 模式固定配色，色相只由宿主语义 token（`--dsw-alias-*`）派生，亮暗主题跟随。标签按 40 字预算中段截断成 `worktree-xxx...xxxxxxxx`：同族分支名共享长前缀，截头留尾才分得清两个 worktree，悬停 chip 出全名。短哈希从第二列移到最后一列，它是查证用的次要信息，占第二列会把描述挤开。表头常驻在滚动容器外面，滚动列表时列标签与拖拽手柄不会滚走。
 - 三列可拖宽：日期 / 作者 / 提交各在表头右缘有一个 `role="separator"` 手柄，指针拖拽加键盘同构（`←`/`→` 微调 16px、`Home`/`End` 到该列最小 / 最大、双击或 `Delete` / `Backspace` 复位）。描述列是 `minmax(140px, 1fr)` 吸收剩余宽度，graph 列宽由泳道数算出（36–116px，最小宽度受表头列名约束：单泳道只要求 12px，那样 10px 字号的 `Graph` 会被截成 `Gr…`，所以地板取列名加左右各 4px 余量），两者都不提供手柄。列宽写 `localStorage` 的单键 `git-explorer.historyColumns`，值是稀疏 JSON：只写与缺省不同的列，所以缺省调整后没被拖过的列会自动跟随新缺省。一份宽度对所有会话、所有仓库生效。读取时键缺失、JSON 损坏、顶层不是对象、某列非有限数或越界，都只让那一列回落缺省而不做夹取，因为旧规则写下的数不是今天的意图；其它列不受牵连。refs 曾经是可拖列，旧存储里的 `refs` 宽度按未知键忽略，不污染新表。
 - 未提交变更行：工作区脏时历史列表首行是「未提交的变更 (N)」，与提交行同高并共用同一套 grid 模板。graph 列画空心圆环（`fill: none`，描边走 accent），与下方实心提交点在读文字前就能区分；日期列显示 `+A −D` 合计，只有未跟踪路径时留空而不是报 `+0 -0`；引用 chips 不渲染、作者与提交两列留空。它是键盘光标停靠点，`Home` 脏时落在这里，移动光标即选中。选中它时右栏换成工作区摘要：标题、文件数与总 `+A −D`，正文按目录分组列出变更文件，行是原生按钮、点击打开文件。数据全部来自内存快照，不发新请求，也不改 `commit` 端点。工作区干净时该行不出现，也不留空行占位。
@@ -139,6 +139,15 @@
 
 十项共同的边界：写请求是封闭 union，没有自由 argv，也没有 `cwd`，哈希必须是完整对象 id；`expectedHead` / `expectedBranch` 是前置，Host 在动手前复核（后者对 Hard 必填），拒绝时仓库保持 `unchanged`。冲突一律不自动解决。首期不做 push、强制更新、签名与交互式 rebase，也不做 `git clean`。
 
+## 文件行右键菜单
+
+工作区变更行与对比模式的文件行共用一套右键菜单。菜单只作用于被右击的那一行：右键不移动行光标、也不改变选中项；`Shift+F10` 与 ContextMenu 键在聚焦行上等价于右键，变更栏容器持有焦点时以光标行取目标；带其他修饰键的组合与输入法组合不接管。`Esc`、外部点击与任一行执行后关闭，关闭后焦点回到原行。
+
+- 工作区文件行三项：打开工作区文件（复用单击的 `onOpen(path, 1)`）、复制路径、引用到输入框。目录行只保留复制路径，因为目录后面没有可打开的文件，也没有自己的引用写法。
+- 对比模式文件行两项：复制路径、引用到输入框。那一边的文件属于区间端点而不在工作区，打开会指向内容不同的版本，所以不提供打开。
+- 引用写入 `@<工作区相对路径>` 纯文本：span 只从 `captureInsertion()` 取，文字交给 `insertText()`。没有 composer（缺 `captureInsertion` 或 `insertText`）时该行禁用并在 `title` 与 `aria-description` 写明原因；点击时 span 缺失或 `insertText` 返回 false 时给状态句，不静默。
+- 复制走 `navigator.clipboard.writeText`，被拒时退回选区命令；两条都失败就在面板底部给一行 `role="status"` 的「复制失败」。菜单与提交行、ref chip 菜单同一手势只留一层：右键 ref chip 仍开 ref 菜单，右键变更行不会顺带选中提交。
+
 ## 提交行与 ref 的右键菜单
 
 提交行本身的十项动作见上一节，这一节说的是同一行上的引用。历史行的分支、标签与远程分支 chip 各自可右键：chip 上的菜单回答「对这个引用做什么」，行空白处的右键仍是提交菜单。两者不共用一套 action id（`commit.*` 与 `ref.*`），也不互相顶替。`Shift+F10` 与 ContextMenu 键永远开提交菜单，键盘没有「指针下是哪个 chip」这回事。所有写行与提交菜单一样绑定打开时的会话：会话切换之后，表单行会放弃并提示，分支检出直接不执行，都不会把旧工作树的引用发到新工作树去改。
@@ -191,6 +200,8 @@
 | 预览某条分支的历史 | 点范围触发器，或在搜索框打 `branch:<名称>` | 触发器按本地 / 远端 / 标签分组列出全部 ref；token 用空格或 `Enter` 收尾后变成 chip，不 checkout、不动工作区 |
 | 选择提交 / 跳转文件 | — | 指针操作（提交行、变更行、父提交 chip、提交详情文件行）；文件行是原生按钮，Tab 可达，Enter / Space 与触屏单击同样触发打开 |
 | 提交行右键动作 | 右键提交行 | 右键即选中该行并列出复制与写动作；菜单关闭后焦点回到原行 |
+| 变更文件行右键动作 | 右键文件行 / `Shift+F10` / ContextMenu | 打开工作区、复制路径、引用到输入框；目录行只有复制；右键不移动光标与选中 |
+| 对比文件行右键动作 | 同上 | 复制路径、引用到输入框，不提供打开 |
 | ref chip 右键动作 | 右键分支 / 标签 / 远程分支 chip | 只对该 chip 出 ref 菜单（检出、删除、重命名、复制），不改变行选中；行空白处仍是提交菜单 |
 | 看完整引用名 | 悬浮 | 历史行上的分支 / 标签 chip 最多显示两个、超出 12ch 截断；悬浮弹出完整名字 |
 | 过滤本地分支 | 直接输入 | 浮层打开即聚焦搜索框；子序列匹配，命中片段高亮 |
@@ -222,7 +233,7 @@
 - 行分隔条的高度百分比以右栏高度为分母。窗口改变高度时详情跟着等比缩放，这正是按比例存的目的；代价是拖到一个极矮的窗口时，`180px` 的地板可能占掉超过存储比例的高度。
 
 - 对比模式不做 diff 语法高亮：行内只有增删底色与单色文字，语言着色仍只在评审视图里。
-- 对比模式没有 composer 引用 chip：提交与文件都不能以 chip 插进输入框。
+- 对比模式没有 composer 引用 chip：文件行可以把 `@<路径>` 纯文本写进输入框，但提交与文件都不产生结构化 chip。
 - 对比模式不接 PR 平台 API：它读本地 git，不登录、不调远端接口，也不按 commit 聚合文件（提交页签只给提交与改动文件数，单文件 diff 始终按整条区间读）。
 - 对比模式只有 RPC：宿主半的三个读端点是 Typert Remote 方法，客户端经连接服务的 `rpc.call` 调用，没有自己的 HTTP 路由。
 ## 验证
@@ -234,8 +245,8 @@ node .nsl/chain/accept-s2-git-data.mjs  # 父边集合对 oracle、泳道不变�
 node .nsl/chain/accept-s3-git-view.mjs  # 变更对真实 status、提交详情对 git show、跳转参数、行窗口
 ```
 
-单包：`pnpm --filter dsh-git-explorer test`（1106 用例）、`typecheck`、`build`。`test/real-repo.test.ts` 会直接读本仓库，把快照的父边与 `git log --parents` 对一遍。
+单包：`pnpm --filter dsh-git-explorer test`（1152 用例）、`typecheck`、`build`。`test/real-repo.test.ts` 会直接读本仓库，把快照的父边与 `git log --parents` 对一遍。
 
 ## 结构
 
-宿主半在 `src/host/`：`parse.ts`（log / refs / porcelain v2）、`lanes.ts`（泳道）、`git.ts`（argv runner 与预算）、`snapshot.ts` / `query.ts` / `detail.ts` / `show.ts` / `branches.ts`（数据端点）、`switch.ts`（切换已有本地分支）、`actions/`（封闭的写端点：`run.ts` 校验与分发、`state.ts` 读动作前置、`names.ts` 校验引用名、`refs.ts` 建标签与分支、删除与改名、剥标签、`history.ts` 拣选与回退提交、`integrate.ts` 合并与变基、`reset.ts` 三档 reset、`queue.ts` 按工作树根串行、`stash.ts` 自动暂存）、`failure.ts`（错误码）。客户端 `model.ts` 负责分组、图布局、行窗口与提交跳转，`cursor.ts` 是两栏共用的键位表与光标落点/跟随计算，`filter.ts` 是变更栏的路径过滤，`history-query.ts` 把「当前这一页是哪个查询的第几页」变成一个请求构造函数（搜索与分页共用它，所以分页不会丢掉查询），`ref-scope.ts` 只决定搜索框里的 `branch:<名称>` 在什么时候算一次收尾、收尾后剩下什么，`scope-picker.tsx` 是面板头的范围触发器与其浮层（分组、过滤、键盘与 portal 定位），`pane-width.ts` 与 `detail-height.ts` 分别是竖向与横向分隔条的存储、夹取与键位翻译（纯函数，测试注入 store），`history-columns.ts` 是历史栏三列的宽度模型与稀疏持久化（同样纯函数、同样可注入 store），`font-scale.ts` 是宿主字号轴、历史行高换算与 `theme` 服务的注入订阅，`view-memory.ts` 是按会话保存浏览位置的记录与其注册表，`working-tree-pane.tsx` 是选中未提交行时的右栏工作区摘要，`view.tsx` 只做装配、拖拽与跳转；顶栏分支面在 `branch-action.tsx`（触发器与浮层）、`branch-search.ts`（子序列匹配与光标移动）、`branch-store.ts`（客户端半共享的分支清单与 revision）。对比读端点在 `src/host/compare/`：`contract.ts` 是八条只读白名单、禁用的 flag、`runReadOnly` 与路径越界守卫，`compare.ts` 负责 pin 两端并读提交集与文件集，`diff.ts` 读单文件详情（带读取预算与 hunk 截断），`types.ts` 是线格式。对比面在 `src/client/compare/`：`view.tsx` 是两栏与头部，`model.ts` 是纯判定（无 React、无 DOM），`copy.ts` 是文案，`runtime.ts` 是三条读的接缝（测试与预览各自注入），`interop.ts` 是 `compare:<base>:<head>` 语法，`chunk-loader.ts` 与 `chunk-entry.ts` 是懒 chunk 的两端（前者只导出 chunk 名与工厂，后者决定 chunk 的公开面，启动包不含 diff 渲染器的断言就靠这条边界），`styles.ts` 是 chunk 自带的样式表，`view-memory.ts` 只是把会话记录的类型再导出一次。判据脚本从 `lib/index.js` 取 `__test`，在没有宿主上下文的情况下驱动解析与泳道。
+宿主半在 `src/host/`：`parse.ts`（log / refs / porcelain v2）、`lanes.ts`（泳道）、`git.ts`（argv runner 与预算）、`snapshot.ts` / `query.ts` / `detail.ts` / `show.ts` / `branches.ts`（数据端点）、`switch.ts`（切换已有本地分支）、`actions/`（封闭的写端点：`run.ts` 校验与分发、`state.ts` 读动作前置、`names.ts` 校验引用名、`refs.ts` 建标签与分支、删除与改名、剥标签、`history.ts` 拣选与回退提交、`integrate.ts` 合并与变基、`reset.ts` 三档 reset、`queue.ts` 按工作树根串行、`stash.ts` 自动暂存）、`failure.ts`（错误码）。客户端 `model.ts` 负责分组、图布局、行窗口与提交跳转，`cursor.ts` 是两栏共用的键位表与光标落点/跟随计算，`filter.ts` 是变更栏的路径过滤，`file-menu.ts` 是变更与对比文件行共用的菜单条目构建与 Shift+F10 / ContextMenu 手势判定，`history-query.ts` 把「当前这一页是哪个查询的第几页」变成一个请求构造函数（搜索与分页共用它，所以分页不会丢掉查询），`ref-scope.ts` 只决定搜索框里的 `branch:<名称>` 在什么时候算一次收尾、收尾后剩下什么，`scope-picker.tsx` 是面板头的范围触发器与其浮层（分组、过滤、键盘与 portal 定位），`pane-width.ts` 与 `detail-height.ts` 分别是竖向与横向分隔条的存储、夹取与键位翻译（纯函数，测试注入 store），`history-columns.ts` 是历史栏三列的宽度模型与稀疏持久化（同样纯函数、同样可注入 store），`font-scale.ts` 是宿主字号轴、历史行高换算与 `theme` 服务的注入订阅，`view-memory.ts` 是按会话保存浏览位置的记录与其注册表，`working-tree-pane.tsx` 是选中未提交行时的右栏工作区摘要，`view.tsx` 只做装配、拖拽与跳转；顶栏分支面在 `branch-action.tsx`（触发器与浮层）、`branch-search.ts`（子序列匹配与光标移动）、`branch-store.ts`（客户端半共享的分支清单与 revision）。对比读端点在 `src/host/compare/`：`contract.ts` 是八条只读白名单、禁用的 flag、`runReadOnly` 与路径越界守卫，`compare.ts` 负责 pin 两端并读提交集与文件集，`diff.ts` 读单文件详情（带读取预算与 hunk 截断），`types.ts` 是线格式。对比面在 `src/client/compare/`：`view.tsx` 是两栏与头部，`model.ts` 是纯判定（无 React、无 DOM），`copy.ts` 是文案，`runtime.ts` 是三条读的接缝（测试与预览各自注入），`interop.ts` 是 `compare:<base>:<head>` 语法，`chunk-loader.ts` 与 `chunk-entry.ts` 是懒 chunk 的两端（前者只导出 chunk 名与工厂，后者决定 chunk 的公开面，启动包不含 diff 渲染器的断言就靠这条边界），`styles.ts` 是 chunk 自带的样式表，`view-memory.ts` 只是把会话记录的类型再导出一次。判据脚本从 `lib/index.js` 取 `__test`，在没有宿主上下文的情况下驱动解析与泳道。

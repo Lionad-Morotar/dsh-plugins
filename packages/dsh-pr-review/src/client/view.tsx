@@ -88,6 +88,7 @@ import {
   parseRepoInput,
   PR_FOCUS_PREFIX,
   pullAuthor,
+  pullWebUrl,
   sortFiles,
   sortPulls,
   splitPath,
@@ -168,6 +169,12 @@ export interface PrReviewViewStrings {
   readonly quoteFile: string;
   readonly quoteLines: string;
   readonly referenceFailed: string;
+  readonly openInBrowser: string;
+  readonly copyPullLink: string;
+  readonly copyPath: string;
+  readonly quoteToInput: string;
+  readonly copyFailed: string;
+  readonly openBlocked: string;
   readonly splitResize: string;
   readonly splitResizeHint: string;
   readonly overallResize: string;
@@ -248,6 +255,31 @@ interface ReviewMemory {
 }
 
 /**
+ * The row menu's target and anchor.
+ *
+ * The pull number is captured when the menu opens rather than read from the
+ * selection at click time: a reader may right-click one pull while another is
+ * selected, and the action must follow the row the gesture named. A file menu
+ * carries the pull it belongs to for the same reason.
+ */
+type MenuState =
+  | {
+      readonly kind: "pull";
+      readonly number: number;
+      readonly x: number;
+      readonly y: number;
+      readonly trigger: HTMLElement;
+    }
+  | {
+      readonly kind: "file";
+      readonly number: number;
+      readonly path: string;
+      readonly x: number;
+      readonly y: number;
+      readonly trigger: HTMLElement;
+    };
+
+/**
  * The layout's live bounds, measured rather than assumed: the queue's ceiling
  * follows the panel's width, the overall area's follows the pane's height and
  * the viewport, and the vertical handle yields when the detail pane folds.
@@ -314,6 +346,28 @@ function statusWord(status: CompareFileStatus, strings: PrReviewViewStrings): st
   return strings.fileStatusUnknown;
 }
 
+/**
+ * Whether a key is the platform's "open the context menu" gesture.
+ *
+ * The ContextMenu key and Shift+F10 are the equivalents; any other modifier
+ * rides a host shortcut, so those chords stay with the host.
+ * @param event - the keydown seen by a row.
+ * @returns whether the gesture belongs to the row's menu.
+ */
+function isMenuKey(event: {
+  readonly key: string;
+  readonly shiftKey: boolean;
+  readonly altKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly nativeEvent: { readonly isComposing?: boolean };
+}): boolean {
+  if (event.nativeEvent.isComposing === true) return false;
+  if (event.altKey || event.ctrlKey || event.metaKey) return false;
+  if (event.key === "ContextMenu") return !event.shiftKey;
+  return event.key === "F10" && event.shiftKey;
+}
+
 /** One row of the review queue. */
 function PullRow({
   pull,
@@ -321,12 +375,14 @@ function PullRow({
   selected,
   tabStop,
   onSelect,
+  onMenu,
 }: {
   readonly pull: PullSummary;
   readonly strings: PrReviewViewStrings;
   readonly selected: boolean;
   readonly tabStop: boolean;
   readonly onSelect: (number: number) => void;
+  readonly onMenu: (number: number, x: number, y: number, trigger: HTMLElement) => void;
 }): ReactElement {
   return (
     <div
@@ -339,6 +395,18 @@ function PullRow({
       aria-selected={selected}
       tabIndex={tabStop ? 0 : -1}
       onClick={() => onSelect(pull.number)}
+      onContextMenu={event => {
+        event.preventDefault();
+        event.stopPropagation();
+        onMenu(pull.number, event.clientX, event.clientY, event.currentTarget);
+      }}
+      onKeyDown={event => {
+        if (!isMenuKey(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const box = event.currentTarget.getBoundingClientRect();
+        onMenu(pull.number, box.left, box.bottom, event.currentTarget);
+      }}
     >
       <span data-rm="number">#{pull.number}</span>
       <span data-rm="title" title={pull.title}>
@@ -363,12 +431,14 @@ function FileRow({
   selected,
   tabStop,
   onSelect,
+  onMenu,
 }: {
   readonly file: CompareFile;
   readonly strings: PrReviewViewStrings;
   readonly selected: boolean;
   readonly tabStop: boolean;
   readonly onSelect: (path: string) => void;
+  readonly onMenu: (path: string, x: number, y: number, trigger: HTMLElement) => void;
 }): ReactElement {
   const parts = splitPath(file.filename);
   const churn = churnText(fileChurn(file));
@@ -383,6 +453,18 @@ function FileRow({
       aria-selected={selected}
       tabIndex={tabStop ? 0 : -1}
       onClick={() => onSelect(file.filename)}
+      onContextMenu={event => {
+        event.preventDefault();
+        event.stopPropagation();
+        onMenu(file.filename, event.clientX, event.clientY, event.currentTarget);
+      }}
+      onKeyDown={event => {
+        if (!isMenuKey(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const box = event.currentTarget.getBoundingClientRect();
+        onMenu(file.filename, box.left, box.bottom, event.currentTarget);
+      }}
     >
       <span data-rm="file-mark" data-status={file.status} title={statusWord(file.status, strings)}>
         {statusMark(file.status)}
@@ -434,6 +516,9 @@ export function createPrReviewView({
     const [detailRetry, setDetailRetry] = useState(0);
     const [selection, setSelection] = useState<DiffLineRange | undefined>(undefined);
     const [focusMark, setFocusMark] = useState<DiffLineRange | undefined>(undefined);
+    // One row menu at a time, and one status sentence for copy/open failures.
+    const [menu, setMenu] = useState<MenuState | undefined>(undefined);
+    const [notice, setNotice] = useState<string | undefined>(undefined);
     // A refresh re-reads the spine even when the list answers the same pull
     // objects: the files effect keys on this tick, not on selection identity.
     const [refreshTick, setRefreshTick] = useState(0);
@@ -845,6 +930,7 @@ export function createPrReviewView({
     const MetaHeaderComponent = detailModule?.MetaHeader;
     const DiffToolbarComponent = detailModule?.DiffToolbar;
     const FocusIntakeComponent = detailModule?.FocusIntake;
+    const RowMenuComponent = detailModule?.RowMenu;
 
     /**
      * Open what a focus names: the repository, the pull, and (later hops) the
@@ -963,6 +1049,41 @@ export function createPrReviewView({
           ...(kind === "lines" && selection !== undefined ? { lines: [selection.from, selection.to] } : {}),
         },
       );
+    };
+
+    /**
+     * Open a row menu, waking the detail chunk that draws and runs it.
+     *
+     * The card, the clipboard write and the quote writer all ride in the
+     * chunk: a reader who never opens the panel should not parse a menu, and
+     * the list itself can be right-clicked before any pull selected one.
+     */
+    const openMenu = (next: MenuState): void => {
+      if (detailModule !== undefined) {
+        setMenu(next);
+        return;
+      }
+      void detail.load().then(
+        module => {
+          module.ensureStyles();
+          setDetailModule(module);
+          setMenu(next);
+        },
+        () => {
+          setNotice(strings.detailUnavailable);
+        },
+      );
+    };
+
+    /** Open the menu for one pull row; the row, never the selection, is the target. */
+    const openPullMenu = (number: number, x: number, y: number, trigger: HTMLElement): void => {
+      openMenu({ kind: "pull", number, x, y, trigger });
+    };
+
+    /** Open the menu for one file row, remembering the pull it belongs to. */
+    const openFileMenu = (path: string, x: number, y: number, trigger: HTMLElement): void => {
+      if (selectedPull === undefined) return;
+      openMenu({ kind: "file", number: selectedPull.number, path, x, y, trigger });
     };
 
     /** Select one pull row, remembering it for the next mount. */
@@ -1124,6 +1245,12 @@ export function createPrReviewView({
           </button>
         </div>
 
+        {notice === undefined ? null : (
+          <p data-rm="notice" data-testid="pr-notice" role="status">
+            {notice}
+          </p>
+        )}
+
         {phase.kind === "idle" ? (
           <div data-rm="empty">
             <p data-rm="empty-title">{strings.idleTitle}</p>
@@ -1175,6 +1302,7 @@ export function createPrReviewView({
                         selected={pull.number === selected}
                         tabStop={pull.number === selected || (selected === undefined && index === 0)}
                         onSelect={select}
+                        onMenu={openPullMenu}
                       />
                     ))
                   )}
@@ -1221,6 +1349,8 @@ export function createPrReviewView({
                         pull={pullDetail !== undefined && pullDetail.number === selectedPull.number ? pullDetail : selectedPull}
                         strings={strings}
                         onQuote={() => quote("pull")}
+                        openUrl={quoteRepo === undefined ? undefined : pullWebUrl(quoteRepo.owner, quoteRepo.repo, selectedPull.number)}
+                        onNotice={setNotice}
                       />
                     ) : null}
                     {commentsPhase.kind === "error" ? (
@@ -1311,6 +1441,7 @@ export function createPrReviewView({
                                       file.filename === selectedFile || (selectedFile === undefined && index === 0)
                                     }
                                     onSelect={selectFile}
+                                    onMenu={openFileMenu}
                                   />
                                 ))}
                               </div>
@@ -1357,6 +1488,36 @@ export function createPrReviewView({
             </div>
           </>
         ) : null}
+
+        {menu === undefined || RowMenuComponent === undefined || quoteRepo === undefined ? null : (
+          <RowMenuComponent
+            x={menu.x}
+            y={menu.y}
+            kind={menu.kind}
+            owner={quoteRepo.owner}
+            repo={quoteRepo.repo}
+            number={menu.number}
+            {...(menu.kind === "file" ? { path: menu.path } : {})}
+            trigger={menu.trigger}
+            labels={{
+              openInBrowser: strings.openInBrowser,
+              copyPullLink: strings.copyPullLink,
+              copyPath: strings.copyPath,
+              quoteToInput: strings.quoteToInput,
+              copyFailed: strings.copyFailed,
+              openBlocked: strings.openBlocked,
+            }}
+            quoteDeps={{
+              sessionId,
+              resolveReference,
+              referenceSourceAvailable,
+              inputActions,
+              failedText: strings.referenceFailed,
+            }}
+            onClose={() => setMenu(undefined)}
+            onNotice={setNotice}
+          />
+        )}
       </div>
     );
   };

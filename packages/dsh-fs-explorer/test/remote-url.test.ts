@@ -92,7 +92,12 @@ describe("providerOf", () => {
 describe("buildRemoteLinks", () => {
   it("builds a GitHub file link on the current branch", () => {
     expect(buildRemoteLinks(input())).toEqual([
-      { id: "copy.remote.origin", label: "origin · GitHub", url: "https://github.com/acme/app/blob/main/src/a.ts" },
+      {
+        id: "copy.remote.origin",
+        name: "origin",
+        label: "origin · GitHub",
+        url: "https://github.com/acme/app/blob/main/src/a.ts",
+      },
     ]);
   });
 

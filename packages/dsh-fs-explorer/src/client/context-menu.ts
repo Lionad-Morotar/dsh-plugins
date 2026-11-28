@@ -36,12 +36,33 @@ export const MENU_ACTION = {
    * already built, so a remote added or renamed needs no id table here.
    */
   copyRemote: "copy.remote",
+  /**
+   * Prefix, not a whole id: each remote row is `open.remote.<name>`.
+   *
+   * A sibling of {@link copyRemote}, not a child of it: both name the same
+   * remotes, but the host `Menu` opens exactly one level of submenu, so nesting
+   * one under the other would make the inner list unreachable.
+   */
+  openRemote: "open.remote",
   addBookmark: "add.bookmark",
   /** Insert this row's path into the composer as a structured reference. */
   reference: "reference.input",
   /** Remove the grants that cover this directory's authorized external listing. */
   revokeExternal: "revoke.external",
 } as const;
+
+/**
+ * The action id of one remote's open row.
+ *
+ * Built from the remote's name rather than from its copy id, so neither prefix
+ * is derived from the other's spelling and a copy id cannot accidentally read
+ * as an open action.
+ * @param link - one remote link.
+ * @returns `open.remote.<name>`.
+ */
+export function openRemoteActionId(link: RemoteLink): string {
+  return `${MENU_ACTION.openRemote}.${link.name}`;
+}
 
 /** Where a context menu opens, in viewport coordinates. */
 export interface ContextMenuAnchor {
@@ -231,29 +252,47 @@ export function buildContextMenu(
     ...(referenceBlock === undefined ? {} : { disabled: true, reason: t(`menu.reference.reason.${referenceBlock}`) }),
   };
 
-  // The remote row is top level, not a child of "copy path": the host `Menu`
+  // The remote rows are top level, not children of "copy path": the host `Menu`
   // opens exactly one level of submenu, so a row nested inside another submenu
-  // would never open. It carries its own level instead, one row per remote.
+  // would never open. Each action carries its own level instead, and both name
+  // the same remotes so the pair reads as two verbs on one list.
   const links = input.remoteLinks;
-  const remote: ContextMenuEntry =
+  const remoteRows: readonly ContextMenuEntry[] =
     links !== undefined && links.length > 0
-      ? {
-          id: MENU_ACTION.copyRemote,
-          label: t("menu.copy.remote"),
-          submenu: links.map(link => ({ id: link.id, label: link.label })),
-        }
-      : {
-          id: MENU_ACTION.copyRemote,
-          label: t("menu.copy.remote"),
-          disabled: true,
-          reason: t("menu.copy.remote.reason"),
-        };
+      ? [
+          {
+            id: MENU_ACTION.copyRemote,
+            label: t("menu.copy.remote"),
+            submenu: links.map(link => ({ id: link.id, label: link.label })),
+          },
+          {
+            id: MENU_ACTION.openRemote,
+            label: t("menu.open.remote"),
+            submenu: links.map(link => ({ id: openRemoteActionId(link), label: link.label })),
+          },
+        ]
+      : [
+          // The two rows close for the same cause but each says what it cannot
+          // do: the copy reason under the open row would name the wrong verb.
+          {
+            id: MENU_ACTION.copyRemote,
+            label: t("menu.copy.remote"),
+            disabled: true,
+            reason: t("menu.copy.remote.reason"),
+          },
+          {
+            id: MENU_ACTION.openRemote,
+            label: t("menu.open.remote"),
+            disabled: true,
+            reason: t("menu.open.remote.reason"),
+          },
+        ];
 
   return [
     ...createRows,
     reveal,
     { id: "menu.copy", label: t("menu.copy"), submenu: [absolute, relative] },
-    remote,
+    ...remoteRows,
     reference,
     // Bookmarking needs a row to point at. The blank area has none, so the row
     // is absent there rather than disabled: an action that can never apply is

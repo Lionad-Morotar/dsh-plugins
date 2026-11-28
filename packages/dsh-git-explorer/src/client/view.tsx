@@ -39,7 +39,7 @@ import {
   type CommitActionState,
   type CommitResetMode,
 } from "./commit-action.ts";
-import { CommitMenu } from "./commit-menu-view.tsx";
+import { RowMenu } from "./commit-menu-view.tsx";
 import {
   buildCommitMenu,
   buildRefMenu,
@@ -51,6 +51,14 @@ import {
   type CommitMenuTarget,
   type RefMenuTarget,
 } from "./commit-menu.ts";
+import {
+  FILE_MENU_ACTION,
+  buildFileMenu,
+  fileMenuCopyText,
+  fileMenuReferenceText,
+  type FileMenuAnchor,
+  type FileMenuTarget,
+} from "./file-menu.ts";
 import { pageQuery, queryKey } from "./history-query.ts";
 import { completesScopeToken, takeScopeToken } from "./ref-scope.ts";
 import type { Translate } from "./copy.ts";
@@ -701,6 +709,18 @@ export function createGitExplorerView(wiring: ViewWiring) {
       /** The session the chip was opened in; a write must still match it. */
       readonly sessionId: string | undefined;
     } | null>(null);
+    // The file row's menu. Its own state rather than a shared one with the two
+    // history menus because the target is a path, not a commit or a ref, and
+    // the gesture must leave the row cursor and the selection alone.
+    const [fileMenu, setFileMenu] = useState<{
+      readonly target: FileMenuTarget;
+      readonly anchor: FileMenuAnchor;
+      readonly trigger: HTMLElement;
+    } | null>(null);
+    // One lightweight sentence for the failures a menu row can produce without
+    // a form to show them in: a refused clipboard write or a composer that no
+    // longer takes text. Cleared by the next menu gesture so it cannot fossilise.
+    const [notice, setNotice] = useState<string | undefined>(undefined);
     // The action form, opened from one of the menu's write rows. It keeps the
     // row it came from so closing can hand the keyboard back to that commit.
     const [commitAction, setCommitAction] = useState<{
@@ -856,6 +876,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
         // One gesture owns one overlay: a right-click elsewhere while a form is
         // open replaces the form rather than stacking a menu on top of it.
         setCommitAction(null);
+        setFileMenu(null);
         setCommitMenu({ target, anchor, trigger, sessionId });
       },
       [selectRow, sessionId],
@@ -874,12 +895,47 @@ export function createGitExplorerView(wiring: ViewWiring) {
       (target: RefMenuTarget, anchor: CommitMenuAnchor, trigger: HTMLElement): void => {
         setCommitMenu(null);
         setCommitAction(null);
+        setFileMenu(null);
         setRefMenu({ target, anchor, trigger, sessionId });
       },
       [sessionId],
     );
 
     const closeRefMenu = useCallback((): void => setRefMenu(null), []);
+
+    /**
+     * Open the file row's menu.
+     *
+     * The right-clicked row is the target and nothing else changes: no cursor
+     * move, no selection, no focus claim. Opening a menu is a question about a
+     * row, not a navigation to it. The other overlays close for the same
+     * one-gesture-one-overlay reason the commit menu uses.
+     */
+    const openFileMenu = useCallback((target: FileMenuTarget, anchor: FileMenuAnchor, trigger: HTMLElement): void => {
+      setCommitMenu(null);
+      setRefMenu(null);
+      setCommitAction(null);
+      setFileMenu({ target, anchor, trigger });
+      setNotice(undefined);
+    }, []);
+
+    /** The comparison rows only name a path; the panel decides the surface. */
+    const openCompareFileMenu = useCallback(
+      (path: string, anchor: FileMenuAnchor, trigger: HTMLElement): void => {
+        openFileMenu({ path, isDirectory: false, surface: "compare" }, anchor, trigger);
+      },
+      [openFileMenu],
+    );
+
+    const closeFileMenu = useCallback((): void => setFileMenu(null), []);
+
+    /** The element the keyboard goes back to when the file menu closes. */
+    const focusAfterFileMenu = useCallback((): HTMLElement | null => {
+      if (fileMenu !== null && fileMenu.trigger.isConnected) return fileMenu.trigger;
+      // A refresh can replace the row under an open menu; the list that held it
+      // is the nearest place that still stands for "where you were".
+      return rootRef.current?.querySelector<HTMLElement>('[data-testid="git-changes-scroll"], [data-testid="git-compare"] .gx-scroll') ?? null;
+    }, [fileMenu]);
 
     /** The element the keyboard goes back to when the ref menu closes. */
     const focusAfterRefMenu = useCallback((): HTMLElement | null => {
@@ -1450,6 +1506,44 @@ export function createGitExplorerView(wiring: ViewWiring) {
       if (sessionId !== undefined) jump(path, line);
     };
 
+    /**
+     * Run one row of the file menu.
+     *
+     * The menu closes before the action so focus is handed back in the same
+     * gesture. Opening reuses the row's own click path, copying writes the
+     * workspace-relative path, and referencing writes `@path` as plain text:
+     * the host already parses that spelling, and a structured chip would need a
+     * source this package does not register for files.
+     */
+    const runFileMenuAction = (id: string): void => {
+      const opened = fileMenu;
+      setFileMenu(null);
+      if (opened === null) return;
+      if (id === FILE_MENU_ACTION.open) {
+        if (opened.target.surface === "workspace" && !opened.target.isDirectory) onOpenFile(opened.target.path, 1);
+        return;
+      }
+      if (id === FILE_MENU_ACTION.copyPath) {
+        void writeClipboard(fileMenuCopyText(opened.target)).then(ok => {
+          setNotice(ok ? undefined : t("file.notice.copyFailed"));
+        });
+        return;
+      }
+      if (id !== FILE_MENU_ACTION.reference) return;
+      // A menu can outlive the composer it was built against: the facade is
+      // read again here, and a missing span is a stated failure rather than a
+      // silent no-op.
+      const actions = props.inputActions;
+      const span = actions?.captureInsertion?.();
+      if (span === undefined || actions?.insertText === undefined) {
+        setNotice(t("file.notice.referenceFailed"));
+        return;
+      }
+      setNotice(
+        actions.insertText(fileMenuReferenceText(opened.target), span) ? undefined : t("file.notice.referenceFailed"),
+      );
+    };
+
     const commitJump = useMemo(() => {
       const seam: ViewJumpSeam = {
         ...(workbench.views === undefined ? {} : { views: workbench.views }),
@@ -1738,6 +1832,19 @@ export function createGitExplorerView(wiring: ViewWiring) {
       [refMenu, t, writeActions],
     );
 
+    // Whether the composer can take the plain-text write. Both halves are
+    // required: a span without an insert or an insert without a span is not a
+    // composer the row can promise anything to.
+    const fileMenuHasComposer =
+      sessionId !== undefined &&
+      props.inputActions !== undefined &&
+      typeof props.inputActions.captureInsertion === "function" &&
+      typeof props.inputActions.insertText === "function";
+    const fileMenuEntries = useMemo(
+      () => buildFileMenu(fileMenu?.target, t, { hasComposer: fileMenuHasComposer }),
+      [fileMenu, t, fileMenuHasComposer],
+    );
+
     return (
       <section
         ref={rootRef}
@@ -1848,6 +1955,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
                 onFocusConsumed={consumeComparePair}
                 onOpenInGit={openCompareCommit}
                 onOpenInFiles={onOpenFile}
+                onFileMenu={openCompareFileMenu}
                 onExit={leaveCompare}
               />
             )}
@@ -1896,6 +2004,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
                   stats={stats}
                   t={t}
                   onOpen={onOpenFile}
+                  onFileMenu={openFileMenu}
                   claimFocus={claimFocus}
                   onFocusClaimed={releaseFocusClaim}
                   memory={memory.changes}
@@ -1957,7 +2066,13 @@ export function createGitExplorerView(wiring: ViewWiring) {
               />
               <DetailResizeHandle height={detailHeight} storage={paneStorage} t={t} onHeight={setDetailHeight} />
               {selected === UNCOMMITTED && workingTree !== undefined ? (
-                <WorkingTreePane groups={workingTree.groups} stats={workingTree.stats} t={t} onOpen={onOpenFile} />
+                <WorkingTreePane
+                  groups={workingTree.groups}
+                  stats={workingTree.stats}
+                  t={t}
+                  onOpen={onOpenFile}
+                  onFileMenu={openFileMenu}
+                />
               ) : (
                 <DetailPane
                   sessionId={sessionId}
@@ -1979,7 +2094,7 @@ export function createGitExplorerView(wiring: ViewWiring) {
           </div>
         ) : null}
         {commitMenu === null ? null : (
-          <CommitMenu
+          <RowMenu
             entries={commitMenuEntries}
             anchor={commitMenu.anchor}
             onSelect={runCommitMenuAction}
@@ -1988,13 +2103,28 @@ export function createGitExplorerView(wiring: ViewWiring) {
           />
         )}
         {refMenu === null ? null : (
-          <CommitMenu
+          <RowMenu
             entries={refMenuEntries}
             anchor={refMenu.anchor}
             onSelect={runRefMenuAction}
             onClose={closeRefMenu}
             returnFocus={focusAfterRefMenu}
           />
+        )}
+        {fileMenu === null ? null : (
+          <RowMenu
+            testId="git-file-menu"
+            entries={fileMenuEntries}
+            anchor={fileMenu.anchor}
+            onSelect={runFileMenuAction}
+            onClose={closeFileMenu}
+            returnFocus={focusAfterFileMenu}
+          />
+        )}
+        {notice === undefined ? null : (
+          <p className="gx-notice" role="status" data-testid="git-notice">
+            {notice}
+          </p>
         )}
         {commitAction === null ? null : (
           <CommitActionView

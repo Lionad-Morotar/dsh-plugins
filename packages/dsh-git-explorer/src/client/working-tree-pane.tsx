@@ -10,6 +10,7 @@
  */
 import { basename, statusLetter, type ChangeGroup } from "./model.ts";
 import type { Translate } from "./copy.ts";
+import { fileMenuKey, type FileMenuAnchor, type FileMenuTarget } from "./file-menu.ts";
 
 /** Line counts for one path, absent for untracked files. */
 export interface WorkingTreeStat {
@@ -24,6 +25,8 @@ export interface WorkingTreePaneProps {
   readonly t: Translate;
   /** Open one changed file in the file workbench. */
   readonly onOpen: (path: string, line?: number) => void;
+  /** Open the row's context menu; the same one the changes column draws. */
+  readonly onFileMenu?: (target: FileMenuTarget, anchor: FileMenuAnchor, trigger: HTMLElement) => void;
 }
 
 /** Sum the per-path line counts, skipping paths that carry none. */
@@ -51,7 +54,7 @@ function totals(
  * @param props - grouped changes, line stats, copy and the file opener.
  * @returns the pane element.
  */
-export function WorkingTreePane({ groups, stats, t, onOpen }: WorkingTreePaneProps) {
+export function WorkingTreePane({ groups, stats, t, onOpen, onFileMenu }: WorkingTreePaneProps) {
   const fileCount = groups.reduce((sum, group) => sum + group.files.length, 0);
   const sums = totals(groups, stats);
   return (
@@ -91,6 +94,27 @@ export function WorkingTreePane({ groups, stats, t, onOpen }: WorkingTreePanePro
                 }
                 onClick={() => {
                   if (!file.isDirectory) onOpen(file.path, 1);
+                }}
+                onContextMenu={event => {
+                  if (onFileMenu === undefined) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onFileMenu(
+                    { path: file.path, isDirectory: file.isDirectory, surface: "workspace" },
+                    { x: event.clientX, y: event.clientY },
+                    event.currentTarget,
+                  );
+                }}
+                onKeyDown={event => {
+                  if (onFileMenu === undefined || !fileMenuKey(event)) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  onFileMenu(
+                    { path: file.path, isDirectory: file.isDirectory, surface: "workspace" },
+                    { x: rect.left, y: rect.bottom },
+                    event.currentTarget,
+                  );
                 }}
               >
                 <span className="gx-badge" data-status={file.status}>
