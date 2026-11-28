@@ -1,0 +1,180 @@
+{
+  "results": [
+    {
+      "name": "tab bar carries the six panels",
+      "ok": true,
+      "detail": "overview,schema,data,repl,editor,perf"
+    },
+    {
+      "name": "registry: create an env-credential instance through the form",
+      "ok": true,
+      "detail": "127.0.0.1:15432 · appuser · ssl prefer · env DATABASE_URL (/Users/lionad/Github/86Links/ai.86links.com/.env.local)"
+    },
+    {
+      "name": "registry: add a read-only entry and probe the real server",
+      "ok": true,
+      "detail": "Connected: PostgreSQL 16.14 (Debian 16.14-1.pgdg12+1) | 9 non-template databases (maintenance: postgres)"
+    },
+    {
+      "name": "registry: workspace default binding, session override and clear",
+      "ok": true,
+      "detail": "Bound entry: bf8d7061-9eb0-4492-8d03-7bef8615100c (workspace default) -> Bound entry: bf8d7061-9eb0-4492-8d03-7bef8615100c (session override)\nClear session override -> Bound entry: bf8d7061-9eb0-4492-8d03-7bef8615100c (workspace default)"
+    },
+    {
+      "name": "registry: env candidates list host/port/db and never the password",
+      "ok": true,
+      "detail": "host/port/db listed, password absent"
+    },
+    {
+      "name": "registry: a wrong password surfaces the 28P01 credential error",
+      "ok": true,
+      "detail": "Credential rejected (28P01): password authentication failed for user \"appuser\""
+    },
+    {
+      "name": "registry: env-file-not-found and env-parse-failed become their own states",
+      "ok": true,
+      "detail": "env file unavailable: /tmp/s13-does-not-exist.env does not exist | env file could not be parsed: /tmp/s13-bad.env has no PostgreSQL URL under DATABASE_URL"
+    },
+    {
+      "name": "registry: delete an instance cascades its entries with a real count",
+      "ok": true,
+      "detail": "Delete instance \"s13-crud\"? Its 1 entries will be deleted too, along with their history and session defaults. Delete Cancel | Deleted: 0 history records, 0 session defaults; released 0 executions and 0 SQL sessions."
+    },
+    {
+      "name": "registry: create the writable sandbox entry",
+      "ok": true,
+      "detail": "sandbox instance + writable entry, session override set"
+    },
+    {
+      "name": "schema: ai86 public scope lists 86 tables and the nine groups",
+      "ok": true,
+      "detail": "tables,views,matviews,sequences,functions,triggers,enums,types,extensions"
+    },
+    {
+      "name": "schema: scope=all lists 87 tables",
+      "ok": true,
+      "detail": "87 tables with drizzle"
+    },
+    {
+      "name": "schema: DDL preview covers the eight kinds ai86 really has",
+      "ok": true,
+      "detail": "table,view,function,index,constraint,sequence,enum,type"
+    },
+    {
+      "name": "schema: sandbox supplies matview, procedure and trigger DDL",
+      "ok": true,
+      "detail": "matview,procedure,trigger"
+    },
+    {
+      "name": "data: agents shows 26 columns in a horizontally scrollable grid",
+      "ok": true,
+      "detail": "26 columns, scrollWidth 4113 > 864"
+    },
+    {
+      "name": "data: chat_messages jsonb drawer folds and unfolds its tree",
+      "ok": true,
+      "detail": "3 -> 4 toggles"
+    },
+    {
+      "name": "data: text[] / enum / bytea / vector viewers render their own faces",
+      "ok": true,
+      "detail": "{\"embed_hosts\":\"array\",\"workspace_yjs_updates\":\"hex\",\"kb_chunks\":\"vector\",\"chat_messages.role\":\"enum\"}"
+    },
+    {
+      "name": "data: an empty table still draws its column header",
+      "ok": true,
+      "detail": "10 columns with zero rows"
+    },
+    {
+      "name": "repl: precision, time zone and a JOIN keep each column",
+      "ok": true,
+      "detail": "13 ms Transaction: IDLE SELECT 1 rows · 5 columns ▾ [ ▾ #1: { big: 9007199254740993n , num: 1.50 , ts: 2026-11-27 15:27:01.813 , a: 1 , b: 2 } ]"
+    },
+    {
+      "name": "repl: a syntax error marks the position and names the state",
+      "ok": true,
+      "detail": "state syntax"
+    },
+    {
+      "name": "repl: a mid-batch failure draws the results before it",
+      "ok": true,
+      "detail": "partial results + error card"
+    },
+    {
+      "name": "repl: sandbox 25P02 keeps the transaction and offers ROLLBACK",
+      "ok": true,
+      "detail": "25P02 + rollback back to idle"
+    },
+    {
+      "name": "repl: cancel turns a running pg_sleep into the canceled state",
+      "ok": true,
+      "detail": "canceled"
+    },
+    {
+      "name": "session bar: save a default, see it applied, clear resets it",
+      "ok": true,
+      "detail": "Applied to 1 sessions; 0 not applied."
+    },
+    {
+      "name": "session defaults: search_path list reaches read and write alike",
+      "ok": true,
+      "detail": "search_path applied; read path entry 77ee5f73-3ba3-4365-9170-09a9f769711c"
+    },
+    {
+      "name": "editor: completion offers a real table and its columns",
+      "ok": true,
+      "detail": "agent_tools in the completion list"
+    },
+    {
+      "name": "perf: treemap draws one node per plan node and scales by time",
+      "ok": true,
+      "detail": "2 nodes, areas 1,0.75"
+    },
+    {
+      "name": "write: staging a new row with a missing required field blocks review",
+      "ok": true,
+      "detail": "review names the missing field and submit is disabled"
+    },
+    {
+      "name": "write: a staged row referencing another staged row is rejected at review",
+      "ok": true,
+      "detail": "review flags the cross-staged reference"
+    },
+    {
+      "name": "write: a valid staged edit commits in one transaction and lands in history",
+      "ok": true,
+      "detail": "committed in one transaction"
+    },
+    {
+      "name": "history: a REPL read row loads text, the write audit row does not",
+      "ok": true,
+      "detail": "REPL row loads into the composer; write row has no load affordance"
+    },
+    {
+      "name": "narrow: the tab strip scrolls, the data panel stacks, the page does not widen",
+      "ok": true,
+      "detail": "{\"pageScroll\":720,\"pageClient\":720,\"stripScroll\":657,\"stripClient\":657,\"stripOverflow\":\"auto\",\"dataDirection\":\"column\"}"
+    },
+    {
+      "name": "keyboard: PageDown scrolls the console pane, not the conversation",
+      "ok": true,
+      "detail": "grid 0 -> 250, chat unchanged"
+    },
+    {
+      "name": "keyboard: the workbench digit chord reaches the console tab",
+      "ok": true,
+      "detail": "last-tab digit lands on PG Console"
+    },
+    {
+      "name": "keyboard sweep: console declares no page-key ownership",
+      "ok": true,
+      "detail": "zero data-page-keys inside the console"
+    },
+    {
+      "name": "cleanup: delete the temporary instances through the registry",
+      "ok": true,
+      "detail": "temporary instances removed"
+    }
+  ],
+  "consoleErrors": []
+}

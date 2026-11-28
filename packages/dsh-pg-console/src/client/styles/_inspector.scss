@@ -1,0 +1,137 @@
+// The result row renderer.
+//
+// Shape and colours are kept from the vendored inspector; the state that drives
+// them is not (see `inspector/items.ts`). Rows are a flat list of absolutely
+// ordinary block elements — no virtualisation yet, because the first slice
+// renders a handful of rows and a windowing layer would only add a thing that
+// can disagree with the model. Paging arrives with the execution slice.
+//
+// The indentation is written inline on each row (depth * 16px) rather than
+// through nested wrappers, so the model's `depth` and the geometry cannot drift.
+
+.pgc-inspector {
+  max-height: 340px;
+  padding: 6px 0;
+  overflow: auto;
+  font-family: var(--dsh-code-font, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--dsh-code-font-size, 11px);
+  line-height: 20px;
+  background: var(--pgc-bg);
+  border: 1px solid var(--pgc-border);
+  border-radius: 8px;
+}
+
+.pgc-row {
+  display: flex;
+  align-items: baseline;
+  min-width: max-content;
+  padding-right: 12px;
+  white-space: pre;
+}
+
+.pgc-row:hover {
+  background: var(--pgc-row-hover);
+}
+
+.pgc-row-arrow {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 20px;
+  padding: 0;
+  font: inherit;
+  color: var(--pgc-muted);
+  cursor: pointer;
+  background: none;
+  border: 0;
+}
+
+.pgc-row-arrow:hover {
+  color: var(--pgc-accent);
+}
+
+.pgc-row-arrow-empty {
+  cursor: default;
+}
+
+.pgc-row-label {
+  color: var(--pgc-text);
+}
+
+.pgc-row-sep {
+  color: var(--pgc-faint);
+}
+
+.pgc-row-body {
+  display: inline-flex;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.pgc-row-comma {
+  color: var(--pgc-bracket);
+}
+
+.pgc-bracket {
+  color: var(--pgc-bracket);
+}
+
+.pgc-count {
+  margin-left: 6px;
+  font-size: 0.9em;
+  color: var(--pgc-faint);
+}
+
+.pgc-scalar-null {
+  font-style: italic;
+  color: var(--pgc-faint);
+}
+
+.pgc-scalar-boolean,
+.pgc-scalar-number,
+.pgc-scalar-numeric,
+.pgc-scalar-bigint {
+  color: var(--pgc-orange);
+}
+
+.pgc-scalar-bigint::after {
+  content: "";
+}
+
+.pgc-scalar-string {
+  color: var(--pgc-green);
+}
+
+.pgc-scalar-bytes {
+  color: var(--pgc-green);
+  word-break: break-all;
+}
+
+.pgc-scalar-temporal {
+  color: var(--pgc-purple);
+}
+
+.pgc-scalar-vector {
+  color: var(--pgc-accent);
+}
+
+.pgc-scalar-truncated {
+  color: var(--pgc-orange);
+  word-break: break-all;
+}
+
+.pgc-trunc-badge {
+  margin-left: 8px;
+  padding: 0 4px;
+  border: 1px solid var(--pgc-border);
+  border-radius: 4px;
+  font-size: 0.85em;
+  color: var(--pgc-orange);
+  white-space: nowrap;
+}
+
+.pgc-scalar-unknown {
+  color: var(--pgc-text);
+}

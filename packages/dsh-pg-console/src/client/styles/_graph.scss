@@ -1,0 +1,165 @@
+// The schema graph: nodes, edges and the minimap.
+//
+// Colours come from the `--pgc-*` bridge like every other panel. The graph is a
+// picture, so the palette is deliberately flat: boxes are the surface colour
+// with one border, edges one muted stroke, and the accent appears only on
+// hover, on the minimap viewport, and on the selected table's focus ring.
+
+.pgc-schema-graph {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.pgc-graph {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  gap: 8px;
+}
+
+.pgc-graph-empty {
+  align-items: center;
+  justify-content: center;
+}
+
+.pgc-graph-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pgc-graph-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--pgc-faint);
+}
+
+.pgc-graph-dangling {
+  font-size: 11px;
+  color: var(--pgc-orange);
+}
+
+.pgc-graph-controls {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.pgc-graph-frame {
+  position: relative;
+  flex: 1;
+  min-height: 420px;
+  border: 1px solid var(--pgc-border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--pgc-surface);
+}
+
+.pgc-graph-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.pgc-graph-canvas:active {
+  cursor: grabbing;
+}
+
+.pgc-graph-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.pgc-graph-node-box {
+  fill: var(--pgc-bg);
+  stroke: var(--pgc-border);
+  stroke-width: 1;
+}
+
+.pgc-graph-node:hover .pgc-graph-node-box,
+.pgc-graph-node:focus-visible .pgc-graph-node-box {
+  stroke: var(--pgc-accent);
+}
+
+.pgc-graph-node:focus-visible .pgc-graph-node-box {
+  stroke-width: 2;
+  stroke-dasharray: 4 2;
+}
+
+.pgc-graph-node-name {
+  fill: var(--pgc-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pgc-graph-node-schema {
+  fill: var(--pgc-faint);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.pgc-graph-node-count {
+  fill: var(--pgc-muted);
+  font-size: 10px;
+}
+
+.pgc-graph-edge {
+  fill: none;
+  stroke: var(--pgc-bracket);
+  stroke-width: 1.2;
+  opacity: 0.75;
+}
+
+.pgc-graph-edge:hover {
+  stroke: var(--pgc-accent);
+  opacity: 1;
+}
+
+.pgc-graph-arrow {
+  fill: var(--pgc-bracket);
+}
+
+.pgc-graph-minimap {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  width: 180px;
+  height: 110px;
+  background: var(--pgc-bg);
+  border: 1px solid var(--pgc-border);
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+}
+
+.pgc-graph-minimap rect {
+  fill: var(--pgc-faint);
+  opacity: 0.55;
+}
+
+.pgc-graph-minimap .pgc-graph-viewport {
+  fill: var(--pgc-accent);
+  fill-opacity: 0.16;
+  stroke: var(--pgc-accent);
+  stroke-width: 1.2;
+  cursor: pointer;
+  opacity: 1;
+}
+
+.pgc-graph-failure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.pgc-schema-modes {
+  display: inline-flex;
+  gap: 4px;
+}
