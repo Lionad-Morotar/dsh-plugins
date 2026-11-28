@@ -24,6 +24,7 @@ Lionad 的 [DeepSeek Harness](https://github.com/deepseek-ai) 插件集合。
 | [`dsh-command-panel`](packages/dsh-command-panel) | 命令面板：`⌘P` 搜文件并把绝对路径写进输入框、`⌘⇧P` 搜并执行宿主注册的指令、`⌘O` 先选工作区再选会话切换 |
 | [`dsh-repo-harness`](packages/dsh-repo-harness) | 仓库自动化 harness：merge-steer 监视活跃仓库的 reflog，在分支被合并时向同仓库 running 会话发一条 clamp 过的 steer 提醒；不装 hook、不写 refs |
 | [`dsh-testboard`](packages/dsh-testboard) | 测试看板 tab：跟随会话工作区，从宿主 `/testboard/api` 取活数据并能发起与取消 vitest 运行；每个用例一根竖条（绿通过、红失败、灰未跑）逐格点亮，带每秒完成数面积图与阶段叙事（运行中 / N 个失败 / 重跑中 / 测试完成）；左右分栏，右栏测试源码（CodeMirror 语法高亮）与用例详情，分隔条由 `dsh-resize` 驱动（可拖拽、全键盘可达），PageUp/PageDown 半屏翻页；package 内按目录树分组（目录标题只出现一次、单链压缩、单目录抑制），目录标题可指针折叠、搜索与失败筛选自动展开、chip 自动展开祖先；文件行与用例行右键可把文件或用例引用到输入框，引用 chip 点击回到看板并定位；每轮结果写到工作区 `logs/testboard/YYMMDD/HHmmss/result.json`，重开面板默认载入上一次结果；根无 vitest 配置的 pnpm monorepo 用临时 projects 配置逐包跑，首轮与运行中有 loading 反馈；独立预览页 `?state=tree` 演示多级目录树与折叠 |
+| [`dsh-pg-console`](packages/dsh-pg-console) | PostgreSQL 控制台 tab：会话顶栏多一个「PG 控制台」，内分概览 / 结构 / 数据 / REPL / 编辑器 / 性能六页。概览管连接注册表（实例 + 条目，凭据可直存或只读引用 env 文件）、探针、数据库清单、工作区默认绑定与会话覆盖；结构页按 public / 全部 schema 出九类目录树与 11 类 DDL，另有 webcola 关系图（86/87 节点、FK 边、minimap 与缩放）；数据页是只读网格与六类查看器（jsonb 树、text[] 对照 PG 字面量、vector/bytea/enum/时间），可写条目上另有暂存 → 审阅 → 单事务提交的写路径；REPL 与编辑器共用钉住 SQL 会话、游标续取、取消与事务态（25P02 带 ROLLBACK），编辑器补全直喂真实目录；性能页出 `pg_stat_statements` 宽表与 EXPLAIN 计划 treemap。六个分块懒加载，启动包只带框架与样式；只读是事故护栏，真正的边界是数据库角色 |
 
 ## 安装皮肤
 

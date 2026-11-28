@@ -6,7 +6,7 @@
 
 **运行器：**
 - vitest ^3.2.0（根 `package.json` devDependencies 声明，全仓唯一的测试运行器）
-- 配置：33 份 `vitest.config.ts`，`ascii-rest-scenes` 零配置走 vitest 默认（node 环境、默认 include 仍能命中 `test/*.test.ts`），`dsh-jump` 与 `dsh-notify-me` 是 submodule 不计入。变体（2026-11-26 逐份读取）：32 份 `environment: "node"`、1 份 `jsdom`（`dsh-workspace-open-local`，它读 `localStorage`）；include 面 22 份只收 `test/**/*.test.ts`、8 份加收 `test/**/*.test.tsx`、1 份写 `test/**/*.test.{ts,tsx}`（`dsh-fs-markdown`）、1 份只收 `src/**/*.test.ts`（`dsh-repo-tasks` 的同置测试）。三份配了 `setupFiles`：`dsh-arch` 的 `test/setup.ts`（把 Node 26 那个未初始化的 `localStorage` 全局换成 jsdom 的实例）、`dsh-fs-explorer` 的 `test/setup-dom.ts`、`dsh-preview-viewers` 的 `test/support/pdf-globals.ts`（pdf.js 在模块体求值期就碰浏览器全局，早于任何测试文件装桩）。`dsh-testboard` 另设 `testTimeout: 15_000`（同一份视图套件在整仓并行跑时事件循环被别的包共享，15s 防调度噪声变红板）；`dsh-preview-viewers` 还有两条 `resolve.alias` 把 `virtual:pdf-worker` / `virtual:draco-assets` 指到 `test/support/` 的桩
+- 配置：36 份 `vitest.config.ts`（`dsh-pg-console` 两份），`ascii-rest-scenes`、`dsh-bash-guard`、`dsh-wakeup` 零配置走 vitest 默认（node 环境、默认 include 仍能命中 `test/*.test.ts`），`dsh-jump` 与 `dsh-notify-me` 是 submodule 不计入。变体（2026-11-27 逐份读取）：35 份 `environment: "node"`、1 份 `jsdom`（`dsh-workspace-open-local`，它读 `localStorage`）；include 面 24 份只收 `test/**/*.test.ts`、8 份加收 `test/**/*.test.tsx`、1 份写 `test/**/*.test.{ts,tsx}`（`dsh-fs-markdown`）、1 份只收 `src/**/*.test.ts`（`dsh-repo-tasks` 的同置测试）。三份配了 `setupFiles`：`dsh-arch` 的 `test/setup.ts`（把 Node 26 那个未初始化的 `localStorage` 全局换成 jsdom 的实例）、`dsh-fs-explorer` 的 `test/setup-dom.ts`、`dsh-preview-viewers` 的 `test/support/pdf-globals.ts`（pdf.js 在模块体求值期就碰浏览器全局，早于任何测试文件装桩）。`dsh-testboard` 与 `dsh-pg-console` 各设 `testTimeout: 15_000`（同一份视图套件在整仓并行跑时事件循环被别的包共享，15s 防调度噪声变红板）；`dsh-pg-console` 另有 `vitest.sandbox.config.ts` 只收 `test/sandbox/**`（真容器档，`pnpm test` 不含它）；`dsh-preview-viewers` 还有两条 `resolve.alias` 把 `virtual:pdf-worker` / `virtual:draco-assets` 指到 `test/support/` 的桩
 
 **断言库：** vitest 内置 expect
 
@@ -17,21 +17,28 @@ pnpm --filter dsh-fs-explorer test        # 仅单包
 pnpm build                                # pnpm -r build：lib/ 入库，改 src 后先跑
 pnpm typecheck                            # pnpm -r typecheck，每包 tsc 严格检查（质量门之二）
 ```
-其中 31 个包的 `test` 是裸 `vitest run`，5 个包是 `node scripts/build.mjs --check && vitest run`（`dsh-archive-landing`、`dsh-fs-explorer`、`dsh-fs-markdown`、`dsh-preview-more`、`dsh-review-map`）——这几个包的测试先从构建脚本的 `--check` 过一遍产物一致性，再跑用例。`packages/dsh-jump` 与 `packages/dsh-notify-me` 是 submodule，未初始化时目录为空，`pnpm -r` 自动跳过。
+其中 31 个包的 `test` 是裸 `vitest run`，6 个包是 `node scripts/build.mjs --check && vitest run`（`dsh-archive-landing`、`dsh-fs-explorer`、`dsh-fs-markdown`、`dsh-preview-more`、`dsh-review-map`、`dsh-pg-console`）——这几个包的测试先从构建脚本的 `--check` 过一遍产物一致性，再跑用例。`packages/dsh-jump` 与 `packages/dsh-notify-me` 是 submodule，未初始化时目录为空，`pnpm -r` 自动跳过。`dsh-pg-console` 另有 `test:sandbox`（`node scripts/sandbox.mjs`）跑需要 Docker 的 `test/sandbox/**`，不进默认 `pnpm test`。
 
-**实测规模（2026-11-27 静态清点，未执行全量）：**
-- 口径说明：文件数取 `git ls-tree -r --name-only HEAD packages` 过滤 `*.test.ts` / `*.test.tsx`；用例数是对 `it(` / `test(` 调用点的正则清点，不是 vitest 的 `numTotalTests`。本轮按约束没有跑全量测试，所以「用例数」是调用点数——34 处 `it.each` 在运行时展开成更多用例，实际执行数只会比这个数大
-- 594 个测试文件（553 个 `.ts` + 41 个 `.tsx`），其中 581 份在 `test/` 目录里（35 个包各有 `test/`），13 份与源码同置在 `dsh-repo-tasks/src` 下
-- 8662 个用例调用点、1804 个 `describe`
-- 过百用例的 17 个包（文件数 / 用例数）：`dsh-fs-explorer` 97/1459、`dsh-better` 62/1190、`dsh-git-explorer` 76/1105、`dsh-testboard` 26/622、`dsh-command-panel` 25/543、`dsh-pr-review` 22/431、`dsh-review-map` 27/431、`dsh-arch` 25/323、`dsh-fs-markdown` 22/306、`dsh-slash-commands` 21/249、`dsh-chat-search` 7/210、`dsh-better-keybindings` 9/206、`dsh-repo-tasks` 13/191、`dsh-workbench-core` 18/173、`dsh-term-dock` 21/146、`dsh-preview-viewers` 20/148、`dsh-session-activity` 6/119
+**本机的全局提交钩子会拖住真 git 套件：** 全局 `core.hooksPath` 指向 `~/.config/git/hooks`（`commit-msg` 会去读会话转录），`commit.gpgsign` 又是真。测试里临时 `git init` 的仓库继承这两项，`git commit` 会在钩子里停住（实测残留进程挂起一个半小时，后续同仓测试跟着等锁）。跑全量时用 env 覆盖关掉，不改任何配置文件：
+
+```bash
+GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=hooks.readcheck GIT_CONFIG_VALUE_0=false \
+GIT_CONFIG_KEY_1=commit.gpgsign GIT_CONFIG_VALUE_1=false pnpm -r --no-bail run test
+```
+
+**实测规模（2026-11-27 静态清点加全量实跑）：**
+- 口径说明：文件数取 `git ls-tree -r --name-only HEAD packages` 过滤 `*.test.ts` / `*.test.tsx`；用例数是对 `it(` / `test(` 调用点的正则清点，不是 vitest 的 `numTotalTests`。「用例数」两处口径并存：调用点清点是静态规模，包级读数是 `pnpm -r --no-bail run test` 的实跑结果（本轮全量 9293 例通过，`dsh-fs-markdown` 因既有构建预算红未跑）
+- 673 个测试文件（617 个 `.test.ts` + 56 个 `.test.tsx`），其中 660 份在 `test/` 目录里（36 个包各有 `test/`），13 份与源码同置在 `dsh-repo-tasks/src` 下
+- 9444 个用例调用点、1999 个 `describe`
+- 过百用例的 17 个包（文件数 / 用例数，用例数为 2026-11-27 全量实跑）：`dsh-fs-explorer` 97/1459、`dsh-better` 62/1190、`dsh-git-explorer` 76/1105、`dsh-pg-console` 76/732、`dsh-testboard` 26/622、`dsh-command-panel` 25/543、`dsh-review-map` 27/431、`dsh-pr-review` 22/431、`dsh-arch` 25/323、`dsh-slash-commands` 21/249、`dsh-chat-search` 7/210、`dsh-better-keybindings` 9/206、`dsh-repo-tasks` 13/191、`dsh-workbench-core` 18/173、`dsh-preview-viewers` 20/148、`dsh-term-dock` 21/146、`dsh-session-activity` 6/119
 - 90 上下三包：`dsh-client-ui-skin-ascii-rest` 9/91、`ascii-rest-scenes` 5/90、`dsh-text-languages` 3/91
 - 其余 16 包（10–77 用例）：`dsh-time-reminder` 6/77、`dsh-more-config` 8/62、`dsh-repo-harness` 7/58、`dsh-preview-more` 7/54、`dsh-fav-explorer` 10/50、`dsh-turn-clock` 5/45、`dsh-session-timing` 4/44、`dsh-resize` 5/39、`dsh-archive-landing` 3/36、`dsh-bash-guard` 2/35、`dsh-session-interruption` 4/32、`dsh-workspace-open-local` 4/31、`dsh-fs-address` 6/27、`dsh-wakeup` 3/25、`dsh-text-highlight` 4/22、`dsh-blank-new-chat` 2/10
-- 口径提醒：`dsh-jump` 的 12 文件 167 用例（旧基线曾计入本仓）现在属于独立仓库，只有 submodule 初始化后才随 `pnpm -r test` 一起跑；本仓 HEAD 的 594 文件不包含它
+- 口径提醒：`dsh-jump` 的 12 文件 167 用例（旧基线曾计入本仓）现在属于独立仓库，只有 submodule 初始化后才随 `pnpm -r test` 一起跑；本仓 HEAD 的 673 文件不包含它
 
 ## 测试文件组织
 
 **位置：** 集中式 `test/` 目录，与 `src/` 分离（非共置）；唯一例外是 `dsh-repo-tasks`——13 份测试与源码同置在 `src/{client,host}/` 与 `src/shared.test.ts`，它的 `vitest.config.ts` 的 include 也相应是 `src/**/*.test.ts`
-**命名：** `<被测模块名>.test.ts`，与源文件一一对应（`src/palette.ts` ↔ `test/palette.test.ts`；`dsh-slash-commands` 的 `src/clipboard.ts` ↔ `test/clipboard.test.ts`）；挂载 React 的视图用例用 `.test.tsx`（实测 41 份，`dsh-git-explorer`、`dsh-fs-explorer`、`dsh-testboard`、`dsh-pr-review` 最多）
+**命名：** `<被测模块名>.test.ts`，与源文件一一对应（`src/palette.ts` ↔ `test/palette.test.ts`；`dsh-slash-commands` 的 `src/clipboard.ts` ↔ `test/clipboard.test.ts`）；挂载 React 的视图用例用 `.test.tsx`（实测 55 份，`dsh-git-explorer`、`dsh-fs-explorer`、`dsh-testboard`、`dsh-pg-console` 最多）
 **三类例外：** 构建产物与清单契约不对应单个源文件——`test/bundle.test.ts` 测 `lib/` 的交付形状，15 个包各一份、`dsh-fav-explorer` 拆成 `test/client-bundle.test.ts` 与 `test/host-bundle.test.ts` 两份；`test/manifest.test.ts` 测清单与导出的一致性，只有 `dsh-chat-search`（88 行）与 `dsh-slash-commands`（51 行）有；`test/helper.test.ts` 则按被测函数命名，对应 `dsh-slash-commands/src/index.ts` 里的 `runHelper`。客户端入口另有自己的契约文件（`*entry*.test.ts`，如 `dsh-slash-commands/test/client-entry.test.ts`）
 **多文件对一模块：** 视图层普遍按面板拆文件——`dsh-fs-explorer` 95 份测试对 74 个源文件（`view` / `preview-pane` / `tree` / `annotate` 各自成组）、`dsh-git-explorer` 76 份（`changes-*`、`actions-*`、`commit-*`、`compare-*` 前缀成族）、`dsh-better` 62 份（每个功能面一个文件）；`dsh-repo-tasks` 的 13 份是另一路——一份对 13 个逻辑模块（`api`、`pinned`、`search`、`tree`、`trigger-label`、`local-tasks`、`log-reader`、`reaper`、`registry`、`routes`、`scripts`、`spawn`、`shared`），视图与 barrel 不在此列
 

@@ -42,6 +42,14 @@
 | awesome 条目（catalog entry） | `market/awesome/*.yml`，给 awesome-dsh-plugin 社区目录的投稿形态，文件名按 `owner__repo--<sub-dir>.yml` 折叠。社区目录拒收 SVG，因此必须提供 GitHub raw 可达的 `assets/icon-180.png` 光栅图 |
 | 皮肤透底（skin bleed） | 皮肤把宿主面板 token 发布成带 alpha 的地面色，场景、正文与图表从面板里透出来的现象。浮在内容之上的表面必须自己画实色来阻断它，见 ADR-8 |
 | 实色底（solid twin） | 浮层的背景用 `rgb(from <token> r g b / 1)` 把同一 token 的 alpha 固定为 1，保留皮肤色相；前一条保留普通 token 声明，给不支持相对颜色语法的浏览器回落。见 ADR-8 |
+| PG 控制台（pg console） | `dsh-pg-console` 的会话视图：概览 / 结构 / 数据 / REPL / 编辑器 / 性能六页，order 150 挂在 `conversation.view` |
+| 条目（entry） | 控制台的数据源单位：一个实例下的一个 database，带 `readOnly` 标记。实例（instance）只负责连接与凭据；绑定、历史与会话默认都以条目为键 |
+| 只读条目（read-only entry） | `readOnly: true` 的条目：关掉数据编辑入口，连接上 `SET default_transaction_read_only = on`。这是事故护栏不是安全边界（GUC 是 `context=user`，会话内可关），真正的边界是数据库角色 |
+| 钉住会话（pinned SQL session） | REPL 与编辑器共用的 SQL 会话：按「条目 × DSH 会话」钉一条连接跑多轮，事务态取自服务器的 ReadyForQuery 指示；数据读走无状态「取连接→执行→归还」 |
+| 会话默认（session defaults） | 八项白名单 GUC（`search_path`、`role`、两个 timeout、事务隔离、`TimeZone`、`work_mem` 等）的显式保存值，落 `session_config` 表；控制台里的 `SET` 只改运行态，永不自动保存 |
+| 写意图（write intent） | 客户端发给 `POST write` 的封闭联合（insert / update / delete + schema/table + 行标识 + 类型化值）；SQL 与参数化由宿主生成，任何值都不拼进 SQL 文本 |
+| 结果查看器（viewer registry） | 数据网格按类型选面的一组渲染器：text / hex / json / vector / array / time / enum；抽屉里展开全值，单元格只放摘要 |
+| 计划树（plan treemap） | 性能页把 `EXPLAIN (FORMAT JSON)` 的节点画成矩形，面积是节点在父节点权重中的占比；时间模式按 `Actual Total Time × Actual Loops`，成本模式按 `Total Cost` |
 
 ## ADR 布局
 
@@ -51,7 +59,7 @@
 
 背景：DSH profile 安装插件后直接读包内 `lib/`，不执行任何构建步骤。
 决策：`packages/*/lib/` 提交进仓库，`.gitignore` 以 `!packages/*/lib/` 显式豁免。
-后果：改 `src/` 后必须重新 `pnpm build` 并提交，否则安装态跑旧代码；换来安装零构建的确定性。四个发行包一致适用（皮肤、`dsh-jump`、`dsh-better-keybindings`、`dsh-slash-commands`，实测入库 43 个文件）；`ascii-rest-scenes` 是被依赖的源码库，不经 `lib/`，产物由消费方构建时一并编译。
+后果：改 `src/` 后必须重新 `pnpm build` 并提交，否则安装态跑旧代码；换来安装零构建的确定性。当前 32 个有 `lib/` 的包一致适用（实测入库 167 个文件、约 37.0 MiB），新包照这条落 `scripts/build.mjs` 与提交产物；6 个内部源码包（`ascii-rest-scenes`、`dsh-fs-address`、`dsh-preview-viewers`、`dsh-resize`、`dsh-text-highlight`、`dsh-text-languages`）不经 `lib/`，`exports` 直指 `src/`，产物由消费方构建时一并编译。
 
 ### ADR-2: 插件按 profile 分家，不追求单包跨端
 

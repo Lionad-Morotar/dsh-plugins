@@ -1,0 +1,6 @@
+# PostgreSQL console Loader row. The Loader mounts both halves by package name
+# (host routes under /pg-console/api, the conversation.view tab in the client),
+# so this one row is the whole installation surface.
+- insert:
+    - id: pg-console
+      name: 'dsh-pg-console'

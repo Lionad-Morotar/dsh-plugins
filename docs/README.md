@@ -6,7 +6,7 @@
 
 ## 入库文档
 
-跟踪进版本库的 18 篇 Markdown 与它们的附图、测量脚本。按分区排列，组内按日期或字母序。
+跟踪进版本库的 21 篇 Markdown 与它们的附图、测量脚本。按分区排列，组内按日期或字母序。
 
 ### 北极星
 
@@ -41,6 +41,19 @@
 | [qa/261111/highlight-catalog-slice2-evidence/README.md](./qa/261111/highlight-catalog-slice2-evidence/README.md) | 高亮扩面二刀：只读面证据 |
 | [qa/261111/highlight-catalog-slice3-evidence/README.md](./qa/261111/highlight-catalog-slice3-evidence/README.md) | 高亮扩面三刀：编辑面证据与两处雾实测 |
 | [qa/261112/mermaid-markdown-preview-evidence/README.md](./qa/261112/mermaid-markdown-preview-evidence/README.md) | Mermaid Markdown 预览证据 |
+| [evidence/261127/pg-console-s1-evidence/README.md](./evidence/261127/pg-console-s1-evidence/README.md) | PG 控制台首帧：tab 注册、网关降级态、行渲染器与亮暗 token 桥 |
+| [evidence/261127/pg-console-s2-evidence/README.md](./evidence/261127/pg-console-s2-evidence/README.md) | PG 控制台连接注册表：env 导入、探针与 9 库、绑定、级联与三种错误态 |
+| [evidence/261127/pg-console-s3-evidence/README.md](./evidence/261127/pg-console-s3-evidence/README.md) | PG 控制台内省与 schema 文本面：九类树、scope 口径、全 kind DDL、指纹刷新与沙箱补种 |
+| [evidence/261127/pg-console-s4-evidence/README.md](./evidence/261127/pg-console-s4-evidence/README.md) | PG 控制台执行引擎与 REPL：扁平行、精度与时区、42601 位置标记、JOIN 同名列、多语句回退与只读护栏 |
+| [evidence/261127/pg-console-s7-evidence/README.md](./evidence/261127/pg-console-s7-evidence/README.md) | PG 控制台查询编辑器：真实目录的表/列补全、版本变化重配置、$n 参数执行；含 completion 列名全空缺陷的修复证据 |
+| [evidence/261127/pg-console-s5-evidence/README.md](./evidence/261127/pg-console-s5-evidence/README.md) | PG 控制台多语句 / 游标 / 取消 / 大 cell：500 行分页续取、2.4 MB cell 截断、CancelRequest、T/E 态 25P02 与回滚、失败前部分结果 |
+| [evidence/261127/pg-console-s6-evidence/README.md](./evidence/261127/pg-console-s6-evidence/README.md) | PG 控制台 SQL 会话与配置面板：8 项白名单默认、set_config/SET ROLE 两个 search_path 值、fail-closed、六形守卫、I/T/E 状态与连接池卫生 |
+| [evidence/261127/pg-console-s12-evidence/README.md](./evidence/261127/pg-console-s12-evidence/README.md) | PG 控制台性能与执行计划：pg_stat_statements 宽表与服务端排序、treemap 节点与面积按时间/成本缩放、悬停乘循环数、受限角色 text-restricted、ANALYZE 回滚与 GUC 拷贝 |
+| [evidence/261127/pg-console-s9-evidence/README.md](./evidence/261127/pg-console-s9-evidence/README.md) | PG 控制台数据网格：26 列宽表 sticky 横滚、空态 10 列、vector(1024)/bytea/text[]/enum/jsonb 查看器抽屉、截断 cell 取全值、data-read 分页；沙箱会话默认一致性 |
+| [evidence/261127/pg-console-s8-evidence/README.md](./evidence/261127/pg-console-s8-evidence/README.md) | PG 控制台查询历史与持久化：结算写入与预算淘汰、50/页 keyset 分页、加载只填不跑、写批审计只读与参数条目不可加载、跨重启持久化 |
+| [evidence/261127/pg-console-s11-evidence/README.md](./evidence/261127/pg-console-s11-evidence/README.md) | PG 控制台 schema 关系图：86/87 节点与 51 条 FK、webcola 懒分块与引擎标记、minimap 视口、table: focus 跳数据网格 |
+| [evidence/261127/pg-console-s10-evidence/README.md](./evidence/261127/pg-console-s10-evidence/README.md) | PG 控制台写路径：暂存→审阅→一事务提交、原值守卫冲突、缺必填与跨暂存 FK 预校验、无行标识/只读条目无编辑入口；沙箱 11 例含 42501 与六形只读绕过 |
+| [evidence/261127/pg-console-s13-evidence/README.md](./evidence/261127/pg-console-s13-evidence/README.md) | PG 控制台收尾基线：全量门禁读数、35 项浏览器扫掠、testboard 包组发现、窄屏前后对照、键盘与响应式继承、合并与回滚清单 |
 
 ### 评审与思考
 

@@ -1,0 +1,252 @@
+// The connection registry overview.
+//
+// Layout follows the data: one card per instance, its entries as rows inside
+// that card, and every action on the row it acts on. The reader should never
+// have to remember which instance a delete button belongs to.
+//
+// Colours come from the token bridge only; the two semantic states this file
+// adds are success (a probe that answered) and failure (anything the host
+// refused), both as text colours on a neutral surface.
+
+.pgc-overview {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 980px;
+}
+
+.pgc-overview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pgc-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pgc-row-actions .pgc-button {
+  margin-top: 0;
+}
+
+.pgc-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pgc-form label {
+  font-size: 12px;
+  color: var(--pgc-muted);
+}
+
+.pgc-form input,
+.pgc-form select {
+  width: 100%;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--pgc-text);
+  background: var(--pgc-bg);
+  border: 1px solid var(--pgc-border);
+  border-radius: 6px;
+}
+
+.pgc-form input:focus-visible,
+.pgc-form select:focus-visible {
+  outline: 2px solid var(--pgc-accent);
+  outline-offset: 1px;
+}
+
+.pgc-form-grid {
+  display: grid;
+  grid-template-columns: minmax(96px, max-content) minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: center;
+}
+
+.pgc-form-label {
+  font-size: 12px;
+  color: var(--pgc-muted);
+}
+
+.pgc-form-radios {
+  display: flex;
+  gap: 16px;
+  font-size: 12px;
+}
+
+.pgc-form-radios label,
+.pgc-form-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--pgc-text);
+}
+
+.pgc-form-radios input,
+.pgc-form-check input {
+  width: auto;
+}
+
+.pgc-form-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pgc-instance {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  background: var(--pgc-surface);
+  border: 1px solid var(--pgc-border);
+  border-radius: 10px;
+}
+
+.pgc-instance-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pgc-instance-title h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.pgc-meta {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--pgc-muted);
+  overflow-wrap: anywhere;
+}
+
+.pgc-entries {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--pgc-border);
+}
+
+.pgc-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--pgc-border);
+}
+
+.pgc-entry-db {
+  font-family: var(--dsh-code-font, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+}
+
+.pgc-entry-label {
+  font-size: 12px;
+  color: var(--pgc-muted);
+}
+
+.pgc-entry .pgc-row-actions {
+  margin-left: auto;
+}
+
+.pgc-notice {
+  margin: 0;
+  font-size: 12px;
+  color: var(--pgc-green);
+}
+
+.pgc-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--pgc-red);
+  overflow-wrap: anywhere;
+}
+
+.pgc-binding {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0;
+  font-size: 12px;
+  color: var(--pgc-muted);
+}
+
+.pgc-inline-button {
+  margin-top: 0;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.pgc-empty {
+  margin: 0;
+  color: var(--pgc-muted);
+}
+
+.pgc-candidate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pgc-candidate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.pgc-candidate-key {
+  font-family: var(--dsh-code-font, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
+.pgc-candidate-target {
+  color: var(--pgc-muted);
+  overflow-wrap: anywhere;
+}
+
+.pgc-candidate .pgc-button {
+  margin-top: 0;
+}
+
+.pgc-candidate-file {
+  word-break: break-all;
+}
+
+.pgc-confirm .pgc-panel-body {
+  color: var(--pgc-text);
+}
+
+.pgc-danger {
+  color: var(--pgc-red);
+  border-color: var(--pgc-red);
+}
+
+.pgc-probe,
+.pgc-databases {
+  margin: 0;
+  font-size: 12px;
+  color: var(--pgc-green);
+}
+
+.pgc-databases {
+  color: var(--pgc-muted);
+}
